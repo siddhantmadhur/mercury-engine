@@ -1,10 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 // Tests for the Unity-style gameplay systems: events, triggers, layered
 // raycasts, CharacterController, prefab instances, models, the animator
 // controller format, input scripts and ListView.itemsSource.
 
-#include <gtest/gtest.h>
-
 #include <GLFW/glfw3.h>
+#include <gtest/gtest.h>
 
 #include <filesystem>
 #include <fstream>
@@ -17,9 +20,9 @@
 #include "project/map.h"
 #include "project/project.h"
 #include "properties/model.h"
-#include "stb/stb_image_write.h"
 #include "scene/map_scene.h"
 #include "scripting/behaviour.h"
+#include "stb/stb_image_write.h"
 #include "test_scripts.h"
 #include "ui/controls.h"
 
