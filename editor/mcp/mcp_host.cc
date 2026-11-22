@@ -79,8 +79,7 @@ class ToolHostImpl final : public ToolHost,
     // sits in a shared_ptr because the queued work must stay copyable for
     // wxWidgets' CallAfter while the reply itself is move-only.
     auto self = shared_from_this();
-    auto pending =
-        std::make_shared<rust::Box<PendingReply>>(std::move(reply));
+    auto pending = std::make_shared<rust::Box<PendingReply>>(std::move(reply));
     const std::string name(tool);
     const std::string args(args_json);
 
@@ -108,15 +107,14 @@ class ToolHostImpl final : public ToolHost,
       // its own call state and the reply, so it is safe after the host is
       // gone; the alive check also keeps a result computed against a dying
       // scene from being sent.
-      ToolDone done = self->tracker_->Track(
-          [self, pending](ToolResult result) {
-            if (!*self->alive_) {
-              CompleteError(std::move(*pending), "editor shutting down");
-              return;
-            }
-            CompleteReply(std::move(*pending), result.ok,
-                          result.result.dump(), ToRustImages(result.images));
-          });
+      ToolDone done = self->tracker_->Track([self, pending](ToolResult result) {
+        if (!*self->alive_) {
+          CompleteError(std::move(*pending), "editor shutting down");
+          return;
+        }
+        CompleteReply(std::move(*pending), result.ok, result.result.dump(),
+                      ToRustImages(result.images));
+      });
       ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
                                            std::move(done));
     };
@@ -443,35 +441,5 @@ bool McpHost::RemoveProjectMcpJson(const std::filesystem::path& root,
   }
   return mcp::WriteJsonFile(path, document, error);
 }
-
-// ----------------------------------------------------------------- Tools ---
-//
-// The reserved __resources/* tools. They register here because editor_scene.cc
-// references this translation unit in every binary that hosts MCP tools. The
-// tool groups live in editor/mcp/tools/ (ping is in core.cc) and are linked in
-// by the mercury_mcp_tools object library.
-
-namespace {
-
-// P2 has no resources yet: the reserved list stays empty and every read is
-// "not found". Later packages fill these in.
-mcp::ToolResult ListResourcesTool(EditorScene&, const nlohmann::json&) {
-  return mcp::ToolResult{
-      true,
-      nlohmann::json{{"resources", nlohmann::json::array()},
-                     {"templates", nlohmann::json::array()}},
-      {}};
-}
-
-mcp::ToolResult ReadResourceTool(EditorScene&, const nlohmann::json& args) {
-  const std::string uri = args.value("uri", std::string());
-  return mcp::ToolResult{
-      false, nlohmann::json{{"error", "resource not found: " + uri}}, {}};
-}
-
-}  // namespace
-
-MERCURY_MCP_TOOL("__resources/list", kRead, &ListResourcesTool);
-MERCURY_MCP_TOOL("__resources/read", kRead, &ReadResourceTool);
 
 }  // namespace Mercury
