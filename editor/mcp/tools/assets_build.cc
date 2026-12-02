@@ -21,11 +21,13 @@
 #include <filesystem>
 #include <format>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <regex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <wx/app.h>
@@ -341,6 +343,7 @@ ToolResult InspectAssetTool(EditorScene& scene, const json& args) {
 ToolResult ValidateProjectTool(EditorScene& scene, const json&) {
   auto project = scene.GetProject();
   if (!project) return Error("no project is open");
+  scene.RefreshScriptSchemaIfChanged();
   // The live registry: the project's scripts (loaded from the last script
   // build) are known, and ValidateProject does not modify a registry that
   // already holds script entries.
@@ -623,13 +626,49 @@ void FinishJob(std::unique_ptr<BuildJob> job,
   }
 
   json diagnostics = json::array();
-  for (const BuildDiagnostic& d :
-       ParseBuildDiagnostics(lines, job->project_root.generic_string())) {
-    diagnostics.push_back({{"file", d.file},
-                           {"line", d.line},
-                           {"col", d.col},
-                           {"severity", d.severity},
-                           {"message", d.message}});
+  {
+    struct Deduped {
+      BuildDiagnostic diagnostic;
+      int count = 1;
+      bool external = false;
+    };
+    std::vector<Deduped> deduped;
+    std::map<std::tuple<std::string, int, std::string>, size_t> seen;
+    const auto is_external = [](const std::string& file) {
+      const std::string lower = Lower(file);
+      return lower.find("third_party") != std::string::npos ||
+             lower.find("/sdk/") != std::string::npos ||
+             lower.find("\\sdk\\") != std::string::npos;
+    };
+    for (const BuildDiagnostic& d :
+         ParseBuildDiagnostics(lines, job->project_root.generic_string())) {
+      const auto key = std::make_tuple(d.file, d.line, d.message);
+      auto it = seen.find(key);
+      if (it != seen.end()) {
+        deduped[it->second].count++;
+        continue;
+      }
+      if (deduped.size() >= kMaxDiagnostics) continue;
+      seen.emplace(key, deduped.size());
+      deduped.push_back({d, 1, is_external(d.file)});
+    }
+    // Project diagnostics first; SDK/third-party warnings after, so one
+    // header warning repeated across translation units does not bury the
+    // game's own errors.
+    std::stable_sort(deduped.begin(), deduped.end(),
+                     [](const Deduped& a, const Deduped& b) {
+                       return a.external < b.external;
+                     });
+    for (const Deduped& entry : deduped) {
+      const BuildDiagnostic& d = entry.diagnostic;
+      diagnostics.push_back({{"file", d.file},
+                             {"line", d.line},
+                             {"col", d.col},
+                             {"severity", d.severity},
+                             {"message", d.message},
+                             {"count", entry.count},
+                             {"origin", entry.external ? "sdk" : "project"}});
+    }
   }
   const size_t first_tail =
       lines.size() > kLogTailLines ? lines.size() - kLogTailLines : 0;

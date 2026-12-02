@@ -111,6 +111,63 @@ std::string PresetsText() {
 )";
 }
 
+std::string JsonEscape(std::string_view text) {
+  std::string out;
+  for (const char c : text) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        out += c;
+    }
+  }
+  return out;
+}
+
+// A machine-local preset that pins Mercury_DIR to the SDK this editor runs
+// from. CMakePresets.json uses $env{MERCURY_SDK}/cmake, which is usually
+// unset outside the editor; this file makes `cmake --preset debug` work
+// from a terminal. It is gitignored because the path is per machine.
+std::string UserPresetsText() {
+  const os::EngineSdkPaths sdk = os::EngineSdkDir();
+  const std::string cmake_dir = JsonEscape(sdk.cmake_dir.generic_string());
+  return std::format(
+      R"({{
+  "version": 6,
+  "configurePresets": [
+    {{
+      "name": "debug",
+      "inherits": "debug",
+      "cacheVariables": {{
+        "Mercury_DIR": "{}"
+      }}
+    }},
+    {{
+      "name": "release",
+      "inherits": "release",
+      "cacheVariables": {{
+        "Mercury_DIR": "{}"
+      }}
+    }}
+  ]
+}}
+)",
+      cmake_dir, cmake_dir);
+}
+
 std::string ClangdText() {
   const os::EngineSdkPaths sdk = os::EngineSdkDir();
   // A YAML single-quoted scalar is safe for spaces and backslashes; a single
@@ -236,6 +293,7 @@ void ScaffoldProject(const Project& project) {
     WriteIfMissing(root / "CMakeLists.txt", CMakeListsText(project));
   }
   WriteIfMissing(root / "CMakePresets.json", PresetsText());
+  WriteIfMissing(root / "CMakeUserPresets.json", UserPresetsText());
   // The editor owns .clangd, so rewrite it every time; WriteFileAtomic never
   // follows a link someone put in its place.
   os::WriteFileAtomic(root / ".clangd", ClangdText());

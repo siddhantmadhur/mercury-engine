@@ -54,6 +54,14 @@ class PlaySession {
   bool IsBusy() const { return state_ != State::kIdle; }
   bool IsRunning() const { return state_ == State::kRunning; }
 
+  // Sends one live input command line to the running game (MCP play_input).
+  // The game must have been launched with MERCURY_INPUT_STDIN=1, which
+  // StartGame does. False when no game is running or the write fails.
+  bool WriteInput(const std::string& line) {
+    if (state_ != State::kRunning || !process_) return false;
+    return process_->WriteStdin(line + "\n");
+  }
+
   // Whether the most recent Build/Play's build step (the player's
   // --build-scripts, or the CMake configure and build) exited 0. False until
   // that build finishes, and after a failure, a refusal or a Stop. It says
@@ -68,6 +76,9 @@ class PlaySession {
   // The player executable that ships with the editor, or the one the CMake
   // build put in <build>/bin. Empty if there is none.
   static std::filesystem::path PlayerPath();
+
+  // Where the running game writes its liveness JSON (play_status reads it).
+  const std::filesystem::path& StatusPath() const { return status_path_; }
 
  private:
   void Begin(const Project& project, bool run);
@@ -92,6 +103,7 @@ class PlaySession {
   std::filesystem::path schema_path_;
   std::filesystem::path working_dir_;
   std::filesystem::path build_dir_;
+  std::filesystem::path status_path_;
   std::string map_;
   std::string build_target_;
   bool native_ = false;

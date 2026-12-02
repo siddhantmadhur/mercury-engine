@@ -340,7 +340,11 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
                  "# Build output and editor caches\n"
                  ".mercury/\n"
                  ".clangd\n"
-                 "compile_commands.json\n",
+                 "compile_commands.json\n"
+                 "# MCP bearer token written by the editor\n"
+                 ".mcp.json\n"
+                 "# Machine-specific SDK path\n"
+                 "CMakeUserPresets.json\n",
                  error)) {
     return {};
   }
@@ -608,6 +612,11 @@ bool CreateInputActions(const fs::path& file) {
   fire.name = "Fire";
   fire.bindings = {"<Mouse>/leftButton", "<Gamepad>/rightTrigger"};
   desc.actions = {move, look, jump, fire};
+  // The editor's New Input Actions defaults: generate the GameInput
+  // AngelScript header next to the other scripts. Without these the file
+  // loads with class_name "" and no header is written at all.
+  desc.class_name = "GameInput";
+  desc.header = "res://scripts/generated/game_input.as";
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
   return SaveInputActions(file, desc);

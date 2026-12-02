@@ -369,6 +369,14 @@ GameObject SceneCreateGameObject(const std::string& name, GameObject parent) {
 void SceneLoadMap(const std::string& path) {
   if (MapScene* scene = CurrentScene()) scene->LoadMap(path);
 }
+std::string SceneGetMapPath() {
+  MapScene* scene = CurrentScene();
+  return scene ? scene->GetMapPath() : std::string();
+}
+bool SceneIsLoadingMap() {
+  MapScene* scene = CurrentScene();
+  return scene && scene->IsLoadingMap();
+}
 void SceneQuit() {
   if (MapScene* scene = CurrentScene()) scene->QuitScene();
 }
@@ -1130,6 +1138,10 @@ void InstallCore(asIScriptEngine* engine) {
       asFUNCTION(SceneCreateGameObject), asCALL_CDECL);
   engine->RegisterGlobalFunction("void LoadMap(const string &in)",
                                  asFUNCTION(SceneLoadMap), asCALL_CDECL);
+  engine->RegisterGlobalFunction("string GetMapPath()",
+                                 asFUNCTION(SceneGetMapPath), asCALL_CDECL);
+  engine->RegisterGlobalFunction("bool IsLoadingMap()",
+                                 asFUNCTION(SceneIsLoadingMap), asCALL_CDECL);
   engine->RegisterGlobalFunction("void Quit()", asFUNCTION(SceneQuit),
                                  asCALL_CDECL);
   engine->SetDefaultNamespace("");

@@ -37,6 +37,20 @@ namespace Mercury {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+const mtext::KeySpec kMimportKeys{
+    "mimport",
+    {"format", "editor_version"},
+    {"convention", "scale", "use_file_scale", "max_texture_size"}};
+const mtext::KeySpec kMimportMaterialKeys{
+    "material",
+    {"name"},
+    {"color", "emission", "metallic", "smoothness", "transmission", "ior",
+     "transmission_color", "thickness", "double_sided"}};
+
+}  // namespace
+
 // ------------------------------------------------------------- ImageData ---
 
 uint64_t ImageData::NextId() {
@@ -228,6 +242,19 @@ ModelImportSettings ModelImportSettings::ForFile(
   if (!mtext::Parse(*text, document)) {
     PDebug::warn("Could not parse {}", sidecar);
     return settings;
+  }
+  for (auto& section : document.sections) {
+    const mtext::KeySpec* spec = nullptr;
+    if (section.tag == "mimport") {
+      spec = &kMimportKeys;
+    } else if (section.tag == "material") {
+      spec = &kMimportMaterialKeys;
+    }
+    if (!spec) continue;
+    for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
+      PDebug::warn("{}: {}", sidecar, issue.Message());
+    }
+    mtext::AcceptMisplacedKeys(section, *spec);
   }
   if (auto section = document.Find("mimport")) {
     const std::string convention = section->properties.GetString(

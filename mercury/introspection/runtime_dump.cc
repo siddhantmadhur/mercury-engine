@@ -4,6 +4,7 @@
 
 #include "introspection/runtime_dump.h"
 
+#include <functional>
 #include <set>
 
 #include <nlohmann/json.hpp>
@@ -13,6 +14,8 @@
 #include "properties/transform.h"
 #include "scene/map_scene.h"
 #include "scripting/type_registry.h"
+#include "ui/controls.h"
+#include "ui/ui_document.h"
 
 namespace Mercury::introspection {
 
@@ -71,6 +74,33 @@ std::string DumpSceneJson(MapScene& scene,
       components[info->name] = std::move(fields);
     }
     node["components"] = std::move(components);
+
+    // UI text, so a test can read a HUD without a screenshot. Each
+    // UIDocument's VisualElements are walked; only text-bearing elements
+    // (Label, Button, ...) are listed, with their name and USS class.
+    if (const auto* document =
+            scene.GetRegistry().try_get<UIDocument>(entity)) {
+      if (document->rootVisualElement()) {
+        json ui = json::array();
+        std::function<void(const UI::VisualElement*)> visit_ui =
+            [&](const UI::VisualElement* element) {
+              if (!element) return;
+              if (const auto* text =
+                      dynamic_cast<const UI::TextElement*>(element)) {
+                const auto& classes = element->GetClasses();
+                ui.push_back({{"name", element->name()},
+                              {"class", classes.empty() ? element->typeName()
+                                                        : classes.front()},
+                              {"text", text->text()}});
+              }
+              for (const auto& child : element->hierarchyChildren()) {
+                visit_ui(child.get());
+              }
+            };
+        visit_ui(document->rootVisualElement());
+        node["ui"] = std::move(ui);
+      }
+    }
     result["nodes"].push_back(std::move(node));
   };
 

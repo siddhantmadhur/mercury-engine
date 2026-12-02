@@ -16,13 +16,16 @@
 #include <string>
 #include <vector>
 
+#include "cmake_build.h"
 #include "editor_scene.h"
 #include "introspection/introspection.h"
+#include "play_session.h"
 #include "mcp/tool_registry.h"
 #include "mcp/tools/console_json.h"
 #include "mcp/tools/scene_json.h"
 #include "project/project.h"
 #include "scripting/type_registry.h"
+#include "version.h"
 
 namespace Mercury {
 
@@ -30,6 +33,7 @@ namespace {
 
 using mcp::ToolResult;
 using nlohmann::json;
+namespace fs = std::filesystem;
 
 constexpr int kDefaultLimit = 100;
 constexpr int kDefaultConsoleLimit = 200;
@@ -137,6 +141,55 @@ ToolResult GetEditorState(EditorScene& scene, const json&) {
     out["project"] = {{"name", project->GetName()},
                       {"root", project->GetRoot().generic_string()},
                       {"main_map", project->GetMainMap()}};
+
+    const std::string target = project->GetBuildTarget();
+    const fs::path build_dir =
+        project->GetRoot() / ".mercury" / "build" / "debug";
+    json build = {
+        {"target", target},
+        {"cpp_active", !target.empty()},
+        {"systems_target", project->GetBuildSystemsTarget()},
+        {"build_dir", build_dir.generic_string()},
+        {"sdk_cmake_dir", cmake_build::SdkCmakeDir().generic_string()},
+        {"editor_version", MERCURY_VERSION_STRING},
+        {"build_type", cmake_build::IsDebugBuild() ? "debug" : "release"},
+        {"player_path", PlaySession::PlayerPath().generic_string()},
+        {"trusted", scene.Settings().IsProjectTrusted(project->GetRoot())}};
+    if (!target.empty()) {
+      build["executable"] =
+          cmake_build::ProjectExecutable(build_dir, target).generic_string();
+    }
+    const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
+    if (!sdk_cmake.empty()) {
+      build["configure_command"] =
+          "cmake -S " + project->GetRoot().generic_string() + " -B " +
+          build_dir.generic_string() + " -G Ninja -DCMAKE_BUILD_TYPE=" +
+          (cmake_build::IsDebugBuild() ? "Debug" : "Release") +
+          " -DMercury_DIR=" + sdk_cmake.generic_string();
+      build["build_command"] =
+          "cmake --build " + build_dir.generic_string() +
+          (target.empty() ? std::string() : " --target " + target);
+    }
+    out["build"] = std::move(build);
+
+    const glm::vec3 gravity = project->GetGravity();
+    out["settings"] = {
+        {"name", project->GetName()},
+        {"main_map", project->GetMainMap()},
+        {"build", {{"target", target}, {"output", project->GetBuildOutput()}}},
+        {"physics",
+         {{"gravity", json::array({gravity.x, gravity.y, gravity.z})},
+          {"tick_rate", project->GetTickRate()},
+          {"queries_hit_triggers", project->GetQueriesHitTriggers()}}},
+        {"layers", {{"names", project->GetLayerNames()}}},
+        {"tags", {{"names", project->GetTags()}}},
+        {"render",
+         {{"anti_aliasing", project->GetRenderAntiAliasing()},
+          {"fsr", project->GetRenderFsr()},
+          {"fsr_quality", project->GetRenderFsrQuality()},
+          {"scale", project->GetRenderScale()},
+          {"fsr_sharpness", project->GetRenderFsrSharpness()}}},
+        {"input_actions", project->GetInputActionsPath()}};
   } else {
     out["project"] = nullptr;
   }
@@ -174,7 +227,10 @@ ToolResult GetEditorState(EditorScene& scene, const json&) {
 
 // ------------------------------------------------------- get_component_schema
 
-ToolResult GetComponentSchema(EditorScene&, const json& args) {
+ToolResult GetComponentSchema(EditorScene& scene, const json& args) {
+  // The game binary (or a terminal build) may have rewritten
+  // .mercury/scripts.mschema since the editor last loaded it.
+  scene.RefreshScriptSchemaIfChanged();
   std::string error;
   std::optional<std::string> type;
   if (!OptionalString(args, "type", &type, &error)) return Fail(error);

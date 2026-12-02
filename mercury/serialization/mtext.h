@@ -199,6 +199,61 @@ struct ParseError {
   std::string ToString() const;
 };
 
+// A section's declared keys, split the way format 2 splits them: scalar keys
+// on the [[tag]] line and values in [tag.props]. Loaders use this to report
+// the keys they do not read instead of silently dropping a typo or a key
+// written in the wrong table.
+struct KeySpec {
+  std::string_view tag;
+  std::vector<std::string_view> attributes;
+  std::vector<std::string_view> properties;
+  // Component/asset payloads are open: their keys come from the TypeRegistry,
+  // so CheckKeys only checks the section-level attributes (type, node, ...).
+  bool open_properties = false;
+};
+
+struct KeyIssue {
+  enum class Kind {
+    kUnknownAttribute,   // not a key of the [[tag]] line
+    kUnknownProperty,    // not a key of [tag.props]
+    kMisplacedProperty,  // belongs on the [[tag]] line, not in [tag.props]
+    kMisplacedAttribute  // belongs in [tag.props], not on the [[tag]] line
+  };
+  Kind kind = Kind::kUnknownAttribute;
+  int line = 0;
+  std::string key;
+  std::string tag;
+
+  std::string Message() const;
+};
+
+// Reports every key of `section` that `spec` does not declare, and every
+// declared key that sits in the wrong table. `attributes`/`properties` in
+// the spec name the table each key belongs to.
+std::vector<KeyIssue> CheckKeys(const Section& section, const KeySpec& spec);
+
+// The key from `section`, read from the table it belongs to. A key written in
+// the wrong table is still found, so the common mistake works while
+// CheckKeys reports it. `in_properties` (optional) says where it was found.
+const Variant* FindKey(const Section& section, std::string_view key,
+                       bool* in_properties = nullptr);
+
+// Copies a key written in the wrong table into the table the loader reads,
+// without removing the original (CheckKeys must still report it). This is
+// the "accept the common mistake" half of strict loading: validation can
+// stay strict while the runtime does what the author meant.
+void AcceptMisplacedKeys(Section& section, const KeySpec& spec);
+
+// Get* counterparts of FindKey, with the same fallback order as PropertyList.
+std::string GetStringKey(const Section& section, std::string_view key,
+                         std::string_view fallback = "");
+double GetFloatKey(const Section& section, std::string_view key,
+                   double fallback = 0.0);
+int64_t GetIntKey(const Section& section, std::string_view key,
+                  int64_t fallback = 0);
+bool GetBoolKey(const Section& section, std::string_view key,
+                bool fallback = false);
+
 // Parses the format described above: the plain `[tag]` table is the file
 // header, every other section is a `[[tag]]` array-of-tables entry. Files
 // with format < 2 fail with a clear error.

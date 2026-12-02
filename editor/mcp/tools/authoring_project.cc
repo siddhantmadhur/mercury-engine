@@ -708,23 +708,26 @@ const std::vector<std::string>& MapActions() {
 }
 
 const std::vector<std::string>& UnsupportedSettingKeys() {
-  static const std::vector<std::string> keys = {"physics",
-                                                "physics.gravity",
-                                                "physics.tick_rate",
-                                                "physics.queries_hit_triggers",
-                                                "layers",
-                                                "layers.names",
-                                                "tags",
-                                                "tags.names"};
+  // Kept for the error path: a key listed here was deliberately not
+  // writable. All of the settings below are writable now.
+  static const std::vector<std::string> keys = {};
   return keys;
 }
 
 const std::vector<std::string>& SupportedSettingKeys() {
-  static const std::vector<std::string> keys = {
-      "name",         "render.anti_aliasing",
-      "render.fsr",   "render.fsr_quality",
-      "render.scale", "render.fsr_sharpness",
-      "input_actions"};
+  static const std::vector<std::string> keys = {"name",
+                                                "build.target",
+                                                "physics.gravity",
+                                                "physics.tick_rate",
+                                                "physics.queries_hit_triggers",
+                                                "layers.names",
+                                                "tags.names",
+                                                "render.anti_aliasing",
+                                                "render.fsr",
+                                                "render.fsr_quality",
+                                                "render.scale",
+                                                "render.fsr_sharpness",
+                                                "input_actions"};
   return keys;
 }
 
@@ -856,9 +859,11 @@ ToolResult UpdateSettings(Project& project, const json& args) {
   // Expand the nested render object into the dotted keys the setters use.
   std::vector<std::pair<std::string, json>> values;
   for (const auto& [key, value] : args.at("settings").items()) {
-    if (key == "render" && value.is_object()) {
+    if ((key == "render" || key == "build" || key == "physics" ||
+         key == "layers" || key == "tags") &&
+        value.is_object()) {
       for (const auto& [child, child_value] : value.items()) {
-        values.emplace_back("render." + child, child_value);
+        values.emplace_back(key + "." + child, child_value);
       }
     } else {
       values.emplace_back(key, value);
@@ -889,7 +894,62 @@ ToolResult UpdateSettings(Project& project, const json& args) {
       return Error("unknown setting \"" + key + "\"" + DidYouMean(best), best);
     }
     const std::string what = "\"" + key + "\"";
-    if (key == "name") {
+    if (key == "build.target") {
+      if (!value.is_string())
+        return Error(what + " must be a CMake target name (or \"\" to clear)");
+      const std::string target = value.get<std::string>();
+      if (!target.empty() && !Project::IsValidTargetName(target))
+        return Error(what +
+                     " must contain only letters, digits, '_', '.', '+' or "
+                     "'-', and must not start with '-'");
+      pending.push_back(
+          {key, [&project, target] { project.SetBuildTarget(target); }});
+    } else if (key == "physics.gravity") {
+      if (!value.is_array() || value.size() != 3 || !value[0].is_number() ||
+          !value[1].is_number() || !value[2].is_number()) {
+        return Error(what + " must be [x, y, z] numbers");
+      }
+      const glm::vec3 gravity(value[0].get<float>(), value[1].get<float>(),
+                              value[2].get<float>());
+      pending.push_back(
+          {key, [&project, gravity] { project.SetGravity(gravity); }});
+    } else if (key == "physics.tick_rate") {
+      if (!value.is_number_integer())
+        return Error(what + " must be an integer from 1 to 1000");
+      const int rate = value.get<int>();
+      if (rate < 1 || rate > 1000)
+        return Error(what + " must be an integer from 1 to 1000");
+      pending.push_back({key, [&project, rate] { project.SetTickRate(rate); }});
+    } else if (key == "physics.queries_hit_triggers") {
+      if (!value.is_boolean()) return Error(what + " must be true or false");
+      const bool hits = value.get<bool>();
+      pending.push_back(
+          {key, [&project, hits] { project.SetQueriesHitTriggers(hits); }});
+    } else if (key == "layers.names") {
+      if (!value.is_array() || value.size() > 32) {
+        return Error(what +
+                     " must be an array of at most 32 layer names (index = "
+                     "layer number)");
+      }
+      std::vector<std::string> names;
+      for (const json& entry : value) {
+        if (!entry.is_string())
+          return Error(what + " must contain only strings");
+        names.push_back(entry.get<std::string>());
+      }
+      pending.push_back(
+          {key, [&project, names] { project.SetLayerNames(names); }});
+    } else if (key == "tags.names") {
+      if (!value.is_array())
+        return Error(what + " must be an array of tag names");
+      std::vector<std::string> names;
+      for (const json& entry : value) {
+        if (!entry.is_string() || entry.get<std::string>().empty())
+          return Error(what + " must contain only non-empty strings");
+        names.push_back(entry.get<std::string>());
+      }
+      pending.push_back({key, [&project, names] { project.SetTags(names); }});
+    } else if (key == "name") {
       if (!value.is_string() || value.get<std::string>().empty())
         return Error(what + " must be a non-empty string");
       const std::string name = value.get<std::string>();

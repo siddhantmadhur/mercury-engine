@@ -62,6 +62,15 @@ TEST(ProjectScaffold, WritesBuildFilesAndClangd) {
   // The generated presets must not bake in this machine's SDK path.
   EXPECT_EQ(presets.find(os::EngineSdkDir().root.string()), std::string::npos);
 
+  // The machine-local preset pins Mercury_DIR so `cmake --preset debug`
+  // works outside the editor, where MERCURY_SDK is usually unset.
+  const std::string user_presets = Read(root / "CMakeUserPresets.json");
+  EXPECT_NE(user_presets.find("Mercury_DIR"), std::string::npos)
+      << user_presets;
+  EXPECT_NE(user_presets.find(cmake_build::SdkCmakeDir().generic_string()),
+            std::string::npos)
+      << user_presets;
+
   const std::string clangd = Read(root / ".clangd");
   EXPECT_NE(clangd.find("CompilationDatabase: .mercury/build/debug"),
             std::string::npos)

@@ -356,8 +356,8 @@ ToolResult GetAgentGuidesTool(EditorScene& scene, const nlohmann::json& args) {
       if (std::find(known.begin(), known.end(), name) == known.end()) {
         const auto suggestions = introspection::Suggest(name, known, 1);
         return Error("unknown guide \"" + name +
-                         "\"; the guides are AGENTS.md, CLAUDE.md and "
-                         "GEMINI.md",
+                         "\"; the guides are AGENTS.md, CLAUDE.md, "
+                         "GEMINI.md and cpp",
                      suggestions.empty() ? std::string() : suggestions[0]);
       }
       if (std::find(names.begin(), names.end(), name) == names.end()) {
@@ -466,7 +466,7 @@ nlohmann::json ProjectStructureJson(const EditorScene& scene, size_t cap) {
 
 const std::vector<std::string>& GuideNames() {
   static const std::vector<std::string> names = {"AGENTS.md", "CLAUDE.md",
-                                                 "GEMINI.md"};
+                                                 "GEMINI.md", "cpp"};
   return names;
 }
 
@@ -479,6 +479,10 @@ std::optional<std::string> BuildGuide(EditorScene& scene,
     header = guides::kClaude;
   } else if (name == "GEMINI.md") {
     header = guides::kGemini;
+  } else if (name == "cpp") {
+    // The C++ reference is complete on its own; it is not a header over
+    // the common agent guide.
+    return std::string(guides::kCpp);
   } else {
     return std::nullopt;
   }

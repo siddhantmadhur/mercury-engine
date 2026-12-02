@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <format>
+#include <fstream>
 #include <random>
 #include <thread>
 #include <utility>
@@ -234,17 +235,41 @@ struct McpHost::Impl {
     try {
       server.emplace(mcp::StartServer(config, host_impl));
     } catch (const std::exception& error) {
-      host_impl.reset();
-      running = false;
-      url.clear();
-      last_error = error.what();
-      console.Error("MCP: could not start the server: " + last_error);
-      return false;
+      // A second editor on the same fixed port is normal (one editor per
+      // project, but the port is a shared default). Fall back to an
+      // OS-assigned port instead of leaving this editor without MCP.
+      if (config.port != 0) {
+        console.Warn(std::format(
+            "MCP: port {} is busy ({}); using an ephemeral port instead",
+            config.port, error.what()));
+        config.port = 0;
+        try {
+          server.emplace(mcp::StartServer(config, host_impl));
+        } catch (const std::exception& fallback_error) {
+          host_impl.reset();
+          running = false;
+          url.clear();
+          last_error = fallback_error.what();
+          console.Error("MCP: could not start the server: " + last_error);
+          return false;
+        }
+      } else {
+        host_impl.reset();
+        running = false;
+        url.clear();
+        last_error = error.what();
+        console.Error("MCP: could not start the server: " + last_error);
+        return false;
+      }
     }
 
     running = true;
     url = std::string((*server)->url());
-    port = config.port;
+    // Remember the *requested* fixed port for the settings-restart check,
+    // not the ephemeral one this instance may have fallen back to.
+    port = settings.mcp_ephemeral
+               ? 0
+               : static_cast<std::uint16_t>(settings.mcp_port);
     ephemeral = settings.mcp_ephemeral;
     allow_edits = settings.mcp_allow_edits;
     token = settings.mcp_token;
@@ -375,6 +400,30 @@ std::filesystem::path McpJsonPath(const std::filesystem::path& root) {
   return root / ".mcp.json";
 }
 
+// Adds .mcp.json to an existing project's .gitignore when it is a git
+// checkout. The file carries the MCP bearer token, so a scaffolded project
+// must never commit it. A user's explicit negation ("!.mcp.json") is left
+// alone: this only appends when no line mentions the file at all.
+void EnsureMcpJsonGitignored(const std::filesystem::path& root) {
+  std::error_code ec;
+  if (!std::filesystem::exists(root / ".git", ec)) return;
+  const std::filesystem::path gitignore = root / ".gitignore";
+  if (std::filesystem::exists(gitignore, ec)) {
+    std::ifstream in(gitignore);
+    std::string line;
+    while (std::getline(in, line)) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+        line.pop_back();
+      if (line == ".mcp.json" || line == "/.mcp.json" || line == "!.mcp.json") {
+        return;
+      }
+    }
+  }
+  std::ofstream out(gitignore, std::ios::app);
+  if (!out) return;
+  out << "\n# MCP bearer token written by the Mercury Editor\n.mcp.json\n";
+}
+
 nlohmann::json MercuryServerEntry(const std::string& url,
                                   const std::string& token) {
   return nlohmann::json{
@@ -405,7 +454,9 @@ bool McpHost::WriteProjectMcpJson(const std::filesystem::path& root,
     document["mcpServers"] = nlohmann::json::object();
   }
   document["mcpServers"]["mercury"] = MercuryServerEntry(url, token);
-  return mcp::WriteJsonFile(McpJsonPath(root), document, error);
+  if (!mcp::WriteJsonFile(McpJsonPath(root), document, error)) return false;
+  EnsureMcpJsonGitignored(root);
+  return true;
 }
 
 bool McpHost::RemoveProjectMcpJson(const std::filesystem::path& root,

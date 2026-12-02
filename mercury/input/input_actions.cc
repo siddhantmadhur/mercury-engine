@@ -8,6 +8,7 @@
 #include <cctype>
 
 #include "GLFW/glfw3.h"
+#include "debugger/debugger.h"
 #include "glm/geometric.hpp"
 #include "input/input_manager.h"
 #include "os/filesystem.h"
@@ -16,6 +17,12 @@
 namespace Mercury {
 
 namespace {
+
+const mtext::KeySpec kMinputKeys{
+    "minput", {"format", "editor_version", "header", "class"}, {}};
+const mtext::KeySpec kInputMapKeys{"map", {"name"}, {}};
+const mtext::KeySpec kInputActionKeys{
+    "action", {"name", "type", "control"}, {"bindings", "composites"}};
 
 constexpr float kPressPoint = 0.5f;
 constexpr float kStickDeadzone = 0.125f;
@@ -584,6 +591,21 @@ bool ParseInputActions(std::string_view source, InputActionsDesc* out,
     return false;
   }
   *out = {};
+  for (auto& section : document.sections) {
+    const mtext::KeySpec* spec = nullptr;
+    if (section.tag == "minput") {
+      spec = &kMinputKeys;
+    } else if (section.tag == "map") {
+      spec = &kInputMapKeys;
+    } else if (section.tag == "action") {
+      spec = &kInputActionKeys;
+    }
+    if (!spec) continue;
+    for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
+      PDebug::warn("input actions: {}", issue.Message());
+    }
+    mtext::AcceptMisplacedKeys(section, *spec);
+  }
   auto add_map = [&](const std::string& map) {
     if (std::find(out->maps.begin(), out->maps.end(), map) == out->maps.end()) {
       out->maps.push_back(map);

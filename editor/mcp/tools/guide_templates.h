@@ -27,6 +27,8 @@ extern const std::string_view kCommon;
 extern const std::string_view kAgents;
 extern const std::string_view kClaude;
 extern const std::string_view kGemini;
+// The C++ gameplay and file-format reference (cpp.md).
+extern const std::string_view kCpp;
 
 }  // namespace Mercury::mcp::guides
 

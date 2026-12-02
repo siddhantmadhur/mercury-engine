@@ -46,6 +46,28 @@ std::vector<std::string> Texts(const json& result) {
   return texts;
 }
 
+TEST(McpToolsPlayTest, LiveInputAndArtifactToolsAreRegistered) {
+  const Mercury::mcp::ToolEntry* input =
+      Mercury::mcp::ToolRegistry::Instance().Find("play_input");
+  ASSERT_NE(input, nullptr);
+  EXPECT_EQ(input->mode, Mercury::mcp::ToolMode::kExec);
+  EXPECT_FALSE(input->IsAsync());
+  for (const char* name : {"play_dump", "play_capture"}) {
+    const Mercury::mcp::ToolEntry* entry =
+        Mercury::mcp::ToolRegistry::Instance().Find(name);
+    ASSERT_NE(entry, nullptr) << name;
+    EXPECT_EQ(entry->mode, Mercury::mcp::ToolMode::kExec) << name;
+    EXPECT_TRUE(entry->IsAsync()) << name;
+  }
+}
+
+TEST(McpToolsPlayTest, LiveInputAndArtifactsRefuseWithoutAPlaySession) {
+  McpToolFixture fixture;
+  EXPECT_FALSE(fixture.CallTool("play_input", {{"lines", {"press w"}}}).ok);
+  EXPECT_FALSE(fixture.CallTool("play_dump").ok);
+  EXPECT_FALSE(fixture.CallTool("play_capture").ok);
+}
+
 TEST(McpToolsPlayTest, StatusIsIdleBeforeAnythingStarts) {
   McpToolFixture fixture;
   const ToolResult result = fixture.CallTool("play_status");

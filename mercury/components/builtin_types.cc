@@ -248,31 +248,27 @@ void AttachSprite(MapScene& scene, kEntityId entity,
   scene.Objects().AddProperty(entity, std::move(mesh));
 }
 
-void AttachMeshRenderer(MapScene& scene, kEntityId entity,
-                        const mtext::PropertyList& properties) {
+void BuildRenderMesh(MapScene& scene, kEntityId entity,
+                     const MeshRenderer& renderer, RenderMesh* mesh) {
   const std::string path = scene.GetGameObject(entity).GetPath();
-  auto renderer = ReadFields<MeshRenderer>(properties, path + ".MeshRenderer");
-  scene.Objects().AddProperty(entity, renderer);
-
-  RenderMesh mesh;
-  mesh.visible = renderer.visible;
-  mesh.cast_shadows = renderer.cast_shadows;
-  mesh.rendering_layers = static_cast<uint32_t>(renderer.rendering_layers);
+  mesh->visible = renderer.visible;
+  mesh->cast_shadows = renderer.cast_shadows;
+  mesh->rendering_layers = static_cast<uint32_t>(renderer.rendering_layers);
   std::vector<int> mesh_indices;
-  mesh.materials =
-      MakeMeshMaterials(scene, renderer, path, &mesh_indices, &mesh.base_node);
+  mesh->materials =
+      MakeMeshMaterials(scene, renderer, path, &mesh_indices, &mesh->base_node);
 
   if (renderer.mesh != MeshShape::kModel) {
     RenderDraw draw;
     draw.geometry = scene.GetPrimitive(renderer.mesh, renderer.mesh_scale);
     draw.material = 0;
-    mesh.draws.push_back(draw);
+    mesh->draws.push_back(draw);
   } else {
     if (!renderer.model.IsSet()) return;
     auto model = scene.GetModelAsset(renderer.model.path);
     if (!model) return;
-    if (!renderer.node.empty() && mesh.base_node < 0) return;
-    mesh.model = model;
+    if (!renderer.node.empty() && mesh->base_node < 0) return;
+    mesh->model = model;
     for (size_t slot = 0; slot < mesh_indices.size(); slot++) {
       const ModelMesh& source = model->Meshes()[mesh_indices[slot]];
       RenderDraw draw;
@@ -280,13 +276,54 @@ void AttachMeshRenderer(MapScene& scene, kEntityId entity,
       draw.node = source.node;
       draw.material = static_cast<int>(slot);
       if (!source.bones.empty()) {
-        draw.skin = static_cast<int>(mesh.skins.size());
-        mesh.skins.push_back(RenderSkin{source.bones});
+        draw.skin = static_cast<int>(mesh->skins.size());
+        mesh->skins.push_back(RenderSkin{source.bones});
       }
-      mesh.draws.push_back(std::move(draw));
+      mesh->draws.push_back(std::move(draw));
     }
   }
-  mesh.ComputeBounds();
+  mesh->ComputeBounds();
+}
+
+void RebuildMeshRendererInPlace(MapScene& scene, kEntityId entity,
+                                const MeshRenderer& renderer) {
+  auto* mesh = scene.Objects().GetProperty<RenderMesh>(entity);
+  if (!mesh) return;
+  const kEntityId pose_entity = mesh->pose_entity;
+  *mesh = RenderMesh();
+  BuildRenderMesh(scene, entity, renderer, mesh);
+  // An Animator already points at this entity's ModelPose; keep the link
+  // across a model swap.
+  mesh->pose_entity = pose_entity;
+  mesh->revision++;
+}
+
+}  // namespace
+
+void RebuildMeshRenderer(MapScene& scene, kEntityId entity,
+                         const MeshRenderer& renderer) {
+  RebuildMeshRendererInPlace(scene, entity, renderer);
+}
+
+void MeshRenderer::SetModel(std::string res_path) {
+  model.path = std::move(res_path);
+  mesh = MeshShape::kModel;
+  if (scene_ && entity_ != entt::null) {
+    RebuildMeshRendererInPlace(*scene_, entity_, *this);
+  }
+}
+
+namespace {
+
+void AttachMeshRenderer(MapScene& scene, kEntityId entity,
+                        const mtext::PropertyList& properties) {
+  const std::string path = scene.GetGameObject(entity).GetPath();
+  auto renderer = ReadFields<MeshRenderer>(properties, path + ".MeshRenderer");
+  renderer.scene_ = &scene;
+  renderer.entity_ = entity;
+  scene.Objects().AddProperty(entity, renderer);
+  RenderMesh mesh;
+  BuildRenderMesh(scene, entity, renderer, &mesh);
   scene.Objects().AddProperty(entity, std::move(mesh));
 }
 
@@ -614,6 +651,11 @@ void CharacterController::SetRadius(float new_radius) {
   if (physics_) physics_->SetCharacterShape(entity_, height, radius, center);
 }
 
+void CharacterController::SetCollideWithCharacters(bool collide) {
+  collide_with_characters = collide;
+  if (physics_) physics_->SetCharacterCollidesWithCharacters(entity_, collide);
+}
+
 void RegisterBuiltinTypes() {
   static bool registered = false;
   if (registered) return;
@@ -760,6 +802,13 @@ void RegisterBuiltinTypes() {
         "Animator", "Animation",
         "Plays a model's animations through an Animator Controller (.manim)");
     info.attach = StoreAsProperty<Animator>("Animator");
+    registry.RegisterComponent(std::move(info));
+  }
+  {
+    auto info = MakeInfo<BoneAttachment>(
+        "BoneAttachment", "Animation",
+        "Parents this node to a bone of an animated model");
+    info.attach = StoreAsProperty<BoneAttachment>("BoneAttachment");
     registry.RegisterComponent(std::move(info));
   }
   {

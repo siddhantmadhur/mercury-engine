@@ -282,8 +282,25 @@ void EditorScene::LoadScriptSchema() {
   std::string error;
   if (!registry.LoadSchema(schema, &error)) {
     console_.Error("Could not read script list: " + error);
+  } else {
+    std::error_code mtime_ec;
+    script_schema_mtime_ = fs::last_write_time(schema, mtime_ec);
+    if (mtime_ec) script_schema_mtime_ = fs::file_time_type{};
   }
   ++schema_revision_;
+}
+
+void EditorScene::RefreshScriptSchemaIfChanged() {
+  auto project = GetProject();
+  if (!project) return;
+  const fs::path schema = PlaySession::SchemaPath(*project);
+  if (schema.empty()) return;
+  std::error_code ec;
+  const auto written = fs::last_write_time(schema, ec);
+  if (ec) return;  // missing or unreadable: LoadScriptSchema handles it
+  if (written == script_schema_mtime_) return;
+  script_schema_mtime_ = written;
+  LoadScriptSchema();
 }
 
 bool EditorScene::OpenMap(const std::string& res_path) {
