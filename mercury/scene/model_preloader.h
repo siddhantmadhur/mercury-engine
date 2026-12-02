@@ -78,7 +78,7 @@ class ModelPreloader {
   struct Run {
     std::vector<Job> jobs;
     std::vector<Result> results;  // one slot per job; guarded by mutex
-    std::shared_ptr<std::atomic<float>[]> progress;  // per job, 0-1
+    std::unique_ptr<std::atomic<float>[]> progress;  // per job, 0-1
     std::atomic<size_t> next{0};
     std::atomic<size_t> done{0};
     std::atomic<bool> cancel{false};

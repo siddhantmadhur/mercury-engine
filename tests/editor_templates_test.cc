@@ -454,6 +454,7 @@ TEST(EditorSettings, SaveWritesFormat2) {
 
   EditorSettings saved;
   saved.pack_size_mb = 512;
+  saved.console_text_scale = 150;
   saved.SetProjectTrusted(fs::path("/games/pong"), true);
   saved.AddRecentProject(fs::path("/games/pong/pong.mproj"));
   saved.Save();
@@ -468,11 +469,36 @@ TEST(EditorSettings, SaveWritesFormat2) {
   EditorSettings loaded;
   loaded.Load();
   EXPECT_EQ(loaded.pack_size_mb, 512);
+  EXPECT_EQ(loaded.console_text_scale, 150);
   EXPECT_TRUE(loaded.IsProjectTrusted(fs::path("/games/pong")));
   ASSERT_EQ(loaded.recent_projects.size(), 1u);
   EXPECT_EQ(loaded.recent_projects.front(), "/games/pong/pong.mproj");
   loaded.Save();
   EXPECT_EQ(Read(EditorSettings::ConfigDir() / "editor.cfg"), text);
+#endif
+}
+
+TEST(EditorSettings, ConsoleTextScaleClampsOutOfRangeValues) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "the test changes XDG_CONFIG_HOME";
+#else
+  const ConfigHomeGuard config(WorkDir("editor_settings_console_scale_clamp"));
+
+  fs::create_directories(EditorSettings::ConfigDir());
+  {
+    std::ofstream(EditorSettings::ConfigDir() / "editor.cfg")
+        << "[editor]\nformat = 2\n[editor.props]\nconsole_text_scale = 10\n";
+    EditorSettings loaded;
+    loaded.Load();
+    EXPECT_EQ(loaded.console_text_scale, EditorSettings::kMinConsoleTextScale);
+  }
+  {
+    std::ofstream(EditorSettings::ConfigDir() / "editor.cfg")
+        << "[editor]\nformat = 2\n[editor.props]\nconsole_text_scale = 999\n";
+    EditorSettings loaded;
+    loaded.Load();
+    EXPECT_EQ(loaded.console_text_scale, EditorSettings::kMaxConsoleTextScale);
+  }
 #endif
 }
 

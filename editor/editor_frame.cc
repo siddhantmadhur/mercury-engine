@@ -605,8 +605,9 @@ void EditorFrame::SetupMenuBindings() {
   Bind(
       wxEVT_MENU,
       [this](wxCommandEvent&) {
-        if (ShowPreferencesDialog(this, scene_) && script_editor_panel_) {
-          script_editor_panel_->ApplySettings();
+        if (ShowPreferencesDialog(this, scene_)) {
+          if (script_editor_panel_) script_editor_panel_->ApplySettings();
+          if (console_panel_) console_panel_->ApplySettings();
         }
       },
       kIdFilePreferences);
@@ -1303,11 +1304,6 @@ void EditorFrame::RefreshToolbarAndStatus() {
 }
 
 void EditorFrame::SyncFromController(float dt) {
-  SyncPanels(dt);
-  SyncViewports(dt);
-}
-
-void EditorFrame::SyncPanels(float dt) {
   if (closing_) return;
 
   if (scene_.ConsumeUIBuilderFocusRequest()) RevealUIBuilder();
@@ -1341,21 +1337,11 @@ void EditorFrame::SyncPanels(float dt) {
 
   if (ui_builder_frame_) ui_builder_frame_->SyncFromController(dt);
   if (input_actions_frame_) input_actions_frame_->SyncFromController(dt);
-}
 
-void EditorFrame::SyncViewports(float dt) {
-  if (closing_) return;
   if (scene_panel_ && scene_panel_->IsShownOnScreen()) {
     scene_panel_->SyncFromController(dt);
   }
   if (camera_preview_frame_) camera_preview_frame_->SyncFromController();
-}
-
-bool EditorFrame::WantsUnlockedViewportFps() const {
-  if (closing_ || !scene_panel_ || !scene_panel_->IsShownOnScreen()) {
-    return false;
-  }
-  return scene_panel_->WantsUnlockedFps();
 }
 
 // ---------------------------------------------------------- extensions ---

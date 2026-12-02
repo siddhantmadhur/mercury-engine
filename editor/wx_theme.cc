@@ -31,11 +31,40 @@ uint32_t PackRgba(OverlayColor c) {
          (static_cast<uint32_t>(c.g) << 16) |
          (static_cast<uint32_t>(c.b) << 8) | static_cast<uint32_t>(c.a);
 }
+
+struct GraphicsFontCacheEntry {
+  const wxGraphicsRenderer* renderer = nullptr;
+  uint32_t rgba = 0;
+  wxFont wx_font;
+  wxGraphicsFont gfx_font;
+};
+
+struct MeasureTextCacheEntry {
+  wxFont wx_font;
+  std::string text;
+  glm::vec2 extent;
+};
+
+std::vector<GraphicsFontCacheEntry>& GraphicsFontCache() {
+  static thread_local std::vector<GraphicsFontCacheEntry> cache;
+  return cache;
+}
+
+std::vector<MeasureTextCacheEntry>& MeasureTextCache() {
+  static thread_local std::vector<MeasureTextCacheEntry> cache;
+  return cache;
+}
 }  // namespace
 
 wxFont MonospaceFont(int point_delta) {
   wxFont font(wxFontInfo(9 + point_delta).Family(wxFONTFAMILY_TELETYPE));
   return font;
+}
+
+wxFont ScaledMonospaceFont(int scale_percent, int point_delta) {
+  const double scale = std::clamp(scale_percent, 50, 300) / 100.0;
+  const double points = std::max(6.0, (9.0 + point_delta) * scale);
+  return wxFont(wxFontInfo(points).Family(wxFONTFAMILY_TELETYPE));
 }
 
 wxFont HeaderFont(int point_delta) {
@@ -120,24 +149,23 @@ void DrawCheckerboard(wxGraphicsContext* gc, double x, double y, double w,
 wxGraphicsFont CachedGraphicsFont(wxGraphicsContext* gc, const wxFont& font,
                                   const wxColour& color) {
   if (!gc) return wxNullGraphicsFont;
-  struct Entry {
-    const wxGraphicsRenderer* renderer = nullptr;
-    uint32_t rgba = 0;
-    wxFont wx_font;
-    wxGraphicsFont gfx_font;
-  };
-  static thread_local std::vector<Entry> cache;
+  auto& cache = GraphicsFontCache();
   const wxGraphicsRenderer* renderer = gc->GetRenderer();
   const uint32_t rgba = PackRgba(color);
-  for (const Entry& e : cache) {
+  for (const GraphicsFontCacheEntry& e : cache) {
     if (e.renderer == renderer && e.rgba == rgba && e.wx_font.IsSameAs(font)) {
       return e.gfx_font;
     }
   }
   wxGraphicsFont gfx = gc->CreateFont(font, color);
   if (cache.size() >= 64) cache.clear();
-  cache.push_back(Entry{renderer, rgba, font, gfx});
+  cache.push_back(GraphicsFontCacheEntry{renderer, rgba, font, gfx});
   return gfx;
+}
+
+void ClearThemeCaches() {
+  GraphicsFontCache().clear();
+  MeasureTextCache().clear();
 }
 
 // ------------------------------------------------------------ OverlayCanvas
@@ -287,13 +315,8 @@ void WxOverlayCanvas::AddText(glm::vec2 pos, OverlayColor color,
 
 glm::vec2 WxOverlayCanvas::MeasureText(const std::string& text) const {
   if (!gc_ || text.empty()) return glm::vec2(0.0f);
-  struct MeasureEntry {
-    wxFont wx_font;
-    std::string text;
-    glm::vec2 extent;
-  };
-  static thread_local std::vector<MeasureEntry> cache;
-  for (const MeasureEntry& e : cache) {
+  auto& cache = MeasureTextCache();
+  for (const MeasureTextCacheEntry& e : cache) {
     if (e.text == text && e.wx_font.IsSameAs(font_)) {
       return e.extent;
     }
@@ -307,7 +330,7 @@ glm::vec2 WxOverlayCanvas::MeasureText(const std::string& text) const {
   gc_->GetTextExtent(wxString::FromUTF8(text), &w, &h);
   const glm::vec2 extent(static_cast<float>(w), static_cast<float>(h));
   if (cache.size() >= 256) cache.clear();
-  cache.push_back(MeasureEntry{font_, text, extent});
+  cache.push_back(MeasureTextCacheEntry{font_, text, extent});
   return extent;
 }
 

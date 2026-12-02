@@ -26,8 +26,10 @@ class ConsolePanel : public wxPanel {
   ConsolePanel(wxWindow* parent, EditorScene& scene);
 
   void SyncFromController();
+  void ApplySettings();
 
  private:
+  void UpdateTextScale();
   void RebuildList(bool force_scroll);
 
   EditorScene& scene_;
@@ -43,6 +45,8 @@ class ConsolePanel : public wxPanel {
   std::vector<Console::Line> visible_lines_;
   size_t last_version_ = 0;
   bool filter_dirty_ = true;
+  int last_text_scale_ = 100;
+  int source_col_width_ = 78;
 };
 
 }  // namespace Mercury::EditorUI

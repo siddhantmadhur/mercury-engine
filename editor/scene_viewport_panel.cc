@@ -363,14 +363,6 @@ bool SceneViewportPanel::IsCanvasFocused() const {
   return canvas_ && canvas_->HasFocus();
 }
 
-bool SceneViewportPanel::WantsUnlockedFps() const {
-  // The higher-rate render timer only runs while the user is interacting with
-  // the viewport or the scene is changing on its own. A static view stays at
-  // the 60 fps editor timer, so the editor does not burn CPU while idle.
-  return left_down_ || right_down_ || middle_down_ || nav_mask_ != 0 ||
-         scene_.IsDragging() || scene_.NeedsContinuousRedraw();
-}
-
 void SceneViewportPanel::ResetKeyState() {
   nav_mask_ = 0;
   shift_down_ = false;

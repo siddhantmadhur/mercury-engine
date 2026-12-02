@@ -17,7 +17,7 @@ void ModelPreloader::Start(std::vector<Job> jobs) {
   run->results.assign(run->jobs.size(), Result{});
   for (size_t i = 0; i < run->jobs.size(); i++)
     run->results[i].res_path = run->jobs[i].res_path;
-  run->progress = std::make_shared<std::atomic<float>[]>(run->jobs.size());
+  run->progress = std::make_unique<std::atomic<float>[]>(run->jobs.size());
   for (size_t i = 0; i < run->jobs.size(); i++) run->progress[i] = 0.0f;
   run_ = run;
   active_ = true;

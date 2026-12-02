@@ -71,6 +71,9 @@ void EditorSettings::Load() {
     new_script_kind = Templates::ScriptKindFromName(
         editor->properties.GetString("new_script_kind", "angel_script"));
     vim_mode = editor->properties.GetBool("vim_mode", false);
+    console_text_scale = static_cast<int>(std::clamp<int64_t>(
+        editor->properties.GetInt("console_text_scale", 100),
+        kMinConsoleTextScale, kMaxConsoleTextScale));
 #if defined(__APPLE__)
     show_metal_hud = editor->properties.GetBool("show_metal_hud", false);
 #endif
@@ -126,6 +129,7 @@ bool EditorSettings::Save() const {
   editor.Set("open_script_after_create", open_script_after_create);
   editor.Set("new_script_kind", Templates::ScriptKindName(new_script_kind));
   editor.Set("vim_mode", vim_mode);
+  editor.Set("console_text_scale", static_cast<int64_t>(console_text_scale));
 #if defined(__APPLE__)
   editor.Set("show_metal_hud", show_metal_hud);
 #endif
