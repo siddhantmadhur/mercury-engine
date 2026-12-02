@@ -49,8 +49,7 @@ sub setup_linux {
     } elsif (command_exists('pacman')) {
         install_pacman();
     } else {
-        print STDERR "Unsupported distro: install the packages listed in this script manually.\n";
-        exit 1;
+        print STDERR "Unsupported distro: install the packages listed in this script manually. Continuing process...\n";
     }
 
     install_dxc_linux();
