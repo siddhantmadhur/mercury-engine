@@ -50,8 +50,8 @@ conditions = [["attack", "if", 0.0]]
 TEST(AnimatorController, MisplacedParameterTypeStillMakesATrigger) {
   std::string error;
   std::vector<std::string> warnings;
-  auto controller = AnimatorController::FromString(kMisplacedType, &error,
-                                                   &warnings);
+  auto controller =
+      AnimatorController::FromString(kMisplacedType, &error, &warnings);
   ASSERT_NE(controller, nullptr) << error;
   ASSERT_EQ(controller->Parameters().size(), 1u);
   EXPECT_EQ(controller->Parameters()[0].name, "attack");
