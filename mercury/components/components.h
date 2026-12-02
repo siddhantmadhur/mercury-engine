@@ -25,6 +25,8 @@
 
 namespace Mercury {
 
+class MapScene;
+
 /**
  * @brief Added to every entity created from a map node
  */
@@ -142,7 +144,19 @@ struct MeshRenderer {
     r.Field("rendering_layers", rendering_layers)
         .Tooltip("Bit mask; bit 8 (256) draws the outline");
   }
+
+  // Runtime model swap (loads through the scene's model cache, like the
+  // initial attach). Sets mesh = kModel and rebuilds the RenderMesh.
+  void SetModel(std::string res_path);
+
+  MapScene* scene_ = nullptr;
+  kEntityId entity_ = entt::null;
 };
+
+// Rebuilds the RenderMesh of an entity from its MeshRenderer. Used by
+// MeshRenderer::SetModel at run time.
+void RebuildMeshRenderer(MapScene& scene, kEntityId entity,
+                         const MeshRenderer& renderer);
 
 /**
  * @brief Perspective camera looking along -Z of its Transform's rotation
@@ -463,13 +477,21 @@ struct Rigidbody {
       r.Field("lock_position_x", lock_translation_x);
       r.Field("lock_position_y", lock_translation_y);
       r.Field("lock_position_z", lock_translation_z);
-
-      // Backward compatibility with legacy allowed_dofs
+    }
+    // The legacy DOF alias is a real input key, so the schema and
+    // validate_project must know it; it is never written back (the lock_*
+    // fields carry the value).
+    if (r.GetMode() == Reflector::Mode::kRead ||
+        r.GetMode() == Reflector::Mode::kDescribe) {
       AllowedDofs legacy_dofs = AllowedDofs::kAll;
       r.Enum("allowed_dofs", legacy_dofs,
              {"all", "translation_xyz", "translation_xy", "plane_2d",
-              "translation_x", "translation_y"});
-      if (legacy_dofs != AllowedDofs::kAll && !lock_translation_x &&
+              "translation_x", "translation_y"})
+          .Tooltip(
+              "Legacy direction lock; prefer lock_translation_* and "
+              "lock_rotation_*");
+      if (r.GetMode() == Reflector::Mode::kRead &&
+          legacy_dofs != AllowedDofs::kAll && !lock_translation_x &&
           !lock_translation_y && !lock_translation_z && !lock_rotation_x &&
           !lock_rotation_y && !lock_rotation_z) {
         switch (legacy_dofs) {
@@ -740,6 +762,24 @@ class AnimatorRuntime;
  * Animates the model drawn by `target`, or by this node or the nearest
  * descendant with a model MeshRenderer.
  */
+struct BoneAttachment {
+  // The node with the Animator/ModelPose (empty: nearest ancestor).
+  NodeRef animator;
+  std::string bone;
+  glm::vec3 position = glm::vec3(0.0f);
+  glm::vec3 rotation = glm::vec3(0.0f);  // Euler degrees
+  glm::vec3 scale = glm::vec3(1.0f);
+
+  void Reflect(Reflector& r) {
+    r.Field("animator", animator)
+        .Tooltip("Node with the Animator (empty: nearest ancestor)");
+    r.Field("bone", bone).Tooltip("Model node/bone name to follow");
+    r.Field("position", position).Tooltip("Offset in bone space");
+    r.Field("rotation", rotation).Tooltip("Offset Euler degrees");
+    r.Field("scale", scale).Tooltip("Offset scale");
+  }
+};
+
 struct Animator {
   bool enabled = true;
   AssetRef controller;
@@ -798,6 +838,10 @@ struct CharacterController {
   float step_offset = 0.3f;
   float skin_width = 0.08f;
   float min_move_distance = 0.001f;
+  // Off: this character neither blocks nor is blocked by other
+  // CharacterControllers (world colliders still apply). Useful for enemies
+  // that must not trap a respawned player.
+  bool collide_with_characters = true;
 
   void Reflect(Reflector& r) {
     r.Field("height", height);
@@ -808,6 +852,8 @@ struct CharacterController {
     r.Field("step_offset", step_offset).Tooltip("Tallest step climbed");
     r.Field("skin_width", skin_width);
     r.Field("min_move_distance", min_move_distance);
+    r.Field("collide_with_characters", collide_with_characters)
+        .Tooltip("Off: other CharacterControllers do not block this one");
   }
 
   // Runtime (play mode). Move returns CharacterCollisionFlags bits.
@@ -817,6 +863,7 @@ struct CharacterController {
   void SetHeight(float new_height);
   void SetCenter(glm::vec3 new_center);
   void SetRadius(float new_radius);
+  void SetCollideWithCharacters(bool collide);
 
   PhysicsEngine* physics_ = nullptr;
   kEntityId entity_ = entt::null;

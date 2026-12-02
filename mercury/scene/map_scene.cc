@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+
 #include "animation/animator.h"
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
@@ -406,7 +409,9 @@ void MapScene::Instantiate(const Map& map) {
   }
 }
 
-void MapScene::BeginInstantiate(Map map, bool fresh_assets) {
+void MapScene::BeginInstantiate(Map map, bool fresh_assets,
+                                std::string source_path) {
+  if (!source_path.empty()) map_path_ = std::move(source_path);
   if (running_callbacks_ > 0) {
     deferred_map_ = std::move(map);
     deferred_fresh_ = fresh_assets;
@@ -873,6 +878,7 @@ void MapScene::CreatePhysicsBody(kEntityId entity) {
     desc.step_offset = controller->step_offset;
     desc.skin_width = controller->skin_width;
     desc.min_move_distance = controller->min_move_distance;
+    desc.collide_with_characters = controller->collide_with_characters;
     physics_engine_->CreateCharacter(entity, desc, layer);
     controller->physics_ = physics_engine_.get();
     controller->entity_ = entity;
@@ -1064,7 +1070,7 @@ void MapScene::LoadPendingMap() {
     PDebug::warn("Could not load map {}: {}", path, error);
     return;
   }
-  BeginInstantiate(std::move(map), true);
+  BeginInstantiate(std::move(map), true, path);
 }
 
 void MapScene::OnFrame(double delta_t) {
@@ -1311,6 +1317,60 @@ void MapScene::UpdateFrameSystems(float dt) {
     animator.runtime_->Update(dt * animator.speed, pose.locals);
     animator.runtime_->GetModel().ComputeGlobals(pose.locals, pose.globals);
     pose.valid = true;
+  }
+
+  // Bone attachments follow the posed skeleton after the animators ran.
+  auto attachments = GetRegistry().view<BoneAttachment, Transform>();
+  for (auto [entity, attachment, transform] : attachments.each()) {
+    if (!IsActiveInHierarchy(entity)) continue;
+    kEntityId animator_entity = entt::null;
+    if (attachment.animator.IsSet()) {
+      animator_entity = Find(attachment.animator.path).GetEntity();
+    } else if (auto info = GetRegistry().try_get<NodeInfo>(entity)) {
+      for (kEntityId p = info->parent; p != entt::null;
+           p = GetRegistry().try_get<NodeInfo>(p)
+                   ? GetRegistry().try_get<NodeInfo>(p)->parent
+                   : entt::null) {
+        if (GetRegistry().try_get<ModelPose>(p)) {
+          animator_entity = p;
+          break;
+        }
+      }
+    }
+    if (animator_entity == entt::null) continue;
+    const auto* pose = GetRegistry().try_get<ModelPose>(animator_entity);
+    const auto* animator = GetRegistry().try_get<Animator>(animator_entity);
+    if (!pose || !pose->valid || !animator || !animator->runtime_) continue;
+    const Model& model = animator->runtime_->GetModel();
+    const int bone = model.FindNode(attachment.bone);
+    if (bone < 0 || static_cast<size_t>(bone) >= pose->globals.size()) {
+      continue;
+    }
+    const auto* target_transform =
+        GetRegistry().try_get<Transform>(animator_entity);
+    if (!target_transform) continue;
+
+    const glm::mat4 target_world =
+        glm::translate(glm::mat4(1.0f), target_transform->GetPosition()) *
+        glm::mat4_cast(target_transform->GetRotationQuat()) *
+        glm::scale(glm::mat4(1.0f), target_transform->GetScale());
+    const glm::mat4 offset =
+        glm::translate(glm::mat4(1.0f), attachment.position) *
+        glm::mat4_cast(Transform::EulerToQuat(attachment.rotation)) *
+        glm::scale(glm::mat4(1.0f), attachment.scale);
+    const glm::mat4 world = target_world * pose->globals[bone] * offset;
+
+    const glm::vec3 world_scale(glm::length(glm::vec3(world[0])),
+                                glm::length(glm::vec3(world[1])),
+                                glm::length(glm::vec3(world[2])));
+    glm::mat3 rotation_matrix(world);
+    if (world_scale.x > 1e-6f) rotation_matrix[0] /= world_scale.x;
+    if (world_scale.y > 1e-6f) rotation_matrix[1] /= world_scale.y;
+    if (world_scale.z > 1e-6f) rotation_matrix[2] /= world_scale.z;
+    transform.SetPosition(glm::vec3(world[3]));
+    transform.SetRotate(
+        Transform::QuatToEuler(glm::quat_cast(rotation_matrix)));
+    transform.SetScale(world_scale);
   }
 
   if (AudioSystem* audio = GetAudio()) {

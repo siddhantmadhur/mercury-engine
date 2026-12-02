@@ -399,12 +399,14 @@ if (MERCURY_BUILD_TESTS)
     endfunction()
 
     mercury_add_test(mercury_test
+            tests/animator_controller_test.cc
             tests/gameplay_test.cc
             tests/hierarchy_test.cc
             tests/image_load_test.cc
             tests/input_actions_test.cc
             tests/input_action_binding_test.cc
             tests/input_manager_test.cc
+            tests/input_script_test.cc
             tests/introspection_test.cc
             tests/map_test.cc
             tests/model_cache_test.cc
@@ -614,6 +616,12 @@ endif ()
 # the same tree into <app>/Contents/Resources/sdk.
 # --------------------------------------------------------------------------
 
+# Example projects, read through mercury://examples (the MCP resources).
+# They live inside the SDK so an agent without a source checkout can read
+# them, and double as the fixtures the packaged editor tests use.
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples/"
+        DESTINATION sdk/examples
+        COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mercury/"
         DESTINATION sdk/include/mercury
         COMPONENT sdk

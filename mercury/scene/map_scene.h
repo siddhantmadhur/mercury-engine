@@ -192,9 +192,17 @@ class MapScene : public GameScene {
    * Instantiate, it is deferred to the next frame when called from a
    * behaviour callback.
    */
-  void BeginInstantiate(Map map, bool fresh_assets = false);
+  void BeginInstantiate(Map map, bool fresh_assets = false,
+                        std::string source_path = {});
   // True while a map from BeginInstantiate is waiting for its models.
   bool IsLoadingMap() const { return loading_map_.has_value(); }
+  // True from LoadMap() until the new map is instantiated: the pending load
+  // plus the background model import. The player and input scripts use this
+  // so a script frame never runs against a map that is about to be replaced.
+  bool IsMapBusy() const { return !pending_map_.empty() || IsLoadingMap(); }
+
+  // The res:// path of the map this scene loaded (empty when unknown).
+  const std::string& GetMapPath() const { return map_path_; }
 
   /**
    * @brief Background loading of the models a map uses (editor)
@@ -490,6 +498,7 @@ class MapScene : public GameScene {
   PrefabCache prefabs_;
 
   std::string pending_map_;  // LoadMap
+  std::string map_path_;     // res:// path of the current/loading map
   void LoadPendingMap();
   ModelPreloader preloader_;
   std::optional<Map> loading_map_;  // BeginInstantiate, waiting for preloader_

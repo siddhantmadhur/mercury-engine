@@ -1367,6 +1367,25 @@ class CharacterBodyFilter : public JPH::BodyFilter {
   JPH::BodyID self_;
 };
 
+// CharacterVirtual queries use an ObjectLayerFilter rather than the body
+// pair filter. It keeps a character that opted out of character blocking
+// from colliding with any other character's inner body, while still hitting
+// ordinary world bodies.
+class CharacterLayerFilter : public JPH::ObjectLayerFilter {
+ public:
+  explicit CharacterLayerFilter(bool collide_with_characters)
+      : collide_with_characters_(collide_with_characters) {}
+
+  bool ShouldCollide(JPH::ObjectLayer layer) const override {
+    if (layer == Layers::GHOST_CHARACTER) return false;
+    if (!collide_with_characters_ && layer == Layers::CHARACTER) return false;
+    return true;
+  }
+
+ private:
+  bool collide_with_characters_;
+};
+
 }  // namespace
 
 bool PhysicsEngine::CreateCharacter(kEntityId self, const CharacterDesc& desc,
@@ -1379,7 +1398,9 @@ bool PhysicsEngine::CreateCharacter(kEntityId self, const CharacterDesc& desc,
       new JPH::CharacterVirtualSettings();
   settings->mShape = CharacterShape(desc.height, desc.radius, desc.center);
   settings->mInnerBodyShape = settings->mShape;
-  settings->mInnerBodyLayer = Layers::MOVING;
+  settings->mInnerBodyLayer = desc.collide_with_characters
+                                  ? Layers::CHARACTER
+                                  : Layers::GHOST_CHARACTER;
   settings->mMaxSlopeAngle = glm::radians(desc.slope_limit);
   settings->mCharacterPadding = std::clamp(desc.skin_width, 0.001f, 0.1f);
   settings->mPenetrationRecoverySpeed = 1.0f;
@@ -1398,6 +1419,19 @@ bool PhysicsEngine::CreateCharacter(kEntityId self, const CharacterDesc& desc,
   layers_[self] = layer;
   characters_[self] = std::move(data);
   return true;
+}
+
+void PhysicsEngine::SetCharacterCollidesWithCharacters(kEntityId self,
+                                                       bool collide) {
+  auto it = characters_.find(self);
+  if (it == characters_.end() ||
+      it->second.desc.collide_with_characters == collide) {
+    return;
+  }
+  CharacterDesc desc = it->second.desc;
+  desc.collide_with_characters = collide;
+  const int layer = it->second.layer;
+  CreateCharacter(self, desc, layer);
 }
 
 void PhysicsEngine::RemoveCharacter(kEntityId self) {
@@ -1435,8 +1469,8 @@ uint32_t PhysicsEngine::MoveCharacter(kEntityId self, glm::vec3 displacement) {
   update_settings.mWalkStairsStepUp =
       JPH::Vec3(0.0f, data.desc.step_offset, 0.0f);
   CharacterBodyFilter body_filter(character.GetInnerBodyID());
+  const CharacterLayerFilter layer_filter(data.desc.collide_with_characters);
   const JPH::BroadPhaseLayerFilter broad_phase_filter;
-  const JPH::ObjectLayerFilter layer_filter;
   const JPH::ShapeFilter shape_filter;
   character.ExtendedUpdate(dt, JPH::Vec3::sZero(), update_settings,
                            broad_phase_filter, layer_filter, body_filter,

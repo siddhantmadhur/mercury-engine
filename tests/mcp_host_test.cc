@@ -416,6 +416,26 @@ TEST(McpHostTest, McpJsonMergeSetsOnlyOurEntry) {
   EXPECT_EQ(ours["headers"]["Authorization"], "Bearer secret");
 }
 
+TEST(McpHostTest, McpJsonIsAppendedToAnExistingProjectsGitignore) {
+  const fs::path root = TempDir("mcp_json_gitignore");
+  fs::create_directories(root / ".git");
+  Write(root / ".gitignore", "build/\n");
+  std::string error;
+  ASSERT_TRUE(McpHost::WriteProjectMcpJson(root, "http://127.0.0.1:49152/mcp",
+                                           "secret", &error))
+      << error;
+  std::string ignored = Read(root / ".gitignore");
+  EXPECT_NE(ignored.find("build/"), std::string::npos) << ignored;
+  EXPECT_NE(ignored.find(".mcp.json"), std::string::npos) << ignored;
+
+  // Writing again must not append a second copy.
+  ASSERT_TRUE(McpHost::WriteProjectMcpJson(root, "http://127.0.0.1:49152/mcp",
+                                           "secret", &error))
+      << error;
+  ignored = Read(root / ".gitignore");
+  EXPECT_EQ(ignored.find(".mcp.json"), ignored.rfind(".mcp.json")) << ignored;
+}
+
 TEST(McpHostTest, McpJsonRemoveKeepsOtherKeys) {
   const fs::path root = TempDir("mcp_json_remove");
   McpHost::WriteProjectMcpJson(root, "http://127.0.0.1:49152/mcp", "secret");

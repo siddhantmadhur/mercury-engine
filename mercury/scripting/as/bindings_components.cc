@@ -299,6 +299,21 @@ glm::vec3 CharacterVelocity(const ScriptComponent& component) {
   return controller ? controller->GetVelocity() : glm::vec3(0.0f);
 }
 
+// --- MeshRenderer
+// ------------------------------------------------------------------
+
+void MeshSetModel(const ScriptComponent& component,
+                  const std::string& res_path) {
+  MapScene* scene = SceneArg(component.object);
+  auto* renderer =
+      scene ? component.object.GetComponent<MeshRenderer>() : nullptr;
+  if (!renderer) {
+    Throw("The object has no MeshRenderer");
+    return;
+  }
+  renderer->SetModel(res_path);
+}
+
 }  // namespace
 
 void InstallComponents(asIScriptEngine* engine) {
@@ -427,6 +442,10 @@ void InstallComponents(asIScriptEngine* engine) {
                                  asFUNCTION(CharacterGrounded), asCALL_CDECL);
   engine->RegisterGlobalFunction("Vector3 CharacterVelocity(Component)",
                                  asFUNCTION(CharacterVelocity), asCALL_CDECL);
+
+  engine->RegisterGlobalFunction(
+      "void MeshSetModel(Component, const string &in)",
+      asFUNCTION(MeshSetModel), asCALL_CDECL);
   engine->SetDefaultNamespace("");
 }
 

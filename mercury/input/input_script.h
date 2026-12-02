@@ -14,6 +14,9 @@
  *   <frame> tap <key>          (press now, release next frame)
  *   <frame> mouse <left|right|middle> <down|up>
  *   <frame> look <dx> <dy>     (mouse movement in window pixels)
+ *   <frame> hold <key> <frames>
+ *                             (press now, release after <frames> frames)
+ *   <frame> wait map           (resume the script once the map has loaded)
  *   <frame> capture <file.png> (save this frame)
  *   <frame> dump <file.json> [path; path; ...]
  *                             (write a runtime state snapshot; paths may
@@ -23,6 +26,10 @@
  *   <frame> log <text...>
  *   <frame> quit
  *   # comments and blank lines are ignored
+ *
+ * Live commands (the MCP play_input tool, one per stdin line) use the same
+ * command names without the leading frame number, plus "hold <key> <frames>"
+ * and "wait map". They apply on the frame the line is read.
  *
  * Key names are the Unity control names the input actions use. While a
  * script runs, every frame advances time by exactly 1/60 s so replays are
@@ -64,6 +71,9 @@ class InputScript {
                        const std::vector<std::string>& nodes)>
         dump;
     std::function<void()> quit;
+    // True while a map is loading in the background. "wait map" blocks on
+    // this; the host also freezes script frames while it is true.
+    std::function<bool()> map_loading;
   };
 
   // Runs every step due on `frame`. Call once per frame after polling
@@ -71,12 +81,34 @@ class InputScript {
   void Apply(uint64_t frame, InputManager& input, GLFWwindow* window,
              const Hooks& hooks);
 
+  // Live command channel (MCP play_input): parses one command line without
+  // a frame number and queues it for the current frame. `hold` and `wait map`
+  // keep state, so ApplyLiveFrame must be called every frame.
+  bool ApplyLiveLine(const std::string& line, uint64_t frame,
+                     InputManager& input, GLFWwindow* window,
+                     const Hooks& hooks, std::string* error);
+  void ApplyLiveFrame(uint64_t frame, InputManager& input, GLFWwindow* window,
+                      const Hooks& hooks);
+
   bool IsEmpty() const { return steps_.empty(); }
+  // True while a script or live "wait map" has not seen the map load yet.
+  bool IsWaitingForMap() const { return wait_map_ || live_wait_map_; }
 
  private:
+  void ApplyCommand(const std::string& command,
+                    const std::vector<std::string>& args,
+                    const std::string& rest, uint64_t frame,
+                    InputManager& input, GLFWwindow* window,
+                    const Hooks& hooks);
+  void ReleaseDue(uint64_t frame, InputManager& input, GLFWwindow* window);
+
   std::vector<Step> steps_;
   size_t next_ = 0;
   std::vector<int> release_next_;  // keys tapped last frame
+  std::vector<std::pair<int, uint64_t>> timed_releases_;  // hold/key, frame
+  bool wait_map_ = false;
+  bool live_wait_map_ = false;
+  std::vector<std::string> live_lines_;  // queued behind a live "wait map"
 };
 
 }  // namespace Mercury

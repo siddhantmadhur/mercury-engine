@@ -159,10 +159,14 @@ class Project {
   void SetRenderFsrSharpness(float sharpness);
   // [physics] gravity, in units per second squared
   glm::vec3 GetGravity() const;
+  void SetGravity(glm::vec3 gravity);
   // [physics] tick_rate: fixed ticks (OnTick + physics steps) per second
   int GetTickRate() const;
+  // Clamped to 1..1000, like GetTickRate.
+  void SetTickRate(int ticks_per_second);
   // [physics] queries_hit_triggers: raycasts hit triggers unless told not to
   bool GetQueriesHitTriggers() const;
+  void SetQueriesHitTriggers(bool hit_triggers);
   // [import] model_convention: "native" (default) or "unity"; see
   // properties/model.h
   std::string GetModelConvention() const;
@@ -178,8 +182,14 @@ class Project {
   std::vector<std::string> GetLayerNames() const;
   std::string LayerName(int layer) const;
   int LayerFromName(std::string_view name) const;  // -1 if unknown
+  // Replaces [layers] names. At most 32 entries; the index is the layer
+  // number, so entries must not be reordered by a caller that only wants to
+  // rename one. False for more than 32 or a non-string entry.
+  bool SetLayerNames(const std::vector<std::string>& names);
   // Tags from [tags] names = [...], always including Unity's built-ins.
   std::vector<std::string> GetTags() const;
+  // Replaces the custom [tags] names (built-ins are always present).
+  bool SetTags(const std::vector<std::string>& names);
 
   /**
    * @brief Turn "res://a/b.mmap" into an absolute path inside the project

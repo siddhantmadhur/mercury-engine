@@ -18,14 +18,40 @@ use super::{Mode, ToolSpec, schema};
 #[allow(dead_code)]
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct GetAgentGuidesArgs {
-    /// Which guides to return: any of "AGENTS.md", "CLAUDE.md" and
-    /// "GEMINI.md". Leave it out (or empty) to get all three.
+    /// Which guides to return: any of "AGENTS.md", "CLAUDE.md",
+    /// "GEMINI.md" and "cpp". Leave it out (or empty) to get all of them.
     #[serde(default)]
     pub files: Option<Vec<String>>,
 }
 
 pub(crate) fn tools() -> Vec<ToolSpec> {
-    vec![get_agent_guides()]
+    vec![get_agent_guides(), search_api()]
+}
+
+/// `search_api`'s arguments.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+pub struct SearchApiArgs {
+    /// A C++ symbol name, or part of one, e.g. "CharacterController",
+    /// "Raycast" or "SetModel".
+    pub query: String,
+    /// Maximum results, 1 to 100. Defaults to 10.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<u32>,
+}
+
+fn search_api() -> ToolSpec {
+    ToolSpec::new(
+        "search_api",
+        "Searches the SDK's public C++ headers for a symbol and returns its \
+         signature, doc comment and header path. Works without a source \
+         checkout: the headers are the ones the packaged SDK ships. Use it \
+         before guessing a C++ API name; `mercury://api/{symbol}` is the \
+         resource form and returns the best single match.",
+        Mode::Read,
+        || schema::<SearchApiArgs>(),
+    )
 }
 
 fn get_agent_guides() -> ToolSpec {
@@ -40,15 +66,17 @@ fn get_agent_guides() -> ToolSpec {
          save_map), the tool catalogue with each tool's Read/Write/Exec mode, \
          and the project's name, main map, layers, tags, input actions and \
          sample assets. Read this first when you do not know the engine's \
-         conventions. The three files share one body and differ in the \
-         connection instructions at the top (Claude Code and Gemini CLI \
-         setup); use `files` to fetch only the one you need. It does not \
-         write any file: copy the text into the project yourself if the user \
-         wants it there. The guides never contain the bearer token; they say \
-         where to find it. Returns {\"files\": [{\"name\": \"AGENTS.md\", \
-         \"content\": \"<markdown>\"}, ...]}. The same texts are the \
-         resources mercury://guides/AGENTS.md, mercury://guides/CLAUDE.md and \
-         mercury://guides/GEMINI.md.",
+         conventions. AGENTS.md, CLAUDE.md and GEMINI.md share one body and \
+         differ in the connection instructions at the top (Claude Code and \
+         Gemini CLI setup); the fourth guide, `cpp`, is the C++ gameplay, \
+         file-format and runner reference. Use `files` to fetch only what \
+         you need. The tool does not write any file: copy the text into the \
+         project yourself if the user wants it there. The guides never \
+         contain the bearer token; they say where to find it. Returns \
+         {\"files\": [{\"name\": \"AGENTS.md\", \"content\": \"<markdown>\"}, \
+         ...]}. The same texts are the resources \
+         mercury://guides/AGENTS.md, mercury://guides/CLAUDE.md, \
+         mercury://guides/GEMINI.md and mercury://guides/cpp.",
         Mode::Read,
         || schema::<GetAgentGuidesArgs>(),
     )
@@ -61,10 +89,12 @@ mod tests {
     #[test]
     fn get_agent_guides_is_a_read_tool_with_documented_args() {
         let specs = tools();
-        assert_eq!(specs.len(), 1);
+        assert_eq!(specs.len(), 2);
         let spec = &specs[0];
         assert_eq!(spec.name, "get_agent_guides");
         assert!(spec.is_read_only());
+        assert_eq!(specs[1].name, "search_api");
+        assert!(specs[1].is_read_only());
 
         let schema = spec.schema();
         let files = &schema["properties"]["files"];

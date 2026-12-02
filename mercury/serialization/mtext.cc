@@ -166,6 +166,126 @@ std::string ParseError::ToString() const {
   return std::format("{}:{}: {}", line, column, message);
 }
 
+// --------------------------------------------------------------- Key specs --
+
+namespace {
+
+bool HasKey(const std::vector<std::string_view>& keys, std::string_view key) {
+  return std::find(keys.begin(), keys.end(), key) != keys.end();
+}
+
+}  // namespace
+
+std::string KeyIssue::Message() const {
+  switch (kind) {
+    case Kind::kUnknownAttribute:
+      return std::format("unknown key \"{}\" on [[{}]] at line {}", key, tag,
+                         line);
+    case Kind::kUnknownProperty:
+      return std::format("unknown key \"{}\" in [{}.props] at line {}", key,
+                         tag, line);
+    case Kind::kMisplacedProperty:
+      return std::format(
+          "key \"{}\" belongs on the [[{}]] section line, not "
+          "in [{}.props] (line {})",
+          key, tag, tag, line);
+    case Kind::kMisplacedAttribute:
+      return std::format(
+          "key \"{}\" belongs in [{}.props], not on the "
+          "[[{}]] section line (line {})",
+          key, tag, tag, line);
+  }
+  return {};
+}
+
+std::vector<KeyIssue> CheckKeys(const Section& section, const KeySpec& spec) {
+  std::vector<KeyIssue> issues;
+  for (const auto& attribute : section.attributes) {
+    if (spec.open_properties && HasKey(spec.attributes, attribute.key))
+      continue;
+    if (HasKey(spec.attributes, attribute.key)) continue;
+    if (HasKey(spec.properties, attribute.key)) {
+      issues.push_back({KeyIssue::Kind::kMisplacedAttribute, section.line,
+                        attribute.key, section.tag});
+    } else {
+      issues.push_back({KeyIssue::Kind::kUnknownAttribute, section.line,
+                        attribute.key, section.tag});
+    }
+  }
+  if (spec.open_properties) return issues;
+  for (const auto& property : section.properties) {
+    if (HasKey(spec.properties, property.key)) continue;
+    if (HasKey(spec.attributes, property.key)) {
+      issues.push_back({KeyIssue::Kind::kMisplacedProperty, section.line,
+                        property.key, section.tag});
+    } else {
+      issues.push_back({KeyIssue::Kind::kUnknownProperty, section.line,
+                        property.key, section.tag});
+    }
+  }
+  return issues;
+}
+
+void AcceptMisplacedKeys(Section& section, const KeySpec& spec) {
+  for (std::string_view key : spec.attributes) {
+    if (section.attributes.Has(key)) continue;
+    if (const Variant* value = section.properties.Get(key)) {
+      section.attributes.Set(key, *value);
+    }
+  }
+  if (spec.open_properties) return;
+  for (std::string_view key : spec.properties) {
+    if (section.properties.Has(key)) continue;
+    if (const Variant* value = section.attributes.Get(key)) {
+      section.properties.Set(key, *value);
+    }
+  }
+}
+
+const Variant* FindKey(const Section& section, std::string_view key,
+                       bool* in_properties) {
+  if (const Variant* value = section.attributes.Get(key)) {
+    if (in_properties) *in_properties = false;
+    return value;
+  }
+  if (const Variant* value = section.properties.Get(key)) {
+    if (in_properties) *in_properties = true;
+    return value;
+  }
+  return nullptr;
+}
+
+std::string GetStringKey(const Section& section, std::string_view key,
+                         std::string_view fallback) {
+  if (const Variant* value = FindKey(section, key)) {
+    if (auto text = value->Get<std::string>()) return *text;
+  }
+  return std::string(fallback);
+}
+
+double GetFloatKey(const Section& section, std::string_view key,
+                   double fallback) {
+  if (const Variant* value = FindKey(section, key)) {
+    return value->ToFloat().value_or(fallback);
+  }
+  return fallback;
+}
+
+int64_t GetIntKey(const Section& section, std::string_view key,
+                  int64_t fallback) {
+  if (const Variant* value = FindKey(section, key)) {
+    return value->ToInt().value_or(fallback);
+  }
+  return fallback;
+}
+
+bool GetBoolKey(const Section& section, std::string_view key, bool fallback) {
+  if (const Variant* value = FindKey(section, key)) {
+    return value->ToBool().value_or(fallback);
+  }
+  return fallback;
+}
+
 namespace {
 
 // Shortest text that reads back as the same float. Values that came from a

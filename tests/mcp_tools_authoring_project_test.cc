@@ -317,15 +317,35 @@ TEST(McpToolsAuthoringProjectTest, UpdateSettingsPersistsWithValidation) {
   EXPECT_NE(unknown.result["error"].get<std::string>().find("unknown setting"),
             std::string::npos);
 
-  const ToolResult unsupported = fixture.CallTool(
+  const ToolResult physics = fixture.CallTool(
+      "manage_maps_and_settings", {{"action", "update_settings"},
+                                   {"settings",
+                                    {{"physics.gravity", {0.0, -3.0, 0.0}},
+                                     {"physics.tick_rate", 30},
+                                     {"physics.queries_hit_triggers", false},
+                                     {"layers.names", {"Default", "Water"}},
+                                     {"tags.names", {"Enemy"}},
+                                     {"build.target", "roll_a_ball"}}}});
+  ASSERT_TRUE(physics.ok) << physics.result.dump(2);
+
+  auto physics_reloaded = Project::Load(ProjectFile(fixture.Root()));
+  ASSERT_NE(physics_reloaded, nullptr);
+  EXPECT_EQ(physics_reloaded->GetGravity(), glm::vec3(0.0f, -3.0f, 0.0f));
+  EXPECT_EQ(physics_reloaded->GetTickRate(), 30);
+  EXPECT_FALSE(physics_reloaded->GetQueriesHitTriggers());
+  EXPECT_EQ(physics_reloaded->LayerName(1), "Water");
+  EXPECT_NE(std::find(physics_reloaded->GetTags().begin(),
+                      physics_reloaded->GetTags().end(), "Enemy"),
+            physics_reloaded->GetTags().end());
+  EXPECT_EQ(physics_reloaded->GetBuildTarget(), "roll_a_ball");
+
+  const ToolResult bad = fixture.CallTool(
       "manage_maps_and_settings",
       {{"action", "update_settings"},
-       {"settings", {{"physics.gravity", {{"vec3", {0.0, -9.81, 0.0}}}}}}});
-  EXPECT_FALSE(unsupported.ok);
-  EXPECT_NE(
-      unsupported.result["error"].get<std::string>().find("not supported yet"),
-      std::string::npos)
-      << unsupported.result.dump(2);
+       {"settings", {{"layers.names", std::vector<std::string>(33, "x")}}}});
+  EXPECT_FALSE(bad.ok);
+  EXPECT_NE(bad.result["error"].get<std::string>().find("at most 32"),
+            std::string::npos);
 }
 
 TEST(McpToolsAuthoringProjectTest, ToolsAreWriteGatedAndRegistered) {

@@ -8,12 +8,50 @@
 #include <cctype>
 #include <system_error>
 
+#include "debugger/debugger.h"
 #include "os/filesystem.h"
 #include "version.h"
 
 namespace Mercury {
 
 bool IsResPath(std::string_view path) { return path.starts_with(kResPrefix); }
+
+namespace {
+
+// Every key the project loaders below read, in the table format 2 puts it.
+// The table drives both the runtime warning and validate_project's errors.
+const mtext::KeySpec kProjectKeys{
+    "project",
+    {"format", "editor_version"},
+    {"name", "version", "main_map", "engine_version"}};
+const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
+const mtext::KeySpec kBuildKeys{
+    "build", {}, {"output", "target", "systems_target"}};
+const mtext::KeySpec kRenderKeys{"render",
+                                 {},
+                                 {"anti_aliasing", "fxaa", "fsr", "fsr_quality",
+                                  "render_scale", "fsr_sharpness"}};
+const mtext::KeySpec kPhysicsKeys{
+    "physics", {}, {"gravity", "tick_rate", "queries_hit_triggers"}};
+const mtext::KeySpec kLayersKeys{"layers", {}, {"names"}};
+const mtext::KeySpec kTagsKeys{"tags", {}, {"names"}};
+const mtext::KeySpec kInputKeys{"input", {}, {"actions"}};
+const mtext::KeySpec kImportKeys{"import", {}, {"model_convention"}};
+
+const mtext::KeySpec* SpecFor(std::string_view tag) {
+  if (tag == "project") return &kProjectKeys;
+  if (tag == "window") return &kWindowKeys;
+  if (tag == "build") return &kBuildKeys;
+  if (tag == "render") return &kRenderKeys;
+  if (tag == "physics") return &kPhysicsKeys;
+  if (tag == "layers") return &kLayersKeys;
+  if (tag == "tags") return &kTagsKeys;
+  if (tag == "input") return &kInputKeys;
+  if (tag == "import") return &kImportKeys;
+  return nullptr;
+}
+
+}  // namespace
 
 std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
                                        std::string* error) {
@@ -28,6 +66,14 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
   if (!project->document_.Find("project")) {
     if (error) *error = file.string() + ": missing [project] section";
     return nullptr;
+  }
+  for (auto& section : project->document_.sections) {
+    const mtext::KeySpec* spec = SpecFor(section.tag);
+    if (!spec) continue;
+    for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
+      PDebug::warn("{}: {}", file.string(), issue.Message());
+    }
+    mtext::AcceptMisplacedKeys(section, *spec);
   }
   project->file_ = file;
   project->root_ = file.parent_path();
@@ -262,6 +308,20 @@ bool Project::GetQueriesHitTriggers() const {
                  : true;
 }
 
+void Project::SetGravity(glm::vec3 gravity) {
+  GetOrAddSection("physics").properties.Set("gravity", gravity);
+}
+
+void Project::SetTickRate(int ticks_per_second) {
+  GetOrAddSection("physics").properties.Set(
+      "tick_rate", static_cast<int64_t>(std::clamp(ticks_per_second, 1, 1000)));
+}
+
+void Project::SetQueriesHitTriggers(bool hit_triggers) {
+  GetOrAddSection("physics").properties.Set("queries_hit_triggers",
+                                            hit_triggers);
+}
+
 std::string Project::GetModelConvention() const {
   auto section = document_.Find("import");
   return section ? section->properties.GetString("model_convention", "native")
@@ -322,6 +382,26 @@ std::vector<std::string> Project::GetTags() const {
       tags.push_back(tag);
   }
   return tags;
+}
+
+bool Project::SetLayerNames(const std::vector<std::string>& names) {
+  if (names.size() > 32) return false;
+  mtext::Array values;
+  values.reserve(names.size());
+  for (const std::string& name : names) values.emplace_back(name);
+  GetOrAddSection("layers").properties.Set("names", std::move(values));
+  return true;
+}
+
+bool Project::SetTags(const std::vector<std::string>& names) {
+  mtext::Array values;
+  values.reserve(names.size());
+  for (const std::string& name : names) {
+    if (name.empty()) return false;
+    values.emplace_back(name);
+  }
+  GetOrAddSection("tags").properties.Set("names", std::move(values));
+  return true;
 }
 
 fs::path Project::Resolve(std::string_view path) const {

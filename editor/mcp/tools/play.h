@@ -22,6 +22,13 @@ namespace Mercury::mcp {
  */
 void TickRuntimeInspect();
 
+/**
+ * @brief Advances the running play_dump / play_capture call, if any
+ *
+ * Same timer/test-pump contract as TickRuntimeInspect.
+ */
+void TickPlayArtifacts();
+
 }  // namespace Mercury::mcp
 
 #endif  // MERCURY_EDITOR_MCP_TOOLS_PLAY_H

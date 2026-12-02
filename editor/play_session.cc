@@ -224,6 +224,20 @@ bool PlaySession::StartGame() {
     args.push_back(map_);
   }
   std::vector<std::string> environment;
+  // Lets the MCP play_input tool write commands to the game's stdin.
+  environment.emplace_back("MERCURY_INPUT_STDIN=1");
+  // The game's liveness snapshot for play_status.
+  if (status_path_.empty()) {
+    const fs::path tmp = project_root_ / ".mercury" / "tmp";
+    std::error_code ec;
+    fs::create_directories(tmp, ec);
+    status_path_ = tmp / "play_status.json";
+  }
+  {
+    std::error_code ec;
+    fs::remove(status_path_, ec);
+  }
+  environment.emplace_back("MERCURY_STATUS_FILE=" + status_path_.string());
 #if defined(__APPLE__)
   if (cmake_build::IsDebugBuild() && settings_.show_metal_hud) {
     environment.emplace_back("MTL_HUD_ENABLED=1");
