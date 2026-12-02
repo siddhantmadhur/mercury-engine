@@ -1412,13 +1412,13 @@ mod tests {
         // Every tool uses the default reply timeout except build_scripts (a
         // child process), scaffold_script with "build": true (the same build),
         // capture_viewport (waits for a rendered frame), and
-        // inspect_runtime_entity (runs a headless player), which legitimately
-        // wait longer.
+        // inspect_runtime_entity (cold C++ build plus a headless player run),
+        // which legitimately wait longer.
         for spec in tools::all() {
             let expected = match spec.name {
                 "build_scripts" | "scaffold_script" => 300,
                 "capture_viewport" => 60,
-                "inspect_runtime_entity" => 150,
+                "inspect_runtime_entity" => 600,
                 _ => tools::DEFAULT_TIMEOUT_SECS,
             };
             assert_eq!(

@@ -49,13 +49,12 @@ TEST(InputScript, LiveLinesUseTheSameCommandsWithoutAFrame) {
   InputScript::Hooks hooks;
   std::string error;
   // An unknown command is refused rather than queued.
-  EXPECT_FALSE(script.ApplyLiveLine("frobnicate", 0, input, nullptr, hooks,
-                                    &error));
+  EXPECT_FALSE(
+      script.ApplyLiveLine("frobnicate", 0, input, nullptr, hooks, &error));
   EXPECT_NE(error.find("unknown input command"), std::string::npos) << error;
   // A valid line is accepted; with no window it still updates the input
   // manager's state.
-  EXPECT_TRUE(script.ApplyLiveLine("press w", 0, input, nullptr, hooks,
-                                   &error))
+  EXPECT_TRUE(script.ApplyLiveLine("press w", 0, input, nullptr, hooks, &error))
       << error;
   script.ApplyLiveFrame(0, input, nullptr, hooks);
   EXPECT_TRUE(input.IsPressed(GLFW_KEY_W));
