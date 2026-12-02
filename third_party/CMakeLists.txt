@@ -234,6 +234,48 @@ if (NOT FILAMENT_BUILD_TYPE)
     set(FILAMENT_BUILD_TYPE "Release")
 endif ()
 
+set(FILAMENT_C_COMPILER "${CMAKE_C_COMPILER}")
+set(FILAMENT_CXX_COMPILER "${CMAKE_CXX_COMPILER}")
+set(FILAMENT_LINUX_ARGS "")
+if (UNIX AND NOT APPLE)
+    if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        find_program(FILAMENT_CLANG_C clang REQUIRED)
+        find_program(FILAMENT_CLANG_CXX clang++ REQUIRED)
+        set(FILAMENT_C_COMPILER "${FILAMENT_CLANG_C}")
+        set(FILAMENT_CXX_COMPILER "${FILAMENT_CLANG_CXX}")
+    endif ()
+
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #include <version>
+        #ifndef _LIBCPP_VERSION
+        #error not libc++
+        #endif
+        int main() { return 0; }
+    " MERCURY_USING_LIBCXX)
+
+    if (NOT MERCURY_USING_LIBCXX)
+        # Filament defaults to -stdlib=libc++ and static libc++.a on Linux,
+        # which breaks when libc++ is not installed or when Mercury and system
+        # libraries (such as wxWidgets) link against libstdc++.
+        list(APPEND FILAMENT_LINUX_ARGS "-DUSE_STATIC_LIBCXX=OFF")
+
+        # libstdc++ 13+ no longer pulls <cstdint> transitively in Filament's
+        # filamat headers, and Filament's -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS
+        # fails -Werror,-Wthread-safety-attributes against libstdc++'s std::mutex.
+        # Undefining it in the per-config flags places -U after CMAKE_CXX_FLAGS.
+        string(STRIP "${CMAKE_CXX_FLAGS} -include cstdint" FILAMENT_CXX_FLAGS)
+        list(APPEND FILAMENT_LINUX_ARGS "-DCMAKE_CXX_FLAGS=${FILAMENT_CXX_FLAGS}")
+
+        string(TOUPPER "${FILAMENT_BUILD_TYPE}" FILAMENT_BUILD_TYPE_UPPER)
+        string(STRIP
+                "${CMAKE_CXX_FLAGS_${FILAMENT_BUILD_TYPE_UPPER}} -U_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS"
+                FILAMENT_CONFIG_CXX_FLAGS)
+        list(APPEND FILAMENT_LINUX_ARGS
+                "-DCMAKE_CXX_FLAGS_${FILAMENT_BUILD_TYPE_UPPER}=${FILAMENT_CONFIG_CXX_FLAGS}")
+    endif ()
+endif ()
+
 ExternalProject_Add(filament_ext
         PREFIX "${FILAMENT_PREFIX}"
         SOURCE_DIR "${FILAMENT_SOURCE_DIR}"
@@ -242,8 +284,8 @@ ExternalProject_Add(filament_ext
         CMAKE_ARGS
         "-DCMAKE_BUILD_TYPE=${FILAMENT_BUILD_TYPE}"
         "-DCMAKE_INSTALL_PREFIX=${FILAMENT_PREFIX}/install"
-        "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DCMAKE_C_COMPILER=${FILAMENT_C_COMPILER}"
+        "-DCMAKE_CXX_COMPILER=${FILAMENT_CXX_COMPILER}"
         "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
         "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/lib"
         "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/lib"
@@ -258,6 +300,7 @@ ExternalProject_Add(filament_ext
         "-DFILAMENT_SUPPORTS_OPENGL=OFF"
         "-DFILAMENT_SUPPORTS_VULKAN=ON"
         ${FILAMENT_PLATFORM_ARGS}
+        ${FILAMENT_LINUX_ARGS}
         ${FILAMENT_C_COMPILER_LAUNCHER}
         ${FILAMENT_CXX_COMPILER_LAUNCHER}
         BUILD_COMMAND "${CMAKE_COMMAND}" --build "${FILAMENT_BUILD_DIR}"

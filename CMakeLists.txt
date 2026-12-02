@@ -21,6 +21,23 @@ if (APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
             "Minimum supported macOS version")
 endif ()
 
+# Filament refuses to configure with GCC on Linux, so prefer Clang when the
+# user has not picked a compiler explicitly.
+if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    if (NOT DEFINED CMAKE_C_COMPILER AND NOT DEFINED ENV{CC})
+        find_program(MERCURY_CLANG_C clang)
+        if (MERCURY_CLANG_C)
+            set(CMAKE_C_COMPILER "${MERCURY_CLANG_C}" CACHE FILEPATH "C compiler")
+        endif ()
+    endif ()
+    if (NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+        find_program(MERCURY_CLANG_CXX clang++)
+        if (MERCURY_CLANG_CXX)
+            set(CMAKE_CXX_COMPILER "${MERCURY_CLANG_CXX}" CACHE FILEPATH "C++ compiler")
+        endif ()
+    endif ()
+endif ()
+
 project(MercuryEngine VERSION 1.0.0 LANGUAGES C CXX ASM)
 
 # One version source. The generated version.h is what every engine component,
