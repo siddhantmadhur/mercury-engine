@@ -386,7 +386,7 @@ mod tests {
   fn inspect_runtime_entity_schema_is_bounded() {
     let spec = inspect_runtime_entity();
     assert_eq !(spec.mode, Mode::Exec);
-    assert_eq !(spec.timeout_secs, 150);
+    assert_eq !(spec.timeout_secs, 600);
     let schema = spec.schema();
     assert_eq !(schema["properties"]["frames"]["default"], json !(60));
     assert_eq !(schema["properties"]["frames"]["minimum"], json !(1));
