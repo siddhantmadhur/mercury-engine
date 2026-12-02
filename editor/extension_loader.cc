@@ -236,6 +236,13 @@ void EditorExtensionLoader::SetFrame(EditorFrame* frame) {
   project_root_.clear();
 }
 
+void EditorExtensionLoader::DetachFrameIf(EditorFrame* frame) {
+  if (frame_ == frame) {
+    frame_ = nullptr;
+    project_root_.clear();
+  }
+}
+
 void EditorExtensionLoader::Update() {
   if (!frame_ || unloading_ ||
       EditorExtensionRegistry::Instance().InCallback()) {

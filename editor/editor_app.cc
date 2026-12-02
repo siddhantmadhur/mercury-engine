@@ -4,22 +4,101 @@
 
 #include "editor_app.h"
 
+#include <wx/display.h>
 #include <wx/image.h>
 
+#if defined(__APPLE__)
+#include <objc/message.h>
+#include <objc/objc.h>
+#include <objc/runtime.h>
+#endif
+
+#include <algorithm>
 #include <filesystem>
 #include <string>
 
 #include "dialogs.h"
+#include "editor_icons.h"
 #include "extension_loader.h"
 #include "os/filesystem.h"
+#include "scripting/as/script_runtime.h"
+#include "wx_theme.h"
 
 namespace Mercury::EditorUI {
 
 namespace {
-// ~60 fps editor UI/simulation. The scene canvas gets its own higher-rate
-// timer while the user is interacting with it.
-constexpr int kFrameIntervalMs = 16;
-constexpr int kViewportIntervalMs = 4;
+constexpr int kDefaultDisplayFps = 60;
+constexpr int kMinDisplayFps = 30;
+constexpr int kMaxDisplayFps = 500;
+constexpr int kRelaxedIntervalMs = 16;
+
+int QueryMaxDisplayFps(wxWindow* window) {
+#if defined(__APPLE__)
+  // Query NSScreen.maximumFramesPerSecond via the Objective-C runtime so
+  // ProMotion displays report their true peak refresh rate (e.g. 120 Hz).
+  id screen = nil;
+  if (window) {
+    id handle = reinterpret_cast<id>(window->GetHandle());
+    if (handle != nil) {
+      SEL window_sel = sel_registerName("window");
+      if (reinterpret_cast<BOOL (*)(id, SEL, SEL)>(objc_msgSend)(
+              handle, sel_registerName("respondsToSelector:"), window_sel)) {
+        id ns_win =
+            reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(handle, window_sel);
+        if (ns_win != nil) {
+          screen = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+              ns_win, sel_registerName("screen"));
+        }
+      }
+    }
+  }
+  if (screen == nil) {
+    id ns_screen_cls = reinterpret_cast<id>(objc_getClass("NSScreen"));
+    if (ns_screen_cls != nil) {
+      screen = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+          ns_screen_cls, sel_registerName("mainScreen"));
+    }
+  }
+  if (screen != nil) {
+    SEL max_fps_sel = sel_registerName("maximumFramesPerSecond");
+    if (reinterpret_cast<BOOL (*)(id, SEL, SEL)>(objc_msgSend)(
+            screen, sel_registerName("respondsToSelector:"), max_fps_sel)) {
+      const long max_fps = reinterpret_cast<long (*)(id, SEL)>(objc_msgSend)(
+          screen, max_fps_sel);
+      if (max_fps > 0) {
+        return std::clamp(static_cast<int>(max_fps), kMinDisplayFps,
+                          kMaxDisplayFps);
+      }
+    }
+  }
+#endif
+  int display_idx = window ? wxDisplay::GetFromWindow(window) : wxNOT_FOUND;
+  if (display_idx == wxNOT_FOUND) display_idx = 0;
+  const unsigned count = wxDisplay::GetCount();
+  if (count > 0 && static_cast<unsigned>(display_idx) < count) {
+    wxDisplay display(static_cast<unsigned>(display_idx));
+    const wxVideoMode current = display.GetCurrentMode();
+    int best = current.GetRefresh();
+    const wxArrayVideoModes modes = display.GetModes();
+    for (size_t i = 0; i < modes.GetCount(); ++i) {
+      const wxVideoMode& mode = modes[i];
+      if (current.IsOk() && (mode.GetWidth() != current.GetWidth() ||
+                             mode.GetHeight() != current.GetHeight())) {
+        continue;
+      }
+      best = std::max(best, mode.GetRefresh());
+    }
+    if (best <= 0) {
+      for (size_t i = 0; i < modes.GetCount(); ++i) {
+        best = std::max(best, modes[i].GetRefresh());
+      }
+    }
+    if (best > 0) {
+      return std::clamp(best, kMinDisplayFps, kMaxDisplayFps);
+    }
+  }
+  return kDefaultDisplayFps;
+}
 }  // namespace
 
 MercuryEditorApp::MercuryEditorApp() = default;
@@ -69,27 +148,35 @@ bool MercuryEditorApp::OnInit() {
   }
 
   last_tick_ = std::chrono::steady_clock::now();
+  next_tick_ = last_tick_;
+  last_fps_query_ = last_tick_;
+  wxWindow* active_win = editor_frame_
+                             ? static_cast<wxWindow*>(editor_frame_)
+                             : static_cast<wxWindow*>(launcher_frame_);
+  target_fps_ = QueryMaxDisplayFps(active_win);
   frame_timer_.SetOwner(this);
   Bind(wxEVT_TIMER, &MercuryEditorApp::OnTimer, this, frame_timer_.GetId());
-  viewport_timer_.SetOwner(this);
-  Bind(wxEVT_TIMER, &MercuryEditorApp::OnViewportTimer, this,
-       viewport_timer_.GetId());
-  frame_timer_.Start(kFrameIntervalMs);
+  ScheduleNextFrame();
   return true;
 }
 
 int MercuryEditorApp::OnExit() {
   shutting_down_ = true;
   frame_timer_.Stop();
-  viewport_timer_.Stop();
   if (extensions_) {
-    extensions_->SetFrame(nullptr);
+    if (editor_frame_) extensions_->SetFrame(nullptr);
     extensions_.reset();
   }
   launcher_frame_ = nullptr;
   editor_frame_ = nullptr;
-  scene_ = nullptr;
+  if (scene_) {
+    scene_->OnDestroy();
+    scene_ = nullptr;
+  }
   application_.reset();
+  ScriptRuntime::Instance().Shutdown();
+  ClearEditorIconCache();
+  ClearThemeCaches();
   return wxApp::OnExit();
 }
 
@@ -112,7 +199,13 @@ void MercuryEditorApp::ShowLauncherFrame() {
     }
   });
   launcher_frame_->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& evt) {
+    shutting_down_ = true;
+    frame_timer_.Stop();
     if (launcher_frame_) launcher_frame_ = nullptr;
+    evt.Skip();
+  });
+  launcher_frame_->Bind(wxEVT_DESTROY, [this](wxWindowDestroyEvent& evt) {
+    if (evt.GetEventObject() == launcher_frame_) launcher_frame_ = nullptr;
     evt.Skip();
   });
   launcher_frame_->Show(true);
@@ -136,10 +229,16 @@ void MercuryEditorApp::ShowEditorFrame() {
       [this]() {
         shutting_down_ = true;
         frame_timer_.Stop();
-        viewport_timer_.Stop();
+        if (extensions_) {
+          extensions_->SetFrame(nullptr);
+          extensions_.reset();
+        }
       });
   editor_frame_->Bind(wxEVT_DESTROY, [this](wxWindowDestroyEvent& evt) {
-    if (evt.GetEventObject() == editor_frame_) editor_frame_ = nullptr;
+    if (evt.GetEventObject() == editor_frame_) {
+      if (extensions_) extensions_->DetachFrameIf(editor_frame_);
+      editor_frame_ = nullptr;
+    }
     evt.Skip();
   });
   editor_frame_->Show(true);
@@ -183,8 +282,48 @@ void MercuryEditorApp::ShowEditorFrame() {
   }
 }
 
+void MercuryEditorApp::UpdateDisplayFps(wxWindow* active_win) {
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last_fps_query_ < std::chrono::seconds(1)) return;
+  last_fps_query_ = now;
+  target_fps_ = QueryMaxDisplayFps(active_win);
+}
+
+void MercuryEditorApp::ScheduleNextFrame(bool relaxed) {
+  if (shutting_down_) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (relaxed) {
+    next_tick_ = now;
+    frame_timer_.StartOnce(kRelaxedIntervalMs);
+    return;
+  }
+  const int fps = std::clamp(target_fps_, kMinDisplayFps, kMaxDisplayFps);
+  const auto period =
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::duration<double>(1.0 / fps));
+  next_tick_ += period;
+  if (next_tick_ <= now) {
+    // If paused (modal dialog, hidden window, large hitch), reset phase;
+    // otherwise keep phase and yield 1 ms so UI events still pump.
+    if (now - next_tick_ > period * 4) {
+      next_tick_ = now + period;
+    } else {
+      frame_timer_.StartOnce(1);
+      return;
+    }
+  }
+  const auto delay_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            next_tick_ - now + std::chrono::microseconds(500))
+                            .count();
+  frame_timer_.StartOnce(static_cast<int>(std::max<long long>(1, delay_ms)));
+}
+
 void MercuryEditorApp::OnTimer(wxTimerEvent& /*evt*/) {
-  if (shutting_down_ || in_tick_ || !application_ || !scene_) return;
+  if (shutting_down_ || !application_ || !scene_) return;
+  if (in_tick_) {
+    ScheduleNextFrame();
+    return;
+  }
   wxWindow* active_win = editor_frame_
                              ? static_cast<wxWindow*>(editor_frame_)
                              : static_cast<wxWindow*>(launcher_frame_);
@@ -194,36 +333,26 @@ void MercuryEditorApp::OnTimer(wxTimerEvent& /*evt*/) {
   // the same pump OnFrame runs, without the frame-only work.
   if (!active_win || !active_win->IsShown()) {
     scene_->UpdateBackgroundTasks();
+    ScheduleNextFrame(/*relaxed=*/true);
     return;
   }
   if (auto* top = dynamic_cast<wxTopLevelWindow*>(active_win);
       top && top->IsIconized()) {
     scene_->UpdateBackgroundTasks();
+    ScheduleNextFrame(/*relaxed=*/true);
     return;
   }
+
+  UpdateDisplayFps(active_win);
 
   const auto now = std::chrono::steady_clock::now();
   float dt = std::chrono::duration<float>(now - last_tick_).count();
   last_tick_ = now;
-  if (dt < 0.0f || dt > 0.25f) dt = 0.016f;
-
-  const bool want_viewport =
-      editor_frame_ && editor_frame_->WantsUnlockedViewportFps();
-  if (!want_viewport) viewport_timer_.Stop();
+  const float max_dt = 0.25f;
+  const float default_dt = 1.0f / std::max(1, target_fps_);
+  if (dt < 0.0f || dt > max_dt) dt = default_dt;
 
   in_tick_ = true;
-  if (want_viewport) {
-    // The viewport timer owns StepFrame at an unlocked rate while the user
-    // navigates or drags the scene. Keep the rest of the editor at 60 fps.
-    if (!viewport_timer_.IsRunning()) {
-      last_viewport_tick_ = now;
-      viewport_timer_.Start(kViewportIntervalMs);
-    }
-    editor_frame_->SyncPanels(dt);
-    in_tick_ = false;
-    return;
-  }
-
   application_->StepFrame();
 
   if (extensions_) {
@@ -232,28 +361,8 @@ void MercuryEditorApp::OnTimer(wxTimerEvent& /*evt*/) {
   if (editor_frame_) {
     editor_frame_->SyncFromController(dt);
   }
-
   in_tick_ = false;
-}
-
-void MercuryEditorApp::OnViewportTimer(wxTimerEvent& /*evt*/) {
-  if (shutting_down_ || in_tick_ || !application_ || !editor_frame_) return;
-  if (!editor_frame_->IsShown() || editor_frame_->IsIconized() ||
-      !editor_frame_->WantsUnlockedViewportFps()) {
-    viewport_timer_.Stop();
-    return;
-  }
-
-  in_tick_ = true;
-  const auto now = std::chrono::steady_clock::now();
-  float dt = std::chrono::duration<float>(now - last_viewport_tick_).count();
-  last_viewport_tick_ = now;
-  if (dt <= 0.0f || dt > 0.25f) dt = 0.016f;
-
-  application_->StepFrame();
-  editor_frame_->SyncViewports(dt);
-
-  in_tick_ = false;
+  ScheduleNextFrame();
 }
 
 }  // namespace Mercury::EditorUI

@@ -276,6 +276,11 @@ const char* SvgTemplate(EditorIcon icon) {
   return "";
 }
 
+std::unordered_map<std::string, wxBitmapBundle>& IconCache() {
+  static std::unordered_map<std::string, wxBitmapBundle> cache;
+  return cache;
+}
+
 }  // namespace
 
 wxBitmapBundle GetEditorIcon(EditorIcon icon, int size) {
@@ -283,7 +288,7 @@ wxBitmapBundle GetEditorIcon(EditorIcon icon, int size) {
   const std::string fg_hex = HexColor(fg);
   const std::string key = std::to_string(static_cast<int>(icon)) + "_" +
                           std::to_string(size) + "_" + fg_hex;
-  static std::unordered_map<std::string, wxBitmapBundle> cache;
+  auto& cache = IconCache();
   if (auto it = cache.find(key); it != cache.end()) {
     return it->second;
   }
@@ -293,6 +298,8 @@ wxBitmapBundle GetEditorIcon(EditorIcon icon, int size) {
   cache.emplace(key, bundle);
   return bundle;
 }
+
+void ClearEditorIconCache() { IconCache().clear(); }
 
 void ApplyButtonIconAndPadding(wxAnyButton* btn, EditorIcon icon,
                                int extra_pad_x, int icon_size, int margin_x) {

@@ -18,6 +18,7 @@
  *   open_script_after_create = true
  *   new_script_kind = "angel_script"
  *   vim_mode = false
+ *   console_text_scale = 100
  *   show_metal_hud = false
  *   pack_size_mb = 256
  *   mcp_enabled = false
@@ -65,6 +66,10 @@ struct EditorSettings {
   Templates::ScriptKind new_script_kind = Templates::ScriptKind::kAngelScript;
   // Enable modal Vim keybindings in the built-in script editor.
   bool vim_mode = false;
+  // Console panel text scale as a percentage (100 = default 9 pt monospace).
+  static constexpr int kMinConsoleTextScale = 50;
+  static constexpr int kMaxConsoleTextScale = 300;
+  int console_text_scale = 100;
 #if defined(__APPLE__)
   // macOS Debug builds: set MTL_HUD_ENABLED=1 when Play launches the game, so
   // Metal's FPS and GPU statistics overlay is visible over the game window.
