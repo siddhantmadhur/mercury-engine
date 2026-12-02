@@ -59,9 +59,6 @@ class SceneViewportPanel : public wxPanel {
   void SyncFromController(float dt);
   void SetPreviewPoppedOut(bool popped_out);
   bool IsPreviewPoppedOut() const { return preview_popped_out_; }
-  // True while the user is actively moving the view or a script/model load is
-  // changing the scene, so the app can drive the canvas at an unlocked rate.
-  bool WantsUnlockedFps() const;
   void SetOnPopoutPreview(std::function<void(bool)> cb) {
     on_popout_preview_ = std::move(cb);
   }

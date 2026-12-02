@@ -35,6 +35,7 @@ inline const wxColour kAxisZ(74, 143, 226);
 }  // namespace Colors
 
 wxFont MonospaceFont(int point_delta = 0);
+wxFont ScaledMonospaceFont(int scale_percent, int point_delta = 0);
 wxFont HeaderFont(int point_delta = 0);
 
 // Fast RGBA8 -> wxBitmap conversion.
@@ -48,6 +49,7 @@ void DrawCheckerboard(wxGraphicsContext* gc, double x, double y, double w,
 
 wxGraphicsFont CachedGraphicsFont(wxGraphicsContext* gc, const wxFont& font,
                                   const wxColour& color);
+void ClearThemeCaches();
 
 // wxGraphicsContext-backed OverlayCanvas for Scene Viewport & gizmo overlays.
 class WxOverlayCanvas : public OverlayCanvas {

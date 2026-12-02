@@ -6,9 +6,9 @@
  * editor_app.h
  *
  * wxApp entrypoint hosting headless DefaultApplication + EditorScene. The
- * editor UI runs from a 60 fps timer; the scene canvas runs from a higher-rate
- * timer while it is being interacted with. Also manages LauncherFrame <->
- * EditorFrame transitions.
+ * editor UI and scene canvas run together at the maximum refresh rate
+ * supported by the active display. Also manages LauncherFrame <-> EditorFrame
+ * transitions.
  */
 #ifndef MERCURY_EDITOR_EDITOR_APP_H
 #define MERCURY_EDITOR_EDITOR_APP_H
@@ -32,10 +32,9 @@ class EditorExtensionLoader;
  *
  * Owns one headless `Mercury::DefaultApplication` and one
  * @ref Mercury::EditorScene for the whole process, and hosts either the
- * @ref LauncherFrame or the @ref EditorFrame. A 60 fps timer drives the editor
- * UI, the simulation and the scene canvas; while the user navigates the scene
- * viewport a second, unlocked timer drives only the Vulkan canvas so camera
- * movement stays responsive.
+ * @ref LauncherFrame or the @ref EditorFrame. A single display-paced timer
+ * drives the editor UI, the simulation and the scene canvas at the maximum
+ * refresh rate supported by the active display.
  *
  * The application never runs game scripts in-process. Play starts a separate
  * `mercury_player`; the editor asks that process for the scripts' fields with
@@ -53,9 +52,8 @@ class MercuryEditorApp : public wxApp {
 
  private:
   void OnTimer(wxTimerEvent& evt);
-  // Drives the Vulkan scene canvas at a higher rate while the user is
-  // interacting with it. The editor UI itself stays on the 60 fps timer.
-  void OnViewportTimer(wxTimerEvent& evt);
+  void ScheduleNextFrame(bool relaxed = false);
+  void UpdateDisplayFps(wxWindow* active_win);
   void ShowLauncherFrame();
   void ShowEditorFrame();
 
@@ -67,13 +65,12 @@ class MercuryEditorApp : public wxApp {
   LauncherFrame* launcher_frame_ = nullptr;
   EditorFrame* editor_frame_ = nullptr;
 
-  // 60 fps editor UI / simulation timer.
+  // Display-paced editor UI / simulation timer.
   wxTimer frame_timer_;
-  // Unlocked viewport render/present timer, only running while the scene
-  // canvas is being navigated or dragged.
-  wxTimer viewport_timer_;
+  int target_fps_ = 60;
   std::chrono::steady_clock::time_point last_tick_;
-  std::chrono::steady_clock::time_point last_viewport_tick_;
+  std::chrono::steady_clock::time_point next_tick_;
+  std::chrono::steady_clock::time_point last_fps_query_;
   bool in_tick_ = false;
   bool shutting_down_ = false;
 };

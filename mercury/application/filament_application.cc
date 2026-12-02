@@ -61,6 +61,9 @@ FilamentApplication::FilamentApplication(const std::string& window_title,
     : Application(window_title, initial_width, initial_height) {}
 
 FilamentApplication::~FilamentApplication() {
+  if (game_scene_) {
+    game_scene_->SetRenderHost(nullptr);
+  }
   if (engine_) {
     engine_->flushAndWait();
     DestroyOffscreen(scene_target_);

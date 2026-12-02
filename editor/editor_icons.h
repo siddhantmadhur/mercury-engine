@@ -55,6 +55,7 @@ enum class EditorIcon {
 
 // Returns a crisp multi-DPI wxBitmapBundle for the requested editor icon.
 wxBitmapBundle GetEditorIcon(EditorIcon icon, int size = 15);
+void ClearEditorIconCache();
 
 // Applies an icon on the left of a native wxButton/wxToggleButton and gives
 // comfortable horizontal padding without fighting the active GTK theme.

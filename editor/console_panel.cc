@@ -83,9 +83,9 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
   list_ = new wxListCtrl(
       this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
       wxLC_REPORT | wxLC_NO_HEADER | wxLC_SINGLE_SEL | wxBORDER_NONE);
-  list_->SetFont(MonospaceFont());
-  list_->InsertColumn(0, "Source", wxLIST_FORMAT_LEFT, 78);
+  list_->InsertColumn(0, "Source", wxLIST_FORMAT_LEFT, source_col_width_);
   list_->InsertColumn(1, "Message", wxLIST_FORMAT_LEFT, 700);
+  UpdateTextScale();
   root->Add(list_, 1, wxEXPAND);
 
   SetSizer(root);
@@ -97,7 +97,8 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
   });
 
   list_->Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
-    const int w = std::max(200, list_->GetClientSize().x - 94);
+    const int w =
+        std::max(200, list_->GetClientSize().x - (source_col_width_ + 16));
     list_->SetColumnWidth(1, w);
     evt.Skip();
   });
@@ -133,7 +134,33 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
   RebuildList(true);
 }
 
+void ConsolePanel::UpdateTextScale() {
+  const int scale = std::clamp(scene_.Settings().console_text_scale,
+                               EditorSettings::kMinConsoleTextScale,
+                               EditorSettings::kMaxConsoleTextScale);
+  last_text_scale_ = scale;
+  list_->SetFont(ScaledMonospaceFont(scale));
+  const int tag_width = list_->GetTextExtent("[editor]").x;
+  source_col_width_ = std::max(78, tag_width + 18);
+  list_->SetColumnWidth(0, source_col_width_);
+  const int msg_w =
+      std::max(200, list_->GetClientSize().x - (source_col_width_ + 16));
+  list_->SetColumnWidth(1, msg_w);
+}
+
+void ConsolePanel::ApplySettings() {
+  if (scene_.Settings().console_text_scale == last_text_scale_) return;
+  UpdateTextScale();
+  RebuildList(false);
+  list_->InvalidateBestSize();
+  list_->Refresh();
+  Layout();
+}
+
 void ConsolePanel::SyncFromController() {
+  if (scene_.Settings().console_text_scale != last_text_scale_) {
+    ApplySettings();
+  }
   const size_t version = scene_.ConsoleRef().GetVersion();
   if (version != last_version_ || filter_dirty_) {
     RebuildList(version != last_version_);

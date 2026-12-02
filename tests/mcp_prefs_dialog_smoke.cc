@@ -15,6 +15,7 @@
 #include <wx/checkbox.h>
 #include <wx/dialog.h>
 #include <wx/notebook.h>
+#include <wx/slider.h>
 #include <wx/spinctrl.h>
 #include <wx/textctrl.h>
 #include <wx/wx.h>
@@ -130,7 +131,8 @@ class McpPrefsSmokeApp : public wxApp {
     const bool cancel_is_clean = !scene_->Settings().mcp_enabled &&
                                  scene_->Settings().mcp_port == 49152 &&
                                  !scene_->Settings().mcp_ephemeral &&
-                                 !scene_->Settings().mcp_allow_edits;
+                                 !scene_->Settings().mcp_allow_edits &&
+                                 scene_->Settings().console_text_scale == 100;
     if (!cancel_is_clean) {
       wxPrintf("FAIL: Cancel applied MCP settings\n");
       exit_code_ = 1;
@@ -147,8 +149,8 @@ class McpPrefsSmokeApp : public wxApp {
     const EditorSettings& settings = scene_->Settings();
     if (!settings.mcp_enabled || settings.mcp_port != 50153 ||
         !settings.mcp_ephemeral || !settings.mcp_allow_edits ||
-        settings.mcp_write_config) {
-      wxPrintf("FAIL: Save did not persist the MCP settings\n");
+        settings.mcp_write_config || settings.console_text_scale != 160) {
+      wxPrintf("FAIL: Save did not persist the preferences settings\n");
       exit_code_ = 1;
     }
     if (scene_->Mcp().Url().find("127.0.0.1") == std::string::npos) {
@@ -186,6 +188,14 @@ class McpPrefsSmokeApp : public wxApp {
       wxPrintf("FAIL: expected General and MCP tabs\n");
       exit_code_ = 1;
     }
+    auto* console_scale = FindNamed<wxSlider>(dialog, "console_text_scale");
+    if (!console_scale) {
+      wxPrintf("FAIL: the console text scale slider is missing\n");
+      exit_code_ = 1;
+      dialog->EndModal(wxID_CANCEL);
+      return;
+    }
+    console_scale->SetValue(160);
     notebook->SetSelection(1);
     if (notebook->GetSelection() != 1) {
       wxPrintf("FAIL: could not switch to the MCP tab\n");

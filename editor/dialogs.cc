@@ -521,6 +521,42 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
                                    "Enable Vim mode in the built-in editor");
   vim_check->SetValue(scene.Settings().vim_mode);
 
+  auto* console_scale_lbl =
+      new wxStaticText(general, wxID_ANY, "Console Text Scale:");
+  auto* console_scale_row = new wxBoxSizer(wxHORIZONTAL);
+  const int initial_console_scale = std::clamp(
+      scene.Settings().console_text_scale, EditorSettings::kMinConsoleTextScale,
+      EditorSettings::kMaxConsoleTextScale);
+  auto* console_scale_slider =
+      new wxSlider(general, wxID_ANY, initial_console_scale,
+                   EditorSettings::kMinConsoleTextScale,
+                   EditorSettings::kMaxConsoleTextScale, wxDefaultPosition,
+                   wxDefaultSize, wxSL_HORIZONTAL);
+  console_scale_slider->SetName("console_text_scale");
+  console_scale_slider->SetToolTip(
+      "Scales the Console panel font size (50% - 300%). Increase this on "
+      "macOS if console output looks small.");
+  auto* console_scale_val = new wxStaticText(
+      general, wxID_ANY, wxString::Format("%d%%", initial_console_scale));
+  console_scale_val->SetMinSize(
+      wxSize(console_scale_val->GetTextExtent("300%").x + 6, -1));
+  auto* console_scale_reset = new wxButton(general, wxID_ANY, "Reset");
+  ApplyButtonPadding(console_scale_reset, 6);
+  console_scale_row->Add(console_scale_slider, 1, wxALIGN_CENTER_VERTICAL);
+  console_scale_row->Add(console_scale_val, 0,
+                         wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
+  console_scale_row->Add(console_scale_reset, 0, wxALIGN_CENTER_VERTICAL);
+  console_scale_slider->Bind(
+      wxEVT_SLIDER, [console_scale_slider, console_scale_val](wxCommandEvent&) {
+        console_scale_val->SetLabel(
+            wxString::Format("%d%%", console_scale_slider->GetValue()));
+      });
+  console_scale_reset->Bind(
+      wxEVT_BUTTON, [console_scale_slider, console_scale_val](wxCommandEvent&) {
+        console_scale_slider->SetValue(100);
+        console_scale_val->SetLabel("100%");
+      });
+
 #if defined(__APPLE__)
   wxStaticText* hud_lbl = nullptr;
   wxCheckBox* hud_check = nullptr;
@@ -551,6 +587,8 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   grid->Add(preset_row, 1, wxEXPAND);
   grid->Add(vim_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(vim_check, 0);
+  grid->Add(console_scale_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  grid->Add(console_scale_row, 1, wxEXPAND);
 #if defined(__APPLE__)
   if (hud_check) {
     grid->Add(hud_lbl, 0, wxALIGN_CENTER_VERTICAL);
@@ -782,6 +820,7 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
 
   scene.Settings().open_scripts_in_editor = open_choice->GetSelection() == 0;
   scene.Settings().vim_mode = vim_check->GetValue();
+  scene.Settings().console_text_scale = console_scale_slider->GetValue();
 #if defined(__APPLE__)
   if (hud_check) scene.Settings().show_metal_hud = hud_check->GetValue();
 #endif

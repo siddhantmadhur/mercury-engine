@@ -60,9 +60,8 @@ class MercuryAuiManager : public wxAuiManager {
  * Actions, Lore VCS). It forwards menu and toolbar commands to
  * @ref Mercury::EditorScene, which is the model; the frame is the view.
  *
- * Panels are synced from the controller either every 60 fps UI tick
- * (`SyncPanels`) or at the viewport's higher rate (`SyncViewports`). Closing a
- * project returns to the launcher; closing the frame exits the app.
+ * Panels are synced from the controller every frame (`SyncFromController`).
+ * Closing a project returns to the launcher; closing the frame exits the app.
  */
 class EditorFrame : public wxFrame {
  public:
@@ -71,13 +70,6 @@ class EditorFrame : public wxFrame {
   ~EditorFrame() override;
 
   void SyncFromController(float dt);
-  // Split so the app can drive the Vulkan viewport canvas from its own
-  // unlocked loop while the rest of the editor UI stays at 60fps.
-  void SyncPanels(float dt);
-  void SyncViewports(float dt);
-  // True while the scene viewport is being navigated/dragged, so the app
-  // should render it at an unlocked frame rate.
-  bool WantsUnlockedViewportFps() const;
   void SaveLayoutPerspective();
   bool ConfirmDiscardOrSave(const wxString& action_prompt,
                             bool include_scripts = false);

@@ -48,6 +48,9 @@ class EditorExtensionLoader {
   // The editor frame extension UI is created in. Setting a different frame
   // unloads the current modules; the next Update loads them for the new one.
   void SetFrame(EditorFrame* frame);
+  // Clears the frame pointer without touching the frame, when the frame has
+  // already begun destruction.
+  void DetachFrameIf(EditorFrame* frame);
 
   // Polls project/selection/play transitions. Call from the editor's UI tick.
   void Update();
