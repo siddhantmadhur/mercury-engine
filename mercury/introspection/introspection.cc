@@ -57,7 +57,114 @@ nlohmann::json FieldsJson(const std::vector<FieldInfo>& fields) {
     entry["element"] =
         field.type == FieldType::kList ? FieldTypeName(field.element_type) : "";
     entry["runtime_writable"] = field.runtime_writable;
+    // Clearer name for the same flag: it says whether the generic field API
+    // (AngelScript's SetFloat/SetBool/... and the runtime snapshot API) may
+    // write the field, not whether the component has a setter at all.
+    entry["script_field_writable"] = field.runtime_writable;
     out.push_back(std::move(entry));
+  }
+  return out;
+}
+
+// Runtime APIs that are not reflected fields. Native components keep their
+// methods in C++, so the schema carries a hand-maintained table; AngelScript
+// sees the same calls through the global wrappers in bindings_components.cc.
+nlohmann::json NativeMethodsJson(std::string_view component) {
+  struct Method {
+    const char* name;
+    const char* signature;
+    const char* doc;
+    const char* languages;
+  };
+  static const std::map<std::string_view, std::vector<Method>> kMethods = {
+      {"CharacterController",
+       {{"Move", "uint Move(Vector3 motion)",
+         "Moves with collision; returns CharacterCollisionFlags bits", "cpp"},
+        {"IsGrounded", "bool IsGrounded()",
+         "True when the last Move ended on walkable ground", "cpp"},
+        {"GetVelocity", "Vector3 GetVelocity()", "Velocity of the last Move",
+         "cpp"},
+        {"SetHeight", "void SetHeight(float height)",
+         "Changes the capsule height and rebuilds the shape", "cpp"},
+        {"SetCenter", "void SetCenter(Vector3 center)",
+         "Changes the capsule center", "cpp"},
+        {"SetRadius", "void SetRadius(float radius)",
+         "Changes the capsule radius", "cpp"},
+        {"CharacterMove", "float CharacterMove(Component, const Vector3 &in)",
+         "AngelScript form of CharacterController.Move", "as"},
+        {"CharacterGrounded", "bool CharacterGrounded(Component)",
+         "AngelScript form of CharacterController.IsGrounded", "as"},
+        {"CharacterVelocity", "Vector3 CharacterVelocity(Component)",
+         "AngelScript form of CharacterController.GetVelocity", "as"},
+        {"SetCollideWithCharacters", "void SetCollideWithCharacters(bool)",
+         "Turns character-character blocking on/off at run time", "cpp"}}},
+      {"Animator",
+       {{"SetFloat", "void SetFloat(string name, float value)",
+         "Sets a float parameter", "cpp"},
+        {"SetInteger", "void SetInteger(string name, int value)",
+         "Sets an int parameter", "cpp"},
+        {"SetBool", "void SetBool(string name, bool value)",
+         "Sets a bool parameter", "cpp"},
+        {"SetTrigger", "void SetTrigger(string name)",
+         "Sets a trigger parameter (consumed by the next transition)", "cpp"},
+        {"ResetTrigger", "void ResetTrigger(string name)",
+         "Clears a trigger parameter", "cpp"},
+        {"GetFloat", "float GetFloat(string name)", "Reads a float parameter",
+         "cpp"},
+        {"GetBool", "bool GetBool(string name)", "Reads a bool parameter",
+         "cpp"},
+        {"GetInteger", "int GetInteger(string name)", "Reads an int parameter",
+         "cpp"},
+        {"Play",
+         "void Play(string state, int layer = -1, float "
+         "normalizedTime = 0)",
+         "Jumps a layer to a state", "cpp"},
+        {"GetCurrentState", "string GetCurrentState(int layer = 0)",
+         "The current state's name", "cpp"},
+        {"AnimatorSetFloat",
+         "void AnimatorSetFloat(Component, const string &in, float)",
+         "AngelScript form of Animator.SetFloat", "as"},
+        {"AnimatorSetTrigger",
+         "void AnimatorSetTrigger(Component, const string &in)",
+         "AngelScript form of Animator.SetTrigger", "as"},
+        {"AnimatorPlay",
+         "void AnimatorPlay(Component, const string &in, int, float)",
+         "AngelScript form of Animator.Play", "as"},
+        {"AnimatorCurrentState", "string AnimatorCurrentState(Component, int)",
+         "AngelScript form of Animator.GetCurrentState", "as"}}},
+      {"MeshRenderer",
+       {{"SetModel", "void SetModel(string res_path)",
+         "Swaps the model through the model cache at run time", "cpp"},
+        {"MeshSetModel", "void MeshSetModel(Component, const string &in)",
+         "AngelScript form of MeshRenderer.SetModel", "as"}}},
+      {"UIDocument",
+       {{"rootVisualElement", "VisualElement* rootVisualElement()",
+         "Root of the runtime UI tree (null in the editor or on load "
+         "failure); use Q<Label>(name)->SetText from C++",
+         "cpp"}}},
+  };
+  nlohmann::json out = nlohmann::json::array();
+  const auto it = kMethods.find(component);
+  if (it == kMethods.end()) return out;
+  for (const Method& method : it->second) {
+    out.push_back({{"name", method.name},
+                   {"signature", method.signature},
+                   {"doc", method.doc},
+                   {"languages", nlohmann::json::array({method.languages})}});
+  }
+  return out;
+}
+
+nlohmann::json MethodsJson(const ComponentInfo& component) {
+  nlohmann::json out = NativeMethodsJson(component.name);
+  for (const MethodDesc& method : component.methods) {
+    const std::string signature =
+        method.arg.empty() ? "void " + method.name + "()"
+                           : "void " + method.name + "(" + method.arg + ")";
+    out.push_back({{"name", method.name},
+                   {"signature", signature},
+                   {"doc", "Callable from an Event field saved in the map"},
+                   {"languages", nlohmann::json::array({"cpp", "as"})}});
   }
   return out;
 }
@@ -302,7 +409,8 @@ void CollectFiles(const fs::path& root, std::vector<fs::path>& project_files,
     const std::string extension = entry.path().extension().string();
     if (extension == kProjectExtension || extension == kMapExtension ||
         extension == ".mprefab" || extension == kAssetExtension ||
-        extension == ".manim" || extension == kInputActionsExtension) {
+        extension == ".manim" || extension == kInputActionsExtension ||
+        extension == ".mimport") {
       project_files.push_back(entry.path());
     }
   }
@@ -312,12 +420,115 @@ void CollectFiles(const fs::path& root, std::vector<fs::path>& project_files,
 // ------------------------------------------------------------- Per-kind checks
 // --
 
+// The keys each format's loader reads, by section. The loader's own table:
+// keeping it next to the validation means a typo or an attribute/props mix-up
+// is reported with a line number instead of silently taking the default.
+const mtext::KeySpec kMmapKeys{"mmap", {"format", "editor_version"}, {}};
+const mtext::KeySpec kMprefabKeys{"mprefab", {"format", "editor_version"}, {}};
+const mtext::KeySpec kNodeKeys{
+    "node", {"name", "parent", "tag", "layer", "active", "instance"}, {}};
+const mtext::KeySpec kComponentKeys{"component",
+                                    {"type", "node", "index", "removed"},
+                                    {},
+                                    /*open_properties=*/true};
+const mtext::KeySpec kExtResourceKeys{
+    "ext_resource", {"id", "path", "type"}, {}};
+
+const mtext::KeySpec kProjectKeys{
+    "project",
+    {"format", "editor_version"},
+    {"name", "version", "main_map", "engine_version"}};
+const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
+const mtext::KeySpec kBuildKeys{
+    "build", {}, {"output", "target", "systems_target"}};
+const mtext::KeySpec kRenderKeys{"render",
+                                 {},
+                                 {"anti_aliasing", "fxaa", "fsr", "fsr_quality",
+                                  "render_scale", "fsr_sharpness"}};
+const mtext::KeySpec kPhysicsKeys{
+    "physics", {}, {"gravity", "tick_rate", "queries_hit_triggers"}};
+const mtext::KeySpec kLayersKeys{"layers", {}, {"names"}};
+const mtext::KeySpec kTagsKeys{"tags", {}, {"names"}};
+const mtext::KeySpec kInputKeys{"input", {}, {"actions"}};
+const mtext::KeySpec kImportKeys{"import", {}, {"model_convention"}};
+
+const mtext::KeySpec kMassetKeys{"masset",
+                                 {"format", "editor_version", "type"},
+                                 {},
+                                 /*open_properties=*/true};
+const mtext::KeySpec kMinputKeys{
+    "minput", {"format", "editor_version", "header", "class"}, {}};
+const mtext::KeySpec kInputMapKeys{"map", {"name"}, {}};
+const mtext::KeySpec kInputActionKeys{
+    "action", {"name", "type", "control"}, {"bindings", "composites"}};
+
+const mtext::KeySpec kManimModelKeys{
+    "model", {}, {"model", "loop_clips", "root_motion_node"}};
+const mtext::KeySpec kManimParameterKeys{
+    "parameter", {"name", "type", "default"}, {}};
+const mtext::KeySpec kManimLayerKeys{"layer", {"name"}, {"weight", "blending"}};
+const mtext::KeySpec kManimStateKeys{
+    "state",
+    {"layer", "name", "speed", "default"},
+    {"clip", "blend", "parameter", "parameter_y", "motions",
+     "speed_parameter"}};
+const mtext::KeySpec kManimTransitionKeys{
+    "transition",
+    {"layer", "from", "to"},
+    {"duration", "fixed_duration", "offset", "has_exit_time", "exit_time",
+     "conditions"}};
+
+const mtext::KeySpec kMimportKeys{
+    "mimport",
+    {"format", "editor_version"},
+    {"convention", "scale", "use_file_scale", "max_texture_size"}};
+const mtext::KeySpec kMimportMaterialKeys{
+    "material",
+    {"name"},
+    {"color", "emission", "metallic", "smoothness", "transmission", "ior",
+     "transmission_color", "thickness", "double_sided"}};
+
+void CheckSectionKeys(ValidationReport& report, const std::string& res_path,
+                      const mtext::Section& section, const mtext::KeySpec& spec,
+                      const std::vector<std::string>& known_keys) {
+  for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, spec)) {
+    const auto suggestions = Suggest(issue.key, known_keys, 1);
+    AddDiagnostic(report, "error", res_path, issue.line, issue.Message(),
+                  suggestions.empty() ? "" : suggestions.front());
+  }
+}
+
+std::vector<std::string> KeysOf(const mtext::KeySpec& spec) {
+  std::vector<std::string> keys;
+  for (auto key : spec.attributes) keys.emplace_back(key);
+  for (auto key : spec.properties) keys.emplace_back(key);
+  return keys;
+}
+
 void ValidateMapFile(ValidationReport& report, const Project& project,
                      const std::string& res_path,
                      const mtext::Document& document,
                      const TypeRegistry& registry,
                      const std::vector<std::string>& component_names,
                      const std::vector<std::string>& all_files) {
+  const std::vector<std::string> node_keys = KeysOf(kNodeKeys);
+  const std::vector<std::string> component_keys = KeysOf(kComponentKeys);
+  const std::vector<std::string> ext_keys = KeysOf(kExtResourceKeys);
+  for (const auto& section : document.sections) {
+    if (section.tag == "mmap") {
+      CheckSectionKeys(report, res_path, section, kMmapKeys, KeysOf(kMmapKeys));
+    } else if (section.tag == "mprefab") {
+      CheckSectionKeys(report, res_path, section, kMprefabKeys,
+                       KeysOf(kMprefabKeys));
+    } else if (section.tag == "node") {
+      CheckSectionKeys(report, res_path, section, kNodeKeys, node_keys);
+    } else if (section.tag == "component") {
+      CheckSectionKeys(report, res_path, section, kComponentKeys,
+                       component_keys);
+    } else if (section.tag == "ext_resource") {
+      CheckSectionKeys(report, res_path, section, kExtResourceKeys, ext_keys);
+    }
+  }
   // Declared external resources: their target must exist.
   std::map<std::string, std::string> ext_paths;  // id -> res path
   for (const auto& section : document.sections) {
@@ -380,6 +591,12 @@ void ValidateAssetFile(ValidationReport& report, const Project& project,
                        const TypeRegistry& registry,
                        const std::vector<std::string>& asset_type_names,
                        const std::vector<std::string>& all_files) {
+  for (const auto& section : document.sections) {
+    if (section.tag == "masset") {
+      CheckSectionKeys(report, res_path, section, kMassetKeys,
+                       KeysOf(kMassetKeys));
+    }
+  }
   Asset asset;
   std::string error;
   if (!LoadAssetFile(project.Resolve(res_path), asset, &error)) {
@@ -416,6 +633,22 @@ void ValidateAnimatorFile(ValidationReport& report, const Project& project,
                           const std::string& res_path,
                           const mtext::Document& document,
                           const std::vector<std::string>& all_files) {
+  // The section-level keys of each .manim table (misplaced keys included).
+  for (const auto& section : document.sections) {
+    const mtext::KeySpec* spec = nullptr;
+    if (section.tag == "model") {
+      spec = &kManimModelKeys;
+    } else if (section.tag == "parameter") {
+      spec = &kManimParameterKeys;
+    } else if (section.tag == "layer") {
+      spec = &kManimLayerKeys;
+    } else if (section.tag == "state") {
+      spec = &kManimStateKeys;
+    } else if (section.tag == "transition") {
+      spec = &kManimTransitionKeys;
+    }
+    if (spec) CheckSectionKeys(report, res_path, section, *spec, KeysOf(*spec));
+  }
   // The parameters [[parameter]] sections declare; states and transitions
   // may only name those.
   std::vector<std::string> parameters;
@@ -434,25 +667,41 @@ void ValidateAnimatorFile(ValidationReport& report, const Project& project,
         std::format("animator parameter \"{}\" is not declared", name),
         suggestions.empty() ? "" : suggestions.front());
   };
+  std::shared_ptr<Model> model;
+  std::string model_res;
   for (const auto& section : document.sections) {
     if (section.tag == "model") {
-      if (auto model = section.properties.Get("model")) {
-        if (auto resource = model->Get<mtext::Resource>()) {
-          CheckResRef(report, project, res_path, section.line, resource->path,
+      if (auto value = mtext::FindKey(section, "model")) {
+        if (auto resource = value->Get<mtext::Resource>()) {
+          model_res = resource->path;
+        } else if (auto text = value->ToString()) {
+          model_res = *text;
+        }
+        if (!model_res.empty()) {
+          CheckResRef(report, project, res_path, section.line, model_res,
                       all_files);
-        } else if (auto text = model->ToString()) {
-          CheckResRef(report, project, res_path, section.line, *text,
-                      all_files);
+          const fs::path file = project.Resolve(model_res);
+          if (!file.empty() && fs::exists(file)) {
+            const ModelImportSettings settings = ModelImportSettings::ForFile(
+                file.string(), ModelImportSettings{});
+            std::string load_error;
+            model = Model::Load(file.string(), settings, &load_error);
+            if (!model) {
+              AddDiagnostic(report, "warning", res_path, section.line,
+                            std::format("could not load model {}: {}",
+                                        model_res, load_error));
+            }
+          }
         }
       }
     } else if (section.tag == "state") {
-      check_parameter(section.properties.GetString("speed_parameter"),
+      check_parameter(mtext::GetStringKey(section, "speed_parameter"),
                       section.line);
-      check_parameter(section.properties.GetString("parameter"), section.line);
-      check_parameter(section.properties.GetString("parameter_y"),
+      check_parameter(mtext::GetStringKey(section, "parameter"), section.line);
+      check_parameter(mtext::GetStringKey(section, "parameter_y"),
                       section.line);
     } else if (section.tag == "transition") {
-      if (auto conditions = section.properties.Get("conditions")) {
+      if (auto conditions = mtext::FindKey(section, "conditions")) {
         if (auto array = conditions->Get<mtext::Array>()) {
           for (const auto& item : *array) {
             auto parts = item.Get<mtext::Array>();
@@ -465,6 +714,28 @@ void ValidateAnimatorFile(ValidationReport& report, const Project& project,
       }
     }
   }
+  if (!model) return;
+  for (const auto& section : document.sections) {
+    if (section.tag != "state") continue;
+    auto check_clip = [&](const std::string& clip, int line) {
+      if (clip.empty() || model->FindClip(clip)) return;
+      AddDiagnostic(
+          report, "warning", res_path, line,
+          std::format("state \"{}\" names clip \"{}\" which is "
+                      "not in {}",
+                      mtext::GetStringKey(section, "name"), clip, model_res));
+    };
+    check_clip(mtext::GetStringKey(section, "clip"), section.line);
+    if (auto motions = mtext::FindKey(section, "motions")) {
+      if (auto array = motions->Get<mtext::Array>()) {
+        for (const auto& item : *array) {
+          auto parts = item.Get<mtext::Array>();
+          if (!parts || parts->empty()) continue;
+          check_clip((*parts)[0].ToString().value_or(""), section.line);
+        }
+      }
+    }
+  }
 }
 
 void ValidateInputActionsFile(ValidationReport& report, const Project& project,
@@ -472,16 +743,25 @@ void ValidateInputActionsFile(ValidationReport& report, const Project& project,
                               const mtext::Document& document,
                               const std::vector<std::string>& all_files) {
   for (const auto& section : document.sections) {
-    if (section.tag != "minput") continue;
-    const std::string header = section.attributes.GetString("header");
-    if (!header.empty()) {
-      CheckResRef(report, project, res_path, section.line, header, all_files);
+    if (section.tag == "minput") {
+      CheckSectionKeys(report, res_path, section, kMinputKeys,
+                       KeysOf(kMinputKeys));
+      const std::string header = mtext::GetStringKey(section, "header");
+      if (!header.empty()) {
+        CheckResRef(report, project, res_path, section.line, header, all_files);
+      }
+    } else if (section.tag == "map") {
+      CheckSectionKeys(report, res_path, section, kInputMapKeys,
+                       KeysOf(kInputMapKeys));
+    } else if (section.tag == "action") {
+      CheckSectionKeys(report, res_path, section, kInputActionKeys,
+                       KeysOf(kInputActionKeys));
     }
   }
   std::set<std::string> names;
   for (const auto& section : document.sections) {
     if (section.tag != "action") continue;
-    const std::string name = section.attributes.GetString("name");
+    const std::string name = mtext::GetStringKey(section, "name");
     if (name.empty()) {
       AddDiagnostic(report, "warning", res_path, section.line,
                     "action has no name");
@@ -499,21 +779,53 @@ void ValidateProjectFile(ValidationReport& report, const Project& project,
                          const mtext::Document& document,
                          const std::vector<std::string>& all_files) {
   // Settings live in [tag.props] since format 2; older files kept them in
-  // the header's attributes.
+  // the header's attributes. FindKey still accepts the old place so the
+  // reference checks work while CheckKeys reports the misplacement.
   auto setting = [](const mtext::Section& section,
                     std::string_view key) -> std::string {
-    if (auto value = section.properties.Get(key)) {
-      if (auto text = value->ToString()) return *text;
-    }
-    return section.attributes.GetString(key);
+    return mtext::GetStringKey(section, key);
   };
   for (const auto& section : document.sections) {
+    const mtext::KeySpec* spec = nullptr;
+    if (section.tag == "project") {
+      spec = &kProjectKeys;
+    } else if (section.tag == "window") {
+      spec = &kWindowKeys;
+    } else if (section.tag == "build") {
+      spec = &kBuildKeys;
+    } else if (section.tag == "render") {
+      spec = &kRenderKeys;
+    } else if (section.tag == "physics") {
+      spec = &kPhysicsKeys;
+    } else if (section.tag == "layers") {
+      spec = &kLayersKeys;
+    } else if (section.tag == "tags") {
+      spec = &kTagsKeys;
+    } else if (section.tag == "input") {
+      spec = &kInputKeys;
+    } else if (section.tag == "import") {
+      spec = &kImportKeys;
+    }
+    if (spec) CheckSectionKeys(report, res_path, section, *spec, KeysOf(*spec));
     if (section.tag == "project") {
       CheckResRef(report, project, res_path, section.line,
                   setting(section, "main_map"), all_files);
     } else if (section.tag == "input") {
       CheckResRef(report, project, res_path, section.line,
                   setting(section, "actions"), all_files);
+    }
+  }
+}
+
+void ValidateMimportFile(ValidationReport& report, const std::string& res_path,
+                         const mtext::Document& document) {
+  for (const auto& section : document.sections) {
+    if (section.tag == "mimport") {
+      CheckSectionKeys(report, res_path, section, kMimportKeys,
+                       KeysOf(kMimportKeys));
+    } else if (section.tag == "material") {
+      CheckSectionKeys(report, res_path, section, kMimportMaterialKeys,
+                       KeysOf(kMimportMaterialKeys));
     }
   }
 }
@@ -654,6 +966,36 @@ ValidationReport ValidateProject(const Project& project) {
     file = "res://" + relative.lexically_relative(root).generic_string();
   }
 
+  // A project with C++ sources but no build target never runs its C++: both
+  // Play and inspect_runtime_entity fall back to the shared player. That is
+  // silent unless validation says so.
+  if (project.GetBuildTarget().empty()) {
+    const fs::path source_dir = root / "src";
+    std::error_code ec;
+    if (fs::is_directory(source_dir, ec) && !ec) {
+      bool has_cpp = false;
+      for (fs::directory_iterator it(source_dir, ec), end; it != end;
+           it.increment(ec)) {
+        if (ec) break;
+        const std::string extension = it->path().extension().string();
+        if (extension == ".cc" || extension == ".cpp" || extension == ".cxx") {
+          has_cpp = true;
+          break;
+        }
+        // Skip nothing else: a game may keep its sources in subfolders, but
+        // the common layout is src/*.cc; a shallow check keeps this cheap.
+      }
+      if (has_cpp) {
+        AddDiagnostic(
+            report, "warning", "res://src", 0,
+            "src/ has C++ sources but the project file has no [build] target, "
+            "so Play and inspect_runtime_entity run mercury_player and never "
+            "run this code",
+            "set build.target (manage_maps_and_settings update_settings)");
+      }
+    }
+  }
+
   for (const fs::path& file : project_files) {
     const std::string res_path = project.ToResPath(file);
     const std::string extension = file.extension().string();
@@ -715,6 +1057,8 @@ ValidationReport ValidateProject(const Project& project) {
           AddDiagnostic(report, "error", res_path, line, message);
         }
       }
+    } else if (extension == ".mimport") {
+      ValidateMimportFile(report, res_path, document);
     }
   }
   return report;
@@ -728,6 +1072,11 @@ std::string EngineSchemaJson() {
   const TypeRegistry& registry = TypeRegistry::Instance();
 
   nlohmann::json out;
+  out["runtime_writable_note"] =
+      "runtime_writable (also reported as script_field_writable) means the "
+      "field can be set through the generic script field API. It does not "
+      "mean the component has no runtime setter: see methods for the C++/"
+      "AngelScript API (for example CharacterController.Move).";
   nlohmann::json components = nlohmann::json::array();
   for (const ComponentInfo* component : registry.Components()) {
     nlohmann::json entry;
@@ -737,6 +1086,7 @@ std::string EngineSchemaJson() {
     entry["is_script"] = component->is_script;
     entry["removable"] = component->removable;
     entry["fields"] = FieldsJson(component->fields);
+    entry["methods"] = MethodsJson(*component);
     components.push_back(std::move(entry));
   }
   out["components"] = std::move(components);
@@ -872,6 +1222,92 @@ bool InspectAudioClip(const fs::path& file, const std::string& res_path,
   return true;
 }
 
+bool InspectAnimator(const fs::path& file, const std::string& res_path,
+                     std::string* json_out, std::string* error) {
+  std::string load_error;
+  std::vector<std::string> warnings;
+  auto controller =
+      AnimatorController::Load(file.string(), &load_error, &warnings);
+  if (!controller) {
+    if (error) *error = std::format("{}: {}", res_path, load_error);
+    return false;
+  }
+  nlohmann::json out;
+  out["path"] = res_path;
+  out["type"] = "AnimatorController";
+  out["model"] = controller->GetModel();
+  out["root_motion_node"] = controller->GetRootMotionNode();
+  nlohmann::json parameters = nlohmann::json::array();
+  for (const AnimatorParameter& parameter : controller->Parameters()) {
+    const char* type = "float";
+    switch (parameter.type) {
+      case AnimatorParameter::Type::kFloat:
+        type = "float";
+        break;
+      case AnimatorParameter::Type::kInt:
+        type = "int";
+        break;
+      case AnimatorParameter::Type::kBool:
+        type = "bool";
+        break;
+      case AnimatorParameter::Type::kTrigger:
+        type = "trigger";
+        break;
+    }
+    parameters.push_back({{"name", parameter.name},
+                          {"type", type},
+                          {"default", parameter.default_value}});
+  }
+  out["parameters"] = std::move(parameters);
+  nlohmann::json layers = nlohmann::json::array();
+  for (const AnimatorLayer& layer : controller->Layers()) {
+    nlohmann::json states = nlohmann::json::array();
+    for (const AnimatorState& state : layer.states) {
+      nlohmann::json motions = nlohmann::json::array();
+      for (const BlendMotion& motion : state.motions) {
+        motions.push_back({{"clip", motion.clip},
+                           {"threshold", motion.threshold},
+                           {"x", motion.position.x},
+                           {"y", motion.position.y},
+                           {"time_scale", motion.time_scale}});
+      }
+      states.push_back({{"name", state.name},
+                        {"clip", state.clip},
+                        {"speed", state.speed},
+                        {"speed_parameter", state.speed_parameter},
+                        {"blend", static_cast<int>(state.blend)},
+                        {"parameter", state.parameter},
+                        {"parameter_y", state.parameter_y},
+                        {"motions", std::move(motions)}});
+    }
+    nlohmann::json transitions = nlohmann::json::array();
+    for (const AnimatorTransition& transition : layer.transitions) {
+      nlohmann::json conditions = nlohmann::json::array();
+      for (const AnimatorCondition& condition : transition.conditions) {
+        conditions.push_back({{"parameter", condition.parameter},
+                              {"mode", static_cast<int>(condition.mode)},
+                              {"threshold", condition.threshold}});
+      }
+      transitions.push_back({{"from", transition.from},
+                             {"to", transition.to},
+                             {"duration", transition.duration},
+                             {"has_exit_time", transition.has_exit_time},
+                             {"exit_time", transition.exit_time},
+                             {"conditions", std::move(conditions)}});
+    }
+    layers.push_back({{"name", layer.name},
+                      {"weight", layer.weight},
+                      {"additive", layer.additive},
+                      {"default_state", layer.default_state},
+                      {"states", std::move(states)},
+                      {"transitions", std::move(transitions)}});
+  }
+  out["layers"] = std::move(layers);
+  out["warnings"] = warnings;
+  if (json_out) *json_out = out.dump(2);
+  return true;
+}
+
 bool InspectDataAsset(const fs::path& file, const std::string& res_path,
                       std::string* json_out, std::string* error) {
   Asset asset;
@@ -932,6 +1368,9 @@ bool InspectAsset(const Project& project, std::string_view res_path,
 
   if (res_path.ends_with(kAssetExtension)) {
     return InspectDataAsset(file, std::string(res_path), json_out, error);
+  }
+  if (res_path.ends_with(".manim")) {
+    return InspectAnimator(file, std::string(res_path), json_out, error);
   }
   const std::string type = AssetDatabase::TypeFromExtension(res_path);
   if (type == "Model") {

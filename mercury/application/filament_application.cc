@@ -28,6 +28,7 @@
 #include "os/filesystem.h"
 #include "properties/camera.h"
 #include "properties/transform.h"
+#include "scene/map_scene.h"
 
 namespace Mercury {
 
@@ -65,6 +66,7 @@ FilamentApplication::~FilamentApplication() {
     DestroyOffscreen(scene_target_);
     DestroyOffscreen(preview_target_);
     DestroyOffscreen(ui_preview_target_);
+    DestroyOffscreen(capture_target_);
     if (scene_view_) scene_view_->setColorGrading(nullptr);
     if (color_grading_) {
       engine_->destroy(color_grading_);
@@ -562,6 +564,28 @@ void FilamentApplication::Render() {
     }
   }
 
+  // Headless capture. There is no window to read back, so render the main
+  // camera into a dedicated offscreen target. The readback is issued here
+  // (inside the frame) and written after endFrame, like the window capture.
+  const bool headless_capturing =
+      IsHeadless() && main && !capture_path_.empty() &&
+      frame_counter_ >= capture_frame_ && !capture_ready_;
+  if (headless_capturing) {
+    const uint32_t w = std::max(1u, window_width);
+    const uint32_t h = std::max(1u, window_height);
+    EnsureOffscreen(capture_target_, w, h, scene_renderer_.scene(), false);
+    const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
+    scene_sky_->setColor(
+        ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
+    SetupCamera(capture_target_.camera, *main);
+    ApplyPostProcess(capture_target_.view, render_settings, *main, true);
+    scene_renderer_.SetSkyboxForClear(main->clear ==
+                                      static_cast<int>(CameraClear::kSkybox));
+    capture_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
+    renderer_->render(capture_target_.view);
+    ReadOffscreen(capture_target_);
+  }
+
   // The editor's scene viewport.
   if (scene_texture_enabled_ && scene_target_.target) {
     if (main) {
@@ -664,6 +688,14 @@ void FilamentApplication::Render() {
     engine_->flushAndWait();
     if (capture_ready_) {
       WriteCapture(capture_pixels_, capture_width_, capture_height_);
+    }
+  }
+  if (headless_capturing) {
+    engine_->flushAndWait();
+    if (capture_target_.has_pixels) {
+      WriteCapture(capture_target_.pixels, capture_target_.width,
+                   capture_target_.height);
+      capture_target_.has_pixels = false;
     }
   }
 
@@ -829,9 +861,23 @@ bool FilamentApplication::CopyUIPreviewPixels(int& width, int& height,
 }
 
 void FilamentApplication::RequestCapture(const std::string& file) {
-  capture_path_ = file;
+  // Like dumps, a relative capture path belongs to the project root, not to
+  // whatever directory the player was launched from.
+  std::filesystem::path path(file);
+  if (path.is_relative()) {
+    if (auto* scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+      if (const auto project = scene->GetProject()) {
+        path = project->GetRoot() / path;
+      }
+    }
+  }
+  capture_path_ = path.string();
   capture_frame_ = frame_counter_;
   capture_quit_ = false;
+  if (IsHeadless()) {
+    PDebug::info("Headless capture of {} will render offscreen this frame",
+                 capture_path_);
+  }
 }
 
 void FilamentApplication::ReadCaptureSettings() {

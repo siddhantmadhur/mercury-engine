@@ -98,6 +98,15 @@ class Application : public RenderHost {
   bool IsHeadless() const { return headless_; }
 
   /**
+   * @brief True while the active MapScene is waiting for background models
+   *
+   * The player uses this to keep `--frames` and the input script's frame
+   * counter on "map ready" time, so a slow import cannot consume the whole
+   * frame budget before the map exists.
+   */
+  bool IsMapLoading() const;
+
+  /**
    * Initializes the application, renderer, and active scene without entering
    * a blocking GLFW event loop (for external UI event loops).
    */
@@ -165,9 +174,13 @@ class Application : public RenderHost {
   // (MERCURY_INPUT_SCRIPT). Backends without readback log a warning.
   virtual void RequestCapture(const std::string& file);
 
-  // A dump requested by the input script is written after this frame's
-  // simulation, so it sees the results of OnFrame, ticks and physics.
-  void WritePendingDump();
+  // True while a requested capture has not been written yet. `quit` waits
+  // for this so a script's last-frame capture is not lost.
+  virtual bool HasPendingCapture() const { return false; }
+
+  // Dumps requested by the input script are written after this frame's
+  // simulation, so they see the results of OnFrame, ticks and physics.
+  void WritePendingDumps();
 
   static void HandleResize(GLFWwindow* window, int32_t width, int32_t height);
   static void HandleKeyCallback(GLFWwindow* window, int key, int scancode,
@@ -198,11 +211,26 @@ class Application : public RenderHost {
   InputScript input_script_;
   uint64_t script_frame_ = 0;
   bool quit_after_frame_ = false;
+  int quit_wait_frames_ = 0;
   struct PendingDump {
     std::string file;
     std::vector<std::string> nodes;
   };
-  std::optional<PendingDump> pending_dump_;
+  std::vector<PendingDump> pending_dumps_;
+
+  // Live input from the MCP play_input tool. PlaySession launches the game
+  // with MERCURY_INPUT_STDIN=1 and writes one command per line to its stdin.
+  bool stdin_input_ = false;
+  std::string stdin_buffer_;
+  std::vector<std::string> stdin_lines_;
+  void PollLiveInput();
+
+  // MERCURY_STATUS_FILE (set by PlaySession): a small JSON snapshot every
+  // few frames, so the editor's play_status can tell a healthy idle game
+  // from a hung one.
+  std::string status_path_;
+  uint64_t frame_index_ = 0;
+  void WriteStatusFile();
 
   GLFWimage* current_cursor = nullptr;
   GLFWcursor* cursor_ = nullptr;

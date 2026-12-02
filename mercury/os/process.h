@@ -52,6 +52,11 @@ class Process {
   // call. Safe to call every frame.
   std::vector<std::string> TakeOutput();
 
+  // Writes to the child's stdin (the player reads one live input command per
+  // line when started with MERCURY_INPUT_STDIN=1). False when the child has
+  // no stdin pipe or has exited.
+  bool WriteStdin(std::string_view text);
+
  private:
   // Keeps a runaway child from growing the editor's heap without bound.
   static constexpr size_t kMaxBufferedOutputBytes = 1024 * 1024;
@@ -63,9 +68,11 @@ class Process {
 #if defined(_WIN32)
   void* process_ = nullptr;  // HANDLE
   void* read_pipe_ = nullptr;
+  void* write_pipe_ = nullptr;  // child stdin
 #else
   int pid_ = -1;
   int read_fd_ = -1;
+  int write_fd_ = -1;
 #endif
   std::atomic<bool> running_{false};
   std::optional<int> exit_code_;

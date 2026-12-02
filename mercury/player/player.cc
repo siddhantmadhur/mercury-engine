@@ -5,6 +5,7 @@
 #include "player.h"
 
 #include <charconv>
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -329,7 +330,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     return 1;
   }
   // Models load on background threads while the window shows black.
-  scene->BeginInstantiate(std::move(map));
+  scene->BeginInstantiate(std::move(map), false, map_path);
   application->SetGameScene(std::move(scene));
   if (frames > 0) {
     // The same machinery the benchmark and scripted input drive Run() with:
@@ -339,7 +340,22 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
       PDebug::error("Could not initialize application");
       return 1;
     }
-    for (int i = 0; i < frames; i++) application->StepFrame();
+    // Frames count from "map ready". A map whose models import on a worker
+    // thread must not burn the whole budget before it exists. The cap keeps
+    // a failed import (or a map that never finishes loading) from hanging
+    // the run forever.
+    int simulated = 0;
+    const auto wait_started = std::chrono::steady_clock::now();
+    while (simulated < frames) {
+      const bool loading = application->IsMapLoading();
+      application->StepFrame();
+      if (!loading) simulated++;
+      if (std::chrono::steady_clock::now() - wait_started >
+          std::chrono::seconds(120)) {
+        PDebug::error("Timed out waiting for the map to load");
+        break;
+      }
+    }
     application.reset();
     return 0;
   }

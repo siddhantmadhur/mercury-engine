@@ -1080,6 +1080,7 @@ ToolResult OperationError(const Operation* op, size_t index,
 
 ToolResult ApplySceneOperations(EditorScene& scene, const json& args) {
   if (!args.is_object()) return ErrorResult("arguments must be an object");
+  scene.RefreshScriptSchemaIfChanged();
   Failure top;
   if (!CheckKeys(args, {"operations", "select", "dry_run"}, "the arguments",
                  &top)) {

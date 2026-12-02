@@ -21,16 +21,19 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include <wx/app.h>
 #include <wx/timer.h>
 
+#include "cmake_build.h"
 #include "console.h"
 #include "editor_scene.h"
 #include "editor_settings.h"
 #include "mcp/tool_registry.h"
+#include "input/input_script.h"
 #include "mcp/tools/console_json.h"
 #include "mcp/tools/play.h"
 #include "os/filesystem.h"
@@ -177,11 +180,24 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   // There is no UI to confirm the prompt here, and PlaySession::Begin fails
   // closed for an untrusted C++ project. Report the reason as a tool error
   // rather than returning a "running" state that never starts.
-  if (!project->GetBuildTarget().empty() &&
+  const std::string target = project->GetBuildTarget();
+  if (!target.empty() &&
       !scene.Settings().IsProjectTrusted(project->GetRoot())) {
-    return Fail(
+    ToolResult result = Fail(
         "project is not trusted to run native code; open the editor "
         "and confirm the trust prompt");
+    result.result["suggestion"] =
+        "use Project > Trust Editor Systems in the editor, then retry";
+    return result;
+  }
+
+  fs::path executable;
+  if (target.empty()) {
+    executable = PlaySession::PlayerPath();
+  } else {
+    const fs::path build_dir =
+        project->GetRoot() / ".mercury" / "build" / "debug";
+    executable = cmake_build::ProjectExecutable(build_dir, target);
   }
 
   const uint64_t console_cursor = scene.ConsoleRef().LatestCursor();
@@ -195,6 +211,8 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   RememberMap(scene, map);
   return Ok({{"state", StateName(play.GetState())},
              {"map", map},
+             {"target", target},
+             {"executable", executable.string()},
              {"console_cursor", console_cursor}});
 }
 
@@ -212,6 +230,35 @@ ToolResult PlayStatus(EditorScene& scene, const json&) {
   json result = {{"state", StateName(play.GetState())},
                  {"last_build_succeeded", play.LastBuildSucceeded()}};
   if (auto map = KnownMap(scene)) result["map"] = *map;
+  if (auto project = scene.GetProject()) {
+    const std::string target = project->GetBuildTarget();
+    result["target"] = target;
+    if (!target.empty()) {
+      const fs::path build_dir =
+          project->GetRoot() / ".mercury" / "build" / "debug";
+      result["executable"] =
+          cmake_build::ProjectExecutable(build_dir, target).string();
+    } else {
+      result["executable"] = PlaySession::PlayerPath().string();
+    }
+  }
+  // The game writes this snapshot every few frames; a missing or stale file
+  // while running is itself information (a hung process).
+  if (play.IsRunning()) {
+    const fs::path& status_path = play.StatusPath();
+    std::error_code ec;
+    if (!status_path.empty() && fs::exists(status_path, ec) && !ec) {
+      if (const auto text = os::ReadText(status_path)) {
+        const json status = json::parse(*text, nullptr, false);
+        if (!status.is_discarded()) {
+          for (const char* key :
+               {"frames", "fps", "map_loading", "script_frame", "headless"}) {
+            if (status.contains(key)) result[key] = status[key];
+          }
+        }
+      }
+    }
+  }
   return Ok(std::move(result));
 }
 
@@ -321,6 +368,9 @@ ToolResult PlayLogs(EditorScene& scene, const json& args) {
 
 constexpr auto kInspectPollInterval = std::chrono::milliseconds(100);
 constexpr auto kInspectDeadline = std::chrono::seconds(120);
+// A C++ project's first configure and build can take minutes; this covers
+// that step only, before the run's own deadline starts.
+constexpr auto kInspectBuildDeadline = std::chrono::seconds(540);
 constexpr size_t kInspectLogTail = 50;
 
 class InspectPollTimer : public wxTimer {
@@ -346,6 +396,13 @@ struct InspectJob {
   std::vector<std::string> output;
   std::chrono::steady_clock::time_point deadline;
   std::unique_ptr<InspectPollTimer> timer;
+  // Native (C++) projects: build the game target first, then run that
+  // executable instead of the stock mercury_player.
+  fs::path executable;
+  fs::path project_file;
+  std::string map;
+  uint32_t frames = 0;
+  bool waiting_for_build = false;
 };
 
 std::unique_ptr<InspectJob>& ActiveInspect() {
@@ -371,6 +428,23 @@ void RemoveInspectFiles(InspectJob& job) {
     fs::remove(job.script_path, ec);
     fs::remove(job.script_path.parent_path(), ec);  // .mercury/tmp if empty
   }
+}
+
+bool LaunchInspectProcess(InspectJob& job, std::string* error) {
+  auto process = std::make_unique<os::Process>();
+  const std::vector<std::string> player_args = {job.executable.string(),
+                                                job.project_file.string(),
+                                                "--map",
+                                                job.map,
+                                                "--headless",
+                                                "--frames",
+                                                std::to_string(job.frames + 5)};
+  if (!process->Start(player_args, job.scene->GetProject()->GetRoot(), error,
+                      {"MERCURY_INPUT_SCRIPT=" + job.script_path.string()})) {
+    return false;
+  }
+  job.process = std::move(process);
+  return true;
 }
 
 bool ParseUint(const json& value, uint32_t* out) {
@@ -515,7 +589,11 @@ void FinishInspectJob(std::unique_ptr<InspectJob> job,
                  {"frames_run", ok ? job->frames_run : 0},
                  {"dumps", std::move(dumps)},
                  {"errors", std::move(errors)},
-                 {"log_tail", std::move(log_tail)}};
+                 {"log_tail", std::move(log_tail)},
+                 {"executable", job->executable.string()},
+                 {"target", alive && job->scene && job->scene->GetProject()
+                                ? job->scene->GetProject()->GetBuildTarget()
+                                : ""}};
   if (!ok) {
     if (!forced_error.empty()) {
       result["error"] = forced_error;
@@ -649,11 +727,23 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
     }
   }
 
-  const fs::path player = PlaySession::PlayerPath();
-  if (player.empty()) {
-    done(
-        Fail("mercury_player was not found next to the editor; build the "
-             "mercury_player target to use inspect_runtime_entity"));
+  const std::string build_target = project->GetBuildTarget();
+  fs::path executable;
+  if (build_target.empty()) {
+    executable = PlaySession::PlayerPath();
+    if (executable.empty()) {
+      done(
+          Fail("mercury_player was not found next to the editor; build the "
+               "mercury_player target to use inspect_runtime_entity"));
+      return;
+    }
+  } else if (!scene.Settings().IsProjectTrusted(project->GetRoot())) {
+    ToolResult result = Fail(
+        "project is not trusted to run native code; open the editor and "
+        "confirm the trust prompt");
+    result.result["suggestion"] =
+        "use Project > Trust Editor Systems in the editor, then retry";
+    done(std::move(result));
     return;
   }
   std::string cache_error;
@@ -713,33 +803,307 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
     return;
   }
 
-  auto process = std::make_unique<os::Process>();
-  const std::vector<std::string> player_args = {
-      player.string(), project->GetFile().string(), "--map", map, "--headless",
-      "--frames",      std::to_string(frames + 5)};
-  if (!process->Start(player_args, project->GetRoot(), &error,
-                      {"MERCURY_INPUT_SCRIPT=" + script_path.string()})) {
-    done(Fail("could not start mercury_player: " + error));
-    fs::remove(script_path, ec);
-    fs::remove(temp_dir, ec);
-    return;
-  }
-
   auto job = std::make_unique<InspectJob>();
   job->scene = &scene;
   job->lifetime = scene.LifetimeToken();
   job->done = std::move(done);
   job->script_path = script_path;
   job->frames_run = static_cast<int>(frames);
-  job->process = std::move(process);
   job->deadline = std::chrono::steady_clock::now() + kInspectDeadline;
   job->dump_paths = std::move(dump_paths);
   job->dump_frames = std::move(dump_frames);
+  job->project_file = project->GetFile();
+  job->map = map;
+  job->frames = frames;
+
+  if (!build_target.empty()) {
+    // The game's C++ is only in its own executable. Build it through the
+    // same PlaySession path (same trust gate, SDK and lock) as Play, then
+    // launch that executable below once the build finishes.
+    std::string build_error;
+    const fs::path build_dir =
+        os::EnsureProjectBuildDir(project->GetRoot(), "debug", &build_error);
+    if (build_dir.empty()) {
+      job->done(Fail("Project build: " + build_error));
+      return;
+    }
+    job->executable = cmake_build::ProjectExecutable(build_dir, build_target);
+    scene.PlayRef().Build(*project);
+    if (scene.PlayRef().IsBusy()) {
+      job->waiting_for_build = true;
+      // A cold configure+build can take minutes; the run's 120 s deadline
+      // applies once the build is done.
+      job->deadline = std::chrono::steady_clock::now() + kInspectBuildDeadline;
+    } else if (!scene.PlayRef().LastBuildSucceeded()) {
+      job->done(Fail("the C++ build could not start; see the editor Console"));
+      return;
+    }
+  } else {
+    job->executable = executable;
+  }
+
+  if (!job->waiting_for_build) {
+    std::string start_error;
+    if (!LaunchInspectProcess(*job, &start_error)) {
+      job->done(Fail("could not start " + job->executable.string() + ": " +
+                     start_error));
+      fs::remove(script_path, ec);
+      fs::remove(temp_dir, ec);
+      return;
+    }
+  }
   if (wxTheApp) {
     job->timer = std::make_unique<InspectPollTimer>();
     job->timer->Start(static_cast<int>(kInspectPollInterval.count()));
   }
   ActiveInspect() = std::move(job);
+}
+
+// ------------------------------------------------------- play_input/artifact
+
+bool ValidateLiveInputLine(const std::string& line, std::string* error) {
+  const auto first = line.find_first_not_of(" \t\r");
+  if (first == std::string::npos) {
+    *error = "input lines must not be empty";
+    return false;
+  }
+  std::istringstream words(line);
+  std::string command;
+  words >> command;
+  static const char* kAllowed[] = {"press", "release", "tap", "mouse",
+                                   "look",  "hold",    "wait"};
+  if (std::find(std::begin(kAllowed), std::end(kAllowed), command) ==
+      std::end(kAllowed)) {
+    *error = "input command \"" + command +
+             "\" is not allowed; use press, release, tap, mouse, look, hold "
+             "or wait";
+    return false;
+  }
+  InputScript probe;
+  return probe.LoadFromString("0 " + line + "\n", error);
+}
+
+ToolResult PlayInput(EditorScene& scene, const json& args) {
+  auto project = scene.GetProject();
+  if (!project) return Fail("no project is open");
+  if (!scene.PlayRef().IsRunning()) {
+    return Fail("no Play session is running; call play_start first");
+  }
+  if (!args.contains("lines") || !args.at("lines").is_array()) {
+    return Fail("\"lines\" must be an array of input command strings");
+  }
+  std::vector<std::string> lines;
+  for (const json& value : args.at("lines")) {
+    if (!value.is_string()) {
+      return Fail("\"lines\" must contain only strings");
+    }
+    std::string error;
+    const std::string line = value.get<std::string>();
+    if (!ValidateLiveInputLine(line, &error)) return Fail(error);
+    lines.push_back(line);
+  }
+  for (const std::string& line : lines) {
+    if (!scene.PlayRef().WriteInput(line)) {
+      return Fail("could not write to the game process; is it still running?");
+    }
+  }
+  return Ok({{"sent", lines.size()}});
+}
+
+enum class ArtifactKind { kDump, kCapture };
+
+struct PlayArtifactJob {
+  EditorScene* scene = nullptr;
+  std::weak_ptr<const void> lifetime;
+  mcp::ToolDone done;
+  ArtifactKind kind = ArtifactKind::kDump;
+  fs::path file;
+  std::string relative;
+  std::chrono::steady_clock::time_point deadline;
+  uintmax_t last_size = 0;
+  int stable_polls = 0;
+  std::unique_ptr<wxTimer> timer;
+};
+
+class PlayArtifactTimer : public wxTimer {
+ public:
+  void Notify() override { mcp::TickPlayArtifacts(); }
+};
+
+std::unique_ptr<PlayArtifactJob>& ActiveArtifact() {
+  static std::unique_ptr<PlayArtifactJob> job;
+  return job;
+}
+
+void StopArtifactTimer(PlayArtifactJob& job) {
+  if (!job.timer) return;
+  job.timer->Stop();
+  if (wxTheApp) {
+    wxTheApp->CallAfter(
+        [timer = std::shared_ptr<wxTimer>(std::move(job.timer))] {});
+  }
+}
+
+void FinishPlayArtifact(std::unique_ptr<PlayArtifactJob> job,
+                        const std::string& forced_error) {
+  StopArtifactTimer(*job);
+  const bool alive = !job->lifetime.expired();
+  json result = {{"ok", false}, {"path", job->relative}};
+  if (alive) result["absolute_path"] = job->file.string();
+  std::string error = forced_error;
+  if (!alive) error = "editor shutting down";
+  if (error.empty() && job->kind == ArtifactKind::kDump) {
+    const auto text = os::ReadText(job->file);
+    if (!text) {
+      error = "could not read the dump";
+    } else {
+      try {
+        const json document = json::parse(*text);
+        result["nodes"] = document.value("nodes", json::array());
+        result["errors"] = document.value("errors", json::array());
+      } catch (const json::exception&) {
+        error = "the dump is not valid JSON";
+      }
+    }
+  } else if (error.empty()) {
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(job->file, ec);
+    if (ec || size == 0) {
+      error = "could not read the capture";
+    } else {
+      result["bytes"] = size;
+    }
+  }
+  const bool ok = error.empty();
+  result["ok"] = ok;
+  if (!ok) result["error"] = error;
+  mcp::ToolDone done = std::move(job->done);
+  done(ToolResult{ok, std::move(result), {}});
+}
+
+bool StartPlayArtifact(EditorScene& scene, ArtifactKind kind,
+                       const std::string& relative, mcp::ToolDone& done) {
+  if (ActiveArtifact()) return false;
+  auto project = scene.GetProject();
+  if (!project) return false;
+  auto job = std::make_unique<PlayArtifactJob>();
+  job->scene = &scene;
+  job->lifetime = scene.LifetimeToken();
+  job->done = std::move(done);
+  job->kind = kind;
+  job->relative = relative;
+  job->file = project->GetRoot() / relative;
+  job->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (wxTheApp) {
+    job->timer = std::make_unique<PlayArtifactTimer>();
+    job->timer->Start(50);
+  }
+  ActiveArtifact() = std::move(job);
+  return true;
+}
+
+std::string ArtifactStamp() {
+  return std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
+void PlayDumpTool(EditorScene& scene, const json& args, mcp::ToolDone done) {
+  if (!scene.PlayRef().IsRunning()) {
+    done(Fail("no Play session is running; call play_start first"));
+    return;
+  }
+  if (ActiveArtifact()) {
+    done(Fail("a play_dump or play_capture is already waiting"));
+    return;
+  }
+  auto project = scene.GetProject();
+  if (!project) {
+    done(Fail("no project is open"));
+    return;
+  }
+  std::vector<std::string> nodes;
+  if (args.contains("nodes") && !args.at("nodes").is_null()) {
+    if (!args.at("nodes").is_array()) {
+      done(Fail("\"nodes\" must be an array of node paths"));
+      return;
+    }
+    for (const json& value : args.at("nodes")) {
+      if (!value.is_string()) {
+        done(Fail("\"nodes\" must contain only node paths"));
+        return;
+      }
+      const std::string path = value.get<std::string>();
+      if (path.find(';') != std::string::npos ||
+          path.find('\n') != std::string::npos) {
+        done(Fail("a \"nodes\" entry must not contain ';' or a newline"));
+        return;
+      }
+      if (path == "*") {
+        nodes.clear();
+        break;
+      }
+      nodes.push_back(path);
+    }
+  }
+  std::string cache_error;
+  const fs::path cache = project->EnsureCacheDir(&cache_error);
+  if (cache.empty()) {
+    done(Fail("Project cache: " + cache_error));
+    return;
+  }
+  const fs::path tmp = cache / "tmp";
+  std::error_code ec;
+  fs::create_directories(tmp, ec);
+  if (ec) {
+    done(Fail("Project cache tmp: " + ec.message()));
+    return;
+  }
+  const std::string relative =
+      ".mercury/tmp/play_dump_" + ArtifactStamp() + ".json";
+  std::string command = "dump " + relative;
+  for (size_t i = 0; i < nodes.size(); i++) {
+    command += (i == 0 ? " " : ";") + nodes[i];
+  }
+  if (!scene.PlayRef().WriteInput(command)) {
+    done(Fail("could not write to the game process; is it still running?"));
+    return;
+  }
+  if (!StartPlayArtifact(scene, ArtifactKind::kDump, relative, done)) {
+    done(Fail("could not start the dump"));
+  }
+}
+
+void PlayCaptureTool(EditorScene& scene, const json&, mcp::ToolDone done) {
+  if (!scene.PlayRef().IsRunning()) {
+    done(Fail("no Play session is running; call play_start first"));
+    return;
+  }
+  if (ActiveArtifact()) {
+    done(Fail("a play_dump or play_capture is already waiting"));
+    return;
+  }
+  auto project = scene.GetProject();
+  if (!project) {
+    done(Fail("no project is open"));
+    return;
+  }
+  std::string cache_error;
+  const fs::path cache = project->EnsureCacheDir(&cache_error);
+  if (cache.empty()) {
+    done(Fail("Project cache: " + cache_error));
+    return;
+  }
+  std::error_code ec;
+  fs::create_directories(cache / "tmp", ec);
+  const std::string relative =
+      ".mercury/tmp/play_capture_" + ArtifactStamp() + ".png";
+  if (!scene.PlayRef().WriteInput("capture " + relative)) {
+    done(Fail("could not write to the game process; is it still running?"));
+    return;
+  }
+  if (!StartPlayArtifact(scene, ArtifactKind::kCapture, relative, done)) {
+    done(Fail("could not start the capture"));
+  }
 }
 
 }  // namespace
@@ -755,6 +1119,46 @@ void TickRuntimeInspect() {
     std::unique_ptr<InspectJob> job = std::move(slot);
     FinishInspectJob(std::move(job), "editor shutting down");
     return;
+  }
+  if (slot->waiting_for_build) {
+    PlaySession& play = slot->scene->PlayRef();
+    if (play.IsBusy()) {
+      play.Update();
+      if (play.IsBusy()) {
+        if (std::chrono::steady_clock::now() < slot->deadline) return;
+        play.Stop();
+        std::unique_ptr<InspectJob> job = std::move(slot);
+        FinishInspectJob(std::move(job),
+                         "the C++ build did not finish in time and was "
+                         "cancelled; see the editor Console");
+        return;
+      }
+    }
+    if (!play.LastBuildSucceeded()) {
+      std::unique_ptr<InspectJob> job = std::move(slot);
+      FinishInspectJob(std::move(job),
+                       "the C++ build failed; see the editor Console or "
+                       "play_logs for diagnostics");
+      return;
+    }
+    std::error_code ec;
+    if (!fs::exists(slot->executable, ec) || ec) {
+      std::unique_ptr<InspectJob> job = std::move(slot);
+      FinishInspectJob(std::move(job), "the C++ build succeeded but " +
+                                           slot->executable.string() +
+                                           " was not produced");
+      return;
+    }
+    slot->waiting_for_build = false;
+    slot->deadline = std::chrono::steady_clock::now() + kInspectDeadline;
+    std::string error;
+    if (!LaunchInspectProcess(*slot, &error)) {
+      std::unique_ptr<InspectJob> job = std::move(slot);
+      FinishInspectJob(
+          std::move(job),
+          "could not start " + job->executable.string() + ": " + error);
+      return;
+    }
   }
   const auto collect_output = [&] {
     std::vector<std::string> lines = slot->process->TakeOutput();
@@ -779,12 +1183,56 @@ void TickRuntimeInspect() {
   FinishInspectJob(std::move(job), {});
 }
 
+void TickPlayArtifacts() {
+  std::unique_ptr<PlayArtifactJob>& slot = ActiveArtifact();
+  if (!slot) return;
+  if (slot->lifetime.expired()) {
+    std::unique_ptr<PlayArtifactJob> job = std::move(slot);
+    FinishPlayArtifact(std::move(job), "editor shutting down");
+    return;
+  }
+  std::error_code ec;
+  const bool exists = fs::exists(slot->file, ec) && !ec;
+  const uintmax_t size = exists ? fs::file_size(slot->file, ec) : 0;
+  if (exists && !ec && size > 0) {
+    if (slot->kind == ArtifactKind::kDump) {
+      std::unique_ptr<PlayArtifactJob> job = std::move(slot);
+      FinishPlayArtifact(std::move(job), "");
+      return;
+    }
+    // stbi writes the PNG directly; wait for its size to settle so the
+    // caller never reads a half-written file.
+    if (size == slot->last_size) {
+      if (++slot->stable_polls >= 1) {
+        std::unique_ptr<PlayArtifactJob> job = std::move(slot);
+        FinishPlayArtifact(std::move(job), "");
+        return;
+      }
+    } else {
+      slot->last_size = size;
+      slot->stable_polls = 0;
+    }
+  }
+  if (std::chrono::steady_clock::now() >= slot->deadline) {
+    const ArtifactKind kind = slot->kind;
+    std::unique_ptr<PlayArtifactJob> job = std::move(slot);
+    FinishPlayArtifact(std::move(job),
+                       kind == ArtifactKind::kDump
+                           ? "timed out waiting for the game to write the dump"
+                           : "timed out waiting for the game to capture a "
+                             "frame");
+  }
+}
+
 }  // namespace mcp
 
 MERCURY_MCP_TOOL("play_start", kExec, &PlayStart);
 MERCURY_MCP_TOOL("play_stop", kExec, &PlayStop);
 MERCURY_MCP_TOOL("play_status", kRead, &PlayStatus);
 MERCURY_MCP_TOOL("play_logs", kRead, &PlayLogs);
+MERCURY_MCP_TOOL("play_input", kExec, &PlayInput);
+MERCURY_MCP_TOOL_ASYNC("play_dump", kExec, &PlayDumpTool);
+MERCURY_MCP_TOOL_ASYNC("play_capture", kExec, &PlayCaptureTool);
 MERCURY_MCP_TOOL_ASYNC("inspect_runtime_entity", kExec,
                        &InspectRuntimeEntityTool);
 

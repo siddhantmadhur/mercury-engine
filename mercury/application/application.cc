@@ -14,6 +14,14 @@
 
 #include <GLFW/glfw3.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -48,6 +56,11 @@ Application::Application(const std::string& window_title, float initial_width,
   title_ = window_title;
   width_ = initial_width;
   height_ = initial_height;
+}
+
+bool Application::IsMapLoading() const {
+  const auto* scene = dynamic_cast<const MapScene*>(game_scene_.get());
+  return scene && scene->IsMapBusy();
 }
 
 bool Application::Initialize() {
@@ -198,16 +211,32 @@ void Application::StepFrame() {
     input_manager_.SetContentScale(content_x);
     input_manager_.PollGamepads();
   }
+  InputScript::Hooks hooks;
+  hooks.capture = [this](const std::string& file) { RequestCapture(file); };
+  hooks.dump = [this](const std::string& file,
+                      const std::vector<std::string>& nodes) {
+    pending_dumps_.push_back(PendingDump{file, nodes});
+  };
+  hooks.quit = [this] { quit_after_frame_ = true; };
+  hooks.map_loading = [this] { return IsMapLoading(); };
+  const bool map_loading = IsMapLoading();
   if (!input_script_.IsEmpty()) {
-    InputScript::Hooks hooks;
-    hooks.capture = [this](const std::string& file) { RequestCapture(file); };
-    hooks.dump = [this](const std::string& file,
-                        const std::vector<std::string>& nodes) {
-      pending_dump_ = PendingDump{file, nodes};
-    };
-    hooks.quit = [this] { quit_after_frame_ = true; };
-    input_script_.Apply(script_frame_++, input_manager_, window_, hooks);
+    // Script frames count from "map ready": a background model import must
+    // not consume the --frames budget or the script's timeline.
+    if (!map_loading) {
+      input_script_.Apply(script_frame_++, input_manager_, window_, hooks);
+    }
   }
+  PollLiveInput();
+  for (const std::string& line : stdin_lines_) {
+    std::string error;
+    if (!input_script_.ApplyLiveLine(line, script_frame_, input_manager_,
+                                     window_, hooks, &error)) {
+      PDebug::warn("Live input: {}", error);
+    }
+  }
+  stdin_lines_.clear();
+  input_script_.ApplyLiveFrame(script_frame_, input_manager_, window_, hooks);
 
   {
     MERCURY_PROFILE_SCOPE("update");
@@ -236,7 +265,7 @@ void Application::StepFrame() {
   // After all scene work for this frame (including ticks and physics). A
   // `quit` on the same script frame only takes effect at the end of
   // StepFrame, so it cannot suppress the dump.
-  WritePendingDump();
+  WritePendingDumps();
 
   // A minimized window has a 0x0 framebuffer, which most backends cannot create
   // swapchains or targets for.
@@ -266,46 +295,105 @@ void Application::StepFrame() {
     // per-frame deltas only after this frame has finished consuming them.
     input_manager_.BeginFrame();
   }
-  if (quit_after_frame_) Quit();
+  frame_index_++;
+  if (frame_index_ % 5 == 0) WriteStatusFile();
+  if (quit_after_frame_) {
+    WriteStatusFile();
+    // Give a pending capture a few frames to finish writing, then quit
+    // anyway: a capture that can never be produced (no camera, an
+    // unsupported backend) must not hold the process open forever.
+    if (!HasPendingCapture() || quit_wait_frames_++ >= 3) Quit();
+  }
 }
 
 void Application::RequestCapture(const std::string& file) {
   PDebug::warn("This renderer cannot save captures ({})", file);
 }
 
-void Application::WritePendingDump() {
-  if (!pending_dump_) return;
-  const PendingDump dump = std::move(*pending_dump_);
-  pending_dump_.reset();
+void Application::PollLiveInput() {
+  if (!stdin_input_) return;
+#if defined(_WIN32)
+  HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+  if (input == INVALID_HANDLE_VALUE || input == nullptr) return;
+  DWORD available = 0;
+  if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) ||
+      available == 0) {
+    return;
+  }
+  char buffer[4096];
+  DWORD read = 0;
+  const DWORD want = std::min<DWORD>(available, sizeof(buffer));
+  if (!ReadFile(input, buffer, want, &read, nullptr) || read == 0) return;
+  stdin_buffer_.append(buffer, read);
+#else
+  char buffer[4096];
+  while (true) {
+    const ssize_t read = ::read(STDIN_FILENO, buffer, sizeof(buffer));
+    if (read > 0) {
+      stdin_buffer_.append(buffer, static_cast<size_t>(read));
+      continue;
+    }
+    if (read < 0 && errno == EINTR) continue;
+    break;  // EAGAIN: no more input this frame
+  }
+#endif
+  size_t start = 0;
+  while (true) {
+    const size_t end = stdin_buffer_.find('\n', start);
+    if (end == std::string::npos) break;
+    std::string line = stdin_buffer_.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    stdin_lines_.push_back(std::move(line));
+    start = end + 1;
+  }
+  stdin_buffer_.erase(0, start);
+}
+
+void Application::WritePendingDumps() {
+  if (pending_dumps_.empty()) return;
+  const std::vector<PendingDump> dumps = std::move(pending_dumps_);
+  pending_dumps_.clear();
   auto* scene = dynamic_cast<MapScene*>(game_scene_.get());
   if (!scene) {
     PDebug::error("Dump skipped: the active scene is not a map scene");
     return;
   }
-  // A relative dump path is relative to the project root, not to the
-  // process's working directory (an input script may be run from anywhere).
-  fs::path file = dump.file;
-  if (file.is_relative()) {
-    const auto project = scene->GetProject();
-    if (!project) {
-      PDebug::error("Dump skipped: no project to resolve {} against",
-                    dump.file);
-      return;
+  for (const PendingDump& dump : dumps) {
+    // A relative dump path is relative to the project root, not to the
+    // process's working directory (an input script may be run from anywhere).
+    fs::path file = dump.file;
+    if (file.is_relative()) {
+      const auto project = scene->GetProject();
+      if (!project) {
+        PDebug::error("Dump skipped: no project to resolve {} against",
+                      dump.file);
+        continue;
+      }
+      file = project->GetRoot() / file;
     }
-    file = project->GetRoot() / file;
+    std::string error;
+    const std::string json =
+        introspection::DumpSceneJson(*scene, dump.nodes, &error);
+    if (!error.empty()) {
+      PDebug::error("Dump to {}: {}", file.string(), error);
+      continue;
+    }
+    if (!os::WriteFileAtomic(file, json)) {
+      PDebug::error("Could not write dump to {}", file.string());
+      continue;
+    }
+    PDebug::info("Saved runtime dump to {}", file.string());
   }
-  std::string error;
-  const std::string json =
-      introspection::DumpSceneJson(*scene, dump.nodes, &error);
-  if (!error.empty()) {
-    PDebug::error("Dump to {}: {}", file.string(), error);
-    return;
-  }
-  if (!os::WriteFileAtomic(file, json)) {
-    PDebug::error("Could not write dump to {}", file.string());
-    return;
-  }
-  PDebug::info("Saved runtime dump to {}", file.string());
+}
+
+void Application::WriteStatusFile() {
+  if (status_path_.empty()) return;
+  const std::string json = std::format(
+      "{{\"frames\":{},\"fps\":{},\"map_loading\":{},"
+      "\"script_frame\":{},\"headless\":{}}}\n",
+      frame_index_, average_fps_, IsMapLoading() ? "true" : "false",
+      script_frame_, IsHeadless() ? "true" : "false");
+  os::WriteFileAtomic(status_path_, json);
 }
 
 bool Application::StartHosted() {
@@ -329,6 +417,19 @@ bool Application::StartHosted() {
     } else {
       PDebug::error("Input script: {}", error);
     }
+  }
+  if (const char* status = std::getenv("MERCURY_STATUS_FILE")) {
+    status_path_ = status;
+  }
+  if (const char* live = std::getenv("MERCURY_INPUT_STDIN")) {
+    stdin_input_ = std::string_view(live) == "1";
+  }
+  if (stdin_input_) {
+#if !defined(_WIN32)
+    const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+    if (flags >= 0) fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+#endif
+    PDebug::info("Reading live input commands from stdin");
   }
   return true;
 }

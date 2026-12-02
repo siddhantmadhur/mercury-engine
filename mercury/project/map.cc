@@ -10,12 +10,24 @@
 #include <format>
 #include <utility>
 
+#include "debugger/debugger.h"
 #include "os/filesystem.h"
 #include "project/asset_database.h"
 
 namespace Mercury {
 
 namespace {
+
+const mtext::KeySpec kMmapKeys{"mmap", {"format", "editor_version"}, {}};
+const mtext::KeySpec kMprefabKeys{"mprefab", {"format", "editor_version"}, {}};
+const mtext::KeySpec kNodeKeys{
+    "node", {"name", "parent", "tag", "layer", "active", "instance"}, {}};
+const mtext::KeySpec kComponentKeys{"component",
+                                    {"type", "node", "index", "removed"},
+                                    {},
+                                    /*open_properties=*/true};
+const mtext::KeySpec kExtResourceKeys{
+    "ext_resource", {"id", "path", "type"}, {}};
 
 uint64_t NextUid() {
   static std::atomic<uint64_t> next{1};
@@ -240,6 +252,26 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
                                format, kMapFormatVersion));
   }
 
+  for (auto& section : document.sections) {
+    const mtext::KeySpec* spec = nullptr;
+    if (section.tag == "mmap") {
+      spec = &kMmapKeys;
+    } else if (section.tag == "mprefab") {
+      spec = &kMprefabKeys;
+    } else if (section.tag == "node") {
+      spec = &kNodeKeys;
+    } else if (section.tag == "component") {
+      spec = &kComponentKeys;
+    } else if (section.tag == "ext_resource") {
+      spec = &kExtResourceKeys;
+    }
+    if (!spec) continue;
+    for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
+      PDebug::warn("{}:{}: {}", "map", issue.line, issue.Message());
+    }
+    mtext::AcceptMisplacedKeys(section, *spec);
+  }
+
   std::map<std::string, std::string> ext_paths;  // id -> res path
   std::map<std::string, std::string> resource_types;
   std::unique_ptr<MapNode> root;
@@ -352,8 +384,15 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
       ReadNodeAttributes(section.attributes, *root);
       continue;
     }
-    if (!root) return fail(section.line, "the root node must come first");
     auto parent_path = section.attributes.GetString("parent");
+    if (!root) {
+      if (parent_path.empty() || parent_path == ".") {
+        return fail(section.line,
+                    "the root node must not have a parent (omit parent "
+                    "on the first [[node]])");
+      }
+      return fail(section.line, "the root node must come first");
+    }
     MapNode* parent = const_cast<MapNode*>(FindFrom(root.get(), parent_path));
     if (!parent) {
       return fail(section.line,

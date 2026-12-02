@@ -63,6 +63,28 @@ TEST(McpToolsSceneReadTest, EditorStateDescribesTheOpenProject) {
   EXPECT_TRUE(state["selection"]["asset"].is_null());
   EXPECT_EQ(state["play_session_running"], false);
   EXPECT_EQ(state["mcp"]["read_only"], false);
+
+  // Build/run context: what Play would run and why it might refuse.
+  const json& build = state["build"];
+  EXPECT_EQ(build["cpp_active"], false);
+  EXPECT_TRUE(build["target"].get<std::string>().empty());
+  EXPECT_TRUE(build["editor_version"].is_string());
+  EXPECT_TRUE(build["build_type"].is_string());
+  EXPECT_TRUE(build["player_path"].is_string());
+  EXPECT_TRUE(build["trusted"].is_boolean());
+  EXPECT_TRUE(build["configure_command"].is_string());
+
+  // Effective settings, including defaults the project file omits.
+  const json& settings = state["settings"];
+  EXPECT_EQ(settings["name"], "Roll a Ball");
+  ASSERT_EQ(settings["physics"]["gravity"].size(), 3u);
+  EXPECT_EQ(settings["physics"]["tick_rate"], 60);
+  EXPECT_EQ(settings["physics"]["queries_hit_triggers"], true);
+  EXPECT_GE(settings["layers"]["names"].size(), 6u);
+  EXPECT_NE(std::find(settings["tags"]["names"].begin(),
+                      settings["tags"]["names"].end(), "Player"),
+            settings["tags"]["names"].end());
+  EXPECT_EQ(settings["input_actions"], "res://input/actions.minput");
 }
 
 TEST(McpToolsSceneReadTest, EditorStateReportsReadOnlyFromTheSettings) {

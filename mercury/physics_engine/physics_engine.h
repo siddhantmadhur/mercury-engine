@@ -48,7 +48,12 @@ namespace physics_detail {
 namespace Layers {
 static constexpr JPH::ObjectLayer NON_MOVING = 0;
 static constexpr JPH::ObjectLayer MOVING = 1;
-static constexpr JPH::ObjectLayer NUM_LAYERS = 2;
+// Character inner bodies. CHARACTER pairs with other characters;
+// GHOST_CHARACTER (CharacterController.collide_with_characters = false)
+// does not, but both still collide with ordinary world bodies.
+static constexpr JPH::ObjectLayer CHARACTER = 2;
+static constexpr JPH::ObjectLayer GHOST_CHARACTER = 3;
+static constexpr JPH::ObjectLayer NUM_LAYERS = 4;
 };  // namespace Layers
 
 class ObjectLayerPairFilterImpl : public JPH::ObjectLayerPairFilter {
@@ -57,9 +62,13 @@ class ObjectLayerPairFilterImpl : public JPH::ObjectLayerPairFilter {
                              JPH::ObjectLayer inLayer2) const override {
     switch (inLayer1) {
       case Layers::NON_MOVING:
-        return inLayer2 == Layers::MOVING;
+        return inLayer2 != Layers::NON_MOVING;
       case Layers::MOVING:
         return true;
+      case Layers::CHARACTER:
+        return inLayer2 != Layers::GHOST_CHARACTER;
+      case Layers::GHOST_CHARACTER:
+        return inLayer2 == Layers::NON_MOVING || inLayer2 == Layers::MOVING;
       default:
         JPH_ASSERT(false);
         return false;
@@ -79,6 +88,8 @@ class BPLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface {
     // Create a mapping table from object to broad phase layer
     mObjectToBroadPhase[Layers::NON_MOVING] = BroadPhaseLayers::NON_MOVING;
     mObjectToBroadPhase[Layers::MOVING] = BroadPhaseLayers::MOVING;
+    mObjectToBroadPhase[Layers::CHARACTER] = BroadPhaseLayers::MOVING;
+    mObjectToBroadPhase[Layers::GHOST_CHARACTER] = BroadPhaseLayers::MOVING;
   }
   virtual UINT GetNumBroadPhaseLayers() const override {
     return BroadPhaseLayers::NUM_LAYERS;
@@ -102,6 +113,8 @@ class ObjectVsBroadPhaseLayerFilterImpl
       case Layers::NON_MOVING:
         return inLayer2 == BroadPhaseLayers::MOVING;
       case Layers::MOVING:
+      case Layers::CHARACTER:
+      case Layers::GHOST_CHARACTER:
         return true;
       default:
         JPH_ASSERT(false);
@@ -179,6 +192,8 @@ struct CharacterDesc {
   float step_offset = 0.3f;
   float skin_width = 0.08f;
   float min_move_distance = 0.001f;
+  // False: no character-character blocking (world collision stays).
+  bool collide_with_characters = true;
 };
 
 // Unity's CollisionFlags, returned by CharacterController.Move.
@@ -350,6 +365,9 @@ class PhysicsEngine {
   // ---- Characters (Unity's CharacterController) ----
   bool CreateCharacter(kEntityId self, const CharacterDesc& desc,
                        int layer = 0);
+  // CharacterController.collide_with_characters: recreates the character's
+  // inner body on the matching object layer.
+  void SetCharacterCollidesWithCharacters(kEntityId self, bool collide);
   bool HasCharacter(kEntityId self) const { return characters_.contains(self); }
   /**
    * @brief Move the character right away, sliding along what it hits

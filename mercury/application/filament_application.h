@@ -83,6 +83,7 @@ class FilamentApplication : public Application {
   bool Initialize() override;
   void OnResize(int32_t width, int32_t height) override;
   void RequestCapture(const std::string& file) override;
+  bool HasPendingCapture() const override { return !capture_path_.empty(); }
 
  private:
   // An offscreen output: a RenderTarget with its color/depth textures, the
@@ -151,6 +152,9 @@ class FilamentApplication : public Application {
   Offscreen scene_target_;
   Offscreen preview_target_;
   Offscreen ui_preview_target_;
+  // Headless capture: the main camera rendered into its own target, since
+  // there is no window to read back.
+  Offscreen capture_target_;
   std::unordered_map<std::string, Offscreen> render_texture_targets_;
   kEntityId preview_camera_ = entt::null;
   const UI::UIDrawData* ui_preview_data_ = nullptr;

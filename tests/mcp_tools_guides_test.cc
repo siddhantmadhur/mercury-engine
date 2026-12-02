@@ -86,8 +86,9 @@ TEST(McpToolsGuidesTest, ListsEveryResourceAndTheAssetTemplate) {
   EXPECT_EQ(uris,
             (std::vector<std::string>{
                 "mercury://guides/AGENTS.md", "mercury://guides/CLAUDE.md",
-                "mercury://guides/GEMINI.md", "mercury://project/structure",
-                "mercury://project/schema"}));
+                "mercury://guides/GEMINI.md", "mercury://guides/cpp",
+                "mercury://project/structure", "mercury://project/schema",
+                "mercury://examples"}));
   for (const json& resource : result.result["resources"]) {
     const std::string uri = resource["uri"];
     EXPECT_EQ(resource["mimeType"], uri.starts_with("mercury://guides/")
@@ -96,11 +97,15 @@ TEST(McpToolsGuidesTest, ListsEveryResourceAndTheAssetTemplate) {
         << uri;
   }
 
-  ASSERT_EQ(result.result["templates"].size(), 1u);
+  ASSERT_EQ(result.result["templates"].size(), 3u);
   EXPECT_EQ(result.result["templates"][0]["uriTemplate"],
             "mercury://asset/{+path}");
   EXPECT_TRUE(result.result["templates"][0]["name"].is_string());
   EXPECT_EQ(result.result["templates"][0]["mimeType"], "application/json");
+  EXPECT_EQ(result.result["templates"][1]["uriTemplate"],
+            "mercury://examples/{+path}");
+  EXPECT_EQ(result.result["templates"][2]["uriTemplate"],
+            "mercury://api/{symbol}");
 }
 
 TEST(McpToolsGuidesTest, EveryListedResourceReads) {
@@ -447,6 +452,30 @@ TEST(McpToolsGuidesTest, UnknownResourceErrors) {
   EXPECT_FALSE(fixture.CallTool("__resources/read", json{{"uri", 42}}).ok);
 }
 
+TEST(McpToolsGuidesTest, ExamplesAndApiResources) {
+  McpToolFixture fixture;
+  const ToolResult examples =
+      fixture.CallTool("__resources/read", json{{"uri", "mercury://examples"}});
+  ASSERT_TRUE(examples.ok) << examples.result.dump();
+  const json index =
+      json::parse(examples.result["contents"][0]["text"].get<std::string>());
+  ASSERT_TRUE(index["examples"].is_array());
+  EXPECT_FALSE(index["examples"].empty());
+
+  const ToolResult api = fixture.CallTool(
+      "__resources/read", json{{"uri", "mercury://api/CharacterController"}});
+  ASSERT_TRUE(api.ok) << api.result.dump();
+  const json entry =
+      json::parse(api.result["contents"][0]["text"].get<std::string>());
+  EXPECT_EQ(entry["name"], "CharacterController");
+
+  const ToolResult search =
+      fixture.CallTool("search_api", {{"query", "GetMapPath"}});
+  ASSERT_TRUE(search.ok) << search.result.dump();
+  ASSERT_FALSE(search.result["results"].empty());
+  EXPECT_EQ(search.result["results"][0]["name"], "GetMapPath");
+}
+
 TEST(McpToolsGuidesTest, ResourcesAreReadOnlyTools) {
   McpToolFixture fixture;
   // Read mode: allowed when the server is read-only.
@@ -465,26 +494,31 @@ TEST(McpToolsGuidesTest, GetAgentGuidesReturnsAllByDefault) {
   const ToolResult result = fixture.CallTool("get_agent_guides");
   ASSERT_TRUE(result.ok) << result.result.dump();
   const json& files = result.result["files"];
-  ASSERT_EQ(files.size(), 3u);
+  ASSERT_EQ(files.size(), 4u);
   EXPECT_EQ(files[0]["name"], "AGENTS.md");
   EXPECT_EQ(files[1]["name"], "CLAUDE.md");
   EXPECT_EQ(files[2]["name"], "GEMINI.md");
-  for (const json& file : files) {
-    EXPECT_TRUE(Contains(file["content"], "Roll a Ball")) << file["name"];
+  EXPECT_EQ(files[3]["name"], "cpp");
+  for (size_t i = 0; i < 3; i++) {
+    EXPECT_TRUE(Contains(files[i]["content"], "Roll a Ball"))
+        << files[i]["name"];
   }
+  EXPECT_TRUE(Contains(files[3]["content"], "C++ gameplay guide"));
   // The same text the resource serves.
   EXPECT_EQ(files[1]["content"].get<std::string>(),
             ReadText(fixture, "mercury://guides/CLAUDE.md"));
+  EXPECT_EQ(files[3]["content"].get<std::string>(),
+            ReadText(fixture, "mercury://guides/cpp"));
 
   // null and [] mean "all" too.
   EXPECT_EQ(fixture.CallTool("get_agent_guides", json{{"files", nullptr}})
                 .result["files"]
                 .size(),
-            3u);
+            4u);
   EXPECT_EQ(fixture.CallTool("get_agent_guides", json{{"files", json::array()}})
                 .result["files"]
                 .size(),
-            3u);
+            4u);
 }
 
 TEST(McpToolsGuidesTest, GetAgentGuidesFilters) {

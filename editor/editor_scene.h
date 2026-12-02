@@ -177,6 +177,11 @@ class EditorScene : public MapScene {
   void NewMap(const std::string& res_path);
   bool SetMainMap();
   void LoadScriptSchema();
+  // Reloads .mercury/scripts.mschema when another process (the game binary
+  // run by inspect_runtime_entity, or a terminal build) rewrote it. Without
+  // this, get_component_schema/apply_scene_operations keep answering from
+  // the registry the editor loaded at project open.
+  void RefreshScriptSchemaIfChanged();
   std::string MapDisplayName() const;
   std::string WindowTitle() const;
   const std::string& GetMapPath() const { return map_path_; }
@@ -429,6 +434,7 @@ class EditorScene : public MapScene {
   uint64_t map_revision_ = 1;
   uint64_t selection_revision_ = 1;
   uint64_t schema_revision_ = 1;
+  std::filesystem::file_time_type script_schema_mtime_{};
   uint64_t hierarchy_revision_ = 1;
   uint64_t view_revision_ = 1;
   // The editor camera transform only needs syncing into the scene after the

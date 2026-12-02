@@ -29,9 +29,36 @@ Process::~Process() {
   if (reader_.joinable()) reader_.join();
 #if defined(_WIN32)
   if (read_pipe_) CloseHandle(read_pipe_);
+  if (write_pipe_) CloseHandle(write_pipe_);
   if (process_) CloseHandle(process_);
 #else
   if (read_fd_ >= 0) close(read_fd_);
+  if (write_fd_ >= 0) close(write_fd_);
+#endif
+}
+
+bool Process::WriteStdin(std::string_view text) {
+  if (!running_.load()) return false;
+#if defined(_WIN32)
+  if (!write_pipe_) return false;
+  DWORD written = 0;
+  return WriteFile(write_pipe_, text.data(), static_cast<DWORD>(text.size()),
+                   &written, nullptr) &&
+         written == text.size();
+#else
+  if (write_fd_ < 0) return false;
+  size_t offset = 0;
+  while (offset < text.size()) {
+    const ssize_t written =
+        write(write_fd_, text.data() + offset, text.size() - offset);
+    if (written > 0) {
+      offset += static_cast<size_t>(written);
+      continue;
+    }
+    if (written < 0 && errno == EINTR) continue;
+    return false;
+  }
+  return true;
 #endif
 }
 
@@ -114,6 +141,17 @@ bool Process::Start(const std::vector<std::string>& args,
     return false;
   }
   SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+  // The child's stdin: the parent keeps the write end, the child inherits
+  // the read end.
+  HANDLE stdin_read = nullptr;
+  HANDLE stdin_write = nullptr;
+  if (!CreatePipe(&stdin_read, &stdin_write, &security, 0)) {
+    CloseHandle(read_pipe);
+    CloseHandle(write_pipe);
+    if (error) *error = "CreatePipe failed";
+    return false;
+  }
+  SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
 
   std::string command_line;
   for (const auto& arg : args) {
@@ -155,7 +193,7 @@ bool Process::Start(const std::vector<std::string>& args,
   startup.dwFlags = STARTF_USESTDHANDLES;
   startup.hStdOutput = write_pipe;
   startup.hStdError = write_pipe;
-  startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  startup.hStdInput = stdin_read;
   PROCESS_INFORMATION info = {};
   const std::string dir = working_dir.string();
   const BOOL ok =
@@ -163,14 +201,17 @@ bool Process::Start(const std::vector<std::string>& args,
                      CREATE_NO_WINDOW, environment_pointer,
                      dir.empty() ? nullptr : dir.c_str(), &startup, &info);
   CloseHandle(write_pipe);
+  CloseHandle(stdin_read);
   if (!ok) {
     CloseHandle(read_pipe);
+    CloseHandle(stdin_write);
     if (error) *error = "could not start " + args[0];
     return false;
   }
   CloseHandle(info.hThread);
   process_ = info.hProcess;
   read_pipe_ = read_pipe;
+  write_pipe_ = stdin_write;
   running_.store(true);
   exit_code_.reset();
   reader_ = std::thread([this] { ReadLoop(); });
@@ -247,13 +288,26 @@ bool Process::Start(const std::vector<std::string>& args,
     return false;
   }
   fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+  int input_fds[2];
+  if (pipe(input_fds) != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    if (error) *error = std::string("pipe: ") + std::strerror(errno);
+    return false;
+  }
+  // The child keeps the read end as stdin; the parent writes to input_fds[1]
+  // and must not leak it into the child.
+  fcntl(input_fds[1], F_SETFD, FD_CLOEXEC);
 
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
   posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, input_fds[0], STDIN_FILENO);
   posix_spawn_file_actions_addclose(&actions, fds[0]);
   posix_spawn_file_actions_addclose(&actions, fds[1]);
+  posix_spawn_file_actions_addclose(&actions, input_fds[0]);
+  posix_spawn_file_actions_addclose(&actions, input_fds[1]);
 #if (defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 29)) || \
     defined(__APPLE__)
   if (!working_dir.empty()) {
@@ -307,8 +361,10 @@ bool Process::Start(const std::vector<std::string>& args,
   posix_spawn_file_actions_destroy(&actions);
   posix_spawnattr_destroy(&attributes);
   close(fds[1]);
+  close(input_fds[0]);
   if (result != 0) {
     close(fds[0]);
+    close(input_fds[1]);
     if (error)
       *error = "could not start " + args[0] + ": " + std::strerror(result);
     return false;
@@ -316,6 +372,7 @@ bool Process::Start(const std::vector<std::string>& args,
 
   pid_ = pid;
   read_fd_ = fds[0];
+  write_fd_ = input_fds[1];
   running_.store(true);
   exit_code_.reset();
   reader_ = std::thread([this] { ReadLoop(); });

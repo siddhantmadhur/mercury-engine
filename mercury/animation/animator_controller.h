@@ -18,25 +18,49 @@
  *   loop_clips = ["Armature|Run", "Armature|Idle"]
  *   root_motion_node = "root"
  *
- *   [parameter name="Speed" type="float" default=0.0]
- *   [parameter name="Jump" type="bool" default=false]
+ *   [[parameter]]
+ *   name = "Speed"
+ *   type = "float"                   ; float, int, bool or trigger
+ *   default = 0.0
  *
- *   [layer name="Base" weight=1.0 blending="override"]
+ *   [[parameter]]
+ *   name = "Jump"
+ *   type = "bool"
+ *   default = false
  *
- *   [state layer="Base" name="Move" speed=1.0 default=true]
+ *   [[layer]]
+ *   name = "Base"
+ *   [layer.props]
+ *   weight = 1.0
+ *   blending = "override"            ; or "additive"
+ *
+ *   [[state]]
+ *   layer = "Base"
+ *   name = "Move"
+ *   speed = 1.0
+ *   default = true
+ *   [state.props]
  *   blend = "2d_freeform"            ; or "1d", "2d_simple", ...; or
  *   parameter = "VelocityX"          ; clip = "Armature|Idle" for one clip
  *   parameter_y = "VelocityY"
  *   motions = [["Armature|Idle", 0.0, 0.0, 0.0, 1.0], ...]
  *             ; clip, threshold (1d), x, y (2d), time scale
  *
- *   [transition layer="Base" from="Move" to="Jump"]   ; from "Any State"
+ *   [[transition]]
+ *   layer = "Base"
+ *   from = "Move"                    ; "Any State" for an any-state transition
+ *   to = "Jump"
+ *   [transition.props]
  *   duration = 0.25
  *   fixed_duration = true            ; seconds (false: fraction of the state)
  *   has_exit_time = false
  *   exit_time = 0.9
  *   conditions = [["Jump", "if", 0.0]]   ; if, ifnot, greater, less,
  *                                        ; equals, notequal
+ *
+ * Section-line keys are attributes, everything below [tag.props] is a
+ * property. The reader accepts a key in either table (the attribute wins),
+ * but CheckKeys reports the misplacement so a file can be corrected.
  */
 #ifndef MERCURY_ANIMATION_ANIMATOR_CONTROLLER_H
 #define MERCURY_ANIMATION_ANIMATOR_CONTROLLER_H
@@ -105,10 +129,12 @@ struct AnimatorLayer {
 
 class AnimatorController {
  public:
-  static std::shared_ptr<AnimatorController> Load(const std::string& file,
-                                                  std::string* error = nullptr);
+  static std::shared_ptr<AnimatorController> Load(
+      const std::string& file, std::string* error = nullptr,
+      std::vector<std::string>* warnings = nullptr);
   static std::shared_ptr<AnimatorController> FromString(
-      std::string_view text, std::string* error = nullptr);
+      std::string_view text, std::string* error = nullptr,
+      std::vector<std::string>* warnings = nullptr);
 
   const std::vector<AnimatorParameter>& Parameters() const {
     return parameters_;

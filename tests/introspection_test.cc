@@ -302,6 +302,135 @@ friction = 0.5
   EXPECT_TRUE(report.diagnostics.empty()) << report.ToText();
 }
 
+TEST(ValidateStrictKeysTest, EveryFormatReportsUnknownAndMisplacedKeys) {
+  auto project =
+      MakeProject(fs::path(testing::TempDir()) / "mercury_strict_keys");
+  // A settings key in the wrong table (format 2 keeps values in props).
+  WriteFile(project->GetRoot() / "strict.mproj", R"([project]
+format = 2
+[project.props]
+name = "Strict"
+main_map = "res://maps/main.mmap"
+
+[[physics]]
+tick_rate = 30
+)");
+  // A node key no loader reads.
+  WriteFile(project->GetRoot() / "maps" / "main.mmap", R"([mmap]
+format = 2
+
+[[component]]
+node = "."
+type = "Transform"
+
+[[node]]
+name = "Root"
+colour = "red"
+)");
+  // The .manim mistake from #558: `type` in [parameter.props].
+  WriteFile(project->GetRoot() / "anim" / "player.manim", R"([manimator]
+format = 2
+
+[[parameter]]
+name = "attack"
+[parameter.props]
+type = "trigger"
+
+[[layer]]
+name = "Base"
+
+[[state]]
+layer = "Base"
+name = "Idle"
+[state.props]
+clip = "Idle"
+)");
+  // A .minput property on the section line.
+  WriteFile(project->GetRoot() / "input" / "actions.minput", R"([minput]
+format = 2
+
+[[action]]
+name = "Player/Jump"
+bindings = ["<Keyboard>/space"]
+)");
+  // An unknown import setting.
+  WriteFile(project->GetRoot() / "models" / "hero.obj.mimport", R"([mimport]
+format = 2
+conventions = "unity"
+)");
+
+  const auto report = Mercury::introspection::ValidateProject(*project);
+  EXPECT_TRUE(report.HasErrors());
+  const std::string text = report.ToText();
+  EXPECT_NE(text.find("belongs in [physics.props]"), std::string::npos) << text;
+  EXPECT_NE(text.find("unknown key \"colour\""), std::string::npos) << text;
+  EXPECT_NE(text.find("belongs on the [[parameter]] section line"),
+            std::string::npos)
+      << text;
+  EXPECT_NE(text.find("belongs in [action.props]"), std::string::npos) << text;
+  EXPECT_NE(text.find("unknown key \"conventions\""), std::string::npos)
+      << text;
+  for (const auto& diagnostic : report.diagnostics) {
+    if (diagnostic.message.find("belongs") != std::string::npos ||
+        diagnostic.message.find("unknown key") != std::string::npos) {
+      EXPECT_GT(diagnostic.line, 0) << diagnostic.message;
+    }
+  }
+}
+
+TEST(ValidateStrictKeysTest, InspectAssetDescribesAnAnimatorController) {
+  auto project =
+      MakeProject(fs::path(testing::TempDir()) / "mercury_inspect_manim");
+  WriteFile(project->GetRoot() / "anim" / "player.manim", R"([manimator]
+format = 2
+
+[[parameter]]
+name = "attack"
+type = "trigger"
+
+[[parameter]]
+name = "speed"
+type = "float"
+default = 1.5
+
+[[layer]]
+name = "Base"
+[layer.props]
+weight = 0.5
+
+[[state]]
+layer = "Base"
+name = "Move"
+[state.props]
+clip = "Armature|Run"
+
+[[transition]]
+layer = "Base"
+from = "Any State"
+to = "Move"
+[transition.props]
+duration = 0.2
+conditions = [["speed", "greater", 0.1]]
+)");
+  std::string json_text;
+  std::string error;
+  ASSERT_TRUE(Mercury::introspection::InspectAsset(
+      *project, "res://anim/player.manim", &json_text, &error))
+      << error;
+  const auto json = nlohmann::json::parse(json_text);
+  EXPECT_EQ(json["type"], "AnimatorController");
+  ASSERT_EQ(json["parameters"].size(), 2u);
+  EXPECT_EQ(json["parameters"][0]["type"], "trigger");
+  EXPECT_EQ(json["parameters"][1]["default"], 1.5);
+  ASSERT_EQ(json["layers"].size(), 1u);
+  EXPECT_EQ(json["layers"][0]["weight"], 0.5);
+  ASSERT_EQ(json["layers"][0]["states"].size(), 1u);
+  EXPECT_EQ(json["layers"][0]["states"][0]["clip"], "Armature|Run");
+  ASSERT_EQ(json["layers"][0]["transitions"].size(), 1u);
+  EXPECT_EQ(json["layers"][0]["transitions"][0]["from"], -1);
+  EXPECT_TRUE(json["warnings"].is_array());
+}
+
 TEST(ValidateExampleTest, RollABallHasNoErrors) {
   const auto project =
       Mercury::Project::Load(fs::path(MERCURY_SOURCE_DIR) / "examples" /

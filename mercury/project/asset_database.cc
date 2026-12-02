@@ -12,6 +12,15 @@
 
 namespace Mercury {
 
+namespace {
+
+const mtext::KeySpec kMassetKeys{"masset",
+                                 {"format", "editor_version", "type"},
+                                 {},
+                                 /*open_properties=*/true};
+
+}  // namespace
+
 bool LoadAssetFile(const std::filesystem::path& file, Asset& out,
                    std::string* error) {
   mtext::Document document;
@@ -26,6 +35,10 @@ bool LoadAssetFile(const std::filesystem::path& file, Asset& out,
       *error = file.string() + ": missing [masset] header with format = 2";
     return false;
   }
+  for (const mtext::KeyIssue& issue : mtext::CheckKeys(*header, kMassetKeys)) {
+    PDebug::warn("{}: {}", file.string(), issue.Message());
+  }
+  mtext::AcceptMisplacedKeys(*header, kMassetKeys);
   out.type = header->attributes.GetString("type");
   out.properties = header->properties;
   return true;
