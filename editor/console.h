@@ -47,8 +47,9 @@ class Console {
     Add(Level::kError, Source::kEditor, std::move(text));
   }
 
-  // The script file a line points at: "scripts/ball.as:42:5" (an AngelScript
-  // exception). Returns the project-relative path, e.g. "scripts/ball.as".
+  // The script file a line points at: e.g. "src/ball.cc:42:5" or
+  // "system/tool.cc:10:2". Returns the project-relative path, e.g.
+  // "src/ball.cc".
   struct ScriptLocation {
     std::string path;
     int line = 0;

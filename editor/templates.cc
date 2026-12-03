@@ -56,8 +56,6 @@ std::string ToTargetSlug(const std::string& name) {
 
 const char* ScriptKindName(ScriptKind kind) {
   switch (kind) {
-    case ScriptKind::kAngelScript:
-      return "angel_script";
     case ScriptKind::kCppBehaviour:
       return "cpp_behaviour";
     case ScriptKind::kCppSystem:
@@ -65,17 +63,14 @@ const char* ScriptKindName(ScriptKind kind) {
     case ScriptKind::kCppEditorSystem:
       return "cpp_editor_system";
   }
-  return "angel_script";
+  return "cpp_behaviour";
 }
 
 ScriptKind ScriptKindFromName(std::string_view name) {
-  if (name == "cpp_behaviour") return ScriptKind::kCppBehaviour;
   if (name == "cpp_system") return ScriptKind::kCppSystem;
   if (name == "cpp_editor_system") return ScriptKind::kCppEditorSystem;
-  return ScriptKind::kAngelScript;
+  return ScriptKind::kCppBehaviour;
 }
-
-bool IsCppScript(ScriptKind kind) { return kind != ScriptKind::kAngelScript; }
 
 bool IsEditorSystem(ScriptKind kind) {
   return kind == ScriptKind::kCppEditorSystem;
@@ -85,10 +80,6 @@ ScriptPaths GetScriptPaths(const fs::path& project_root, ScriptKind kind,
                            const std::string& class_name) {
   const std::string snake = ToSnakeCase(class_name);
   ScriptPaths paths;
-  if (kind == ScriptKind::kAngelScript) {
-    paths.source = project_root / "scripts" / (snake + ".as");
-    return paths;
-  }
   const fs::path dir =
       project_root / (kind == ScriptKind::kCppEditorSystem ? "system" : "src");
   paths.header = dir / (snake + ".h");
@@ -97,7 +88,7 @@ ScriptPaths GetScriptPaths(const fs::path& project_root, ScriptKind kind,
 }
 
 bool IsValidIdentifier(const std::string& name) {
-  return ValidateScriptName(name, ScriptKind::kAngelScript).empty();
+  return ValidateScriptName(name, ScriptKind::kCppBehaviour).empty();
 }
 
 std::string ValidateScriptName(const std::string& name, ScriptKind /*kind*/) {
@@ -224,7 +215,6 @@ std::string ValidateScriptName(const std::string& name, ScriptKind /*kind*/) {
 }
 
 const char* ScriptKindFolder(ScriptKind kind) {
-  if (kind == ScriptKind::kAngelScript) return "scripts";
   if (kind == ScriptKind::kCppEditorSystem) return "system";
   return "src";
 }
@@ -315,7 +305,6 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
     if (error) *error = root.string() + " already exists and is not empty";
     return {};
   }
-  fs::create_directories(root / "scripts", ec);
   fs::create_directories(root / "src", ec);
   fs::create_directories(root / "system", ec);
   fs::create_directories(root / "assets", ec);
@@ -485,7 +474,7 @@ void {0}::OnLoad(Mercury::EditorUI::EditorContext& context) {{
 
 fs::path CreateScript(const fs::path& project_root,
                       const std::string& class_name, std::string* error) {
-  return CreateScript(project_root, class_name, ScriptKind::kAngelScript,
+  return CreateScript(project_root, class_name, ScriptKind::kCppBehaviour,
                       error);
 }
 
@@ -495,9 +484,8 @@ fs::path CreateScript(const fs::path& project_root,
   const std::string reason = ValidateScriptName(class_name, kind);
   if (!reason.empty()) {
     if (error) {
-      *error = "\"" + class_name + "\" is not a valid " +
-               (IsCppScript(kind) ? "C++" : "AngelScript") +
-               " class name: " + reason;
+      *error =
+          "\"" + class_name + "\" is not a valid C++ class name: " + reason;
     }
     return {};
   }
@@ -511,28 +499,6 @@ fs::path CreateScript(const fs::path& project_root,
   }
 
   const ScriptPaths paths = GetScriptPaths(project_root, kind, class_name);
-  if (kind == ScriptKind::kAngelScript) {
-    std::error_code ec;
-    if (fs::symlink_status(paths.source, ec).type() !=
-        fs::file_type::not_found) {
-      if (error) *error = paths.source.filename().string() + " already exists";
-      return {};
-    }
-    const std::string text = std::format(
-        R"([script]
-class {0} : Behaviour
-{{
-    [field tooltip="Shown in the Inspector and saved in the map."]
-    float speed = 1.0f;
-
-    void onStart() {{}}
-    void onTick(double dt) {{}}
-}}
-)",
-        class_name);
-    if (!WriteText(paths.source, text, error)) return {};
-    return paths.source;
-  }
 
   // Never overwrite: a cloned project could contain either file already.
   std::error_code ec;
@@ -558,8 +524,6 @@ class {0} : Behaviour
     case ScriptKind::kCppEditorSystem:
       header = CppEditorSystemHeader(class_name);
       source = CppEditorSystemSource(class_name, snake);
-      break;
-    case ScriptKind::kAngelScript:
       break;
   }
   if (!WriteText(paths.header, header, error)) return {};
@@ -612,11 +576,11 @@ bool CreateInputActions(const fs::path& file) {
   fire.name = "Fire";
   fire.bindings = {"<Mouse>/leftButton", "<Gamepad>/rightTrigger"};
   desc.actions = {move, look, jump, fire};
-  // The editor's New Input Actions defaults: generate the GameInput
-  // AngelScript header next to the other scripts. Without these the file
-  // loads with class_name "" and no header is written at all.
+  // The editor's New Input Actions defaults: generate the GameInput C++
+  // header in src/generated/. Without these the file loads with class_name ""
+  // and no header is written at all.
   desc.class_name = "GameInput";
-  desc.header = "res://scripts/generated/game_input.as";
+  desc.header = "res://src/generated/game_input.h";
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
   return SaveInputActions(file, desc);

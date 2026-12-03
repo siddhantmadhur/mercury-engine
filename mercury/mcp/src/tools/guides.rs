@@ -60,7 +60,7 @@ fn get_agent_guides() -> ToolSpec {
         "Returns the Mercury project guides for AI agents (AGENTS.md, \
          CLAUDE.md, GEMINI.md), generated from the open project: what Mercury \
          is, the file formats, the coordinate and unit conventions (Y up, \
-         Euler degrees, world units), the AngelScript script lifecycle, the \
+         Euler degrees, world units), the C++ Behaviour lifecycle, the \
          recommended workflow (get_editor_state, find_nodes/get_node, \
          apply_scene_operations, capture_viewport, validate_project, \
          save_map), the tool catalogue with each tool's Read/Write/Exec mode, \

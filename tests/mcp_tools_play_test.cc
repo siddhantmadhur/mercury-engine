@@ -259,6 +259,7 @@ TEST(McpToolsPlayTest, InspectRejectsBadInputFramesAndArgs) {
 
 TEST(McpToolsPlayTest, InspectRefusesADirtyMapUnlessSaveIsTrue) {
   McpToolFixture fixture;
+  fixture.TrustProject();
   // The space in the name also proves the ';' path syntax end to end when the
   // saved map is dumped below.
   ASSERT_TRUE(fixture
@@ -328,6 +329,7 @@ TEST(McpToolsPlayTest, InspectFailsWhenARequestedDumpIsNotWritten) {
                     "depends on it)";
   }
   McpToolFixture fixture;
+  fixture.TrustProject();
   // A directory at the dump path makes the player's write fail, so the tool
   // finds no readable dump and must report ok = false.
   std::error_code ec;
@@ -427,6 +429,7 @@ TEST(McpToolsPlayTest, InspectRefusesWhileAPlaySessionIsBusy) {
                     "depends on it)";
   }
   McpToolFixture fixture;
+  fixture.TrustProject();
   const ToolResult started =
       fixture.CallTool("play_start", {{"map", "res://maps/main.mmap"}});
   ASSERT_TRUE(started.ok) << started.result.dump(2);
@@ -465,6 +468,7 @@ TEST(McpToolsPlayTest, InspectRunsTheRollABallPlayerHeadlessly) {
                     "depends on it)";
   }
   McpToolFixture fixture;
+  fixture.TrustProject();
   fixture.PumpTimeout(std::chrono::seconds(180));
   fixture.SetPump([] { Mercury::mcp::TickRuntimeInspect(); });
 

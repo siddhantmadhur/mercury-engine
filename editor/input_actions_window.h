@@ -13,8 +13,8 @@
  *   Properties    the selection: an action's type, or a binding's control
  *                 path (pick it from a list, or Listen and press it)
  *
- * Saving also writes the AngelScript namespace named in the file so scripts
- * use GameInput.Player.Jump instead of Find("Player/Jump").
+ * Saving also writes the C++ header named in the file so scripts can use
+ * GameInput(*GetInputActions()).Player.Jump instead of Find("Player/Jump").
  */
 #ifndef MERCURY_EDITOR_INPUT_ACTIONS_WINDOW_H
 #define MERCURY_EDITOR_INPUT_ACTIONS_WINDOW_H

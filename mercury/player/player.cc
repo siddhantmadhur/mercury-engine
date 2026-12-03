@@ -22,8 +22,6 @@
 #include "rust/bridge.h"
 #include "scene/map_scene.h"
 #include "scripting/app_hook.h"
-#include "scripting/as/script_builder.h"
-#include "scripting/as/script_runtime.h"
 #include "scripting/type_registry.h"
 #include "ui/resources.h"
 
@@ -34,7 +32,7 @@ namespace {
 void PrintUsage(const char* program) {
   PDebug::info(
       "usage: {} [project.mproj] [--map res://maps/name.mmap] "
-      "[--dump-schema file] [--build-scripts] "
+      "[--dump-schema file] "
       "[--dump-engine-schema [file|-]] [--validate [--json]] "
       "[--inspect-asset res://asset] [--headless] [--frames N]",
       program);
@@ -140,8 +138,6 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
           args.frames = frames;
         }
       }
-    } else if (arg == "--build-scripts") {
-      args.build_scripts = true;
     } else if (arg == "--validate") {
       args.validate = true;
     } else if (arg == "--json") {
@@ -197,7 +193,6 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   std::string inspect_asset = parsed.inspect_asset;
   const int frames = parsed.frames;
   const bool project_given = parsed.project_given;
-  const bool build_scripts = parsed.build_scripts;
   const bool validate = parsed.validate;
   const bool json = parsed.json;
   const bool headless = parsed.headless;
@@ -232,24 +227,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     return 1;
   }
   const fs::path root = project->GetRoot();
-
-  // AngelScript lives from here to the end of the function; the scene and its
-  // scripts are destroyed first.
-  struct RuntimeGuard {
-    ~RuntimeGuard() { ScriptRuntime::Instance().Shutdown(); }
-  } runtime_guard;
-  if (!ScriptRuntime::Instance().Initialize()) {
-    PDebug::error("Could not start the script engine");
-    return 1;
-  }
-
-  BuildOptions options;
-  options.on_line = [](const std::string& line) { PDebug::info("{}", line); };
-  if (!ScriptBuilder::Build(root, options)) {
-    PDebug::error("Building the scripts failed");
-    return 1;
-  }
-  if (build_scripts) return 0;
+  (void)root;
 
   if (!schema_path.empty()) {
     if (!TypeRegistry::Instance().SaveSchema(schema_path)) {

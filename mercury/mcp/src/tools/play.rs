@@ -177,11 +177,10 @@ fn play_start()
          exist, or when the open map is dirty unless `save` is true. With no \
          `map`, plays the open map, or the project's main map if none is \
          open. A native (C++) project that has not been trusted in the editor \
-         is refused. Only files already on disk run: unsaved script editor \
-         buffers are ignored. Returns {state: \"building\" or \"idle\", map, \
-         console_cursor}. Also returns the project's `target` (empty for \
-         AngelScript-only projects) and the resolved `executable` Play will \
-         run, so a C++ project is never silently run without its own code. \
+         is refused. Only files already on disk run. Returns {state: \
+         \"building\" or \"idle\", map, console_cursor}. Also returns the \
+         project's `target` (empty for data-only projects) and the resolved \
+         `executable` Play will run, so a C++ project is never silently run \
          WORKFLOW: call play_start, then poll play_status and \
          play_logs(cursor = console_cursor) until the game is running or the \
          build fails, then call play_stop when finished.",

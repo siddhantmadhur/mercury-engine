@@ -66,8 +66,8 @@ TEST(McpToolsSceneReadTest, EditorStateDescribesTheOpenProject) {
 
   // Build/run context: what Play would run and why it might refuse.
   const json& build = state["build"];
-  EXPECT_EQ(build["cpp_active"], false);
-  EXPECT_TRUE(build["target"].get<std::string>().empty());
+  EXPECT_EQ(build["cpp_active"], true);
+  EXPECT_EQ(build["target"], "roll_a_ball");
   EXPECT_TRUE(build["editor_version"].is_string());
   EXPECT_TRUE(build["build_type"].is_string());
   EXPECT_TRUE(build["player_path"].is_string());

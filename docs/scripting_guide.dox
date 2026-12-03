@@ -7,403 +7,241 @@
 
 @tableofcontents
 
-Game behaviour is written in [AngelScript](https://www.angelcode.com/angelscript/)
-files under `scripts/`. The engine compiles every `.as` file in-process when
-you build or play a project. There is no separate bundler, source map or
-language server: a compile error fails **Build Scripts** / **Play** and is
-printed in the Console.
+Gameplay is written in C++ using @ref Mercury::Behaviour (per-object components)
+and @ref Mercury::System (scene-wide subsystems). Components in `src/` are
+compiled into the project's own executable and registered with
+`MERCURY_SCRIPT`. See @ref cpp_api for the full C++ reference.
 
-Gameplay can also be written in C++ with the same callbacks, fields, Events
-and map format. The C++ side of both systems is @ref Mercury::Behaviour (the
-base class the engine calls) and @ref Mercury::MapScene (the scene that owns
-the objects). See @ref getting_started_cpp for a complete C++ example.
-
-@section scripting_file A script file
+@section scripting_file A component script file
 
 @code{.cpp}
-// scripts/player.as
-[script]
-class Player : Behaviour
-{
-    [field tooltip="Units per second"]
-    float speed = 8.0f;
+// src/player.h
+#pragma once
+#include <scripting/behaviour.h>
 
-    void onStart()
-    {
-        Debug::Log("Player ready");
-    }
-
-    void onTick(double dt)
-    {
-        GameObject self = GetGameObject();
-        Vector3 move = Vector3(1.0f, 0.0f, 0.0f) * speed * dt;
-        self.position = self.position + move;
-    }
-}
+class Player : public Mercury::Behaviour {
+ public:
+  void Reflect(Mercury::Reflector& r) override {
+    r.Field("speed", speed).Tooltip("Units per second");
+  }
+  void OnStart() override { PDebug::info("Player ready"); }
+  void OnTick(double dt) override {
+    GetTransform().Move(glm::vec3(1.0f, 0.0f, 0.0f) * speed *
+                        static_cast<float>(dt));
+  }
+  float speed = 8.0f;
+};
 @endcode
 
-- A class marked `[script]` is registered as a component. Its map name is
-  the class name; `[script "Name"]` overrides it.
-- A file may hold several classes.
-- A class marked `[dataAsset]` is a ScriptableObject-style asset type: it
-  appears in the **Create** menu and is saved as a `.masset`.
-- Add the component in the Inspector (**Add Component**), or write
-  `[component type="Player" node="Player"]` in a `.mmap`.
+@code{.cpp}
+// src/player.cc
+#include "player.h"
+MERCURY_SCRIPT(Player);
+@endcode
+
+- `MERCURY_SCRIPT(Player)` registers the class as a component.
+- `MERCURY_DATA_ASSET(Type)` registers a reflected struct as a `.masset` type.
+- Add the component in the Inspector (**Add Component**), or in a `.mmap`.
 
 @section scripting_lifecycle Lifecycle
 
-The names are Unity's, in camelCase. Define only the callbacks you need.
+Override only the callbacks you need on @ref Mercury::Behaviour:
 
 | Callback | When it runs |
 |---|---|
-| `awake()` | As soon as the object exists; every object in a loaded map exists by then. May run for a disabled script. |
-| `onEnable()` | When the script becomes enabled on an active object. |
-| `onDisable()` | When it stops being enabled or active. |
-| `onStart()` | Once, before the first tick or frame for which the script is enabled. |
-| `onFrame(double dt)` | Every rendered frame. `dt` is in seconds. |
-| `onLateFrame(double dt)` | Every frame after every script's `onFrame` (Unity's `LateUpdate`). |
-| `onTick(double dt)` | Every fixed tick, before physics. Use this for forces, movement and simulation. |
-| `onCollisionEnter/Stay/Leave(GameObject)` | Physics contacts. |
-| `onTriggerEnter/Stay/Exit(GameObject)` | Trigger overlaps. |
-| `onDestroy()` | When the object is destroyed. |
+| `Awake()` | As soon as the object exists; every object in a loaded map exists by then. May run for a disabled script. |
+| `OnEnable()` | When the script becomes enabled on an active object. |
+| `OnDisable()` | When it stops being enabled or active. |
+| `OnStart()` | Once, before the first tick or frame for which the script is enabled. |
+| `OnFrame(double dt)` | Every rendered frame. `dt` is in seconds. |
+| `OnLateFrame(double dt)` | Every frame after every script's `OnFrame` (Unity's `LateUpdate`). |
+| `OnTick(double dt)` | Every fixed tick, before physics. Use this for forces, movement and simulation. |
+| `OnCollisionEnter/Stay/Leave(Mercury::GameObject)` | Physics contacts. |
+| `OnTriggerEnter/Stay/Exit(Mercury::GameObject)` | Trigger overlaps. |
+| `OnDestroy()` | When the object is destroyed. |
 
-Inside `onTick`, `Time::FixedDeltaTime()` is the fixed step. Do not call
-engine functions from a constructor: the object and its components do not
-exist yet. Initialise plain fields in the constructor and everything else in
-`awake()` or `onStart()`.
+Inside `OnTick`, `Mercury::Time::FixedDeltaTime()` is the fixed step. Do not
+call scene or engine functions from a constructor: the object and its components
+do not exist yet. Initialise plain members in-class or in the constructor and
+look up scene objects in `Awake()` or `OnStart()`.
 
-Collisions are reported at the start of the next tick. A script that is
-disabled receives no `onStart`, `onFrame` or `onTick`.
+Collisions and triggers are reported at the start of the next tick. A script
+that is disabled receives no `OnStart`, `OnFrame` or `OnTick`.
 
 @section scripting_fields Inspector fields
 
-`[field]` exposes a public or private field to the Inspector and saves it in
-the map:
+Describe fields in `Reflect(Mercury::Reflector& r)` to expose them in the
+Inspector and save them in `.mmap` files:
 
 @code{.cpp}
-[field tooltip="World units per second"]
-float speed = 60.0f;
+void Reflect(Mercury::Reflector& r) override {
+  r.Field("speed", speed).Tooltip("World units per second");
+  r.Field("lives", lives);
+  r.Field("label", label);
+  r.Field("spawn", spawn);
+  r.Field("tint", tint);
+  r.Field("onDefeated", on_defeated);
+}
 
-[field] int lives = 3;
-[field] string label = "Score";
-[field] Vector3 spawn = Vector3(0.0f, 1.0f, 0.0f);
-[field] Color tint = Color(1.0f, 1.0f, 1.0f, 1.0f);
-[field] array<int> scores;
-[field] Event onDefeated;
+float speed = 60.0f;
+int lives = 3;
+std::string label = "Score";
+glm::vec3 spawn{0.0f, 1.0f, 0.0f};
+Mercury::Color tint{1.0f, 1.0f, 1.0f, 1.0f};
+Mercury::Event on_defeated;
 @endcode
 
-Supported field types are `bool`, `int`, `float`, `string`, `Vector2`,
-`Vector3`, `Color`, `Event` and `array<T>` of those. The map key is the field
-name exactly (`minHorizontal`, not `min_horizontal`). A key that no field has
-is a warning when the project is built.
-
-Other metadata:
-
-| Metadata | Meaning |
-|---|---|
-| `[field tooltip="..."]` | An Inspector field with a tooltip. |
-| `[enum "a", "b"]` | Show an `int` as a drop-down; the map stores the name. |
-| `[nodeRef]` | A `string` edited as a node path. |
-| `[asset "Material"]` | A `string` edited as an asset path of the given type. |
-| `[bindable]` on `get_x()` | A computed value UI bindings may read; not saved or shown in the Inspector. |
-| `[callable]` | A method an `Event` may call. Its argument may be none, `bool`, `int`, `float` or `string`. |
-| `[dataAsset]` | A ScriptableObject-style asset type. |
+Use `r.Enum(...)`, `Mercury::NodeRef`, `Mercury::AssetRef`, and
+`.RuntimeWritable()` on `Reflector` fields where appropriate. See
+@ref cpp_api for full reflection metadata details.
 
 @section scripting_objects Objects and the scene
 
-`GetGameObject()` returns a `GameObject`, a lightweight handle to the object
-that owns the script. Its properties are `name`, `path`, `tag`, `layer`,
-`activeSelf`, `activeInHierarchy`, `parent`, `children`, `position`,
-`rotation`, `eulerAngles`, `localScale`, `velocity`, `isValid`, `hasBounds`,
-`boundsMin` and `boundsMax`. Methods include `FindChild`, `SetParent` and
-`Destroy`.
+`GetGameObject()` returns a @ref Mercury::GameObject handle to the entity that
+owns the script, and `GetScene()` returns the active @ref Mercury::MapScene:
 
 @code{.cpp}
-GameObject self = GetGameObject();
-self.position = Vector3(0.0f, 2.0f, 0.0f);
-self.eulerAngles = Vector3(0.0f, 90.0f, 0.0f);
+auto self = GetGameObject();
+self.SetPosition({0.0f, 2.0f, 0.0f});
 
-GameObject left_wall = Scene::Find("Walls/Left");
-GameObject player = Scene::FindWithTag("Player");
+auto left_wall = Find("Walls/Left");
+auto player = FindWithTag("Player");
 @endcode
 
-`Scene` creates and loads:
+`MapScene` and `Behaviour` helpers create and load objects and maps:
 
 @code{.cpp}
-GameObject bullet = Scene::CreateGameObject("Bullet", GetGameObject());
-GameObject enemy = Scene::Instantiate(prefab, position, rotation, parent);
-Scene::LoadMap("res://maps/level2.mmap");   // applied at the next frame
-Scene::Quit();
+auto bullet = GetScene().CreateGameObject("Bullet", GetGameObject());
+auto enemy = Instantiate(enemy_prefab, position, rotation, parent);
+LoadMap("res://maps/level2.mmap");   // applied at the next frame
+Quit();
 @endcode
 
-`GetGameObject().isValid` is false after `Destroy()`. Using a destroyed
-object throws `GameObject was destroyed`; check `isValid` if another script
-may have destroyed it.
+`GetGameObject().IsValid()` is false after `Destroy(...)`.
 
 @section scripting_vectors Vectors and math
 
-`Vector2`, `Vector3`, `Quaternion` and `Color` are native value types. Assign
-whole values instead of mutating components:
+Vectors and quaternions use `glm::vec2`, `glm::vec3`, `glm::quat`, and
+`Mercury::Color` alongside `Mercury::Mathf`, `Mercury::Random`, and
+`Mercury::Time`:
 
 @code{.cpp}
-Vector3 position = GetGameObject().position;
-Vector3 next = position + Vector3(0.0f, 1.0f, 0.0f) * speed * dt;
-GetGameObject().position = next;
-
-float length = next.Length();
-Vector3 direction = next.Normalized();
-float dot = a.Dot(b);
-Vector3 cross = a.Cross(b);
+glm::vec3 position = GetTransform().GetPosition();
+glm::vec3 next = position + glm::vec3(0.0f, 1.0f, 0.0f) * speed * static_cast<float>(dt);
+GetTransform().SetPosition(next);
 @endcode
-
-`Mathf`, `Random` and `Time` follow Unity's names: `Mathf::Clamp`,
-`Mathf::Lerp`, `Mathf::Deg2Rad`, `Mathf::Sqrt`, `Random::Range`,
-`Random::RangeInt`, `Random::Value`, `Time::DeltaTime`,
-`Time::FixedDeltaTime`.
-
-@section scripting_random Random numbers
-
-@code{.cpp}
-float f = Random::Range(0.0f, 1.0f);   // [min, max): max is never returned
-int roll = Random::RangeInt(1, 7);     // [min, max]: 1 to 7 inclusive
-float chance = Random::Value();        // [0, 1)
-Vector2 offset = Random::InsideUnitCircle();
-Random::Seed(1234);                    // reproducible sequence
-@endcode
-
-`Random::RangeInt(min, max)` includes **both** ends: `RangeInt(1, 6)` rolls 1
-to 6. Unlike Unity's `Random.Range(int, int)`, which excludes its upper end,
-`RangeInt` includes it. The float `Random::Range(min, max)` excludes its
-upper end. C++ differs in one case: `Mercury::Random::Range(int, int)`
-excludes `max`, so the C++ `Range(1, 6)` rolls 1 to 5;
-`Mercury::Random::Range(float, float)` is inclusive of `max`.
 
 @section scripting_components Components
 
-`Components` reads and writes a component by type name:
+Use `GetComponent<T>()` and `GetBehaviour<B>()` on `Behaviour` or `GameObject`:
 
 @code{.cpp}
-Component body = Components::Get(GetGameObject(), "Rigidbody");
-if (!body.isValid)
-    Components::Add(GetGameObject(), "Rigidbody");
-
-float mass = body.GetFloat("mass");
-body.SetFloat("mass", 2.0f);
-@endcode
-
-The generic accessors are `GetFloat`/`SetFloat`, `GetBool`/`SetBool`,
-`GetInt`/`SetInt`, `GetString`/`SetString`, `GetVector2`/`SetVector2`,
-`GetVector3`/`SetVector3` and `GetColor`/`SetColor`. Typed helpers cover
-common components: `AnimatorSetFloat`, `AnimatorPlay`, `AudioPlay`,
-`AudioPlayOneShot`, `AudioSetFloat`, `CharacterMove` and `CharacterGrounded`.
-
-A field can be written at run time only when its type marks it
-runtime-writable; writing any other field throws `cannot be changed at run
-time`. `SpriteRenderer` and `MeshRenderer` mark `color` and `visible`
-runtime-writable, and `SpriteRenderer` also marks `sorting_order`:
-
-@code{.cpp}
-Component sprite = Components::Get(GetGameObject(), "SpriteRenderer");
-sprite.SetColor("color", Color(1.0f, 0.2f, 0.2f, 1.0f));
-sprite.SetBool("visible", false);
-sprite.SetInt("sorting_order", 10);   // -16384..16383, higher draws on top
-@endcode
-
-Sprites at the same depth draw in `sorting_order` order, and equal orders
-fall back to depth; use it to layer sprites instead of moving them in Z.
-`get_component_schema` reports `runtime_writable` for every field, so check
-it before writing.
-
-A runtime `color` write updates the material's base colour only: lowering a
-`MeshRenderer`'s alpha does not make an opaque material blend. Sprites are
-always transparent and are unaffected.
-
-Other scripts are found by type:
-
-@code{.cpp}
-IBehaviour@ other = GetBehaviour(GetGameObject(), "Health");
-Health@ health = cast<Health>(other);
-if (health !is null) health.TakeDamage(10.0f);
+auto* rb = GetComponent<Mercury::Rigidbody>();
+auto* health = GetGameObject().GetBehaviour<Health>();
+if (health) health->TakeDamage(10.0f);
 @endcode
 
 @section scripting_physics Physics
 
-@code{.cpp}
-Physics::AddForce(GetGameObject(), Vector3(0.0f, 0.0f, 1.0f), ForceMode::Force);
-Physics::AddImpulse(GetGameObject(), Vector3(0.0f, 5.0f, 0.0f));
-Physics::AddTorque(GetGameObject(), Vector3(0.0f, 1.0f, 0.0f));
-
-bool hit = Physics::Raycast(origin, direction, max_distance, layer_mask,
-                            query_triggers, hit_object, point, normal,
-                            distance);
-@endcode
-
-Use `onTick` for forces and impulses: `onFrame` runs at the display rate,
-while physics advances at the project's fixed tick rate. For a character,
-add a `CharacterController` and call `CharacterMove(displacement)`; check
-`CharacterGrounded()` before jumping. A `Rigidbody` controls static,
-kinematic or dynamic motion, mass, locked axes, damping and gravity;
-`BoxCollider`, `SphereCollider`, `CapsuleCollider`, `CylinderCollider`,
-`PlaneCollider` and `MeshCollider` define the shapes. A collider with
-`is_trigger` reports overlaps without pushing.
+Use `AddForce(...)`, `AddTorque(...)`, or `Physics()` (`GetScene().Physics()`)
+inside `OnTick(double dt)` so forces align with fixed simulation steps. For a
+character, attach a `Mercury::CharacterController` component and call its
+`Move(...)` / check `IsGrounded()` helpers.
 
 @section scripting_input Input
 
-Keyboard and mouse:
+Keyboard state is available via `IsKeyPressed(Mercury::Key)` and
+`IsKeyJustPressed(Mercury::Key)`, and the full input manager via
+`GetScene().Input()`:
 
 @code{.cpp}
-if (Input::IsKeyPressed(Key::W))       { /* held */ }
-if (Input::IsKeyJustPressed(Key::Space)) { /* once per onFrame and onTick */ }
-if (Input::IsMouseButtonPressed(MouseButton::Left)) { /* ... */ }
-
-Vector2 delta = Input::CursorDelta();
-float wheel = Input::Scroll();
-bool over_ui = Input::IsPointerOverUI();
+if (IsKeyPressed(Mercury::Key::W)) { /* held */ }
+if (IsKeyJustPressed(Mercury::Key::Space)) { /* once per OnFrame and OnTick */ }
 @endcode
 
 Projects may define input actions in a `.minput` asset (Unity's Input System).
-Use the generated constants from **Window > Input Actions** with the
-**Generate AngelScript** option enabled:
+Use the generated C++ header from **Window > Input Actions** with the
+**Code > Generate C++ Header** option enabled:
 
 @code{.cpp}
-private InputAction move;
-private InputAction jump;
-private bool jump_requested = false;
+#include "generated/game_input.h"
 
-void onStart()
-{
-    move = Input::RequireAction(GameInput::Player::Move);
-    jump = Input::RequireAction(GameInput::Player::Jump);
+void PlayerController::OnStart() {
+  if (auto* actions = GetInputActions()) input_.emplace(*actions);
 }
 
-void onFrame(double dt)
-{
-    if (jump.wasPressedThisFrame) jump_requested = true;
+void PlayerController::OnFrame(double dt) {
+  if (input_ && input_->Player.Jump->WasPressedThisFrame()) {
+    jump_requested_ = true;
+  }
 }
 
-void onTick(double dt)
-{
-    Vector2 value = move.ReadVector2();
-    Vector3 direction(value.x, 0.0f, -value.y);
-    if (direction.SqrLength() != 0.0f)
-        Physics::AddForce(GetGameObject(), direction.Scale(force), 0);
+void PlayerController::OnTick(double dt) {
+  if (!input_) return;
+  const glm::vec2 value = input_->Player.Move->ReadValue<glm::vec2>();
+  const glm::vec3 direction(value.x, 0.0f, -value.y);
+  if (direction != glm::vec3(0.0f))
+    AddForce(direction * force);
 
-    if (jump_requested) { /* jump */ }
-    jump_requested = false;
+  if (jump_requested_) { /* jump */ }
+  jump_requested_ = false;
 }
 @endcode
 
-`Input::IsKeyJustPressed` is true for exactly one `onFrame` **and** one
-`onTick` per press, whatever the frame and tick rates: the frame and tick
-phases keep separate just-pressed state, and only the phase that reads it
-clears it. A tap that goes down and up within one frame still counts once in
-both phases, and key repeat or release does not consume it. Mouse buttons
-follow the same rule in C++ (`InputManager::IsJustPressed(MouseButton)`); the
-script API exposes the held `Input::IsMouseButtonPressed` but has no mouse
-just-pressed call.
-
-Input actions are different: they update once per frame, before `onFrame`,
-and a frame may run zero or several fixed ticks. Read `wasPressedThisFrame`
-in `onFrame` and remember it for `onTick`, as above.
-`Input::RequireAction` fails the script at `onStart` if the action does not
-exist, which is why the generated constants are recommended.
+`IsKeyJustPressed` is true for one `OnFrame` and one `OnTick` per press.
+Input actions update once per frame before `OnFrame`, so read
+`WasPressedThisFrame()` in `OnFrame` and consume the buffered flag in `OnTick`,
+as shown above.
 
 @section scripting_ui UI Toolkit
 
 In-game UI is built with `.uxml` documents and `.uss` style sheets, and shown
-by a `UIDocument` component. From a script:
+by a `UIDocument` component (`GetDocument()`):
 
 @code{.cpp}
-void onStart()
-{
-    VisualElement root = UI::Root();
-    if (!root.isValid) return;
-
-    VisualElement score = root.Q("score");
-    if (score.isValid) score.SetText("0");
-
-    VisualElement pause = root.Q("pause");
-    if (pause.isValid) pause.OnClick("Pause");
-}
-
-void Pause()
-{
-    Debug::Log("Paused");
+void OnStart() override {
+  auto* doc = GetDocument();
+  if (!doc) return;
+  auto* root = doc->rootVisualElement();
+  if (auto* score = root->Q<Mercury::UI::Label>("score"))
+    score->SetText("0");
+  if (auto* pause = root->Q("pause")) {
+    pause->RegisterCallback<Mercury::UI::ClickEvent>(
+        [this](Mercury::UI::ClickEvent&) { Pause(); });
+  }
+  root->SetDataSource(AsDataSource());
 }
 @endcode
 
-Useful calls are `Q("name")` / `QClass("class")`, `SetText`, `get_text` /
-`set_text`, `SetClass("name", on)`, `HasClass`, `Focus`, `BlurFocused`,
-`SetDisplay`, `OnClick("Method")` (optionally with one string argument),
-`OnToggleChanged("Method")` and `SetDataSource()`.
-
-Callbacks are method names, not closures: keep per-callback state in fields.
-`UI::Root()` returns null when the object has no `UIDocument`.
-
-To bind values, mark the values you want as `[field]` or `[bindable]` and
-call `SetDataSource()` on the root. The UXML binding's
-`data-source-path` is the field or getter name:
-
-@code{.cpp}
-[field] int score = 0;
-
-[bindable]
-int get_time()
-{
-    return int(Time::Now());
-}
-
-void onStart()
-{
-    UI::Root().SetDataSource();
-}
-@endcode
-
-`[field]` values are also saved in the map and shown in the Inspector;
-`[bindable]` values are computed and are not saved. See
-@ref Mercury::Behaviour::ReflectData and
-@ref Mercury::Behaviour::AsDataSource for the C++ equivalent.
+To expose computed values to UXML bindings alongside saved `Reflect` fields,
+override @ref Mercury::Behaviour::ReflectData and pass `AsDataSource()` to the
+document root.
 
 @section scripting_events Events
 
-An `Event` field is a UnityEvent. The map saves a list of calls to other
-scripts' `[callable]` methods:
+A `Mercury::Event` field stores persistent inspector-configured calls to
+target components' methods registered via `ReflectMethods`:
 
 @code{.cpp}
-[field] Event entered;
+void Reflect(Mercury::Reflector& r) override { r.Field("entered", entered_); }
+void OnTriggerEnter(Mercury::GameObject) override { entered_.Invoke(GetScene()); }
+Mercury::Event entered_;
 
-void onTriggerEnter(GameObject other)
-{
-    entered.Invoke();
+// In Health:
+void ReflectMethods(Mercury::MethodReflector& m) override {
+  m.Method("TakeDamage", &Health::TakeDamage);
 }
-
-// In another script on another object:
-[callable]
-void TakeDamage(float amount)
-{
-    health -= amount;
-}
+void TakeDamage(float amount) { health_ -= amount; }
 @endcode
-
-In the Inspector, add a call to the event, pick the target object and choose
-the method and argument. A method does not need to be `[callable]` to be
-called directly from a script you already have a handle to.
 
 @section scripting_errors Errors and debugging
 
-`Debug::Log`, `Debug::Warn`, `Debug::Error` and `Debug::Info` write to the
-Console. A script that throws does not stop the game: the error includes its
-`scripts/file.as:line:column` location, and the next callback still runs.
+`PDebug::info`, `PDebug::warn`, and `PDebug::error` write to the Console. A
+compiler error includes its `src/file.cc:line:column` location.
 
-A call that exceeds `MERCURY_SCRIPT_TIMEOUT` seconds (10 by default; `0`
-disables the check) is aborted as an infinite loop. Scripts hold only opaque
-handles (a scene serial and an entity id); the engine compiles AngelScript
-with unsafe references disabled and registers no raw pointers, so a bad
-script cannot crash the engine.
-
-The editor never runs game code. After **Build Scripts** it runs
-`mercury_player --dump-schema .mercury/scripts.mschema` to learn the fields
-of every script. That generated folder is not committed.
+The editor never runs game code. After **Build Project** it runs the game binary
+with `--dump-schema .mercury/scripts.mschema` to learn the fields of every
+script. That generated folder is not committed.
 
 @section scripting_cpp C++ scripts
 
@@ -436,44 +274,38 @@ class Spinner : public Mercury::Behaviour {
 MERCURY_SCRIPT(Spinner);
 @endcode
 
-The class can be used from a map exactly like an AngelScript `[script]` class:
+The class can be used directly in a `.mmap` once the project builds.
 
-@code{.ini}
-[component type="Spinner" node="Cube"]
-speed = 45.0
-@endcode
+Fields declared in `Reflect` appear in the Inspector and maps. `MERCURY_DATA_ASSET(Type)`
+registers a reflected struct as a `.masset` type.
 
-The callback names are the C++ spellings of the AngelScript ones, and
-`Reflect` supports the same field types as `[field]`. `MERCURY_DATA_ASSET(Type)`
-registers a reflected struct as a `.masset` type. Both languages can be used
-in one project, and a node can mix a C++ component with an `.as` one.
-
-C++ code is linked into the executable, so a C++ project names its own CMake
+C++ code is linked into the executable, so a project names its own CMake
 target in the `.mproj`:
 
 @code{.ini}
-[build]
+[[build]]
+[build.props]
 target = "my_game"
 @endcode
 
 The editor generates a `CMakeLists.txt` (using `mercury_add_game`) the first
 time the project opens if it does not have one. Play/Build configure and build
-the project's own tree in `.mercury/build/debug`; the first native build asks
-for workspace trust, and an untrusted project is never configured. Passing
-`--greeting` and other custom options to a game works only when an
-`AppHook` is registered (see @ref cpp_api_systems).
+the project's own tree in `.mercury/build/debug`; the first build asks for
+workspace trust, and an untrusted project is never configured. Passing
+`--greeting` and other custom options to a game works only when an `AppHook` is
+registered (see @ref cpp_api_systems).
 
-The **New Script** dialog has four kinds:
+The **New Script** dialog has three C++ kinds:
 
 | Kind | Files | Base |
 |---|---|---|
-| AngelScript Behaviour | `scripts/<snake>.as` | `[script] class ... : Behaviour` |
 | C++ Behaviour | `src/<snake>.h`, `.cc` | @ref Mercury::Behaviour + `MERCURY_SCRIPT` |
 | C++ System | `src/<snake>.h`, `.cc` | @ref Mercury::System + `MERCURY_SYSTEM` |
 | C++ Editor System | `system/<snake>.h`, `.cc` | @ref Mercury::EditorUI::EditorExtension + `MERCURY_EDITOR_EXTENSION` |
 
 The dialog previews the exact paths, refuses to overwrite, and **Open after
-creating** opens the `.cc`/`.as` (the choice and last kind are remembered).
+creating** opens the `.cc` in your external editor (the choice and last kind
+are remembered).
 C++ Systems are scene-wide subsystems with `kPreTick`/`kTick`/`kPostTick`/
 `kPostPhysics` phases; contact sheets, app hooks, the EventBus, render hooks
 and the editor-extension lifecycle are documented in @ref cpp_api_systems and
@@ -487,10 +319,10 @@ Filament bloom with **F2**.
 
 The `examples/` folder is the best reference. In particular:
 
-- `examples/pong/scripts/ball.as` shows a fixed-step behaviour with a
-  `[callable]` method and randomisation.
-- `examples/roll_a_ball/scripts/player_controller.as` shows input actions,
-  buffering a press between `onFrame` and `onTick`, and physics forces.
+- `examples/pong/src/ball.cc` shows a fixed-step behaviour with a callable
+  method and randomisation.
+- `examples/roll_a_ball/src/player_controller.cc` shows generated input actions,
+  buffering a press between `OnFrame` and `OnTick`, and physics forces.
 - `examples/monkey_ball/` shows a 3D game with a HUD and a pause menu.
 - `examples/breakout/` and `examples/space_invaders/` show 2D collisions and
   spawning.

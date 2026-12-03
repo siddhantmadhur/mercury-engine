@@ -1033,7 +1033,7 @@ TEST(Gameplay, NativeScriptsSurviveScriptRuntimeCleanup) {
   EXPECT_TRUE(asset->native_asset);
   ASSERT_TRUE(asset->FindField("amount"));
 
-  // ScriptRuntime::Shutdown removes AngelScript classes, not C++ code linked
+  // ClearGameTypes removes dynamically registered types, not C++ code linked
   // into the executable.
   TypeRegistry::Instance().ClearGameTypes();
   EXPECT_TRUE(TypeRegistry::Instance().FindComponent("TestCounter"));

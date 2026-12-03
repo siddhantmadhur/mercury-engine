@@ -122,6 +122,10 @@ class McpToolFixture {
   void DestroyScene() { scene_.reset(); }
   // The project's folder: a private copy, safe to write to.
   const std::filesystem::path& Root() const { return project_; }
+  void TrustProject() {
+    scene_->Settings().SetProjectTrusted(project_, true);
+    scene_->Settings().Save();
+  }
 
   // How long CallTool waits for an async tool to call `done`.
   void PumpTimeout(std::chrono::milliseconds timeout) {

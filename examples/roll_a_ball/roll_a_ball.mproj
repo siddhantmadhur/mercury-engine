@@ -6,6 +6,10 @@ engine_version = "dev"
 main_map = "res://maps/main.mmap"
 name = "Roll a Ball"
 
+[[build]]
+[build.props]
+target = "roll_a_ball"
+
 [[input]]
 [input.props]
 actions = "res://input/actions.minput"

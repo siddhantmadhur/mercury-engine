@@ -2,30 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Checks every example project as a whole: its AngelScript compiles, its
-// scripts load, and every map only uses components, properties and resources
-// that exist. A map property that does not match a script field (say
-// `fall_limit` against `fallLimit`) is otherwise ignored without a word and the
-// script runs on its defaults.
-//
-// This runs in its own binary (see CMakeLists.txt) because each project needs a
-// fresh script runtime, and the other script tests keep one runtime for the
-// whole process.
+// Checks every C++ example project as a whole: its executable dumps its
+// script schema cleanly, validates its project files, and every map only uses
+// components, properties and resources that exist.
 #include <gtest/gtest.h>
 
-#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <set>
 #include <string>
 #include <vector>
 
-#include "debugger/debugger.h"
+#include "os/filesystem.h"
 #include "os/process.h"
 #include "project/map.h"
 #include "project/project.h"
-#include "scripting/as/script_builder.h"
-#include "scripting/as/script_runtime.h"
 #include "scripting/type_registry.h"
 #include "test_paths.h"
 
@@ -34,11 +25,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Properties any script component accepts in a map, besides its own fields.
 const std::set<std::string> kScriptProperties = {"enabled"};
-
-// Properties that built-in components still read from old maps without listing
-// them as fields.
 const std::set<std::string> kLegacyProperties = {"Rigidbody.allowed_dofs"};
 
 void CollectResources(const mtext::Variant& value,
@@ -50,9 +37,17 @@ void CollectResources(const mtext::Variant& value,
   }
 }
 
+fs::path ExampleExecutable(const std::string& name) {
+#if defined(_WIN32)
+  return os::ExecutableDir() / (name + ".exe");
+#else
+  return os::ExecutableDir() / name;
+#endif
+}
+
 class ExampleProjectTest : public ::testing::TestWithParam<std::string> {
  protected:
-  void TearDown() override { ScriptRuntime::Instance().Shutdown(); }
+  void TearDown() override { TypeRegistry::Instance().ClearSchemaScripts(); }
 };
 
 TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
@@ -60,39 +55,55 @@ TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
   const fs::path source = fs::path(MERCURY_SOURCE_DIR) / "examples" / name;
   ASSERT_TRUE(fs::is_directory(source)) << source;
 
-  // Build in a copy so the source tree gets no .mercury folder. Only what the
-  // compiler and the map checks need is copied: some examples carry hundreds of
-  // megabytes of models.
+  const fs::path exe = ExampleExecutable(name);
+  ASSERT_TRUE(fs::exists(exe)) << "missing example executable: " << exe;
+
+  const fs::path mproj = source / (name + ".mproj");
+  std::string error;
+  auto project = Project::Load(mproj, &error);
+  ASSERT_TRUE(project) << error;
+  EXPECT_FALSE(project->GetMainMap().empty()) << "no main_map";
+
   const fs::path work = Mercury::test::CacheDir() / "example_projects" / name;
   std::error_code ec;
   fs::remove_all(work, ec);
   fs::create_directories(work, ec);
-  for (const std::string& part :
-       std::vector<std::string>{"scripts", "maps", name + ".mproj"}) {
-    if (!fs::exists(source / part)) continue;
-    fs::copy(source / part, work / part, fs::copy_options::recursive, ec);
-    ASSERT_FALSE(ec) << part << ": " << ec.message();
-  }
+  const fs::path schema_path = work / "scripts.mschema";
 
-  std::string log;
-  ASSERT_TRUE(ScriptBuilder::Build(work, {}, &log)) << log;
+  auto run_exe = [&](const std::vector<std::string>& args) {
+    os::Process proc;
+    std::string start_err;
+    if (!proc.Start(args, source, &start_err)) {
+      ADD_FAILURE() << start_err;
+      return -1;
+    }
+    while (proc.IsRunning()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    for (const auto& line : proc.TakeOutput()) {
+      if (proc.GetExitCode().value_or(1) != 0) std::cerr << line << "\n";
+    }
+    return proc.GetExitCode().value_or(-1);
+  };
+
+  ASSERT_EQ(run_exe({exe.string(), mproj.string(), "--dump-schema",
+                     schema_path.string()}),
+            0);
+  ASSERT_TRUE(fs::is_regular_file(schema_path));
+  ASSERT_EQ(run_exe({exe.string(), mproj.string(), "--validate"}), 0);
+
   RegisterBuiltinTypes();
-  ASSERT_TRUE(ScriptRuntime::Instance().Initialize());
-  ASSERT_TRUE(ScriptRuntime::Instance().LoadScripts(work));
-
-  std::string error;
-  auto project = Project::Load(work / (name + ".mproj"), &error);
-  ASSERT_TRUE(project) << error;
-  EXPECT_FALSE(project->GetMainMap().empty()) << "no main_map";
+  TypeRegistry::Instance().ClearSchemaScripts();
+  ASSERT_TRUE(TypeRegistry::Instance().LoadSchema(schema_path));
 
   const auto& registry = TypeRegistry::Instance();
   int scripts_seen = 0;
   int maps_seen = 0;
-  for (const auto& entry : fs::recursive_directory_iterator(work / "maps")) {
+  for (const auto& entry : fs::recursive_directory_iterator(source / "maps")) {
     if (entry.path().extension() != ".mmap") continue;
     maps_seen++;
     const std::string map_name =
-        fs::relative(entry.path(), work).generic_string();
+        fs::relative(entry.path(), source).generic_string();
     Map map;
     ASSERT_TRUE(map.Load(entry.path(), &error)) << map_name << ": " << error;
     map.Visit([&](const MapNode& node) {
@@ -133,7 +144,8 @@ TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Examples, ExampleProjectTest,
-                         ::testing::Values("pong", "roll_a_ball", "monkey_ball",
-                                           "breakout", "space_invaders"));
+                         ::testing::Values("cpp_hello", "pong", "roll_a_ball",
+                                           "monkey_ball", "breakout",
+                                           "space_invaders"));
 
 }  // namespace

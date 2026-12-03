@@ -2,83 +2,67 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Regression test for #541: InputAction methods registered with
-// asCALL_CDECL_OBJFIRST must receive the script object by reference, not by
-// value. A by-value ReadVector2 reads the address of the script field as the
-// action index and throws "The input action no longer exists" in onTick.
-
 #include <GLFW/glfw3.h>
 #include <gtest/gtest.h>
 
 #include <filesystem>
-#include <fstream>
 #include <string>
 
+#include "input/input_actions.h"
 #include "input/input_manager.h"
 #include "project/map.h"
 #include "project/project.h"
 #include "scene/map_scene.h"
-#include "scripting/as/script_builder.h"
-#include "scripting/as/script_runtime.h"
+#include "scripting/behaviour.h"
 #include "scripting/type_registry.h"
 #include "test_paths.h"
+#include "test_scripts.h"
 
 using namespace Mercury;
 namespace fs = std::filesystem;
 
 namespace {
 
-const char* kProbeScript = R"(
-// Appends one character per successful read so C++ can verify the call.
-[script]
-class InputActionProbe : Behaviour
-{
-    private InputAction move;
-    private InputAction jump;
-
-    void onStart()
-    {
-        move = Input::RequireAction("Player/Move");
-        jump = Input::RequireAction("Player/Jump");
-        GameObject object = GetGameObject();
-        object.tag = object.tag + "s";
+class InputActionProbe : public Behaviour {
+ public:
+  void OnStart() override {
+    if (auto* actions = GetInputActions()) {
+      move_ = actions->Find("Player/Move");
+      jump_ = actions->Find("Player/Jump");
     }
-
-    void onTick(double dt)
-    {
-        Vector2 value = move.ReadVector2();
-        float amount = jump.ReadFloat();
-        GameObject object = GetGameObject();
-        if (value.y > 0.5f) object.tag = object.tag + "v";
-        if (amount > 0.5f) object.tag = object.tag + "f";
+    if (move_ && jump_) {
+      auto object = GetGameObject();
+      object.SetTag(object.GetTag() + "s");
     }
-}
-)";
+  }
 
-class InputActionBindingTest : public ::testing::Test {
- protected:
-  void TearDown() override { ScriptRuntime::Instance().Shutdown(); }
+  void OnTick(double /*dt*/) override {
+    if (!move_ || !jump_) return;
+    const glm::vec2 value = move_->ReadValue<glm::vec2>();
+    const float amount = jump_->ReadValue<float>();
+    auto object = GetGameObject();
+    if (value.y > 0.5f) object.SetTag(object.GetTag() + "v");
+    if (amount > 0.5f) object.SetTag(object.GetTag() + "f");
+  }
+
+ private:
+  InputAction* move_ = nullptr;
+  InputAction* jump_ = nullptr;
 };
+MERCURY_TEST_BEHAVIOUR(InputActionProbe);
 
-TEST_F(InputActionBindingTest, ScriptCanReadActionsInOnTick) {
+TEST(InputActionBindingTest, ScriptCanReadActionsInOnTick) {
   const fs::path source = fs::path(MERCURY_SOURCE_DIR) / "examples/roll_a_ball";
   const fs::path work = test::CacheDir() / "input_action_binding";
   std::error_code ec;
   fs::remove_all(work, ec);
-  fs::create_directories(work / "scripts", ec);
-  for (const std::string& part :
-       {"scripts", "input", "maps", "roll_a_ball.mproj"}) {
+  fs::create_directories(work, ec);
+  for (const std::string& part : {"input", "maps", "roll_a_ball.mproj"}) {
     fs::copy(source / part, work / part, fs::copy_options::recursive, ec);
     ASSERT_FALSE(ec) << part << ": " << ec.message();
   }
-  std::ofstream(work / "scripts/input_action_probe.as") << kProbeScript;
 
-  std::string log;
-  ASSERT_TRUE(ScriptBuilder::Build(work, {}, &log)) << log;
   RegisterBuiltinTypes();
-  ASSERT_TRUE(ScriptRuntime::Instance().Initialize());
-  ASSERT_TRUE(ScriptRuntime::Instance().LoadScripts(work));
-
   std::string error;
   auto project = Project::Load(work / "roll_a_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
@@ -114,9 +98,6 @@ parent = "."
   scene.OnTick(1000.0 / 60.0);
   scene.SimulatePhysics(1);
 
-  // "s" means onStart resolved both handles; "v" and "f" mean onTick read both
-  // of them without an exception. The old by-value ReadVector2 threw before
-  // appending "v", so this captures the regression in-process.
   EXPECT_EQ(scene.Find("A").GetTag(), "svf");
 }
 

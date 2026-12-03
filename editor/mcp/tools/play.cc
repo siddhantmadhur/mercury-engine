@@ -828,6 +828,7 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
       return;
     }
     job->executable = cmake_build::ProjectExecutable(build_dir, build_target);
+    scene.CancelScriptReconfigure();
     scene.PlayRef().Build(*project);
     if (scene.PlayRef().IsBusy()) {
       job->waiting_for_build = true;

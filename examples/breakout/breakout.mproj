@@ -6,6 +6,10 @@ engine_version = "dev"
 main_map = "res://maps/main.mmap"
 name = "Breakout"
 
+[[build]]
+[build.props]
+target = "breakout"
+
 [[window]]
 [window.props]
 height = 720

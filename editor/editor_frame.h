@@ -39,7 +39,6 @@
 namespace Mercury::EditorUI {
 
 class EditorFrame;
-class ScriptEditorPanel;
 
 class MercuryAuiManager : public wxAuiManager {
  public:
@@ -56,9 +55,9 @@ class MercuryAuiManager : public wxAuiManager {
  * @brief The main editor window: menus, toolbar, docked panels and tabs
  *
  * EditorFrame owns the wxAUI layout and the panels (Hierarchy, Inspector,
- * Scene Viewport, Project Browser, Console, Script Editor, UI Builder, Input
- * Actions, Lore VCS). It forwards menu and toolbar commands to
- * @ref Mercury::EditorScene, which is the model; the frame is the view.
+ * Scene Viewport, Project Browser, Console, UI Builder, Input Actions, Lore
+ * VCS). It forwards menu and toolbar commands to @ref Mercury::EditorScene,
+ * which is the model; the frame is the view.
  *
  * Panels are synced from the controller every frame (`SyncFromController`).
  * Closing a project returns to the launcher; closing the frame exits the app.
@@ -71,8 +70,7 @@ class EditorFrame : public wxFrame {
 
   void SyncFromController(float dt);
   void SaveLayoutPerspective();
-  bool ConfirmDiscardOrSave(const wxString& action_prompt,
-                            bool include_scripts = false);
+  bool ConfirmDiscardOrSave(const wxString& action_prompt);
   void DestroyChildFrames();
   void DockPane(const wxString& pane_name);
   void DockAllFloatingPanels();
@@ -108,12 +106,10 @@ class EditorFrame : public wxFrame {
   void RevealUIBuilder();
   void RevealInputActions();
   void HandleTogglePlay();
+  void HandleBuildProject();
   void HandleNewMap();
   void HandleOpenMap();
   void HandleSaveMapAs();
-  void ShowScriptEditor();
-  void ShowSceneView();
-  void OpenPendingScript();
 
   void OnCharHook(wxKeyEvent& evt);
   void OnClose(wxCloseEvent& evt);
@@ -181,8 +177,6 @@ class EditorFrame : public wxFrame {
   std::string last_status_proj_;
 
   // Docked panels
-  wxNotebook* center_tabs_ = nullptr;
-  ScriptEditorPanel* script_editor_panel_ = nullptr;
   HierarchyPanel* hierarchy_panel_ = nullptr;
   SceneViewportPanel* scene_panel_ = nullptr;
   InspectorPanel* inspector_panel_ = nullptr;
@@ -201,7 +195,6 @@ class EditorFrame : public wxFrame {
   wxMenu* window_menu_ = nullptr;
   wxMenuItem* mi_hierarchy_ = nullptr;
   wxMenuItem* mi_scene_ = nullptr;
-  wxMenuItem* mi_script_ = nullptr;
   wxMenuItem* mi_inspector_ = nullptr;
   wxMenuItem* mi_project_ = nullptr;
   wxMenuItem* mi_console_ = nullptr;

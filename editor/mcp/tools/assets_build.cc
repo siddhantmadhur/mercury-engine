@@ -124,7 +124,8 @@ std::vector<ProjectFile> WalkProject(const Project& project) {
 
 // The asset type of a file, "" when the file is not an asset. Importer types
 // come from the extension ("Model", "Texture", "Map", ...), a .masset's type
-// from its header ("Material", ...), an AngelScript file is a "Script".
+// from its header ("Material", ...), and C++ sources under src/ or system/ are
+// "Script".
 std::string AssetTypeOf(const ProjectFile& entry) {
   const std::string extension = Lower(entry.file.extension().string());
   if (extension == kAssetExtension) {
@@ -134,7 +135,12 @@ std::string AssetTypeOf(const ProjectFile& entry) {
     }
     return "Unknown";  // a .masset that does not parse still is an asset file
   }
-  if (extension == ".as") return "Script";
+  if ((extension == ".h" || extension == ".hpp" || extension == ".cc" ||
+       extension == ".cpp") &&
+      (entry.res_path.starts_with("res://src/") ||
+       entry.res_path.starts_with("res://system/"))) {
+    return "Script";
+  }
   return AssetDatabase::TypeFromExtension(entry.res_path);
 }
 
@@ -405,12 +411,6 @@ int ToInt(const std::string& digits) {
 
 std::vector<BuildDiagnostic> ParseBuildDiagnostics(
     const std::vector<std::string>& lines, std::string_view project_root) {
-  // PDebug's console format: "[ERROR] 2026-11-21 10:15:42 <message>".
-  static const std::regex engine_line(
-      R"(^\[(ERROR|WARN|INFO|DEBUG)\]\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(.*)$)");
-  // AngelScript's "<section>:<row>:<col>: <message>" (script_runtime.cc
-  // MessageCallback); the section is the script's project-relative path.
-  static const std::regex script_message(R"(^(.+\.as):(\d+):(\d+):\s*(.*)$)");
   static const std::regex gcc_message(
       R"(^(.+?):(\d+):(?:(\d+):)?\s*(fatal error|error|warning|note):\s*(.*)$)");
   static const std::regex msvc_message(
@@ -435,18 +435,6 @@ std::vector<BuildDiagnostic> ParseBuildDiagnostics(
     if (line.empty() || line.size() > kMaxParsedLineLength) continue;
     std::smatch m;
 
-    if (line.starts_with('[')) {
-      if (std::regex_match(line, m, engine_line)) {
-        const std::string tag = m[1];
-        const std::string rest = m[2];
-        std::smatch where;
-        if (std::regex_match(rest, where, script_message)) {
-          add(where[1], ToInt(where[2]), ToInt(where[3]), SeverityOf(tag),
-              where[4]);
-        }
-      }
-      continue;
-    }
     if (line.starts_with("CMake ")) {
       if (std::regex_match(line, m, cmake_header)) {
         // The text sits on the following indented lines, up to a blank one.
@@ -715,6 +703,7 @@ std::optional<ToolResult> TryStartScriptBuild(EditorScene& scene,
 
   // The editor's Build Scripts button calls exactly this
   // (editor_frame.cc): it starts the build's child process and returns.
+  scene.CancelScriptReconfigure();
   scene.PlayRef().Build(*project);
   if (!scene.PlayRef().IsBusy()) {
     // It refused or could not start (untrusted C++ project, no

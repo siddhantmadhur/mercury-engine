@@ -29,16 +29,16 @@ namespace fs = std::filesystem;
 
 TEST(McpToolsAuthoringAssetsTest, ScaffoldCreatesFilesAndRefusesOverwrite) {
   McpToolFixture fixture;
-  const json args = {{"name", "McpFreshBehaviour"}, {"kind", "angel_script"}};
+  const json args = {{"name", "McpFreshBehaviour"}, {"kind", "cpp_behaviour"}};
   const ToolResult result = fixture.CallTool("scaffold_script", args);
   ASSERT_TRUE(result.ok) << result.result.dump(2);
   EXPECT_EQ(result.result["class_name"], "McpFreshBehaviour");
-  EXPECT_EQ(result.result["kind"], "angel_script");
-  ASSERT_EQ(result.result["created"].size(), 1u);
-  EXPECT_EQ(result.result["created"][0],
-            "res://scripts/mcp_fresh_behaviour.as");
-  EXPECT_TRUE(
-      fs::exists(fixture.Root() / "scripts" / "mcp_fresh_behaviour.as"));
+  EXPECT_EQ(result.result["kind"], "cpp_behaviour");
+  EXPECT_EQ(result.result["created"],
+            json({"res://src/mcp_fresh_behaviour.h",
+                  "res://src/mcp_fresh_behaviour.cc"}));
+  EXPECT_TRUE(fs::exists(fixture.Root() / "src" / "mcp_fresh_behaviour.h"));
+  EXPECT_TRUE(fs::exists(fixture.Root() / "src" / "mcp_fresh_behaviour.cc"));
 
   // A second call must not clobber what the first one wrote.
   const ToolResult again = fixture.CallTool("scaffold_script", args);
@@ -68,12 +68,12 @@ TEST(McpToolsAuthoringAssetsTest, ScaffoldCppKindCreatesHeaderAndSource) {
 TEST(McpToolsAuthoringAssetsTest, ScaffoldInvalidNameReturnsValidatorReason) {
   McpToolFixture fixture;
   const ToolResult result = fixture.CallTool(
-      "scaffold_script", {{"name", "class"}, {"kind", "angel_script"}});
+      "scaffold_script", {{"name", "class"}, {"kind", "cpp_behaviour"}});
   EXPECT_FALSE(result.ok);
   EXPECT_NE(result.result["error"].get<std::string>().find("C++ keyword"),
             std::string::npos)
       << result.result.dump();
-  EXPECT_FALSE(fs::exists(fixture.Root() / "scripts" / "class.as"));
+  EXPECT_FALSE(fs::exists(fixture.Root() / "src" / "class.cc"));
 }
 
 TEST(McpToolsAuthoringAssetsTest, ScaffoldRejectsUnknownKind) {
@@ -174,14 +174,15 @@ TEST(McpToolsAuthoringAssetsTest, ScaffoldCanBuildTheNewScript) {
     GTEST_SKIP() << "no mercury_player available for a script build";
   }
   McpToolFixture fixture;
+  fixture.TrustProject();
   fixture.PumpTimeout(std::chrono::seconds(120));
   fixture.SetPump([] { mcp::TickScriptBuild(); });
   const ToolResult result =
       fixture.CallTool("scaffold_script", {{"name", "McpBuildableBehaviour"},
-                                           {"kind", "angel_script"},
+                                           {"kind", "cpp_behaviour"},
                                            {"build", true}});
   ASSERT_TRUE(result.ok) << result.result.dump(2);
-  ASSERT_EQ(result.result["created"].size(), 1u);
+  ASSERT_EQ(result.result["created"].size(), 2u);
   ASSERT_TRUE(result.result.contains("build")) << result.result.dump(2);
   EXPECT_TRUE(result.result["build"]["ok"].get<bool>())
       << result.result.dump(2);

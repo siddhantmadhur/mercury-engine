@@ -26,11 +26,10 @@ pub struct ScaffoldScriptArgs {
     /// keywords and no Mercury base type names. Invalid names return the
     /// editor validator's reason. The snake_case file name is derived from it.
     pub name: String,
-    /// What to create: "angel_script" (an .as Behaviour in scripts/),
-    /// "cpp_behaviour" (a C++ .h/.cc Behaviour in src/), "cpp_system" (a
-    /// scene-wide C++ System in src/) or "cpp_editor_system" (an editor module
-    /// in system/). These are the only accepted values; any other kind is an
-    /// error. `fields` is not supported by the templates.
+    /// What to create: "cpp_behaviour" (a C++ .h/.cc Behaviour in src/),
+    /// "cpp_system" (a scene-wide C++ System in src/) or "cpp_editor_system"
+    /// (an editor module in system/). These are the only accepted values; any
+    /// other kind is an error. `fields` is not supported by the templates.
     pub kind: String,
     /// When true, build the project after creating the files with the same
     /// build `build_scripts` runs, and wait for it (up to five minutes). The
@@ -73,10 +72,10 @@ fn scaffold_script() -> ToolSpec {
     ToolSpec::new(
         "scaffold_script",
         "Creates a new script from the editor's own template: the class name is \
-         validated, the .as/.h/.cc files are generated in the project's scripts/, \
-         src/ or system/ folder, and existing files are never overwritten. The \
-         kind must be one of \"angel_script\", \"cpp_behaviour\", \"cpp_system\" \
-         or \"cpp_editor_system\". Returns {\"created\":[\"res://...\"],\
+         validated, the .h/.cc files are generated in the project's src/ or \
+         system/ folder, and existing files are never overwritten. The kind must \
+         be one of \"cpp_behaviour\", \"cpp_system\" or \"cpp_editor_system\". \
+         Returns {\"created\":[\"res://...\"],\
          \"class_name\":\"...\",\"kind\":\"...\"}. With \"build\": true it then \
          runs the same build as `build_scripts` (up to five minutes), adds \
          \"ok\" and {\"ok\":bool,\"diagnostics\":[...]} under \"build\", and \
@@ -148,7 +147,7 @@ mod tests {
         assert_eq!(args.build, None);
 
         let args: ScaffoldScriptArgs = serde_json::from_value(json!({
-            "name": "Player", "kind": "angel_script", "build": true,
+            "name": "Player", "kind": "cpp_system", "build": true,
         }))
         .expect("build arg parses");
         assert_eq!(args.build, Some(true));
@@ -162,7 +161,6 @@ mod tests {
         let kind = properties.get("kind").expect("kind");
         let description = kind["description"].as_str().expect("description");
         for name in [
-            "angel_script",
             "cpp_behaviour",
             "cpp_system",
             "cpp_editor_system",

@@ -27,13 +27,12 @@ Source layout under `mercury/`: `application` (Filament renderer), `materials` (
 
 ## Projects and the editor
 
-Games are projects, like in Unity and Godot, rather than hand-written `GameScene`s. `examples/pong` (2D) and `examples/roll_a_ball` (3D, after Unity's tutorial) are complete examples; `examples/breakout` and `examples/space_invaders` are the classic arcade games built the same way. `examples/monkey_ball` is a Super Monkey Ball style stage with a HUD and pause menu. `examples/cpp_hello` is the same idea as the smallest AngelScript example, but its gameplay component is C++. Every example has a replay in `tests/`.
+Games are projects, like in Unity and Godot, rather than hand-written `GameScene`s. `examples/pong` (2D) and `examples/roll_a_ball` (3D, after Unity's tutorial) are complete examples; `examples/breakout` and `examples/space_invaders` are the classic arcade games built the same way. `examples/monkey_ball` is a Super Monkey Ball style stage with a HUD and pause menu. `examples/cpp_hello` is the minimal C++ gameplay example. Every example has a replay in `tests/`.
 
 ```
 pong.mproj              project settings (name, main map, window size)
 maps/main.mmap          the map: nodes and their components
 assets/*.masset         materials and physics materials
-scripts/*.as            game logic in AngelScript (optional)
 src/*.cc, src/*.h       C++ gameplay and runtime systems (optional)
 system/*.cc, *.h        editor extension modules (optional, loaded by the editor)
 CMakeLists.txt          generated once by the editor, then owned by the project
@@ -42,9 +41,10 @@ CMakePresets.json       generated once by the editor, then owned by the project
 .mercury/               generated: schema, stamp, build trees (not committed)
 ```
 
-AngelScript-only projects run with the shared executable, `mercury_player`. A
-project with C++ gameplay names its own CMake target in `[build] target` and
-builds into `.mercury/build/<config>` against the editor's SDK.
+Projects without C++ gameplay can run with the shared executable,
+`mercury_player`. A project with C++ gameplay names its own CMake target in
+`[build] target` and builds into `.mercury/build/<config>` against the
+editor's SDK.
 
 Open a project with the editor:
 
@@ -53,15 +53,15 @@ Open a project with the editor:
 # or no argument for the project launcher
 ```
 
-The editor has a Hierarchy, Inspector, Scene view, Project browser, Console and a built-in code editor. Double-click a `.as` file (or use **Open** in the Project Browser) to edit it in the built-in editor, which has line numbers, folding, AngelScript completion across the whole project and the native API, compiler-backed diagnostics, an outline for jumping to methods, and optional Vim keybindings. **File > Preferences** switches between the built-in editor and an external editor command; the external command supports `{project}` and `{file}` placeholders. On macOS Debug builds, Preferences also has **Debug Play FPS**, which launches Play with `MTL_HUD_ENABLED=1` so Metal's frame-rate and GPU statistics overlay is visible over the game. Lines in the Console that name a script (`scripts/ball.as:42:5`, from a script error) open that file when clicked.
+The editor has a Hierarchy, Inspector, Scene view, Project browser and Console. Double-click a script file (or use **Open** in the Project Browser) to open it in an external editor; **File > Preferences** configures the external editor command, which supports `{project}` and `{file}` placeholders. On macOS Debug builds, Preferences also has **Debug Play FPS**, which launches Play with `MTL_HUD_ENABLED=1` so Metal's frame-rate and GPU statistics overlay is visible over the game. Lines in the Console that name a C++ source location (`src/ball.cc:42:5`, from a build error or log) open that file when clicked.
 
 - **Creating nodes:** GameObject menu, **+ Create** in the Hierarchy, or right-click a node for a child. You can add empty nodes, 3D objects (cube, sphere, capsule, cylinder, plane, quad, each with a matching collider), 2D sprites, directional lights and cameras. New projects from the launcher start from a 2D or 3D template.
 - **Scene view:** opens in 2D or 3D to suit the map (the **2D** button switches). Click to select, drag to move (along the ground in 3D), **Move / Rotate / Scale** handles on W / E / R, Ctrl to snap. F frames the selection.
   - 2D: right or middle drag pans, wheel zooms.
   - 3D: right drag looks around (W/A/S/D/Q/E to fly, Shift for speed), Alt + left drag orbits, middle drag pans, wheel zooms.
-- **Play** saves the map, builds the scripts and runs the game as its own process (`mercury_player <project> --map <map>`), with output in the Console. **Build** only builds the scripts, which refreshes the script list the Inspector uses. There is no hot reload: Play restarts the game.
+- **Play** saves the map, builds the C++ target if present and runs the game as its own process (`<target>` or `mercury_player <project> --map <map>`), with output in the Console. **Build Project** only builds the C++ target, which refreshes the component schema the Inspector uses. There is no hot reload: Play restarts the game.
 
-Run a project without the editor with `./build/release/bin/mercury_player examples/pong/pong.mproj [--map res://maps/x.mmap]`. It compiles the scripts first if they changed. `--build-scripts` only compiles and `--dump-schema file` writes the scripts' fields.
+Run a project without the editor with its built game executable (or `./build/release/bin/mercury_player <project.mproj> [--map res://maps/x.mmap]` for engine-only projects). `--dump-schema file` writes the project's component schema.
 
 The player also has options the MCP server and other automation use; every one of them that prints does so on stdout, so the output can be parsed:
 
@@ -124,7 +124,7 @@ Other files:
 
 - `.mprefab`: a node tree in the map format. A map node with `instance = "res://gun.mprefab"` copies it (or `instance = { ext = "1" }` pointing at a `[[ext_resource]]`); component sections for the instance (or its children) override single values, and `removed = true` in `[component.props]` drops a component. Scripts copy with `Instantiate(...)`.
 - `.manim`: an animator controller (`[[parameter]]`, `[[layer]]`, `[[state]]` with a clip or a 1D/2D blend tree, `[[transition]]` with conditions and exit time).
-- `.minput`: input actions (Unity's Input System): `[[action]]` sections (attributes `name`, `type`, `control`) with `bindings` such as `"<Keyboard>/space"` and `"<Gamepad>/buttonSouth"` in `[action.props]`, and 2D vector `composites`. `[[map]]` sections list the action maps, and the `[minput]` header's `class` and `header` name the generated AngelScript namespace and its file. The `.mproj` names it in `[[input]]` (`[input.props]`).
+- `.minput`: input actions (Unity's Input System): `[[action]]` sections (attributes `name`, `type`, `control`) with `bindings` such as `"<Keyboard>/space"` and `"<Gamepad>/buttonSouth"` in `[action.props]`, and 2D vector `composites`. `[[map]]` sections list the action maps, and the `[minput]` header's `class` and `header` name the generated C++ header file and struct. The `.mproj` names it in `[[input]]` (`[input.props]`).
 - `.mimport` next to a model: `convention = "unity"` imports it the Unity way (180 degrees about Y, file units); `[[import]]` (`[import.props]`) `model_convention` in the `.mproj` sets the default. `scale` resizes it and `max_texture_size` (default 8192) scales larger textures down.
 
 Models bring their own materials: base color and texture, opacity, emission (`Ke`, `map_Ke`), normal maps (or `bump` height maps, converted to normal maps on import) and, for OBJ, glossiness from `Ns`/`Ks`. Texture names are matched case-insensitively.
@@ -269,129 +269,14 @@ MoltenVK, where the screen-space refraction pass currently draws nothing.
 
 ## Scripts
 
-Gameplay is written in either AngelScript or C++. Both use the same component model, reflection and
-map format: a `[script]` AngelScript class and a C++ `MERCURY_SCRIPT` type are both registered in the
-`TypeRegistry`, both show their `Reflect` fields in the Inspector, and both are saved in a `.mmap` by
-name. A project may use both at once.
-
-### AngelScript
-
-Scripts are AngelScript classes in `scripts/` (any `.as` file). The engine compiles every file with
-`CScriptBuilder` in-process at Build/Play time, so there is no external bundler, source map or type
-checker. A class marked `[script]` is registered as a component; a class marked `[dataAsset]` is a
-ScriptableObject-style asset type.
-
-```angelscript
-[script]
-class Ball : Behaviour
-{
-    [field tooltip="World units per second"]
-    float speed = 60.0f;
-
-    void onStart() {}                       // all objects exist
-    void onTick(double dt) {                // fixed rate, before physics
-        GameObject self = GetGameObject();
-        self.position = self.position + Vector3(0.0f, 0.0f, 1.0f) * speed * dt;
-    }
-    void onFrame(double dt) {}              // every frame
-    void onCollisionEnter(GameObject other) {}
-}
-```
-
-Add it to a node in the editor, or with `[component type="Ball" node="..."]` in a `.mmap`. A file
-can hold several classes. The map name is the class name; `[script "Name"]` pins it.
-
-**Lifecycle** (the names are Unity's, camelCase): `awake`, `onEnable`/`onDisable`, `onStart`,
-`onFrame` (Update), `onLateFrame` (LateUpdate), `onTick` (FixedUpdate), `onTriggerEnter/Stay/Exit`,
-`onCollisionEnter/Stay/Leave` and `onDestroy`. Define only the ones you use. Inside `onTick`,
-`Time::FixedDeltaTime()` is the fixed step. **Do not call engine APIs from a constructor**, only
-initialise fields there (the object does not exist yet); use `awake` or `onStart`.
-
-**Metadata** replaces decorators:
-
-| Metadata | Meaning |
-|---|---|
-| `[script]` / `[script "Name"]` | Register the class as a component (and optionally override its map name) |
-| `[field]` | Inspector field, saved in the map. The type comes from the declaration: `bool`, `int`, `float`, `string`, `Vector2`, `Vector3`, `Color`, `Event` and `array<T>` work |
-| `[field tooltip="..."]` | The same, with a tooltip |
-| `[enum "a", "b"]` | An `int` field shown as a drop-down; the map stores the name |
-| `[nodeRef]` | A `string` field edited as a node path |
-| `[asset "Material"]` | A `string` field edited as an asset path of one type |
-| `[bindable]` on `get_x()` | A computed value UI bindings may read, not saved or shown in the Inspector |
-| `[callable]` | A method an `Event` saved in the map may call (its argument type comes from the signature: none, `bool`, `int`, `float` or `string`) |
-| `[dataAsset]` | A ScriptableObject-style `.masset` type |
-
-The map key is the property name exactly (`minHorizontal`, not `min_horizontal`). A key in a map that
-no field has is reported as a warning, which catches renamed fields.
-
-**The API** is plain AngelScript. Native functions and value types live in the default namespace
-(`GetGameObject`, `GetBehaviour`, `Scene`, `Input`, `Physics`, `Mathf`, `Random`, `Time`, `Debug`,
-`Components`, `UI`, `Assets`); nothing can reach the engine's internals.
-
-- **Objects:** `GetGameObject()` returns a `GameObject` with `name`, `path`, `tag`, `layer`,
-  `activeSelf`, `activeInHierarchy`, `parent`, `children`, `position`, `rotation`, `eulerAngles`,
-  `localScale`, `velocity`, `isValid`, `hasBounds`/`boundsMin`/`boundsMax`, and methods `FindChild`,
-  `SetParent`, `Destroy`.
-- **Scenes:** `Scene::Find`, `FindWithTag`, `FindAllWithTag`, `FindObjectsWithScript`,
-  `Instantiate(prefab, position, rotation, parent)`, `CreateGameObject`, `LoadMap("res://maps/level2.mmap")`
-  (applied at the start of the next frame) and `Scene::Quit()`.
-- **Other scripts:** `GetBehaviour(object, "Ball")` returns an `IBehaviour@`; cast it to the concrete
-  class: `Ball@ ball = cast<Ball>(GetBehaviour(object, "Ball"));`.
-- **Vectors are values.** `Vector2`, `Vector3`, `Quaternion` and `Color` are native value types with
-  operators and methods (`Length`, `Normalized`, `Scale`, `Dot`, `Cross`, `Slerp`). Assign a whole
-  vector: `object.position = object.position + Vector3(0.0f, 1.0f, 0.0f);`.
-- **Components:** `Components::Get(object, "Rigidbody")`, `Has`, `Add`, `Remove`. The returned
-  `Component` reads and writes its fields with `GetFloat`/`SetFloat`, `GetBool`/`SetBool`,
-  `GetInt`/`SetInt`, `GetString`/`SetString`, `GetVector2`/`SetVector2`, `GetVector3`/`SetVector3`
-  and `GetColor`/`SetColor`. Typed helpers cover the interactive components:
-  `AnimatorSetFloat`/`AnimatorPlay`, `AudioPlay`/`AudioPlayOneShot`/`AudioSetFloat`,
-  `CharacterMove`/`CharacterGrounded`.
-- **Physics:** `Physics::AddForce(object, force, ForceMode::Force)`, `AddImpulse`, `AddTorque`,
-  `SetAngularVelocity` and `Raycast(origin, direction, maxDistance, layerMask, queryTriggers, hit, point, normal, distance)`.
-- **Input:** `Input::IsKeyPressed(Key::W)`, `IsKeyJustPressed`, `IsMouseButtonPressed`,
-  `CursorDelta()`, `Scroll()`, `IsPointerOverUI()`. Actions come from the project's Input System
-  asset: `InputAction jump = Input::RequireAction("Player/Jump"); jump.wasPressedThisFrame`. The
-  Input Actions window (**Code > Generate AngelScript**) writes a namespace with constants, so a
-  renamed action fails to compile: `Input::RequireAction(GameInput::Player::Jump)`. Actions update
-  once per frame, so read presses in `onFrame` and keep them for `onTick` (see
-  `examples/roll_a_ball/scripts/player_controller.as`).
-- **UI:** `UI::Root()` returns the `VisualElement` of this object's `UIDocument`; then
-  `Q("name")`, `QClass("class")`, `SetText`, `get_text`/`set_text`, `SetClass("name", on)`,
-  `HasClass`, `Focus`, `BlurFocused`, `SetDisplay`, `OnClick("Method")`/`OnClick("Method", "arg")`,
-  `OnToggleChanged("Method")`, and `SetDataSource()` to bind the UXML to your `[field]`s and
-  `[bindable]` getters.
-- `Mathf`, `Random` and `Time` match Unity's (`Mathf::Clamp`, `Random::Range`, `Time::DeltaTime()`).
-  `Debug::Log/Warn/Error/Info` write to the Console.
-- **Callbacks are method names.** UI, timers and events name a method instead of capturing a
-  closure: `button.OnClick("BackToMenu")`. Keep per-callback state in fields.
-
-An `Event` field is a UnityEvent: the map saves calls to other scripts' `[callable]` methods:
-
-```angelscript
-[field] Event entered;                     // entered = [[NodePath("Player"), "Health", "TakeDamage", 15.0]]
-void onTriggerEnter(GameObject other) { entered.Invoke(); }
-
-// in Health:
-[callable] void TakeDamage(float amount) { ... }
-```
-
-**Errors.** A script that throws does not stop the game: the error is logged with its position
-(`scripts/ball.as:42:5`) and the next call still runs. A call that runs longer than
-`MERCURY_SCRIPT_TIMEOUT` seconds (default 10, 0 turns it off) is aborted as an infinite loop. A
-destroyed object throws `GameObject was destroyed` when used; check `isValid` if it may be gone.
-Scripts only hold opaque handles (a scene serial and an entity id), never pointers, so none of this
-can crash the engine. The engine is compiled with AngelScript's unsafe-reference support off and
-registers no raw pointers.
-
-**Type checking.** The compiler checks every script on Build and Play; a type error fails the
-build. There is no separate language-server step. `.mercury/` holds the generated schema and build
-stamps and should not be committed. The editor never runs game code: after each build it runs
-`mercury_player <project> --dump-schema .mercury/scripts.mschema` to learn the scripts' fields.
+Gameplay is written in C++ (`MERCURY_SCRIPT` components, `MERCURY_SYSTEM` runtime systems, and
+`MERCURY_EDITOR_EXTENSION` editor systems). Every registered component is recorded in the
+`TypeRegistry`, shows its `Reflect` fields in the Inspector, and is saved in a `.mmap` by name.
 
 ### C++ scripts
 
-A project can also compile C++ gameplay into its own executable. C++ scripts
-live in `src/`; the editor's **New Script** dialog writes a template pair.
+Projects compile C++ gameplay into their own executable. C++ scripts live in
+`src/` (or `system/` for editor extensions); the editor's **New Script** dialog writes a template pair.
 Derive from `Mercury::Behaviour`, describe fields in `Reflect`, and register
 the class with `MERCURY_SCRIPT` in its `.cc` file:
 
@@ -418,11 +303,12 @@ class Spinner : public Mercury::Behaviour {
 MERCURY_SCRIPT(Spinner);
 ```
 
-The callback names are the C++ ones (`Awake`, `OnStart`, `OnFrame`,
-`OnLateFrame`, `OnTick`, `OnCollisionEnter`, ...). `Reflect` replaces
-`[field]` and uses the same field types. `MERCURY_DATA_ASSET(T)` registers a
-reflected struct as a `.masset` type. C++ components and AngelScript classes
-use the same map names and field names, so a node can mix them.
+The lifecycle hooks (`Awake`, `OnStart`, `OnFrame`, `OnLateFrame`, `OnTick`,
+`OnCollisionEnter`, ...) and `Reflect` fields are serialized to `.mmap` by name.
+`MERCURY_DATA_ASSET(T)` registers a reflected struct as a `.masset` type.
+`.mercury/` holds generated build outputs and component schemas and should not be committed;
+the editor never loads game code, and instead runs the built executable with
+`--dump-schema .mercury/scripts.mschema` to inspect components and fields.
 
 A project with C++ gameplay names its executable target:
 
@@ -448,7 +334,6 @@ built-in editor), and the choice plus the last kind are remembered.
 
 | Kind | Files | Registration |
 |---|---|---|
-| AngelScript Behaviour | `scripts/<snake>.as` | `[script]` |
 | C++ Behaviour | `src/<snake>.h`, `src/<snake>.cc` | `MERCURY_SCRIPT` |
 | C++ System | `src/<snake>.h`, `src/<snake>.cc` | `MERCURY_SYSTEM` |
 | C++ Editor System | `system/<snake>.h`, `system/<snake>.cc` | `MERCURY_EDITOR_EXTENSION` |
@@ -547,7 +432,7 @@ Controls: Label, Button, Toggle, RadioButton, Slider, SliderInt, ProgressBar, Te
 
 **Window > UI Builder** (or double-clicking a `.uxml`) edits documents visually: style sheets and selectors, the element hierarchy, a control library to drag from, a live canvas drawn by the game's renderer (with a Preview mode) and an Inspector for attributes, classes, bindings and styles. **+ Create** in the Project panel makes new UI documents, style sheets and panel settings.
 
-**Window > Input Actions** (or double-clicking a `.minput`) edits input actions like Unity's Input Actions editor: action maps on the left, the selected map's actions with their bindings and 2D vector composites in the middle (right-click an action to add either), and the selection's properties on the right. A binding's control path can be typed, picked from the list (with search), or set with **Listen** by pressing the key or gamepad button. **Save** (Ctrl+S) writes the `.minput` and, if **Code > Generate AngelScript** is on, an AngelScript namespace with a constant per action (rewritten only when it changes). **Use as Project Actions** sets `[input] actions` in the `.mproj`. **+ Create > Input Actions** makes a file with Unity's default Player map (Move, Look, Jump, Fire); the first one becomes the project's actions.
+**Window > Input Actions** (or double-clicking a `.minput`) edits input actions like Unity's Input Actions editor: action maps on the left, the selected map's actions with their bindings and 2D vector composites in the middle (right-click an action to add either), and the selection's properties on the right. A binding's control path can be typed, picked from the list (with search), or set with **Listen** by pressing the key or gamepad button. **Save** (Ctrl+S) writes the `.minput` and, if **Code > Generate C++ Header** is on, a C++ header struct with action pointers and constants (rewritten only when it changes). **Use as Project Actions** sets `[input] actions` in the `.mproj`. **+ Create > Input Actions** makes a file with Unity's default Player map (Move, Look, Jump, Fire); the first one becomes the project's actions.
 
 ## Shipping a game
 
@@ -565,7 +450,7 @@ Builds/Pong/game.mindex   index of game.mpack and the archives below
 
 - The dialog's "Split game.mpack into files of" option (single file, 100 MB, 256 MB, 512 MB, 1 GB, 2 GB; 256 MB default) is remembered in the editor settings as `pack_size_mb`.
 - The output folder is saved in the `.mproj` as `[build] output`.
-- The `.as` sources are packed (they are tiny); hidden folders such as `.mercury/` and `Builds/` are left out.
+- Hidden folders such as `.mercury/` and `Builds/` are left out.
 - Each file is compressed with zlib unless that saves under 5% (PNGs and fonts are stored as is), and has a CRC-32 checked on read.
 - When the executable starts without a project argument and finds `game.mpack` next to itself, it runs from the packs. Everything else (editor, Play, Build, tests) reads loose files.
 
@@ -590,11 +475,11 @@ Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loo
 
 ## Importing a Unity project
 
-`scripts/unity_import/unity_import.py` converts a Unity project's scenes, prefabs, materials, ScriptableObjects, animator controllers, input actions, UXML/USS, panel settings and volume profiles to Mercury files, and copies models, textures, sounds and fonts. Unity's left-handed axes become Mercury's by mirroring Z. Scripts are ported by hand; a Python script map tells the importer which AngelScript script ([script] class) takes each C# script and how to convert its fields. `project-iso-mercury/import/run_import.sh` is a complete example, and `python3 -m unittest discover -s scripts/unity_import` tests the conversions.
+`scripts/unity_import/unity_import.py` converts a Unity project's scenes, prefabs, materials, ScriptableObjects, animator controllers, input actions, UXML/USS, panel settings and volume profiles to Mercury files, and copies models, textures, sounds and fonts. Unity's left-handed axes become Mercury's by mirroring Z. Scripts are ported by hand; a Python script map tells the importer which C++ `MERCURY_SCRIPT` class takes each C# script and how to convert its fields. `project-iso-mercury/import/run_import.sh` is a complete example, and `python3 -m unittest discover -s scripts/unity_import` tests the conversions.
 
 ## Testing
 
-- `cmake --build --preset check` builds and runs the unit tests for the formats, maps, reflection, primitive meshes, rotations, `.mpack` archives, the UI Toolkit (USS, UXML, cascade, layout, events, bindings, drawing) gameplay (events, triggers, raycasts, CharacterController, prefabs, models, animator controllers, input scripts), the AngelScript runtime (evaluation, errors, value types, the timeout) and scripts as behaviours (`tests/script_behaviour_test.cc`, with fixtures in `tests/scripts/`). `tests/example_projects_test.cc` compiles each example, loads its scripts and checks that every map component, property and resource exists. Each example has an input script in `examples/<name>/tests/` that plays it: `MERCURY_INPUT_SCRIPT=examples/pong/tests/play.input ./build/release/bin/mercury_player examples/pong/pong.mproj`.
+- `cmake --build --preset check` builds and runs the unit tests for the formats, maps, reflection, primitive meshes, rotations, `.mpack` archives, the UI Toolkit (USS, UXML, cascade, layout, events, bindings, drawing) and gameplay (events, triggers, raycasts, CharacterController, prefabs, models, animator controllers, input scripts). `tests/example_projects_test.cc` builds each example's C++ target, loads its schema and checks that every map component, property and resource exists. Each example has an input script in `examples/<name>/tests/` that plays it.
 - `./build/release/bin/editor_smoke <project> <script>` replays scripted input into the editor.
 - `MERCURY_INPUT_SCRIPT=walk.txt` does the same for a game (`120 press w`, `200 look 30 0`, `240 tap f`, `260 capture shot.png`, `300 quit`; a missing folder in a capture path is created; see `mercury/input/input_script.h`), stepping exactly 1/60 s per frame so runs repeat.
 - `MERCURY_CAPTURE=frame.png` (plus `MERCURY_CAPTURE_FRAME=n` and `MERCURY_CAPTURE_QUIT=1`) on any Mercury program saves a screenshot of a frame.

@@ -142,21 +142,22 @@ TEST(McpToolsAuthoringProjectTest, HeaderRegeneratedWithClassName) {
   EXPECT_TRUE(result.result["header_errors"].empty());
 
   const std::string header =
-      ReadFile(fixture.Root() / "scripts" / "generated" / "game_input.as");
-  EXPECT_NE(header.find("namespace GameInput"), std::string::npos);
-  EXPECT_NE(header.find("namespace Player"), std::string::npos);
-  // GameInput::<Map>::<Action>: the generated constant is the symbol scripts
-  // use with Input::RequireAction(GameInput::Player::McpHeaderTest).
-  EXPECT_NE(header.find("const string McpHeaderTest = "
-                        "\"Player/Mcp Header Test\";"),
+      ReadFile(fixture.Root() / "src" / "generated" / "game_input.h");
+  EXPECT_NE(header.find("struct GameInput"), std::string::npos);
+  EXPECT_NE(header.find("struct PlayerActions"), std::string::npos);
+  EXPECT_NE(header.find("Mercury::InputAction* McpHeaderTest;"),
             std::string::npos)
+      << header;
+  EXPECT_NE(
+      header.find("static constexpr std::string_view kPlayerMcpHeaderTest = "
+                  "\"Player/Mcp Header Test\";"),
+      std::string::npos)
       << header;
 }
 
 TEST(McpToolsAuthoringProjectTest, HeaderErrorsAreSurfacedAndHeaderUntouched) {
   McpToolFixture fixture;
-  const fs::path header =
-      fixture.Root() / "scripts" / "generated" / "game_input.as";
+  const fs::path header = fixture.Root() / "src" / "generated" / "game_input.h";
   const std::string before = ReadFile(header);
   const ToolResult result =
       fixture.CallTool("manage_input_actions",
@@ -325,7 +326,7 @@ TEST(McpToolsAuthoringProjectTest, UpdateSettingsPersistsWithValidation) {
                                      {"physics.queries_hit_triggers", false},
                                      {"layers.names", {"Default", "Water"}},
                                      {"tags.names", {"Enemy"}},
-                                     {"build.target", "roll_a_ball"}}}});
+                                     {"build.target", "custom_roll_a_ball"}}}});
   ASSERT_TRUE(physics.ok) << physics.result.dump(2);
 
   auto physics_reloaded = Project::Load(ProjectFile(fixture.Root()));
@@ -337,7 +338,7 @@ TEST(McpToolsAuthoringProjectTest, UpdateSettingsPersistsWithValidation) {
   EXPECT_NE(std::find(physics_reloaded->GetTags().begin(),
                       physics_reloaded->GetTags().end(), "Enemy"),
             physics_reloaded->GetTags().end());
-  EXPECT_EQ(physics_reloaded->GetBuildTarget(), "roll_a_ball");
+  EXPECT_EQ(physics_reloaded->GetBuildTarget(), "custom_roll_a_ball");
 
   const ToolResult bad = fixture.CallTool(
       "manage_maps_and_settings",

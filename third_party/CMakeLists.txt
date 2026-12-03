@@ -55,36 +55,6 @@ else ()
 endif ()
 
 # --------------------------------------------------------------------------
-# AngelScript
-# --------------------------------------------------------------------------
-
-set(ANGELSCRIPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/angelscript/sdk")
-file(GLOB ANGELSCRIPT_SOURCES CONFIGURE_DEPENDS
-        "${ANGELSCRIPT_ROOT}/angelscript/source/*.cpp"
-        "${ANGELSCRIPT_ROOT}/add_on/scriptbuilder/*.cpp"
-        "${ANGELSCRIPT_ROOT}/add_on/scriptarray/*.cpp"
-        "${ANGELSCRIPT_ROOT}/add_on/scriptstdstring/*.cpp"
-        "${ANGELSCRIPT_ROOT}/add_on/scriptmath/*.cpp"
-        "${ANGELSCRIPT_ROOT}/add_on/scriptdictionary/*.cpp")
-if (APPLE)
-    # Apple's assembler needs the Mach-O flavoured source; the GCC/GAS file
-    # uses ELF directives the macOS toolchain rejects. Both files are wrapped
-    # in `#if defined(__aarch64__)`, so they assemble to nothing on other CPUs.
-    list(APPEND ANGELSCRIPT_SOURCES
-            "${ANGELSCRIPT_ROOT}/angelscript/source/as_callfunc_arm64_xcode.S")
-elseif (UNIX)
-    list(APPEND ANGELSCRIPT_SOURCES
-            "${ANGELSCRIPT_ROOT}/angelscript/source/as_callfunc_arm64_gcc.S")
-endif ()
-
-add_library(mercury_angelscript STATIC ${ANGELSCRIPT_SOURCES})
-target_include_directories(mercury_angelscript PUBLIC
-        "${ANGELSCRIPT_ROOT}/angelscript/include"
-        "${ANGELSCRIPT_ROOT}/add_on")
-target_compile_options(mercury_angelscript PRIVATE -Wno-unused-parameter)
-target_link_libraries(mercury_angelscript PUBLIC Threads::Threads)
-
-# --------------------------------------------------------------------------
 # Jolt Physics
 # --------------------------------------------------------------------------
 

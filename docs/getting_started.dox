@@ -24,14 +24,11 @@ Tycoon), not a general-purpose 3D engine. It provides:
 - a fixed-step game loop, input, physics (Jolt), audio (miniaudio), animation
   and asset loading;
 - **the Mercury Editor**, a wxWidgets application for making projects; and
-- **AngelScript and C++** as gameplay languages. AngelScript scripts are
-  compiled by an embedded engine; C++ components are linked into a per-project
-  executable. Both use the same component model, reflection and map format.
+- **C++20 gameplay scripting** linked directly into each project's own
+  executable using @ref Mercury::Behaviour, `MERCURY_SCRIPT`, and reflection.
 
-For a beginner, the quickest path is AngelScript: a project (`.mproj`), a map
-(`.mmap`) and `.as` files, run by the shared `mercury_player`. C++ scripts use
-the same `Behaviour` callbacks but need a small CMake target; see
-@ref getting_started_cpp "Writing gameplay in C++".
+Each project has its own `CMakeLists.txt` calling `mercury_add_game`; see
+@ref getting_started_first_script "Your first C++ script".
 
 @section getting_started_requirements Requirements
 
@@ -53,13 +50,13 @@ toolchain, Vulkan loader, MoltenVK, DXC and the other development packages:
 
 @section getting_started_build Build and run an example
 
-Build the player and run the Pong example:
+Build the engine, editor, examples and run Pong:
 
 @code{.sh}
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
-./build/release/bin/mercury_player examples/pong/pong.mproj
+./build/release/bin/pong
 @endcode
 
 Close the game window (or press Escape, where the example supports it) to
@@ -94,8 +91,7 @@ The main editor window has these panels:
 | **Inspector** | The fields of the selected object and the components on it. **Add Component** adds another component or one of your scripts. |
 | **Scene Viewport** | Where you select and move objects. Press W, E or R for move, rotate and scale handles; F frames the selection. |
 | **Project Browser** | The project's files. **Create** makes maps, scripts, assets, UI documents and more. Double-click a file to open it. |
-| **Console** | Engine and script output, including errors. Click a script location in an error to open that line. |
-| **Script Editor** | The built-in AngelScript editor with completion and diagnostics. |
+| **Console** | Engine, game and compiler output. Click a source location (`src/file.cc:42:5`) to open that file. |
 | **UI Builder**, **Input Actions**, **Lore VCS** | Optional windows under the **Window** menu. |
 
 Useful menu commands:
@@ -104,16 +100,15 @@ Useful menu commands:
   Main Map** makes it the map that runs when the project starts.
 - **GameObject** and the Hierarchy's **Create** menu add empty objects, 3D
   primitives, lights, cameras and 2D sprites.
-- **Project > Build Scripts** (F7) compiles the AngelScript without running.
-- **Project > Play / Stop** (F5) saves the map, builds the scripts and starts
+- **Project > Build Project** (F7) builds the project's CMake target without running.
+- **Project > Play / Stop** (F5) saves the map, builds the project and starts
   the game in its own process. The Console shows the game's output.
 - **File > Build Game...** (Ctrl+B) produces a shippable folder.
-- **File > Preferences...** switches between the built-in and an external
-  script editor.
+- **File > Preferences...** sets the external script editor command.
 
-The editor never executes game scripts itself. It builds them and asks the
-player for their fields (`--dump-schema`), which is what the Inspector uses to
-show your `[field]` values.
+The editor never executes game scripts itself. It builds the game binary and runs
+it with `--dump-schema`, which is what the Inspector uses to show your reflected
+fields.
 
 @section getting_started_project A project on disk
 
@@ -122,10 +117,9 @@ relative to that folder and written as `res://...`:
 
 @code{.ini}
 my_game/
-  my_game.mproj          project settings: name, main map, window size, ...
+  my_game.mproj          project settings: name, main map, [build] target, ...
   maps/main.mmap         the main map: nodes and their components
-  scripts/spinner.as     AngelScript gameplay code (optional)
-  src/spinner.h          C++ gameplay code (optional; compiled into the game)
+  src/spinner.h          C++ gameplay code (compiled into the game)
   src/spinner.cc
   system/my_tool.h       editor extension modules (optional; loaded by the editor)
   system/my_tool.cc
@@ -155,61 +149,63 @@ width = 1280
 height = 720
 @endcode
 
-@section getting_started_first_script Your first AngelScript script
+@section getting_started_first_script Your first C++ script
 
-Scripts are AngelScript files in `scripts/`. A class marked `[script]` becomes
-a component that you can add to a node. The class name is the name the map
-uses; the file name has no special meaning.
-
-Create `scripts/spinner.as`:
+Gameplay components derive from @ref Mercury::Behaviour in `src/` and register
+themselves with `MERCURY_SCRIPT`:
 
 @code{.cpp}
-// Rotate this object around its Y axis.
+// src/spinner.h
+#pragma once
 
-[script]
-class Spinner : Behaviour
-{
-    [field tooltip="Degrees per second"]
-    float speed = 90.0f;
+#include <scripting/behaviour.h>
 
-    void onStart()
-    {
-        Debug::Log("Spinner started on " + GetGameObject().name);
-    }
+class Spinner : public Mercury::Behaviour {
+ public:
+  void Reflect(Mercury::Reflector& r) override {
+    r.Field("speed", speed).Tooltip("Degrees per second");
+  }
+  void OnStart() override {
+    PDebug::info("Spinner started on {}", GetGameObject().GetName());
+  }
+  void OnFrame(double dt) override {
+    auto& transform = GetTransform();
+    transform.SetRotate(transform.GetRotate() +
+                        glm::vec3(0.0f, speed * static_cast<float>(dt), 0.0f));
+  }
+  float speed = 90.0f;
+};
+@endcode
 
-    void onFrame(double dt)
-    {
-        GameObject self = GetGameObject();
-        Vector3 angles = self.eulerAngles;
-        self.eulerAngles = Vector3(angles.x, angles.y + speed * dt, angles.z);
-    }
-}
+@code{.cpp}
+// src/spinner.cc
+#include "spinner.h"
+
+MERCURY_SCRIPT(Spinner);
 @endcode
 
 What each part does:
 
-- `[script]` registers `Spinner` as a component.
-- `float speed` wrapped in `[field]` is shown in the Inspector, saved in the
-  map, and can be changed while designing the game.
-- `onStart()` runs once, after every object in the map exists.
-- `onFrame(double dt)` runs once per rendered frame. `dt` is the frame time in
+- `MERCURY_SCRIPT(Spinner)` registers `Spinner` as a component.
+- `r.Field("speed", speed)` exposes `speed` in the Inspector and saves it in
+  the map.
+- `OnStart()` runs once, after every object in the map exists.
+- `OnFrame(double dt)` runs once per rendered frame. `dt` is the frame time in
   seconds, so `speed * dt` is independent of the frame rate.
-- `onTick(double dt)` is the alternative for physics and simulation work. It
+- `OnTick(double dt)` is the alternative for physics and simulation work. It
   runs at the project's fixed tick rate, before physics.
-- `GetGameObject()` returns a handle to the object that owns the script.
-  `name`, `position`, `eulerAngles` and `localScale` are properties on that
-  handle.
+- `GetGameObject()` returns the object that owns the script.
 
 Do not call engine functions from a script constructor; the object does not
-exist yet. Use `onStart()` or `awake()` instead.
+exist yet. Use `OnStart()` or `Awake()` instead.
 
 @section getting_started_add_script Add the script in the editor
 
 1. In the Project Browser, **Create > Script...** opens the New Script dialog
-   (or write `scripts/spinner.as` by hand). It can create an AngelScript
-   Behaviour, a C++ Behaviour, a C++ System or a C++ Editor System, previews
-   the files, and refuses to overwrite. Then press **F7** (**Project > Build
-   Scripts**) so the new class appears in the Inspector's component list.
+   (or write `src/spinner.h` and `src/spinner.cc` by hand). It creates C++
+   Behaviours, C++ Systems, or C++ Editor Systems, previews the files, and
+   refuses to overwrite. Then press **F7** (**Project > Build Project**) so the
+   new class appears in the Inspector's component list.
 2. Open the project and select the object that should spin in the
    **Hierarchy**; the new 3D template already has a **Cube**.
 3. In the **Inspector**, press **Add Component** and choose **Spinner**.
@@ -242,67 +238,26 @@ The player executes any project, so you can share a project or run it from a
 terminal:
 
 @code{.sh}
-./build/release/bin/mercury_player my_game/my_game.mproj
+Run a project executable (or `mercury_player` for data-only maps) from the
+command line:
+
+@code{.sh}
+./build/release/bin/my_game
 # start at another map
-./build/release/bin/mercury_player my_game/my_game.mproj --map res://maps/level2.mmap
+./build/release/bin/my_game my_game/my_game.mproj --map res://maps/level2.mmap
 @endcode
 
-If the scripts changed, the player compiles them before starting. Useful
-options:
+Useful options:
 
-- `--build-scripts` compiles and exits (the same check as F7).
 - `--dump-schema file` writes the fields of every script and exits; the editor
   uses this to build its Inspector.
 - `--help` prints the usage.
 
-When a script throws, the game keeps running: the error and its
-`scripts/file.as:line:column` location appear in the Console (or terminal). A
-call that runs longer than `MERCURY_SCRIPT_TIMEOUT` seconds (10 by default) is
-aborted as an infinite loop.
+@section getting_started_cpp Project build setup
 
-@section getting_started_cpp Writing gameplay in C++
-
-AngelScript is optional. A project can link C++ gameplay into its own
-executable, and a project may mix C++ and AngelScript components. C++ scripts
-live in `src/`; the editor's **New Script** dialog creates the pair of files
-from a template. The C++ counterpart of the .as script above is:
-
-@code{.cpp}
-// src/spinner.h
-#pragma once
-
-#include <scripting/behaviour.h>
-
-class Spinner : public Mercury::Behaviour {
- public:
-  // The counterpart of [field tooltip="..."].
-  void Reflect(Mercury::Reflector& r) override {
-    r.Field("speed", speed).Tooltip("Degrees per second");
-  }
-  void OnFrame(double dt) override {
-    auto& transform = GetTransform();
-    transform.SetRotate(transform.GetRotate() +
-                        glm::vec3(0.0f, speed * static_cast<float>(dt), 0.0f));
-  }
-  float speed = 45.0f;
-};
-@endcode
-
-@code{.cpp}
-// src/spinner.cc
-#include "spinner.h"
-
-MERCURY_SCRIPT(Spinner);
-@endcode
-
-The class name is the component name in maps and the Inspector, exactly as in
-AngelScript; `Reflect` replaces `[field]`, and the callbacks are the C++
-names (`Awake`, `OnStart`, `OnFrame`, `OnLateFrame`, `OnTick`,
-`OnCollisionEnter`, ...). A reflected struct registered with
-`MERCURY_DATA_ASSET(Type)` is the C++ equivalent of `[dataAsset]`.
-
-A C++ project builds its own player. The editor writes a `CMakeLists.txt` the
-first time the project opens (and only then, so you can edit it):
+C++ projects build their own executable using the Mercury SDK. The editor
+writes a `CMakeLists.txt` the first time the project opens (and only then, so
+you can edit it):
 
 @code{.cmake}
 # my_game/CMakeLists.txt
@@ -317,17 +272,18 @@ mercury_add_editor_system(my_game_systems PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
 Name the executable in the project file so the editor knows what to build:
 
 @code{.ini}
-[build]
+[[build]]
+[build.props]
 target = "my_game"
 @endcode
 
-**Build Scripts** and **Play** configure and build the project's own tree in
+**Build Project** and **Play** configure and build the project's own tree in
 `.mercury/build/debug` against the SDK the editor is running from. The first
 native build asks for trust (see @ref cpp_api_trust); a trusted background
 reconfigure keeps `compile_commands.json` and clangd current when you add
-files. Without `[build] target`, the project keeps using the shared
-`mercury_player` and its AngelScript runtime. The generated `.clangd` and the
-LSP setup are described in @ref cpp_api_sdk.
+files. Projects without `[build] target` run the shared `mercury_player`
+directly. The generated `.clangd` and the LSP setup are described in @ref
+cpp_api_sdk.
 
 C++ is not limited to components. Scenes can run **Systems** (one instance per
 scene, with `kPreTick`/`kTick`/`kPostTick`/`kPostPhysics` phases),

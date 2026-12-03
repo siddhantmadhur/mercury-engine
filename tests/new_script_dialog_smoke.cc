@@ -88,7 +88,7 @@ class NewScriptSmokeApp : public wxApp {
       return false;
     }
     scene_->Settings().open_script_after_create = false;
-    scene_->Settings().new_script_kind = Templates::ScriptKind::kAngelScript;
+    scene_->Settings().new_script_kind = Templates::ScriptKind::kCppBehaviour;
 
     CallAfter([this]() {
       Run();
@@ -120,29 +120,18 @@ class NewScriptSmokeApp : public wxApp {
       bool open_after;
     };
     const std::vector<Case> cases = {
-        {Templates::ScriptKind::kAngelScript,
-         {Templates::ScriptKind::kAngelScript},
-         -1,
-         "PlayerMover",
-         false},
         {Templates::ScriptKind::kCppBehaviour,
          {Templates::ScriptKind::kCppBehaviour},
          -1,
          "PlayerController",
          false},
         // The browser's all-kinds dialog: the selected choice decides.
-        {Templates::ScriptKind::kCppSystem, {}, 2, "NetworkSystem", false},
+        {Templates::ScriptKind::kCppSystem, {}, 1, "NetworkSystem", false},
         {Templates::ScriptKind::kCppEditorSystem,
          {Templates::ScriptKind::kCppEditorSystem},
          -1,
          "MyTool",
          false},
-        // The checkbox on, with AngelScript (opening .as stays in the editor).
-        {Templates::ScriptKind::kAngelScript,
-         {Templates::ScriptKind::kAngelScript},
-         -1,
-         "OpenedScript",
-         true},
     };
 
     for (const Case& item : cases) {
@@ -177,17 +166,8 @@ class NewScriptSmokeApp : public wxApp {
       }
     }
 
-    // The last case had "open after creating" on; the editor's own script
-    // editor gets the .as, and no external process is started for it.
-    fs::path opened;
-    if (!scene_->ConsumeScriptOpenRequest(&opened, nullptr) ||
-        opened.filename() != "opened_script.as") {
-      wxPrintf("FAIL: the opened script request was not recorded\n");
-      exit_code_ = 1;
-    }
-
     const bool remembered = scene_->Settings().new_script_kind ==
-                            Templates::ScriptKind::kAngelScript;
+                            Templates::ScriptKind::kCppEditorSystem;
     if (!remembered) {
       wxPrintf("FAIL: the last kind was not remembered\n");
       exit_code_ = 1;

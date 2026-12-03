@@ -1,6 +1,6 @@
 # Mercury C++ gameplay guide
 
-Mercury games can be written in C++ as well as AngelScript. A C++ project names a CMake target in its `.mproj`:
+Mercury games are written in C++. A project names a CMake target in its `.mproj`:
 
 ```toml
 [[build]]
@@ -31,7 +31,7 @@ class PlayerController : public Mercury::Behaviour {
 };
 ```
 
-`MERCURY_SCRIPT(PlayerController)` registers it under that name; `[script "Name"]` is the AngelScript equivalent of a custom map name. Fields declared through `Reflect` appear in the Inspector, are saved in the map, and are visible in runtime dumps.
+`MERCURY_SCRIPT(PlayerController)` registers the class under that name for maps and the Inspector. Fields declared through `Reflect` appear in the Inspector, are saved in the map, and are visible in runtime dumps.
 
 Lifecycle callbacks, in order:
 
@@ -50,19 +50,19 @@ A `Mercury::System` runs scene-wide logic in phases (`kPreFrame`, `kOnFrame`, `k
 
 ### Game-facing calls
 
-| C++ | AngelScript equivalent | Purpose |
-|---|---|---|
-| `GetTransform()` | `GetGameObject().transform` | This object's Transform |
-| `GetComponent<T>()` | `GetGameObject().GetComponent<T>()` | A component on this object |
-| `GetScene().Find("A/B")` | `GameObject.Find("A/B")` | Find by path from the root |
-| `GetScene().FindWithTag("Player")` | `GameObject.FindWithTag("Player")` | Find by tag |
-| `GetScene().Instantiate(prefab, pos, rot, parent)` | `Instantiate(...)` | Clone a prefab |
-| `GetScene().CreateGameObject(name, parent)` | `CreateGameObject(name, parent)` | New empty object |
-| `GetScene().Destroy(object)` | `Destroy(object)` | Destroy at end of frame |
-| `GetScene().LoadMap("res://maps/x.mmap")` | `LoadMap(...)` | Replace the map (safe during callbacks) |
-| `GetScene().IsLoadingMap()` | `IsLoadingMap()` | True while background models load |
-| `GetScene().GetMapPath()` | `GetMapPath()` | res:// path of the current map |
-| `GetScene().QuitScene()` | `Quit()` | End the run |
+| C++ | Purpose |
+|---|---|
+| `GetTransform()` | This object's Transform |
+| `GetComponent<T>()` | A component on this object |
+| `GetScene().Find("A/B")` | Find by path from the root |
+| `GetScene().FindWithTag("Player")` | Find by tag |
+| `GetScene().Instantiate(prefab, pos, rot, parent)` | Clone a prefab |
+| `GetScene().CreateGameObject(name, parent)` | New empty object |
+| `GetScene().Destroy(object)` | Destroy at end of frame |
+| `GetScene().LoadMap("res://maps/x.mmap")` | Replace the map (safe during callbacks) |
+| `GetScene().IsLoadingMap()` | True while background models load |
+| `GetScene().GetMapPath()` | res:// path of the current map |
+| `GetScene().QuitScene()` | End the run |
 
 `MapScene::IsLoadingMap()` is public; a Behaviour reaches it through `GetScene()`. There is no separate "map ready" query on Behaviours. `Animator` and `CharacterController` calls are safe before their runtime exists (they no-op), so they do not need a readiness check either.
 
@@ -206,7 +206,7 @@ smoothness = 0.6
 - `--map res://maps/name.mmap`
 - `--headless` (no window; still renders offscreen)
 - `--frames N` (exit after N simulated frames; frames count from map ready)
-- `--build-scripts`, `--dump-schema`, `--dump-engine-schema`, `--validate [--json]`, `--inspect-asset res://...`
+- `--dump-schema`, `--dump-engine-schema`, `--validate [--json]`, `--inspect-asset res://...`
 
 `MERCURY_INPUT_SCRIPT=<file>` replays one command per line, `<frame> <command> ...`:
 

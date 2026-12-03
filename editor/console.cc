@@ -39,15 +39,28 @@ std::optional<std::string> Console::FindScriptFile(const std::string& text) {
 
 std::optional<Console::ScriptLocation> Console::FindScriptLocation(
     const std::string& text) {
+  static constexpr std::string_view kFolders[] = {"src/", "system/"};
+  static constexpr std::string_view kExts[] = {".cc", ".cpp", ".h", ".hpp"};
   size_t from = 0;
-  while (true) {
-    const size_t at = text.find("scripts/", from);
+  while (from < text.size()) {
+    size_t at = std::string::npos;
+    for (std::string_view folder : kFolders) {
+      if (size_t pos = text.find(folder, from); pos < at) at = pos;
+    }
     if (at == std::string::npos) return std::nullopt;
     from = at + 1;
-    const size_t as = text.find(".as", at);
-    if (as == std::string::npos) return std::nullopt;
-    const size_t end = as + 3;
-    if (end >= text.size() || (text[end] != ':' && text[end] != '(')) continue;
+    size_t end = std::string::npos;
+    for (std::string_view ext : kExts) {
+      size_t pos = text.find(ext, at);
+      if (pos != std::string::npos) {
+        size_t candidate = pos + ext.size();
+        if (candidate < text.size() &&
+            (text[candidate] == ':' || text[candidate] == '(')) {
+          if (candidate < end) end = candidate;
+        }
+      }
+    }
+    if (end == std::string::npos) continue;
     if (end + 1 >= text.size() ||
         !std::isdigit(static_cast<unsigned char>(text[end + 1])))
       continue;
@@ -69,6 +82,7 @@ std::optional<Console::ScriptLocation> Console::FindScriptLocation(
     }
     return location;
   }
+  return std::nullopt;
 }
 
 void Console::Clear() {

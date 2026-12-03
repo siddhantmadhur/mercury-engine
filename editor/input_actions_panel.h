@@ -7,7 +7,7 @@
  *
  * Retained-mode Input Actions (.minput) editor panel (Action Maps, Actions &
  * Bindings tree, Properties inspector with Pick menu and Listen capture, plus
- * AngelScript header codegen controls) and detachable InputActionsFrame.
+ * C++ header codegen controls) and detachable InputActionsFrame.
  */
 #ifndef MERCURY_EDITOR_INPUT_ACTIONS_PANEL_H
 #define MERCURY_EDITOR_INPUT_ACTIONS_PANEL_H

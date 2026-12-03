@@ -18,7 +18,6 @@
 #include "debugger/profiler.h"
 #include "properties/camera.h"
 #include "properties/primitives.h"
-#include "scripting/as/script_runtime.h"
 #include "scripting/behaviour.h"
 #include "scripting/system.h"
 #include "scripting/type_registry.h"
@@ -237,8 +236,6 @@ bool Behaviour::IsKeyJustPressed(Key key) const {
 MapScene::MapScene(std::shared_ptr<Project> project, Mode mode)
     : project_(std::move(project)), mode_(mode), prefabs_(project_) {
   RegisterBuiltinTypes();
-  serial_ = ScriptRuntime::NextSceneSerial();
-  ScriptRuntime::Instance().RegisterScene(serial_, this);
   assets_ = std::make_unique<AssetDatabase>(project_);
   default_camera_ = player_camera_;
   ui_.resources().SetResolver([this](std::string_view path) {
@@ -351,10 +348,6 @@ MapScene::~MapScene() {
     if (behaviour->awoken_) behaviour->OnDestroy();
   }
   behaviours_.clear();
-  // Scripts hold the serial, never the pointer; from here on they see "scene
-  // unloaded".
-  ScriptRuntime::Instance().UnregisterScene(serial_);
-  InvalidateUiHandles();
 }
 
 void MapScene::OnUIDocumentDestroyed(entt::registry& registry,
@@ -363,8 +356,6 @@ void MapScene::OnUIDocumentDestroyed(entt::registry& registry,
     if (document->root) ui_.RemoveDocument(document->root);
     document->root = nullptr;
     document->panel = nullptr;
-    // Scripts hold handles to elements of this document.
-    InvalidateUiHandles();
   }
 }
 
@@ -682,8 +673,6 @@ void MapScene::ClearMap() {
   root_entity_ = entt::null;
   SetActiveCamera(default_camera_);
   ui_.Clear();
-  // Scripts hold handles to elements of the map that just went away.
-  InvalidateUiHandles();
 
   std::lock_guard lock(collision_mutex_);
   collisions_.clear();
@@ -1165,8 +1154,6 @@ void MapScene::OnTick(double delta_t) {
       }
     }
   }
-  ScriptRuntime::Instance().SetCurrentScene(serial_);
-  ScriptRuntime::Instance().PumpTimers();
   if (systems_started_) {
     for (auto& system : systems_) {
       if (system->GetPhase() == System::Phase::kPostTick) {

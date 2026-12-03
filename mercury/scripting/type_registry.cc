@@ -158,7 +158,7 @@ void TypeRegistry::ClearSchemaScripts() {
 }
 
 void TypeRegistry::ClearGameTypes() {
-  // AngelScript classes are rebuilt by the next LoadScripts. Native scripts
+  // Dynamically registered types are dropped here; native scripts
   // (MERCURY_SCRIPT) are linked into the executable and must stay.
   std::erase_if(components_, [](const ComponentInfo& info) {
     return info.is_script && info.attach && !info.native_script;

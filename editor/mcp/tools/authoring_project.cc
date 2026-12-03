@@ -8,8 +8,8 @@
 //
 // Both tools go through the editor's own project APIs rather than inventing
 // new file formats: input actions are parsed/serialized with
-// input/input_actions.h and their AngelScript header uses the same generated
-// code + WriteIfChanged path as the Input Actions window; maps use
+// input/input_actions.h and their C++ header uses the same generated code +
+// WriteIfChanged path as the Input Actions window; maps use
 // Templates::NewMapText and EditorScene::OpenMap; settings use the same
 // Project setters the editor's dialogs use. A batch of input ops is applied
 // to a copy of the desc and written only when every op succeeded, like
@@ -368,8 +368,10 @@ bool ParseOperation(const json& entry, size_t index, Operation* op,
         return false;
       // Resolve() is checked against the real project by the tool; validate
       // the shape here so a bad path fails before anything is written.
-      if (!IsResPath(op->header) || !op->header.ends_with(".as"))
-        return Fail(failure, "header must be a res:// path to an .as file");
+      if (!IsResPath(op->header) ||
+          (!op->header.ends_with(".h") && !op->header.ends_with(".hpp")))
+        return Fail(failure,
+                    "header must be a res:// path to a .h or .hpp file");
       if (!Templates::IsValidIdentifier(op->class_name))
         return Fail(failure, "invalid class name \"" + op->class_name + "\"");
       return true;

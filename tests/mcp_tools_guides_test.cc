@@ -138,7 +138,7 @@ TEST(McpToolsGuidesTest, GuideResourcesCarryTheProjectsFacts) {
     EXPECT_TRUE(Contains(text, "1280 x 720"));
     // The shared body.
     EXPECT_TRUE(Contains(text, "TOML"));
-    EXPECT_TRUE(Contains(text, "[callable]"));
+    EXPECT_TRUE(Contains(text, "MERCURY_SCRIPT"));
     EXPECT_TRUE(Contains(text, "get_editor_state"));
     EXPECT_TRUE(Contains(text, "save_map"));
     // Every placeholder was filled.
@@ -274,8 +274,7 @@ TEST(McpToolsGuidesTest, StructureGroupsTheProjectByKind) {
   }
   EXPECT_TRUE(ListContains(kinds["project"], "res://roll_a_ball.mproj"));
   EXPECT_TRUE(ListContains(kinds["maps"], "res://maps/main.mmap"));
-  EXPECT_TRUE(
-      ListContains(kinds["scripts"], "res://scripts/player_controller.as"));
+  EXPECT_TRUE(ListContains(kinds["scripts"], "res://src/player_controller.cc"));
   EXPECT_TRUE(ListContains(kinds["ui"], "res://ui/score.uxml"));
   EXPECT_TRUE(ListContains(kinds["ui"], "res://ui/score.uss"));
   EXPECT_TRUE(ListContains(kinds["input"], "res://input/actions.minput"));
@@ -315,7 +314,7 @@ TEST(McpToolsGuidesTest, StructureSeesCppScriptsUnderSrcOnly) {
 
 TEST(McpToolsGuidesTest, StructureCapKeepsEarlierKindsAndSaysTruncated) {
   std::vector<std::string> paths = {"res://p.mproj",     "res://maps/a.mmap",
-                                    "res://maps/b.mmap", "res://scripts/s.as",
+                                    "res://maps/b.mmap", "res://src/s.cc",
                                     "res://src/x.h",     "res://other/x.h",
                                     "res://readme.txt"};
   for (int i = 0; i < 5000; i++) {
@@ -331,7 +330,7 @@ TEST(McpToolsGuidesTest, StructureCapKeepsEarlierKindsAndSaysTruncated) {
   EXPECT_EQ(capped["kinds"]["project"].size(), 1u);
   EXPECT_EQ(capped["kinds"]["maps"].size(), 2u);
   EXPECT_EQ(capped["kinds"]["scripts"],
-            json::array({"res://scripts/s.as", "res://src/x.h"}));
+            json::array({"res://src/s.cc", "res://src/x.h"}));
   EXPECT_EQ(capped["kinds"]["textures"].size(), 2000u - 5u);
   // The true sizes survive the cap.
   EXPECT_EQ(capped["counts"]["textures"], 5000);
@@ -355,7 +354,7 @@ TEST(McpToolsGuidesTest, StructureKindsByExtension) {
   EXPECT_EQ(StructureKindOf("res://a.mproj"), "project");
   EXPECT_EQ(StructureKindOf("res://maps/a.MMAP"), "maps");
   EXPECT_EQ(StructureKindOf("res://a.mprefab"), "prefabs");
-  EXPECT_EQ(StructureKindOf("res://scripts/a.as"), "scripts");
+  EXPECT_EQ(StructureKindOf("res://scripts/a.as"), "");
   EXPECT_EQ(StructureKindOf("res://src/a.cc"), "scripts");
   EXPECT_EQ(StructureKindOf("res://src/deep/a.h"), "scripts");
   EXPECT_EQ(StructureKindOf("res://system/a.cc"), "");

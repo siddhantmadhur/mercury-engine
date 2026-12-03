@@ -24,9 +24,9 @@ pub struct ListProjectAssetsArgs {
     /// Only list assets of this type, matched case-insensitively. The types
     /// are the engine's asset types: "Map", "Prefab", "Model", "Texture",
     /// "AudioClip", "Font", "UXML", "StyleSheet", "AnimatorController",
-    /// "InputActions", "Script" (an AngelScript .as file), plus the type
-    /// written in a .masset file's header ("Material", "PhysicsMaterial", ...).
-    /// An unknown type is an error with a suggestion.
+    /// "InputActions", "Script" (a C++ .h/.cc file in src/ or system/), plus
+    /// the type written in a .masset file's header ("Material",
+    /// "PhysicsMaterial", ...). An unknown type is an error with a suggestion.
     #[serde(default)]
     pub r#type: Option<String>,
     /// Only list assets whose res:// path matches this glob. "*" matches any
@@ -81,7 +81,7 @@ fn list_project_assets() -> ToolSpec {
     ToolSpec::new(
         "list_project_assets",
         "Lists the open project's asset files (maps, prefabs, models, textures, audio, \
-         fonts, UI files, .masset data assets and AngelScript scripts) sorted by res:// \
+         fonts, UI files, .masset data assets and C++ scripts) sorted by res:// \
          path, optionally filtered by `type` and a `path_glob`. Use it to find the \
          res:// path of an asset before referencing it in a component field or calling \
          `inspect_asset`. Returns {\"assets\":[{\"res_path\":\"res://...\",\"type\":\"...\",\
@@ -134,24 +134,22 @@ fn validate_project() -> ToolSpec {
 fn build_scripts() -> ToolSpec {
     ToolSpec::new(
         "build_scripts",
-        "Builds the project's scripts exactly like the editor's Build Scripts button and \
+        "Builds the project's scripts exactly like the editor's Build button and \
          Play do, then refreshes the script list the Inspector and `validate_project` \
-         use. An AngelScript project is compiled with mercury_player --build-scripts; a \
-         project with a C++ build target (`[build] target` in the .mproj) is configured \
-         and built with CMake, which runs project code, so the project must already be \
-         trusted in the editor (a refusal says so). Waits for the build to finish (up to \
-         five minutes; a cold C++ build can be slow) without freezing the editor. Fails \
-         when another Build or Play is already running. Requires the server to allow \
-         edits (it runs processes and writes the project's .mercury cache). Returns \
-         {\"ok\":bool,\"message\":\"short summary\",\"diagnostics\":[{\"file\":\"...\",\
-         \"line\":<1-based, 0 when unknown>,\"col\":<1-based, 0 when unknown>,\
-         \"severity\":\"error\"|\"warning\",\"message\":\"...\"}],\"log_tail\":[\"last \
-         200 lines of build output\"]}. Diagnostics are parsed from: AngelScript \
-         messages (\"[ERROR] <date> <time> scripts/x.as:12:5: message\", file relative \
-         to the project), GCC/Clang compiler messages (\"file:line:col: error: \
-         message\"), MSVC messages (\"file(line,col): error C1234: message\") and CMake \
-         messages (\"CMake Error at CMakeLists.txt:12 (command):\" followed by its text). \
-         Lines it cannot place still appear in log_tail.",
+         use. A project with a C++ build target (`[build] target` in the .mproj) is \
+         configured and built with CMake, which runs project code, so the project must \
+         already be trusted in the editor (a refusal says so). Waits for the build to \
+         finish (up to five minutes; a cold C++ build can be slow) without freezing the \
+         editor. Fails when another Build or Play is already running. Requires the \
+         server to allow edits (it runs processes and writes the project's .mercury \
+         cache). Returns {\"ok\":bool,\"message\":\"short summary\",\"diagnostics\":\
+         [{\"file\":\"...\",\"line\":<1-based, 0 when unknown>,\"col\":<1-based, 0 \
+         when unknown>,\"severity\":\"error\"|\"warning\",\"message\":\"...\"}],\
+         \"log_tail\":[\"last 200 lines of build output\"]}. Diagnostics are parsed \
+         from: GCC/Clang compiler messages (\"file:line:col: error: message\"), MSVC \
+         messages (\"file(line,col): error C1234: message\") and CMake messages \
+         (\"CMake Error at CMakeLists.txt:12 (command):\" followed by its text). Lines \
+         it cannot place still appear in log_tail.",
         Mode::Exec,
         || schema::<BuildScriptsArgs>(),
     )

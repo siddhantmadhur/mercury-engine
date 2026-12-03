@@ -169,11 +169,7 @@ void InspectorPanel::BuildAssetInspector(const std::string& res_path) {
   content_sizer_->Add(header, 0, wxEXPAND | wxBOTTOM, 6);
 
   if (!res_path.ends_with(kAssetExtension)) {
-    auto* open_btn = new wxButton(
-        scroll_, wxID_ANY,
-        scene_.Settings().open_scripts_in_editor && res_path.ends_with(".as")
-            ? "Open in Editor"
-            : "Open in External Editor");
+    auto* open_btn = new wxButton(scroll_, wxID_ANY, "Open in External Editor");
     ApplyButtonIconAndPadding(open_btn, EditorIcon::kPopOut);
     open_btn->Bind(wxEVT_BUTTON, [this, project, res_path](wxCommandEvent&) {
       scene_.OpenScriptFile(project->Resolve(res_path));
@@ -490,14 +486,10 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
     auto picked = ShowAddComponentDialog(this, *target);
     if (!picked) return;
     if (*picked == "__NEW_SCRIPT__") {
-      auto request =
-          ShowNewScriptDialog(this, scene_,
-                              {Templates::ScriptKind::kAngelScript,
-                               Templates::ScriptKind::kCppBehaviour});
-      if (request &&
-          scene_.CreateScript(request->kind, request->class_name,
-                              request->open_after_create) &&
-          request->kind == Templates::ScriptKind::kCppBehaviour) {
+      auto request = ShowNewScriptDialog(
+          this, scene_, {Templates::ScriptKind::kCppBehaviour});
+      if (request && scene_.CreateScript(request->kind, request->class_name,
+                                         request->open_after_create)) {
         scene_.ConsoleRef().Info(
             "The component appears in Add Component after the next build.");
       }

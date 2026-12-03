@@ -129,8 +129,7 @@ file(GLOB_RECURSE MERCURY_ENGINE_SOURCES CONFIGURE_DEPENDS
 list(REMOVE_ITEM MERCURY_ENGINE_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury/player/main.cc")
 
-add_library(mercury STATIC ${MERCURY_ENGINE_SOURCES}
-        "${CMAKE_CURRENT_SOURCE_DIR}/mercury/scripting/as/api_prelude.inc")
+add_library(mercury STATIC ${MERCURY_ENGINE_SOURCES})
 
 target_compile_features(mercury PUBLIC cxx_std_20)
 target_include_directories(mercury PUBLIC
@@ -153,7 +152,6 @@ target_compile_definitions(mercury PUBLIC
         GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
 
 target_link_libraries(mercury PUBLIC
-        mercury_angelscript
         mercury_entt
         mercury_glm
         mercury_jolt
@@ -252,7 +250,7 @@ mercury_link_rust(mercury_model_info)
 # --------------------------------------------------------------------------
 
 if (MERCURY_BUILD_EDITOR)
-    find_package(wxWidgets REQUIRED COMPONENTS core base aui propgrid adv richtext stc)
+    find_package(wxWidgets REQUIRED COMPONENTS core base aui propgrid adv richtext)
     add_library(mercury_wx INTERFACE)
     target_include_directories(mercury_wx INTERFACE ${wxWidgets_INCLUDE_DIRS})
     target_compile_definitions(mercury_wx INTERFACE ${wxWidgets_DEFINITIONS})
@@ -368,6 +366,11 @@ endif ()
 
 if (MERCURY_BUILD_EXAMPLES)
     add_subdirectory(examples/cpp_hello)
+    add_subdirectory(examples/roll_a_ball)
+    add_subdirectory(examples/pong)
+    add_subdirectory(examples/breakout)
+    add_subdirectory(examples/space_invaders)
+    add_subdirectory(examples/monkey_ball)
 endif ()
 
 # --------------------------------------------------------------------------
@@ -440,8 +443,6 @@ if (MERCURY_BUILD_TESTS)
             tests/reflection_test.cc
             tests/render_settings_test.cc
             tests/rust_bridge_test.cc
-            tests/script_behaviour_test.cc
-            tests/script_runtime_test.cc
             tests/sparse_set_test.cc
             tests/test_paths.h
             tests/test_scripts.h
@@ -458,16 +459,24 @@ if (MERCURY_BUILD_TESTS)
     mercury_add_test(example_projects_test
             tests/example_projects_test.cc
             tests/test_paths.h)
+    if (MERCURY_BUILD_EXAMPLES)
+        add_dependencies(example_projects_test
+                cpp_hello
+                roll_a_ball
+                pong
+                breakout
+                space_invaders
+                monkey_ball)
+    endif ()
 
     mercury_add_test(filament_smoke_test
             tests/filament_smoke_test.cc
             tests/test_paths.h)
 
-    # The player running a whole example headlessly, the way the MCP server
-    # drives games: load the project, compile its scripts, step 30 frames and
-    # exit 0 (--headless --frames in mercury/player/player.cc).
+    # An example running headlessly, the way the MCP server drives games:
+    # load the project, step 30 frames and exit 0 (--headless --frames).
     add_test(NAME mercury_player_headless_frames
-            COMMAND mercury_player
+            COMMAND roll_a_ball
             ${CMAKE_CURRENT_SOURCE_DIR}/examples/roll_a_ball/roll_a_ball.mproj
             --headless --frames 30)
 
@@ -564,10 +573,6 @@ if (MERCURY_BUILD_TESTS)
             target_link_libraries(mcp_tools_test PRIVATE
                     nlohmann_json::nlohmann_json)
         endif ()
-
-        mercury_add_test(script_editor_test EDITOR
-                tests/script_editor_test.cc
-                tests/test_paths.h)
 
         # Tiny modules for editor_extension_test: one valid, one with a
         # deliberately wrong ABI. They call no editor symbols.
@@ -705,11 +710,6 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm/glm/"
         DESTINATION sdk/include/glm COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/"
         DESTINATION sdk/include/stb COMPONENT sdk)
-install(DIRECTORY
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/angelscript/sdk/angelscript/include/"
-        DESTINATION sdk/include COMPONENT sdk)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/angelscript/sdk/add_on/"
-        DESTINATION sdk/include COMPONENT sdk)
 # Filament's headers (filament/, backend/, utils/, ...).
 foreach (INCLUDE_DIR
         third_party/filament/filament/include
@@ -749,7 +749,6 @@ set(MERCURY_SDK_CONFIG_DIR "${CMAKE_BINARY_DIR}/sdk-config")
 # The in-tree link order; see cmake/MercuryConfig.cmake.in.
 set(MERCURY_SDK_LIBRARY_NAMES
         libmercury.a
-        libmercury_angelscript.a
         libmercury_jolt.a
         libmercury_meshoptimizer.a
         libmercury_miniaudio.a
@@ -801,8 +800,6 @@ set(MERCURY_DEV_SDK_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/angelscript/sdk/angelscript/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/angelscript/sdk/add_on"
         "${MERCURY_GENERATED_DIR}"
         "${MERCURY_GENERATED_DIR}/mercury")
 if (MERCURY_CXX_INCLUDE_DIR)

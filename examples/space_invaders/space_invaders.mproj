@@ -6,6 +6,10 @@ engine_version = "dev"
 main_map = "res://maps/main.mmap"
 name = "SpaceInvaders"
 
+[[build]]
+[build.props]
+target = "space_invaders"
+
 [[window]]
 [window.props]
 height = 1024

@@ -14,10 +14,8 @@
  *   editor_version = "1.0.0"
  *   [editor.props]
  *   external_editor = "code {project} {file}"
- *   open_scripts_in_editor = true
  *   open_script_after_create = true
- *   new_script_kind = "angel_script"
- *   vim_mode = false
+ *   new_script_kind = "cpp_behaviour"
  *   console_text_scale = 100
  *   show_metal_hud = false
  *   pack_size_mb = 256
@@ -58,14 +56,10 @@ struct EditorSettings {
   // Command used to open scripts. {file} and {project} are replaced with
   // paths. Empty means the desktop's default application.
   std::string external_editor;
-  // Open .as files in the built-in script editor instead of an external tool.
-  bool open_scripts_in_editor = true;
-  // New Script dialog: open the created .as/.cc when the user clicks Create.
+  // New Script dialog: open the created .cc file when the user clicks Create.
   bool open_script_after_create = true;
   // New Script dialog: the kind selected last time (remembered across runs).
-  Templates::ScriptKind new_script_kind = Templates::ScriptKind::kAngelScript;
-  // Enable modal Vim keybindings in the built-in script editor.
-  bool vim_mode = false;
+  Templates::ScriptKind new_script_kind = Templates::ScriptKind::kCppBehaviour;
   // Console panel text scale as a percentage (100 = default 9 pt monospace).
   static constexpr int kMinConsoleTextScale = 50;
   static constexpr int kMaxConsoleTextScale = 300;

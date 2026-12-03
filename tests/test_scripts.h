@@ -14,8 +14,7 @@
 
 namespace Mercury {
 
-// Lets maps use the Behaviour subclass T by name, like an AngelScript
-// [script] class or MERCURY_SCRIPT would.
+// Lets maps use the Behaviour subclass T by name via MERCURY_SCRIPT.
 template <typename T>
 bool RegisterTestBehaviour(const char* name) {
   return RegisterScript<T>(name);
