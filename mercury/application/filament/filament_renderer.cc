@@ -336,6 +336,7 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
     for (DrawRecord& draw : record.draws) {
       if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
       engine->destroy(draw.renderable);
+      utils::EntityManager::get().destroy(draw.renderable);
       engine->destroy(draw.material);
     }
   }
@@ -545,6 +546,7 @@ void FilamentRenderer::DestroyProxy(filament::Engine* engine,
   for (DrawRecord& draw : it->second.draws) {
     if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
     engine->destroy(draw.renderable);
+    utils::EntityManager::get().destroy(draw.renderable);
     engine->destroy(draw.material);
   }
   proxies_.erase(it);
@@ -570,6 +572,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
   for (DrawRecord& draw : record.draws) {
     if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
     engine->destroy(draw.renderable);
+    utils::EntityManager::get().destroy(draw.renderable);
     engine->destroy(draw.material);
   }
   record.draws.clear();
@@ -778,6 +781,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     if (build.build(*engine, renderable) !=
         filament::RenderableManager::Builder::Success) {
       engine->destroy(renderable);
+      utils::EntityManager::get().destroy(renderable);
       engine->destroy(instance);
       continue;
     }
@@ -974,6 +978,8 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     if (sun_.getId()) {
       scene_->remove(sun_);
       engine->destroy(sun_);
+      utils::EntityManager::get().destroy(sun_);
+      sun_ = {};
     }
     const float intensity = std::max({color.r, color.g, color.b, 1e-6f});
     filament::LightManager::ShadowOptions shadow;
@@ -1025,6 +1031,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     for (utils::Entity point : points_) {
       scene_->remove(point);
       engine->destroy(point);
+      utils::EntityManager::get().destroy(point);
     }
     points_.clear();
     for (const PointLightData& light : lighting.point_lights) {
@@ -1064,6 +1071,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     for (utils::Entity area : areas_) {
       scene_->remove(area);
       engine->destroy(area);
+      utils::EntityManager::get().destroy(area);
     }
     areas_.clear();
     area_values_.assign(lighting.area_lights.begin(),
@@ -1608,17 +1616,20 @@ void FilamentRenderer::DestroyLights(filament::Engine* engine) {
   if (sun_.getId()) {
     if (scene_) scene_->remove(sun_);
     engine->destroy(sun_);
+    utils::EntityManager::get().destroy(sun_);
     sun_ = {};
   }
   for (utils::Entity point : points_) {
     if (scene_) scene_->remove(point);
     engine->destroy(point);
+    utils::EntityManager::get().destroy(point);
   }
   points_.clear();
   point_values_.clear();
   for (utils::Entity area : areas_) {
     if (scene_) scene_->remove(area);
     engine->destroy(area);
+    utils::EntityManager::get().destroy(area);
   }
   areas_.clear();
   area_values_.clear();

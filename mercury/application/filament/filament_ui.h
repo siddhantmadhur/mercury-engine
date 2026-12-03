@@ -40,8 +40,8 @@ class FilamentUiRenderer {
   bool Init(filament::Engine* engine);
   void Shutdown(filament::Engine* engine);
 
-  // Uploads `data` and rebuilds the renderables. Safe to call with an
-  // empty list (everything is removed).
+  // Uploads `data` and rebuilds the renderables when the draw list or a
+  // texture changes. Safe to call with an empty list (everything is removed).
   void Prepare(filament::Engine* engine, const UI::UIDrawData& data);
 
   // Renders into the caller's output; attach it to a View of your own
@@ -64,6 +64,8 @@ class FilamentUiRenderer {
   struct RenderableRecord {
     utils::Entity renderable;
     filament::MaterialInstance* material = nullptr;
+    uint32_t texture_id = 0;
+    filament::Texture* texture = nullptr;
   };
   struct GarbageTexture {
     uint64_t frame = 0;
@@ -87,6 +89,8 @@ class FilamentUiRenderer {
   std::unordered_map<uint32_t, TextureEntry> textures_;
   std::vector<GarbageTexture> garbage_;
   std::vector<GarbageMaterial> garbage_materials_;
+  UI::UIDrawData last_data_;
+  bool has_last_data_ = false;
   uint64_t frame_ = 0;
 };
 

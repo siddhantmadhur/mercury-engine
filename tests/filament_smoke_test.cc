@@ -6,6 +6,7 @@
 
 #include <filament/Color.h>
 #include <filament/RenderableManager.h>
+#include <utils/EntityManager.h>
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include "application/default_application.h"
+#include "application/filament/filament_ui.h"
 #include "application/filament_application.h"
 #include "properties/camera.h"
 #include "properties/model.h"
@@ -602,4 +604,81 @@ TEST(FilamentSmokeTest, ProbeCaptureLightsAndReflectsTheRoom) {
       << right.g << "," << right.b;
   // Lit by the probe, not black.
   EXPECT_GT(glm::max(left.r, right.b), 40.0f);
+}
+
+TEST(FilamentSmokeTest, UiRendererReusesStaticFramesAndFreesEntities) {
+  constexpr int kSize = 64;
+  DefaultApplication app("Filament UI Entities", kSize, kSize);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<SmokeScene>());
+  ASSERT_TRUE(app.StartHosted());
+
+  filament::Engine* engine = app.GetEngine();
+  ASSERT_NE(engine, nullptr);
+
+  fil::FilamentUiRenderer ui;
+  ASSERT_TRUE(ui.Init(engine));
+
+  UI::UIDrawData data;
+  data.target_size = {kSize, kSize};
+  data.vertices.resize(4);
+  data.vertices[0].position = {0.0f, 0.0f};
+  data.vertices[1].position = {32.0f, 0.0f};
+  data.vertices[2].position = {32.0f, 32.0f};
+  data.vertices[3].position = {0.0f, 32.0f};
+  for (auto& v : data.vertices) v.color = 0xffffffffu;
+  data.indices = {0, 1, 2, 0, 2, 3};
+  data.commands.push_back({0, {0, 0, kSize, kSize}, 0, 6});
+
+  auto& em = utils::EntityManager::get();
+  const size_t baseline_entities = em.getEntityCount();
+
+  ui.Prepare(engine, data);
+  ASSERT_EQ(ui.scene()->getRenderableCount(), 1u);
+  EXPECT_EQ(em.getEntityCount(), baseline_entities + 1);
+
+  std::vector<utils::Entity> initial_entities;
+  ui.scene()->forEach([&](utils::Entity e) { initial_entities.push_back(e); });
+  ASSERT_EQ(initial_entities.size(), 1u);
+
+  // Unchanged draw data across thousands of frames must keep the same
+  // renderable entity without churning EntityManager.
+  for (int i = 0; i < 5000; i++) {
+    ui.Prepare(engine, data);
+  }
+  EXPECT_EQ(em.getEntityCount(), baseline_entities + 1);
+  std::vector<utils::Entity> after_static_entities;
+  ui.scene()->forEach(
+      [&](utils::Entity e) { after_static_entities.push_back(e); });
+  EXPECT_EQ(after_static_entities, initial_entities);
+
+  // Repeated UI rebuilds beyond EntityManager's 17-bit index capacity must
+  // recycle entities cleanly instead of exhausting the table.
+  UI::UIDrawData batch;
+  batch.target_size = {kSize, kSize};
+  batch.vertices = data.vertices;
+  batch.indices = data.indices;
+  for (int i = 0; i < 100; i++) {
+    batch.commands.push_back({0, {0, 0, kSize, kSize}, 0, 6});
+  }
+  for (int i = 0; i < 2000; i++) {
+    batch.vertices[0].position.x = static_cast<float>(i % 16);
+    ui.Prepare(engine, batch);
+    em.advanceEpoch();
+    ASSERT_EQ(ui.scene()->getRenderableCount(), 100u);
+  }
+  EXPECT_EQ(em.getEntityCount(), baseline_entities + 100);
+
+  // Clearing UI releases every renderable entity back to baseline.
+  ui.Prepare(engine, UI::UIDrawData{});
+  EXPECT_EQ(ui.scene()->getRenderableCount(), 0u);
+  EXPECT_EQ(em.getEntityCount(), baseline_entities);
+
+  // Flush 3+ frames so deferred garbage materials are destroyed before
+  // Shutdown.
+  for (int i = 0; i < 4; i++) {
+    ui.Prepare(engine, UI::UIDrawData{});
+  }
+  ui.Shutdown(engine);
+  EXPECT_EQ(em.getEntityCount(), baseline_entities);
 }

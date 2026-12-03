@@ -44,6 +44,34 @@ uint8_t* CopyToHeap(const void* data, size_t bytes) {
   return copy;
 }
 
+bool DrawDataEqual(const UI::UIDrawData& a, const UI::UIDrawData& b) {
+  if (a.target_size != b.target_size ||
+      a.vertices.size() != b.vertices.size() ||
+      a.indices.size() != b.indices.size() ||
+      a.commands.size() != b.commands.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.commands.size(); i++) {
+    const UI::UIDrawCommand& ca = a.commands[i];
+    const UI::UIDrawCommand& cb = b.commands[i];
+    if (ca.texture_id != cb.texture_id || ca.clip != cb.clip ||
+        ca.index_offset != cb.index_offset ||
+        ca.index_count != cb.index_count) {
+      return false;
+    }
+  }
+  if (a.indices != b.indices) return false;
+  for (size_t i = 0; i < a.vertices.size(); i++) {
+    const UI::UIVertex& va = a.vertices[i];
+    const UI::UIVertex& vb = b.vertices[i];
+    if (va.position != vb.position || va.uv != vb.uv || va.color != vb.color ||
+        va.outline_color != vb.outline_color || va.params != vb.params) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 bool FilamentUiRenderer::Init(filament::Engine* engine) {
@@ -65,9 +93,13 @@ void FilamentUiRenderer::Shutdown(filament::Engine* engine) {
   for (const RenderableRecord& record : renderables_) {
     if (scene_) scene_->remove(record.renderable);
     engine->destroy(record.renderable);
+    utils::EntityManager::get().destroy(record.renderable);
     if (record.material) engine->destroy(record.material);
   }
   renderables_.clear();
+  last_data_.Clear();
+  last_data_.target_size = {0, 0};
+  has_last_data_ = false;
   for (const GarbageMaterial& garbage : garbage_materials_) {
     engine->destroy(garbage.material);
   }
@@ -189,6 +221,7 @@ void FilamentUiRenderer::DestroyRenderables(filament::Engine* engine) {
   for (const RenderableRecord& record : renderables_) {
     if (scene_) scene_->remove(record.renderable);
     engine->destroy(record.renderable);
+    utils::EntityManager::get().destroy(record.renderable);
     if (record.material)
       garbage_materials_.push_back({frame_, record.material});
   }
@@ -198,7 +231,6 @@ void FilamentUiRenderer::DestroyRenderables(filament::Engine* engine) {
 void FilamentUiRenderer::Prepare(filament::Engine* engine,
                                  const UI::UIDrawData& data) {
   frame_++;
-  DestroyRenderables(engine);
   // Resources replaced this frame may still be referenced by a frame in
   // flight; three frames later it is safe to free.
   std::erase_if(garbage_, [&](const GarbageTexture& garbage) {
@@ -214,14 +246,37 @@ void FilamentUiRenderer::Prepare(filament::Engine* engine,
 
   if (data.commands.empty() || data.target_size.x <= 0 ||
       data.target_size.y <= 0) {
+    if (!renderables_.empty() || has_last_data_) {
+      DestroyRenderables(engine);
+      last_data_.Clear();
+      last_data_.target_size = {0, 0};
+      has_last_data_ = false;
+    }
     return;
   }
 
+  if (has_last_data_ && DrawDataEqual(last_data_, data)) {
+    bool textures_unchanged = true;
+    for (const RenderableRecord& record : renderables_) {
+      if (SyncTexture(engine, record.texture_id) != record.texture) {
+        textures_unchanged = false;
+        break;
+      }
+    }
+    if (textures_unchanged) return;
+  }
+
+  DestroyRenderables(engine);
+  has_last_data_ = false;
+
   const uint32_t vertex_count = static_cast<uint32_t>(data.vertices.size());
   const uint32_t index_count = static_cast<uint32_t>(data.indices.size());
-  if (vertex_count > vertex_capacity_ || index_count > index_capacity_) {
-    engine->destroy(vertices_);
-    engine->destroy(indices_);
+  if (vertex_count > vertex_capacity_ || index_count > index_capacity_ ||
+      !vertices_ || !indices_) {
+    if (vertices_) engine->destroy(vertices_);
+    if (indices_) engine->destroy(indices_);
+    vertices_ = nullptr;
+    indices_ = nullptr;
     vertex_capacity_ = std::max(vertex_count, vertex_capacity_ * 2);
     index_capacity_ = std::max(index_count, index_capacity_ * 2);
     vertices_ = filament::VertexBuffer::Builder()
@@ -249,7 +304,15 @@ void FilamentUiRenderer::Prepare(filament::Engine* engine,
                    .indexCount(index_capacity_)
                    .bufferType(filament::IndexBuffer::IndexType::UINT)
                    .build(*engine);
-    if (!vertices_ || !indices_) return;
+    if (!vertices_ || !indices_) {
+      if (vertices_) engine->destroy(vertices_);
+      if (indices_) engine->destroy(indices_);
+      vertices_ = nullptr;
+      indices_ = nullptr;
+      vertex_capacity_ = 0;
+      index_capacity_ = 0;
+      return;
+    }
   }
 
   // Pixels (y down) to device coordinates (y up).
@@ -306,12 +369,15 @@ void FilamentUiRenderer::Prepare(filament::Engine* engine,
     if (build.build(*engine, renderable) !=
         filament::RenderableManager::Builder::Success) {
       engine->destroy(renderable);
+      utils::EntityManager::get().destroy(renderable);
       engine->destroy(instance);
       continue;
     }
     scene_->addEntity(renderable);
-    renderables_.push_back({renderable, instance});
+    renderables_.push_back({renderable, instance, command.texture_id, texture});
   }
+  last_data_ = data;
+  has_last_data_ = true;
 }
 
 }  // namespace Mercury::fil
