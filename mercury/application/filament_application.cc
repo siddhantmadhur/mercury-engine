@@ -81,8 +81,12 @@ FilamentApplication::~FilamentApplication() {
     garbage_color_gradings_.clear();
     engine_->destroy(ui_view_);
     engine_->destroyCameraComponent(ui_camera_entity_);
+    utils::EntityManager::get().destroy(ui_camera_entity_);
+    ui_camera_entity_ = {};
     engine_->destroy(scene_view_);
     engine_->destroyCameraComponent(scene_camera_entity_);
+    utils::EntityManager::get().destroy(scene_camera_entity_);
+    scene_camera_entity_ = {};
     scene_renderer_.SetFallbackSkybox(nullptr);
     scene_renderer_.SetRenderTextures({});
     scene_renderer_.scene()->setSkybox(nullptr);
@@ -399,6 +403,7 @@ void FilamentApplication::DestroyOffscreen(Offscreen& target) {
   if (target.view) target.view->setColorGrading(nullptr);
   engine_->destroy(target.view);
   engine_->destroyCameraComponent(target.camera_entity);
+  utils::EntityManager::get().destroy(target.camera_entity);
   engine_->destroy(target.target);
   engine_->destroy(target.color);
   engine_->destroy(target.depth);
