@@ -815,7 +815,7 @@ void EditorScene::CreateAsset(const fs::path& dir, const std::string& type) {
 }
 
 bool EditorScene::CreateScript(const std::string& class_name) {
-  return CreateScript(Templates::ScriptKind::kAngelScript, class_name,
+  return CreateScript(Templates::ScriptKind::kCppBehaviour, class_name,
                       settings_.open_script_after_create);
 }
 
@@ -840,8 +840,7 @@ bool EditorScene::CreateScript(Templates::ScriptKind kind,
   settings_.open_script_after_create = open_after_create;
   settings_.Save();
 
-  const bool cpp = Templates::IsCppScript(kind);
-  if (cpp && project->GetBuildTarget().empty()) {
+  if (project->GetBuildTarget().empty()) {
     const std::string target = Templates::ToTargetName(project->GetName());
     if (!project->SetBuildTarget(target)) {
       console_.Warn(
@@ -866,9 +865,8 @@ bool EditorScene::CreateScript(Templates::ScriptKind kind,
     console_.Info("Created " + file.string() +
                   ". Build to add it to the Add Component menu.");
   }
-  if (cpp) StartScriptReconfigure();
+  StartScriptReconfigure();
 
-  ++script_files_revision_;
   if (open_after_create) OpenScriptFile(file);
   return true;
 }
@@ -972,7 +970,6 @@ bool EditorScene::DeleteProjectPath(const fs::path& target) {
   }
   selected_asset_.clear();
   ++selection_revision_;
-  ++script_files_revision_;
   return true;
 }
 
@@ -1091,22 +1088,8 @@ void EditorScene::CreateUIFile(const fs::path& dir, const std::string& kind) {
   if (uxml) OpenInUIBuilder(res_path);
 }
 
-void EditorScene::OpenScriptFile(const fs::path& file, int line) {
-  if (settings_.open_scripts_in_editor && file.extension() == ".as") {
-    pending_script_ = file;
-    pending_script_line_ = line;
-    return;
-  }
+void EditorScene::OpenScriptFile(const fs::path& file, int /*line*/) {
   OpenInExternalEditor(file);
-}
-
-bool EditorScene::ConsumeScriptOpenRequest(fs::path* file, int* line) {
-  if (pending_script_.empty()) return false;
-  if (file) *file = pending_script_;
-  if (line) *line = pending_script_line_;
-  pending_script_.clear();
-  pending_script_line_ = 0;
-  return true;
 }
 
 void EditorScene::OpenInExternalEditor(const fs::path& file) {

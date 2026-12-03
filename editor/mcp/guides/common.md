@@ -1,6 +1,6 @@
 ## What Mercury is
 
-Mercury is a C++ game engine (windowing, input, rendering, physics, audio, UI). A game is a *project*: a folder with a `.mproj` file at its root. Game logic is written in AngelScript, run by an embedded AngelScript engine; gameplay can also be C++. You are connected to the Mercury editor's MCP server, which lets you read and change the project the editor has open.
+Mercury is a C++ game engine (windowing, input, rendering, physics, audio, UI). A game is a *project*: a folder with a `.mproj` file at its root. Gameplay is written in C++ against the Mercury engine SDK. You are connected to the Mercury editor's MCP server, which lets you read and change the project the editor has open.
 
 A project looks like this (optional parts are marked):
 
@@ -8,10 +8,10 @@ A project looks like this (optional parts are marked):
 <name>.mproj            project settings (name, main map, window size, ...)
 maps/main.mmap          a map: nodes and their components
 assets/*.masset         materials, physics materials and other data assets
-scripts/*.as            game logic in AngelScript (optional)
-src/*.cc, src/*.h       C++ gameplay and runtime systems (optional)
+src/*.cc, src/*.h       C++ gameplay and runtime systems
 system/*.cc, *.h        editor extension modules (optional)
-.mercury/               generated: script schema, build stamps (do not edit, not committed)
+CMakeLists.txt          project build configuration (calls mercury_add_game)
+.mercury/               generated: script schema, build caches (do not edit, not committed)
 ```
 
 ## File formats
@@ -56,41 +56,18 @@ system/*.cc, *.h        editor extension modules (optional)
 - Distances are in world units. By convention the unit is a metre: the physics treats world units as metres, and the default gravity is 9.81 units per second squared. Nothing enforces a physical unit beyond that. Shapes have unit size at scale 1: a cube is 1x1x1, a sphere is 1 across, a capsule is 1 across and 2 tall.
 - A Transform has `position`, `rotation` and `scale`. Rotation is stored as Euler angles in degrees, `(pitch, yaw, roll)` around X, Y and Z, applied X first, then Y, then Z (R = Rz * Ry * Rx).
 - The Transform values saved in a map, and the ones the scene tools read and write, are LOCAL: position, rotation and scale are all relative to the node's parent. The world transform composes the parent chain: world position = parent position + parent rotation applied to (parent scale times local position); world rotation = parent rotation composed with the local rotation; world scale = parent scale times local scale. Rotation and scale are therefore inherited by children. A node directly under the root is local to the root node's own Transform.
-- In AngelScript, `GameObject.position`, `rotation` and `eulerAngles` are world values, while `localScale` is the local scale.
 - In tool arguments and results, values use the introspection encoding: bool, int, float, string and enum as themselves; Vector2 / Vector3 / Color as arrays `[x, y]`, `[x, y, z]`, `[r, g, b, a]`; a NodePath field as `{"path": "Child/Grandchild"}`; a Resource field as `{"res": "res://assets/x.masset"}`; a list as an array.
 - A node is named in tool calls as `{"uid": 42}` or `{"path": "Root/Child/Grandchild"}`. The path form starts at the root node's name; the engine's own form without the root (`Child/Grandchild`, `.` for the root) is accepted too.
 
 ## Scripts
 
-Gameplay is AngelScript classes in `scripts/` (any `.as` file), compiled in-process when the project is built or played; a type error fails the build. There is no hot reload: Play restarts the game.
+Gameplay is C++ classes in `src/` derived from `Mercury::Behaviour` and registered with `MERCURY_SCRIPT(ClassName)` (with `[build] target` set in the `.mproj`). Building compiles the project's CMake target into `.mercury/build/`; there is no hot reload (Play restarts the game). See `mercury://guides/cpp` for full examples, lifecycle callbacks, reflection, physics and input.
 
-```angelscript
-[script]
-class Ball : Behaviour
-{
-    [field tooltip="World units per second"]
-    float speed = 60.0f;
-
-    void onStart() {}                       // all objects exist
-    void onTick(double dt) {                // fixed rate, before physics
-        GameObject self = GetGameObject();
-        self.position = self.position + Vector3(0.0f, 0.0f, 1.0f) * speed * dt;
-    }
-    void onFrame(double dt) {}              // every frame
-    void onCollisionEnter(GameObject other) {}
-}
-```
-
-- `[script]` (or `[script "Name"]`) registers the class as a component; the name in a map is the class name unless `[script "Name"]` pins it. Add it to a node in the editor, or with `[[component]]` `type = "Ball"` in a `.mmap`.
-- `[field]` makes a field an Inspector field that is saved in the map; the type comes from the declaration (`bool`, `int`, `float`, `string`, `Vector2`, `Vector3`, `Color`, `Event`, `array<T>`). `[field tooltip="..."]` adds a tooltip. Other metadata: `[enum "a", "b"]` (an `int` drop-down; the map stores the name), `[nodeRef]` (a `string` edited as a node path), `[asset "Material"]` (a `string` edited as an asset path of one type), `[bindable]` on `get_x()`, `[dataAsset]` (a ScriptableObject-style `.masset` type).
-- `[callable]` marks a method that an `Event` field saved in the map may call.
-- The map key is the field name exactly (`minHorizontal`, not `min_horizontal`). `validate_project` reports an unknown field or enum value on a registered type (a built-in, or a script whose schema has loaded) as `error`, because the loader silently drops it; an unknown component or asset **type** (for example a script whose schema has not loaded) is only `warning`, since it may still be valid.
-- Lifecycle (Unity's names, camelCase): `awake`, `onEnable`/`onDisable`, `onStart`, `onFrame`, `onLateFrame`, `onTick` (fixed step, `Time::FixedDeltaTime()`), `onTriggerEnter/Stay/Exit`, `onCollisionEnter/Stay/Leave` and `onDestroy`. Define only the ones you use. Do not call engine APIs from a constructor (the object does not exist yet); use `awake` or `onStart`.
-- A script error does not stop the game: it is logged with its position (`scripts/ball.as:42:5`) and the next call still runs. A destroyed object throws when used; check `isValid` if it may be gone.
-- C++ gameplay lives in `src/` (a class derived from `Mercury::Behaviour`, registered with `MERCURY_SCRIPT`), uses the same component model and map names, and needs `[build] target` in the `.mproj`. Prefer AngelScript unless the project already uses C++.
-- Random: `Random::RangeInt(min, max)` includes both ends, unlike Unity's `Random.Range(int, int)`, which excludes `max`; the float `Random::Range(min, max)` excludes `max`. In C++, `Mercury::Random::Range(int, int)` excludes `max` and `Mercury::Random::Range(float, float)` includes it.
+- `validate_project` reports an unknown field or enum value on a registered type (a built-in, or a script whose schema has loaded) as `error`, because the loader silently drops it; an unknown component or asset **type** (for example a script whose schema has not loaded yet) is only `warning`, since it may still be valid after a build.
+- Lifecycle: `Awake`, `OnEnable`/`OnDisable`, `OnStart`, `OnFrame`, `OnLateFrame`, `OnTick` (fixed step, `Mercury::Time::GetFixedDeltaTime()`), `OnTriggerEnter/Stay/Exit`, `OnCollisionEnter/Stay/Leave` and `OnDestroy`. Define only the ones you override. Do not call engine APIs from a constructor (the object does not exist yet); use `Awake` or `OnStart`.
+- Random: `Mercury::Random::Range(int min, int max)` excludes `max`, and `Mercury::Random::Range(float min, float max)` includes `max`.
 - Runtime-writable fields: `SpriteRenderer` and `MeshRenderer` `color` and `visible`, plus `SpriteRenderer.sorting_order` (-16384..16383; higher draws on top, equal orders fall back to depth). `get_component_schema` reports `runtime_writable`. A runtime `MeshRenderer` colour write updates the base colour only, so changing its alpha does not make an opaque material blend.
-- `Input::IsKeyJustPressed` is true once in `onFrame` and once in `onTick` per press at any frame/tick rate; a tap within one frame still counts in both phases.
+- `IsKeyJustPressed` is true once in `OnFrame` and once in `OnTick` per press at any frame/tick rate; a tap within one frame still counts in both phases.
 
 ## Recommended workflow
 
@@ -104,9 +81,9 @@ class Ball : Behaviour
 
 ## Authoring and runtime tools
 
-- `scaffold_script` (`name`, `kind`): creates a script from the editor's template (`angel_script`, `cpp_behaviour`, `cpp_system` or `cpp_editor_system`) and never overwrites existing files. With `"build": true` it then builds and waits (up to five minutes).
+- `scaffold_script` (`name`, `kind`): creates a C++ script from the editor's template (`cpp_behaviour`, `cpp_system` or `cpp_editor_system`) and never overwrites existing files. With `"build": true` it then builds and waits (up to five minutes).
 - `create_or_update_asset` (`path`, `type`, `fields`): creates or updates a `.masset`; every type and field name is checked against the live registry, with a suggestion for a close name. `create_only` refuses to overwrite.
-- `manage_input_actions` (`ops`): with no ops, reads the project's `.minput`. Otherwise applies `create_file`, `add_map`, `remove_map`, `add_action`, `remove_action`, `add_binding`, `remove_binding`, `add_composite` and `set_header` to a copy, writing only if every op succeeds, and regenerates the `GameInput` AngelScript header.
+- `manage_input_actions` (`ops`): with no ops, reads the project's `.minput`. Otherwise applies `create_file`, `add_map`, `remove_map`, `add_action`, `remove_action`, `add_binding`, `remove_binding`, `add_composite` and `set_header` to a copy, writing only if every op succeeds, and regenerates the `GameInput` C++ header.
 - `manage_maps_and_settings` (`action`): `create_map` (`path`, `template` "2d" or "3d", optional `open`), `open_map` (`path`, `discard` to drop unsaved map changes), `set_main_map` (`path`), or `update_settings`. Writable settings: `name`, `build.target`, `physics.gravity`, `physics.tick_rate`, `physics.queries_hit_triggers`, `layers.names` (index = layer, at most 32), `tags.names`, `render.*` and `input_actions`. Nested objects are accepted (`{"physics": { "gravity": [0, -9.81, 0] } }`).
 - `inspect_runtime_entity` (`map`, `frames`, `inputs`, `dump_at`, `nodes`, `save`): runs the map headlessly for `frames` frames (1 to 3600, default 60), replays scripted input (`inputs`, only `press`, `release`, `tap`, `mouse` and `look`), writes a dump at each `dump_at` frame (default `[frames]`) and returns `{ok, frames_run, dumps: [{frame, nodes}], errors, log_tail, executable, target}`. Frames count from "map ready", not from process start, so background model imports do not consume the budget. For a project with `[build] target`, the tool builds that target through the same trust gate as Play and runs the game executable, so project C++ components are present; an untrusted or failed build is refused with a reason. `nodes` chooses the node paths to dump (default every node; `"*"` also means every node); a path may contain spaces but not `;` or a newline, because the dump script joins paths with `;`. Dumps contain world transforms, rigidbody velocities, live component and script fields, and UI text, so they show what a simulated player actually did. `ok` is false when the process fails or when any requested `dump_at` frame is missing or invalid (those frames are also listed in `errors`). It refuses while a Play session or another inspection is running, when the map is missing, and on a dirty map unless `save: true`.
 - `play_input` (`lines`): sends input-script commands (without frame numbers) to a running Play session: `press`, `release`, `tap`, `mouse`, `look`, `hold <key> <frames>`, `wait map`. `play_dump` returns a runtime dump and `play_capture` writes a PNG of the next frame (works headless). These let an MCP-only smoke test walk a player and read UI text without OS-level input injection.

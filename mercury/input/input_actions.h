@@ -12,7 +12,7 @@
  *   [minput]
  *   format = 2
  *   class = "GameInput"
- *   header = "res://scripts/generated/game_input.as"
+ *   header = "res://src/generated/game_input.h"
  *
  *   [[map]]
  *   name = "Player"
@@ -35,7 +35,7 @@
  *
  * [map] sections are optional; they keep empty maps and the map order the
  * editor's Input Actions window shows. `class` and `header` are where that
- * window writes the generated AngelScript namespace (input_actions_codegen.rs).
+ * window writes the generated C++ header (input_actions_codegen.rs).
  */
 #ifndef MERCURY_INPUT_INPUT_ACTIONS_H
 #define MERCURY_INPUT_INPUT_ACTIONS_H
@@ -202,7 +202,7 @@ struct InputActionsDesc {
   // Every map in order, including maps with no actions yet.
   std::vector<std::string> maps;
   std::vector<InputActionDesc> actions;
-  // Generated AngelScript file: res:// path ("" to not generate) and struct
+  // Generated C++ header file: res:// path ("" to not generate) and struct
   // name.
   std::string header;
   std::string class_name;

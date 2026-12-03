@@ -34,7 +34,7 @@ InputActionsHeaderResult WriteInputActionsHeader(
   if (desc.header.empty()) return result;
   const std::string class_name =
       desc.class_name.empty() ? "GameInput" : desc.class_name;
-  auto header = GenerateInputActionsAngelScript(desc, class_name, source_path);
+  auto header = GenerateInputActionsCpp(desc, class_name, source_path);
   result.errors.reserve(header.errors.size());
   for (const auto& error : header.errors) {
     result.errors.push_back(std::string(error));

@@ -253,19 +253,18 @@ class EditorScene : public MapScene {
       const std::vector<std::string>& extensions) const;
   void CreateAsset(const std::filesystem::path& dir, const std::string& type);
   bool CreateScript(const std::string& class_name);
-  // Creates a script of `kind`, writing src/, system/ or scripts/. C++ kinds
-  // get a default [build] target when the project has none. Opens the .cc/.as
-  // only when `open_after_create` is set.
+  // Creates a C++ script of `kind`, writing src/ or system/. Sets a default
+  // [build] target when the project has none. Opens the .cc only when
+  // `open_after_create` is set.
   bool CreateScript(Templates::ScriptKind kind, const std::string& class_name,
                     bool open_after_create);
+  // Stop any opportunistic CMake configure started by CreateScript so an
+  // explicit Build or Play can acquire the project build lock immediately.
+  void CancelScriptReconfigure();
   bool CreateFolder(const std::filesystem::path& dir, const std::string& name);
   bool DeleteProjectPath(const std::filesystem::path& target);
   void OpenInExternalEditor(const std::filesystem::path& file);
-  // Opens a code file according to the editor preference: built-in script
-  // editor for .as files, otherwise the external editor command.
   void OpenScriptFile(const std::filesystem::path& file, int line = 0);
-  bool ConsumeScriptOpenRequest(std::filesystem::path* file, int* line);
-  uint64_t ScriptFilesRevision() const { return script_files_revision_; }
   void OpenInUIBuilder(const std::string& res_path);
   void OpenInInputActions(const std::string& res_path);
   bool ConsumeUIBuilderFocusRequest();
@@ -365,7 +364,6 @@ class EditorScene : public MapScene {
   // Only trusted projects are configured; it shares the project-build lock.
   void StartScriptReconfigure();
   void PollScriptReconfigure();
-  void CancelScriptReconfigure();
 
   // Scene view math & overlay drawing
   void UpdateEditorCamera();

@@ -6,7 +6,7 @@
 //!
 //! The handlers live in `editor/mcp/tools/authoring_project.cc`. They use the
 //! editor's own APIs: the .minput parser/serializer and the Input Actions
-//! window's generated AngelScript header for input actions, Templates and
+//! window's generated C++ header for input actions, Templates and
 //! EditorScene::OpenMap for maps, and the same Project setters the editor's
 //! dialogs call for settings.
 
@@ -65,8 +65,8 @@ pub enum InputActionOp {
         left: Vec<String>,
         right: Vec<String>,
     },
-    /// Set the generated AngelScript path and class name. `header` must be a
-    /// res:// path to an .as file. The default class is "GameInput".
+    /// Set the generated C++ header path and class name. `header` must be a
+    /// res:// path to a .h or .hpp file. The default class is "GameInput".
     SetHeader { header: String, class_name: String },
 }
 
@@ -135,9 +135,10 @@ fn manage_input_actions() -> ToolSpec {
          add_action (type \"button\", \"value\" or \"pass_through\"), \
          remove_action, add_binding, remove_binding, add_composite (up/down/\
          left/right lists of control paths) and set_header (header, class_name). \
-         After a successful write the AngelScript header named in the file is \
-         regenerated with GameInput::<Map>::<Action> constants; name collisions \
-         are returned in \"header_errors\" and leave the header untouched. \
+         After a successful write the C++ header named in the file is \
+         regenerated with a GameInput struct (and k<Map><Action> constants); \
+         name collisions are returned in \"header_errors\" and leave the \
+         header untouched. \
          The result has \"header_written\" and, when the Input Actions window \
          is open on this file, a \"warning\" to reopen that window. Requires \
          the server to allow edits.",
@@ -203,7 +204,7 @@ mod tests {
                 {"op": "add_composite", "map": "Player", "name": "Move",
                  "up": ["<Keyboard>/w"], "down": ["<Keyboard>/s"],
                  "left": ["<Keyboard>/a"], "right": ["<Keyboard>/d"]},
-                {"op": "set_header", "header": "res://scripts/game_input.as",
+                {"op": "set_header", "header": "res://src/generated/game_input.h",
                  "class_name": "GameInput"}
             ]
         }))

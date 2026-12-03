@@ -58,8 +58,8 @@ std::string LowerExtension(std::string_view path) {
 // whatever the importer registry maps to a model, texture or audio clip.
 std::vector<std::string> StructureExtensions() {
   std::vector<std::string> extensions = {
-      ".mproj", ".mmap", ".mprefab", ".as",    ".h",      ".cc",
-      ".uxml",  ".uss",  ".minput",  ".manim", ".masset",
+      ".mproj", ".mmap", ".mprefab", ".h",      ".hpp",   ".cc",
+      ".cpp",   ".uxml", ".uss",     ".minput", ".manim", ".masset",
   };
   for (const AssetImporterInfo& info :
        AssetImporterRegistry::Instance().Importers()) {
@@ -391,8 +391,8 @@ std::string StructureKindOf(std::string_view res_path) {
   if (extension == ".mproj") return kProjectKind;
   if (extension == ".mmap") return "maps";
   if (extension == ".mprefab") return "prefabs";
-  if (extension == ".as") return "scripts";
-  if ((extension == ".h" || extension == ".cc") &&
+  if ((extension == ".h" || extension == ".hpp" || extension == ".cc" ||
+       extension == ".cpp") &&
       res_path.starts_with("res://src/")) {
     return "scripts";
   }

@@ -6,6 +6,10 @@ engine_version = "dev"
 main_map = "res://maps/main.mmap"
 name = "Pong"
 
+[[build]]
+[build.props]
+target = "pong"
+
 [[window]]
 [window.props]
 height = 720

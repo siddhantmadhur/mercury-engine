@@ -27,7 +27,6 @@
 #include "pobject/manager.h"
 #include "project/project.h"
 #include "project_scaffold.h"
-#include "scripting/as/script_builder.h"
 
 namespace fs = std::filesystem;
 using namespace Mercury;
@@ -195,10 +194,9 @@ TEST(ProjectTrust, SymlinkedCacheRefusesTrustAndWritesNothingOutside) {
   EXPECT_FALSE(session.IsBusy());
   EXPECT_TRUE(fs::is_empty(outside));
 
-  // The LSP files and script-build stamp use the same guarded cache.
+  // The LSP files use the same guarded cache.
   EditorUI::ScaffoldProject(*project);
   EXPECT_TRUE(PlaySession::SchemaPath(*project).empty());
-  EXPECT_TRUE(ScriptBuilder::StampPath(root).empty());
   EXPECT_TRUE(fs::is_empty(outside));
 
   fs::remove_all(root);
@@ -349,19 +347,16 @@ TEST(ProjectTrust, FailedSaveIsReported) {
 #endif
 }
 
-// A project with no [build] target runs its scripts through mercury_player;
+// A project with no [build] target runs through mercury_player;
 // that path never needs a trust decision.
-TEST(ProjectTrust, ScriptOnlyProjectBuildsWithoutADecision) {
-  const fs::path config = TempDir("mercury_trust_script_config");
-  const fs::path root = TempDir("mercury_trust_script_project");
+TEST(ProjectTrust, DataOnlyProjectBuildsWithoutADecision) {
+  const fs::path config = TempDir("mercury_trust_data_config");
+  const fs::path root = TempDir("mercury_trust_data_project");
   XdgConfigScope scope(config);
 
-  auto project = Project::Create(root / "game.mproj", "ScriptOnly");
+  auto project = Project::Create(root / "game.mproj", "DataOnly");
   ASSERT_TRUE(project);
   ASSERT_TRUE(project->Save());
-  fs::create_directories(root / "scripts");
-  std::ofstream(root / "scripts" / "hello.as")
-      << "class Hello {\n  void OnStart() {}\n}\n";
 
   EditorSettings settings;  // no decision for this project
   ASSERT_FALSE(settings.HasProjectTrustDecision(root));

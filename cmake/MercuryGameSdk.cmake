@@ -101,8 +101,7 @@ function(mercury_add_editor_system TARGET)
         return()
     endif ()
 
-    find_package(wxWidgets QUIET COMPONENTS core base aui propgrid adv richtext
-            stc)
+    find_package(wxWidgets QUIET COMPONENTS core base aui propgrid adv richtext)
 
     add_library(${TARGET} MODULE ${SYSTEM_GLOB_SOURCES} ${SYSTEM_SOURCES})
     target_compile_features(${TARGET} PRIVATE cxx_std_20)

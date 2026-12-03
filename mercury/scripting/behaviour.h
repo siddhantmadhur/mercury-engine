@@ -5,15 +5,10 @@
 /*
  * behaviour.h
  *
- * The engine's internal base class for scripts. MapScene runs Behaviours: it
- * calls Awake, OnStart, OnFrame, OnTick and the collision callbacks, and a
+ * Base class for C++ gameplay scripts. MapScene runs Behaviours: it calls
+ * Awake, OnStart, OnFrame, OnTick and the collision callbacks, and a
  * Behaviour's Reflect() describes the fields the Inspector shows and the map
- * saves.
- *
- * Game scripts are not written against this class. They are AngelScript classes
- * (mercury/scripting/as); each one is run by a ScriptBehaviour, which forwards
- * every callback to the script object. Tests of the engine may derive from
- * Behaviour directly (see tests/test_scripts.h).
+ * saves. Register each script class with `MERCURY_SCRIPT(Type)`.
  */
 #ifndef MERCURY_SCRIPTING_BEHAVIOUR_H
 #define MERCURY_SCRIPTING_BEHAVIOUR_H
@@ -38,13 +33,11 @@
 namespace Mercury {
 
 /**
- * @brief The engine's base class for gameplay behaviour
+ * @brief Base class for gameplay behaviour
  *
  * A Behaviour is a component that receives lifecycle callbacks from
- * @ref MapScene. Game code is normally written in AngelScript, not C++: each
- * `[script] class Name : Behaviour` is wrapped by a `ScriptBehaviour` that
- * forwards every callback to the script object. Derive from this class in C++
- * for engine tests or native gameplay components (see `tests/test_scripts.h`).
+ * @ref MapScene. Derive from this class in C++ and register it with
+ * `MERCURY_SCRIPT(Type)` so maps and the Inspector can attach it.
  *
  * The callback order is:
  * 1. `Awake()` once, as soon as the object exists.
@@ -54,10 +47,6 @@ namespace Mercury {
  * 5. `OnTick(dt)` at the project's fixed rate, before physics.
  * 6. Collision and trigger callbacks at the start of a tick.
  * 7. `OnDisable()` / `OnDestroy()` when it stops or is removed.
- *
- * @par For script authors
- * The same callbacks exist in AngelScript in camelCase (`onStart`,
- * `onFrame`, `onTick`, ...). See @ref scripting_guide for a complete tutorial.
  *
  * @par Example
  * @code{.cpp}
@@ -274,8 +263,7 @@ std::vector<B*> MapScene::FindObjectsOfType() {
  * in `ReflectMethods` can be called by Events.
  *
  * Registration is normally a static initializer, so it happens before `main`
- * and before any map is loaded. Native scripts live as long as the executable:
- * @ref ScriptRuntime::Shutdown only removes AngelScript classes.
+ * and before any map is loaded. Native scripts live as long as the executable.
  *
  * @par Example
  * @code{.cpp}
@@ -344,8 +332,8 @@ bool RegisterScript(const char* name) {
 /**
  * @brief Register a reflected C++ struct as a `.masset` type
  *
- * This is the C++ equivalent of AngelScript's `[dataAsset]` and Unity's
- * ScriptableObject. Load it with `Assets().LoadAs<T>(path)`.
+ * Load it with `Assets().LoadAs<T>(path)` (similar to Unity's
+ * ScriptableObject).
  *
  * @par Example
  * @code{.cpp}

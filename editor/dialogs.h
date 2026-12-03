@@ -31,7 +31,7 @@ std::optional<std::string> PromptTextDialog(
 
 // Script class name dialog with identifier check and snake_case path preview.
 struct NewScriptRequest {
-  Templates::ScriptKind kind = Templates::ScriptKind::kAngelScript;
+  Templates::ScriptKind kind = Templates::ScriptKind::kCppBehaviour;
   std::string class_name;
   // Initialized from EditorSettings::open_script_after_create; the caller
   // persists both this and the chosen kind when the user accepts.
@@ -42,7 +42,7 @@ struct NewScriptRequest {
  * @brief New Script dialog: choose a kind, class name and files to create
  * @param parent Parent window for the modal dialog.
  * @param scene Project whose settings and root the dialog uses.
- * @param allowed_kinds Restricts the Kind choices (empty means all four). The
+ * @param allowed_kinds Restricts the Kind choices (empty means all three). The
  *        last used kind is preselected when it is allowed.
  */
 std::optional<NewScriptRequest> ShowNewScriptDialog(

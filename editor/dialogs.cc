@@ -91,8 +91,6 @@ namespace {
 
 const char* ScriptKindLabel(Templates::ScriptKind kind) {
   switch (kind) {
-    case Templates::ScriptKind::kAngelScript:
-      return "AngelScript Behaviour";
     case Templates::ScriptKind::kCppBehaviour:
       return "C++ Behaviour";
     case Templates::ScriptKind::kCppSystem:
@@ -100,7 +98,7 @@ const char* ScriptKindLabel(Templates::ScriptKind kind) {
     case Templates::ScriptKind::kCppEditorSystem:
       return "C++ Editor System";
   }
-  return "AngelScript Behaviour";
+  return "C++ Behaviour";
 }
 
 }  // namespace
@@ -115,8 +113,7 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
 
   std::vector<Templates::ScriptKind> choices;
   if (allowed_kinds.empty()) {
-    choices = {Templates::ScriptKind::kAngelScript,
-               Templates::ScriptKind::kCppBehaviour,
+    choices = {Templates::ScriptKind::kCppBehaviour,
                Templates::ScriptKind::kCppSystem,
                Templates::ScriptKind::kCppEditorSystem};
   } else {
@@ -148,8 +145,7 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
   if (choices.size() == 1) kind->Disable();
   root_sizer->Add(kind, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
 
-  auto* name_lbl =
-      new wxStaticText(&dlg, wxID_ANY, "Class Name (AngelScript):");
+  auto* name_lbl = new wxStaticText(&dlg, wxID_ANY, "Class Name (C++):");
   root_sizer->Add(name_lbl, 0, wxLEFT | wxRIGHT | wxTOP, 14);
 
   auto* input = new wxTextCtrl(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition,
@@ -157,8 +153,8 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
   input->SetName("script_class_name");
   root_sizer->Add(input, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
 
-  auto* preview = new wxStaticText(&dlg, wxID_ANY,
-                                   "Enter a valid C++/AngelScript class name");
+  auto* preview =
+      new wxStaticText(&dlg, wxID_ANY, "Enter a valid C++ class name");
   // Room for "Will create:" plus a header and a source path, so the live
   // preview does not grow the dialog line by line.
   preview->SetMinSize(wxSize(-1, 62));
@@ -191,8 +187,7 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
 
   auto update = [&]() {
     const Templates::ScriptKind chosen = selected_kind();
-    const bool cpp = Templates::IsCppScript(chosen);
-    name_lbl->SetLabel(cpp ? "Class Name (C++):" : "Class Name (AngelScript):");
+    name_lbl->SetLabel("Class Name (C++):");
     name_lbl->GetParent()->Layout();
 
     const std::string name = input->GetValue().ToStdString();
@@ -207,7 +202,7 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
 
     if (name.empty()) {
       ok->Enable(false);
-      show_message("Enter a valid C++/AngelScript class name", false);
+      show_message("Enter a valid C++ class name", false);
       return;
     }
     const std::string reason = Templates::ValidateScriptName(name, chosen);
@@ -250,7 +245,8 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
       if (file.empty()) continue;
       text += "\n  " + wxString::FromUTF8(relative(file));
     }
-    if (cpp && project->GetBuildTarget().empty()) {
+    if (!Templates::IsEditorSystem(chosen) &&
+        project->GetBuildTarget().empty()) {
       text += "\n\nWill set [build] target = " +
               wxString::FromUTF8(Templates::ToTargetName(project->GetName())) +
               " so Play builds this project.";
@@ -489,12 +485,6 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   auto* grid = new wxFlexGridSizer(2, 10, 12);
   grid->AddGrowableCol(1, 1);
 
-  auto* open_lbl = new wxStaticText(general, wxID_ANY, "Open Scripts In:");
-  auto* open_choice = new wxChoice(general, wxID_ANY);
-  open_choice->Append("Built-in code editor");
-  open_choice->Append("External editor");
-  open_choice->SetSelection(scene.Settings().open_scripts_in_editor ? 0 : 1);
-
   auto* ed_lbl = new wxStaticText(general, wxID_ANY, "External Script Editor:");
   auto* ed_ctrl = new wxTextCtrl(
       general, wxID_ANY, wxString::FromUTF8(scene.Settings().external_editor));
@@ -515,11 +505,6 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   add_preset("VS Code", "code {project} {file}");
   add_preset("Neovim", "nvim {file}");
   add_preset("Sublime", "subl {project} {file}");
-
-  auto* vim_lbl = new wxStaticText(general, wxID_ANY, "Keybindings:");
-  auto* vim_check = new wxCheckBox(general, wxID_ANY,
-                                   "Enable Vim mode in the built-in editor");
-  vim_check->SetValue(scene.Settings().vim_mode);
 
   auto* console_scale_lbl =
       new wxStaticText(general, wxID_ANY, "Console Text Scale:");
@@ -579,14 +564,10 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   auto* lore_srv_ctrl = new wxTextCtrl(
       general, wxID_ANY, wxString::FromUTF8(scene.Settings().lore_server));
 
-  grid->Add(open_lbl, 0, wxALIGN_CENTER_VERTICAL);
-  grid->Add(open_choice, 0, wxEXPAND);
   grid->Add(ed_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(ed_ctrl, 1, wxEXPAND);
   grid->Add(preset_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(preset_row, 1, wxEXPAND);
-  grid->Add(vim_lbl, 0, wxALIGN_CENTER_VERTICAL);
-  grid->Add(vim_check, 0);
   grid->Add(console_scale_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(console_scale_row, 1, wxEXPAND);
 #if defined(__APPLE__)
@@ -600,16 +581,6 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   grid->Add(lore_srv_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(lore_srv_ctrl, 1, wxEXPAND);
   general_box->Add(grid, 0, wxEXPAND | wxALL, 14);
-
-  auto sync_external_enabled = [&]() {
-    const bool external = open_choice->GetSelection() == 1;
-    ed_ctrl->Enable(external);
-    preset_row->ShowItems(external);
-    general->Layout();
-  };
-  open_choice->Bind(wxEVT_CHOICE,
-                    [&](wxCommandEvent&) { sync_external_enabled(); });
-  sync_external_enabled();
 
   general->SetSizer(general_box);
   notebook->AddPage(general, "General");
@@ -818,8 +789,6 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   dlg.CenterOnParent();
   if (dlg.ShowModal() != wxID_OK) return false;
 
-  scene.Settings().open_scripts_in_editor = open_choice->GetSelection() == 0;
-  scene.Settings().vim_mode = vim_check->GetValue();
   scene.Settings().console_text_scale = console_scale_slider->GetValue();
 #if defined(__APPLE__)
   if (hud_check) scene.Settings().show_metal_hud = hud_check->GetValue();

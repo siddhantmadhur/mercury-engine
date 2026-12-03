@@ -6,6 +6,10 @@ engine_version = "dev"
 main_map = "res://maps/main.mmap"
 name = "Super Monkey Ball"
 
+[[build]]
+[build.props]
+target = "monkey_ball"
+
 [[physics]]
 [physics.props]
 gravity = { vec3 = [0.0, -15.0, 0.0] }

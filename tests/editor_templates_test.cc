@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Tests of the editor's AngelScript pieces: Create Script, new projects and the
+// Tests of the editor's script pieces: Create Script, new projects and the
 // Console's clickable script positions. Links the editor library, so it is a
 // separate executable.
 #include <gtest/gtest.h>
@@ -23,8 +23,6 @@
 #include "os/process.h"
 #include "project/project.h"
 #include "project_scaffold.h"
-#include "scripting/as/script_builder.h"
-#include "scripting/as/script_runtime.h"
 #include "templates.h"
 #include "test_paths.h"
 #include "version.h"
@@ -78,14 +76,14 @@ struct ConfigHomeGuard {
 #endif  // !_WIN32
 }  // namespace
 
-TEST(EditorTemplates, NewProjectHasScriptsAndGeneratedBuildFiles) {
+TEST(EditorTemplates, NewProjectHasSrcAndGeneratedBuildFiles) {
   const fs::path parent = WorkDir("editor_new_project");
   std::string error;
   const fs::path mproj =
       Templates::CreateProject(parent, "My Game", false, &error);
   ASSERT_FALSE(mproj.empty()) << error;
   const fs::path root = mproj.parent_path();
-  EXPECT_TRUE(fs::is_directory(root / "scripts"));
+  EXPECT_FALSE(fs::exists(root / "scripts"));
   EXPECT_TRUE(fs::is_directory(root / "src"));
   EXPECT_TRUE(fs::is_directory(root / "system"));
 
@@ -110,7 +108,7 @@ TEST(EditorTemplates, NewProjectHasScriptsAndGeneratedBuildFiles) {
   EXPECT_TRUE(fs::exists(root / "CMakeUserPresets.json"));
 }
 
-TEST(EditorTemplates, CreateScriptWritesAnAngelScriptClassThatBuilds) {
+TEST(EditorTemplates, CreateScriptWritesACppBehaviourClass) {
   const fs::path parent = WorkDir("editor_create_script");
   std::string error;
   const fs::path mproj = Templates::CreateProject(parent, "Demo", true, &error);
@@ -119,31 +117,23 @@ TEST(EditorTemplates, CreateScriptWritesAnAngelScriptClassThatBuilds) {
 
   const fs::path script = Templates::CreateScript(root, "PlayerMover", &error);
   ASSERT_FALSE(script.empty()) << error;
-  EXPECT_EQ(script.filename(), "player_mover.as");
+  EXPECT_EQ(script.filename(), "player_mover.cc");
   const std::string text = Read(script);
-  EXPECT_NE(text.find("[script]"), std::string::npos);
-  EXPECT_NE(text.find("class PlayerMover : Behaviour"), std::string::npos);
-  EXPECT_NE(text.find("[field tooltip="), std::string::npos);
-  EXPECT_NE(text.find("float speed = 1.0f;"), std::string::npos);
+  EXPECT_NE(text.find("MERCURY_SCRIPT(PlayerMover);"), std::string::npos);
 
   // A second script with the same name is refused, and a bad name too.
   EXPECT_TRUE(Templates::CreateScript(root, "PlayerMover", &error).empty());
   EXPECT_TRUE(Templates::CreateScript(root, "not valid", &error).empty());
-  EXPECT_NE(error.find("AngelScript class name"), std::string::npos);
-
-  // The template compiles with the embedded AngelScript compiler.
-  std::string log;
-  EXPECT_TRUE(ScriptBuilder::Build(root, {}, &log)) << log;
-  EXPECT_NE(ScriptRuntime::Instance().FindScriptClass("PlayerMover"), nullptr);
+  EXPECT_NE(error.find("C++ class name"), std::string::npos);
 }
 
 TEST(EditorConsole, ScriptPositionsAreClickable) {
-  EXPECT_EQ(Console::FindScriptFile("scripts/ball.as:42:5: Error: boom"),
-            std::optional<std::string>("scripts/ball.as"));
-  EXPECT_EQ(Console::FindScriptFile("scripts/sub/ball.as(12,3): error: bad"),
-            std::optional<std::string>("scripts/sub/ball.as"));
-  EXPECT_EQ(Console::FindScriptFile("saved scripts/ folder"), std::nullopt);
-  EXPECT_EQ(Console::FindScriptFile("scripts/ball.as is fine"), std::nullopt);
+  EXPECT_EQ(Console::FindScriptFile("src/ball.cc:42:5: error: boom"),
+            std::optional<std::string>("src/ball.cc"));
+  EXPECT_EQ(Console::FindScriptFile("system/sub/tool.h(12,3): error: bad"),
+            std::optional<std::string>("system/sub/tool.h"));
+  EXPECT_EQ(Console::FindScriptFile("saved src/ folder"), std::nullopt);
+  EXPECT_EQ(Console::FindScriptFile("src/ball.cc is fine"), std::nullopt);
 }
 
 TEST(EditorViewportNavigation, MovesIn2DAnd3DWithArrowsAndWasdqe) {
@@ -221,19 +211,15 @@ TEST(EditorTemplates, ScriptKindsWriteTheRightFilesAndContent) {
     }
     EXPECT_EQ(source, paths.source);
     EXPECT_TRUE(fs::is_regular_file(paths.source));
-    EXPECT_EQ(paths.header.empty(),
-              kind == Templates::ScriptKind::kAngelScript);
-    if (!paths.header.empty()) {
-      EXPECT_TRUE(fs::is_regular_file(paths.header));
-      EXPECT_EQ(Relative(root, paths.header),
-                std::string(kind == Templates::ScriptKind::kCppEditorSystem
-                                ? "system/"
-                                : "src/") +
-                    Templates::ToSnakeCase(name) + ".h");
-      EXPECT_NE(Read(paths.header).find(expected_header_text),
-                std::string::npos)
-          << Read(paths.header);
-    }
+    EXPECT_FALSE(paths.header.empty());
+    EXPECT_TRUE(fs::is_regular_file(paths.header));
+    EXPECT_EQ(
+        Relative(root, paths.header),
+        std::string(kind == Templates::ScriptKind::kCppEditorSystem ? "system/"
+                                                                    : "src/") +
+            Templates::ToSnakeCase(name) + ".h");
+    EXPECT_NE(Read(paths.header).find(expected_header_text), std::string::npos)
+        << Read(paths.header);
     EXPECT_NE(Read(paths.source).find(expected_source_text), std::string::npos)
         << Read(paths.source);
     return paths;
@@ -263,13 +249,6 @@ TEST(EditorTemplates, ScriptKindsWriteTheRightFilesAndContent) {
             "public Mercury::EditorUI::EditorExtension",
             "MERCURY_EDITOR_EXTENSION(MyTool);");
   EXPECT_NE(Read(editor.source).find("AddMenuItem"), std::string::npos);
-
-  const Templates::ScriptPaths script =
-      check(Templates::ScriptKind::kAngelScript, "PlayerMover", "",
-            "class PlayerMover : Behaviour");
-  EXPECT_EQ(Relative(root, script.source), "scripts/player_mover.as");
-  // C++ kinds never write into scripts/.
-  EXPECT_FALSE(fs::exists(root / "scripts" / "player_controller.cc"));
 }
 
 TEST(EditorTemplates, CppScriptsNeverOverwrite) {
@@ -364,15 +343,6 @@ TEST(EditorTemplates, RefusesSymlinkedContentFolders) {
                   .empty());
   EXPECT_NE(error.find("symlink"), std::string::npos) << error;
   EXPECT_TRUE(fs::is_empty(outside));
-
-  fs::remove_all(root / "scripts");
-  fs::create_symlink(outside, root / "scripts");
-  error.clear();
-  EXPECT_TRUE(Templates::CreateScript(root, "PlayerMover",
-                                      Templates::ScriptKind::kAngelScript,
-                                      &error)
-                  .empty());
-  EXPECT_TRUE(fs::is_empty(outside));
 #endif
 }
 
@@ -425,9 +395,8 @@ TEST(EditorSettings, UnparsableConfigIsNotFatal) {
   EditorSettings loaded;
   loaded.Load();
   // The defaults survived the broken file.
-  EXPECT_TRUE(loaded.open_scripts_in_editor);
   EXPECT_TRUE(loaded.open_script_after_create);
-  EXPECT_EQ(loaded.new_script_kind, Templates::ScriptKind::kAngelScript);
+  EXPECT_EQ(loaded.new_script_kind, Templates::ScriptKind::kCppBehaviour);
   EXPECT_EQ(loaded.pack_size_mb, 256);
   // One warning, not a flood and not a crash.
   EXPECT_EQ(warnings, 1);
@@ -438,7 +407,7 @@ TEST(EditorSettings, UnparsableConfigIsNotFatal) {
   EditorSettings reloaded;
   reloaded.Load();
   EXPECT_EQ(warnings, 0);
-  EXPECT_TRUE(reloaded.open_scripts_in_editor);
+  EXPECT_EQ(reloaded.new_script_kind, Templates::ScriptKind::kCppBehaviour);
   EXPECT_EQ(reloaded.pack_size_mb, 256);
 #endif
 }

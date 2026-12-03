@@ -230,11 +230,11 @@ void InputActionsPanel::BuildLayout() {
   bar1->SetSizer(bar1_s);
   root->Add(bar1, 0, wxEXPAND | wxALL, 2);
 
-  // Row 2: AngelScript codegen settings
+  // Row 2: C++ header codegen settings
   codegen_bar_ = new wxPanel(this);
   auto* cg_s = new wxBoxSizer(wxHORIZONTAL);
 
-  gen_cb_ = new wxCheckBox(codegen_bar_, wxID_ANY, "Generate AngelScript");
+  gen_cb_ = new wxCheckBox(codegen_bar_, wxID_ANY, "Generate C++ Header");
   gen_cb_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& evt) {
     if (syncing_) return;
     scene_.InputActionsRef().SetGenerateHeader(evt.IsChecked());
@@ -858,11 +858,10 @@ void InputActionsPanel::RefreshProperties() {
     qbtns->Add(ac, 0);
     props_sizer_->Add(qbtns, 0, wxBOTTOM, 12);
 
-    // AngelScript Usage Snippet
+    // C++ Usage Snippet
     const std::string snippet = ia.ActionUsageSnippet(aidx);
     if (!snippet.empty()) {
-      auto* ul =
-          new wxStaticText(props_scroll_, wxID_ANY, "AngelScript Usage:");
+      auto* ul = new wxStaticText(props_scroll_, wxID_ANY, "C++ Usage:");
       props_sizer_->Add(ul, 0, wxBOTTOM, 4);
 
       auto* code =

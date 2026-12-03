@@ -8,20 +8,18 @@
  * The generic game executable (mercury_player). It runs any project:
  *
  *   mercury_player [project.mproj] [--map res://maps/other.mmap]
- *                  [--dump-schema file] [--build-scripts]
+ *                  [--dump-schema file]
  *                  [--dump-engine-schema [file|-]] [--validate [--json]]
  *                  [--inspect-asset res://asset] [--headless] [--frames N]
  *
  * Without a project it runs the shipped game packs next to the executable.
- * Loose projects have their AngelScript compiled in-process before they run.
  * --dump-schema writes the fields of every script and exits (the editor runs
- * this after each build so its Inspector knows the scripts); --build-scripts
- * only compiles and exits. --dump-engine-schema writes the engine's own
- * component types as JSON (the MCP server and other tooling read it);
- * --validate reports project problems; --inspect-asset prints one asset as
- * JSON. --headless renders offscreen without a window, and --frames N steps
- * exactly N frames and exits 0, which lets tests and automation run a game
- * headlessly.
+ * this after each build so its Inspector knows the scripts).
+ * --dump-engine-schema writes the engine's own component types as JSON
+ * (the MCP server and other tooling read it); --validate reports project
+ * problems; --inspect-asset prints one asset as JSON. --headless renders
+ * offscreen without a window, and --frames N steps exactly N frames and exits
+ * 0, which lets tests and automation run a game headlessly.
  */
 #ifndef MERCURY_PLAYER_PLAYER_H
 #define MERCURY_PLAYER_PLAYER_H
@@ -50,7 +48,6 @@ struct PlayerArgs {
   // --frames N: step N frames and exit 0; 0 runs the normal frame loop.
   int frames = 0;
   bool project_given = false;
-  bool build_scripts = false;
   bool validate = false;
   // --json, alongside --validate.
   bool json = false;
@@ -80,9 +77,8 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown);
  * @brief Run a Mercury project from a game executable
  *
  * @details
- * This is the implementation behind `mercury_player` and the editor's Play
- * button. It loads the `.mproj`, initialises the AngelScript runtime, compiles
- * every `.as` file under `scripts/`, creates the @ref Mercury::MapScene and
+ * This is the implementation behind `mercury_player` and custom game
+ * executables. It loads the `.mproj`, creates the @ref Mercury::MapScene and
  * runs it with a `Mercury::DefaultApplication`. When the project path is empty
  * it looks for `game.mpack` next to the executable, so a shipped build is
  * self-contained.
@@ -90,13 +86,12 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown);
  * The command line is:
  * @code{.text}
  * mercury_player [project.mproj] [--map res://maps/other.mmap]
- *                [--dump-schema file] [--build-scripts]
+ *                [--dump-schema file]
  *                [--dump-engine-schema [file|-]] [--validate [--json]]
  *                [--inspect-asset res://asset] [--headless] [--frames N]
  * @endcode
  *
  * - `--map` starts at another map of the project.
- * - `--build-scripts` compiles the scripts, then exits.
  * - `--dump-schema` writes the fields of every script and exits (the editor
  *   uses it to build the Inspector).
  * - `--dump-engine-schema` writes the engine's own component types as JSON

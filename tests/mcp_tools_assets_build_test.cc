@@ -6,11 +6,10 @@
 // (editor/mcp/tools/assets_build.cc): list_project_assets, inspect_asset,
 // validate_project and build_scripts, on a copy of examples/roll_a_ball.
 //
-// build_scripts runs the real mercury_player (--build-scripts, then
-// --dump-schema) as a child process, exactly as the editor's Build Scripts
-// button does. The player is a dependency of the `check` target; when a run
-// has no player (an ad-hoc `--target mcp_tools_test` build) the build tests
-// skip and say so.
+// build_scripts runs CMake + --dump-schema as child processes, exactly as the
+// editor's Build button does. The player is a dependency of the `check` target;
+// when a run has no player (an ad-hoc `--target mcp_tools_test` build) the
+// build tests skip and say so.
 
 #include <gtest/gtest.h>
 
@@ -73,7 +72,7 @@ TEST(McpToolsAssetsBuildTest, GlobStarsStopAtFolders) {
   EXPECT_TRUE(GlobMatch("res://**/*.masset", "res://assets/sub/a.masset"));
   EXPECT_TRUE(GlobMatch("res://**/*.masset", "res://a.masset"))
       << "** followed by / may match no folder";
-  EXPECT_TRUE(GlobMatch("res://scripts/**", "res://scripts/generated/x.as"));
+  EXPECT_TRUE(GlobMatch("res://src/**", "res://src/generated/x.h"));
   EXPECT_TRUE(
       GlobMatch("res://assets/p?ayer.masset", "res://assets/player.masset"));
   EXPECT_FALSE(GlobMatch("res://a?b", "res://a/b"));
@@ -83,30 +82,6 @@ TEST(McpToolsAssetsBuildTest, GlobStarsStopAtFolders) {
 }
 
 // -------------------------------------------------------- diagnostic parsing
-
-TEST(McpToolsAssetsBuildTest, ParsesAngelScriptMessages) {
-  const std::vector<std::string> lines = {
-      "> /x/mercury_player /p/game.mproj --build-scripts",
-      "[INFO] 2026-11-21 10:15:42 Compiling 5 AngelScript file(s)",
-      "[INFO] 2026-11-21 10:15:42 scripts/player.as:11:1: Compiling void "
-      "Player::onTick(double)",
-      "[ERROR] 2026-11-21 10:15:42 scripts/player.as:12:5: Expected ';'",
-      "[WARN] 2026-11-21 10:15:42 scripts/other.as:3:9: Implicit conversion "
-      "changed sign of value",
-      "[ERROR] 2026-11-21 10:15:42 Script compilation failed",
-  };
-  const auto found = ParseBuildDiagnostics(lines, "/p");
-  ASSERT_EQ(found.size(), 3u);
-  EXPECT_EQ(found[0].severity, "note");
-  EXPECT_EQ(found[0].line, 11);
-  EXPECT_EQ(found[1].file, "scripts/player.as");
-  EXPECT_EQ(found[1].line, 12);
-  EXPECT_EQ(found[1].col, 5);
-  EXPECT_EQ(found[1].severity, "error");
-  EXPECT_EQ(found[1].message, "Expected ';'");
-  EXPECT_EQ(found[2].severity, "warning");
-  EXPECT_EQ(found[2].file, "scripts/other.as");
-}
 
 TEST(McpToolsAssetsBuildTest, ParsesCompilerAndCMakeMessages) {
   const std::vector<std::string> lines = {
@@ -182,7 +157,7 @@ TEST(McpToolsAssetsBuildTest, ListsAssetsSortedWithTypeAndSize) {
   EXPECT_EQ(type_of("res://maps/main.mmap"), "Map");
   EXPECT_EQ(type_of("res://assets/grippy.masset"), "PhysicsMaterial");
   EXPECT_EQ(type_of("res://assets/player.masset"), "Material");
-  EXPECT_EQ(type_of("res://scripts/rotator.as"), "Script");
+  EXPECT_EQ(type_of("res://src/rotator.cc"), "Script");
   EXPECT_EQ(type_of("res://ui/score.uxml"), "UXML");
   // Not assets: the project file and the test recording.
   EXPECT_EQ(type_of("res://roll_a_ball.mproj"), "<missing>");
@@ -201,27 +176,25 @@ TEST(McpToolsAssetsBuildTest, FiltersByTypeAndGlob) {
                 "res://assets/player.masset", "res://assets/wall.masset"}));
 
   // Glob, with and without the res:// prefix.
-  result =
-      fixture.CallTool("list_project_assets", {{"path_glob", "scripts/*.as"}});
+  result = fixture.CallTool("list_project_assets", {{"path_glob", "src/*.cc"}});
   ASSERT_TRUE(result.ok) << result.result.dump();
-  EXPECT_EQ(
-      ResPaths(result.result["assets"]),
-      (std::vector<std::string>{
-          "res://scripts/camera_follow.as", "res://scripts/game_manager.as",
-          "res://scripts/pickup.as", "res://scripts/player_controller.as",
-          "res://scripts/rotator.as"}));
-  result = fixture.CallTool("list_project_assets",
-                            {{"path_glob", "res://scripts/**"}});
+  EXPECT_EQ(ResPaths(result.result["assets"]),
+            (std::vector<std::string>{
+                "res://src/camera_follow.cc", "res://src/game_manager.cc",
+                "res://src/pickup.cc", "res://src/player_controller.cc",
+                "res://src/rotator.cc"}));
+  result =
+      fixture.CallTool("list_project_assets", {{"path_glob", "res://src/**"}});
   ASSERT_TRUE(result.ok);
-  EXPECT_EQ(result.result["assets"].size(), 6u) << "** reaches generated/";
+  EXPECT_EQ(result.result["assets"].size(), 11u) << "** reaches generated/";
 
   // Both together.
   result = fixture.CallTool("list_project_assets",
-                            {{"type", "Script"}, {"path_glob", "**/p*.as"}});
+                            {{"type", "Script"}, {"path_glob", "**/p*.cc"}});
   ASSERT_TRUE(result.ok);
   EXPECT_EQ(ResPaths(result.result["assets"]),
-            (std::vector<std::string>{"res://scripts/pickup.as",
-                                      "res://scripts/player_controller.as"}));
+            (std::vector<std::string>{"res://src/pickup.cc",
+                                      "res://src/player_controller.cc"}));
 
   // Nothing matches: an empty list, not an error.
   result = fixture.CallTool("list_project_assets", {{"type", "Model"}});
@@ -410,6 +383,7 @@ TEST(McpToolsAssetsBuildTest, BuildScriptsIsRejectedWhenEditsAreNotAllowed) {
 TEST(McpToolsAssetsBuildTest, BuildScriptsBuildsRollABall) {
   SKIP_WITHOUT_PLAYER();
   McpToolFixture fixture;
+  fixture.TrustProject();
   UsePump(fixture);
   const auto started = std::chrono::steady_clock::now();
   const ToolResult result = fixture.CallTool("build_scripts");
@@ -427,8 +401,7 @@ TEST(McpToolsAssetsBuildTest, BuildScriptsBuildsRollABall) {
   ASSERT_TRUE(log.is_array());
   EXPECT_LE(log.size(), 200u);
   const std::string text = log.dump();
-  EXPECT_NE(text.find("--build-scripts"), std::string::npos) << text;
-  EXPECT_NE(text.find("Scripts compiled"), std::string::npos) << text;
+  EXPECT_NE(text.find("--target roll_a_ball"), std::string::npos) << text;
 
   // The editor's script list was refreshed the way Play does it: the schema
   // file exists and the registry now knows the project's scripts.
@@ -450,9 +423,10 @@ TEST(McpToolsAssetsBuildTest, BuildScriptsBuildsRollABall) {
 TEST(McpToolsAssetsBuildTest, BuildScriptsReportsASyntaxErrorWithFileAndLine) {
   SKIP_WITHOUT_PLAYER();
   McpToolFixture fixture;
+  fixture.TrustProject();
   UsePump(fixture);
   // Break a script in the fixture's private copy of the project.
-  const fs::path script = fixture.Root() / "scripts" / "rotator.as";
+  const fs::path script = fixture.Root() / "src" / "rotator.cc";
   const std::string original = ReadFile(script);
   const std::string source = original + "\nint broken = ;\n";
   // The 1-based line of the injected statement.
@@ -468,11 +442,11 @@ TEST(McpToolsAssetsBuildTest, BuildScriptsReportsASyntaxErrorWithFileAndLine) {
   EXPECT_FALSE(result.result["message"].get<std::string>().empty());
   const json& diagnostics = result.result["diagnostics"];
   EXPECT_TRUE(
-      HasDiagnostic(diagnostics, "scripts/rotator.as", broken_line, "error"))
-      << "expected scripts/rotator.as:" << broken_line << " in "
+      HasDiagnostic(diagnostics, "src/rotator.cc", broken_line, "error"))
+      << "expected src/rotator.cc:" << broken_line << " in "
       << diagnostics.dump(2) << "\nlog: " << result.result["log_tail"].dump(2);
   for (const json& d : diagnostics) {
-    if (d["file"] == "scripts/rotator.as" && d["severity"] == "error") {
+    if (d["file"] == "src/rotator.cc" && d["severity"] == "error") {
       EXPECT_GT(d["col"].get<int>(), 0);
       EXPECT_FALSE(d["message"].get<std::string>().empty());
     }
@@ -488,6 +462,7 @@ TEST(McpToolsAssetsBuildTest, BuildScriptsReportsASyntaxErrorWithFileAndLine) {
 TEST(McpToolsAssetsBuildTest, LastBuildSucceededDrivesTheResult) {
   SKIP_WITHOUT_PLAYER();
   McpToolFixture fixture;
+  fixture.TrustProject();
   UsePump(fixture);
   PlaySession& play = fixture.Scene().PlayRef();
   EXPECT_FALSE(play.LastBuildSucceeded()) << "no build has run yet";
@@ -504,7 +479,7 @@ TEST(McpToolsAssetsBuildTest, LastBuildSucceededDrivesTheResult) {
   // the script list's mtime, which can be fresh for an unrelated reason.
   fs::last_write_time(schema,
                       fs::file_time_type::clock::now() + std::chrono::hours(1));
-  const fs::path script = fixture.Root() / "scripts" / "rotator.as";
+  const fs::path script = fixture.Root() / "src" / "rotator.cc";
   const std::string original = ReadFile(script);
   WriteFile(script, original + "\nint broken = ;\n");
   const ToolResult bad = fixture.CallTool("build_scripts");
@@ -523,6 +498,7 @@ TEST(McpToolsAssetsBuildTest, LastBuildSucceededDrivesTheResult) {
 TEST(McpToolsAssetsBuildTest, BuildScriptsSurvivesEditorShutdown) {
   SKIP_WITHOUT_PLAYER();
   McpToolFixture fixture;
+  fixture.TrustProject();
   fixture.PumpTimeout(std::chrono::seconds(120));
   std::weak_ptr<const void> token = fixture.Scene().LifetimeToken();
   ASSERT_FALSE(token.expired());

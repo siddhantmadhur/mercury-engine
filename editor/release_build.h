@@ -20,17 +20,15 @@
  *
  *   development editor (an engine checkout is present)
  *     -> cmake --build <build-dir> --target mercury_player
- *     -> or, for C++ scripts, cmake --build <build-dir> --target <project
+ *     -> or, for C++ projects, cmake --build <build-dir> --target <project
  * target> released editor (no checkout: the player and engine resources ship in
  * the .app)
  *     -> use Contents/MacOS/mercury_player and
- * Contents/Resources/{ui,materials} then: compile the scripts (on the editor's
- * thread), and on a worker thread pack the files, copy the player and the
- * runtime libraries it needs
+ * Contents/Resources/{ui,materials} then: on a worker thread pack the files,
+ * copy the executable and the runtime libraries it needs
  *
- * The .as scripts are packed as sources; the executable finds game.mpack next
- * to itself and runs from it (see RunPlayer). Build and Play are unchanged and
- * keep using loose files.
+ * The executable finds game.mpack next to itself and runs from it (see
+ * RunPlayer). Build and Play are unchanged and keep using loose files.
  */
 #ifndef MERCURY_EDITOR_RELEASE_BUILD_H
 #define MERCURY_EDITOR_RELEASE_BUILD_H

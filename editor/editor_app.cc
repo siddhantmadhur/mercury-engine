@@ -21,7 +21,6 @@
 #include "editor_icons.h"
 #include "extension_loader.h"
 #include "os/filesystem.h"
-#include "scripting/as/script_runtime.h"
 #include "wx_theme.h"
 
 namespace Mercury::EditorUI {
@@ -174,7 +173,6 @@ int MercuryEditorApp::OnExit() {
     scene_ = nullptr;
   }
   application_.reset();
-  ScriptRuntime::Instance().Shutdown();
   ClearEditorIconCache();
   ClearThemeCaches();
   return wxApp::OnExit();

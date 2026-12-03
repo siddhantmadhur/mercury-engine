@@ -9,8 +9,9 @@
  *
  * Built-in components register at startup (RegisterBuiltinTypes). Game
  * scripts register from the game executable through MERCURY_SCRIPT, and
- * AngelScript classes register when the player loads the script bundle
- * (ScriptRuntime). The editor never runs game code, so it learns about scripts
+ * The C++ runtime registers scripts via MERCURY_SCRIPT / MERCURY_DATA_ASSET
+ * when a game executable starts. The editor never runs game code, so it learns
+ * about scripts
  * from the schema file that the player writes with `--dump-schema`.
  */
 #ifndef MERCURY_SCRIPTING_TYPE_REGISTRY_H
@@ -72,8 +73,7 @@ struct ComponentInfo {
   SetFieldFn set_field;
   AfterSetFn after_set;
   // Registered by MERCURY_SCRIPT in this executable. Native scripts survive
-  // ScriptRuntime::Shutdown (which drops AngelScript classes); the script
-  // runtime must not remove code that was linked into the game.
+  // ClearGameTypes() so linked code stays registered.
   bool native_script = false;
   // Declared by game code (MERCURY_SCRIPT, or a data component registered by
   // the game itself), so SaveSchema exports it for the editor.
@@ -125,9 +125,9 @@ class TypeRegistry {
 
   // Removes scripts that were loaded from a schema (have no attach function).
   void ClearSchemaScripts();
-  // Removes AngelScript scripts and data assets registered by ScriptRuntime.
-  // Types registered by MERCURY_SCRIPT / MERCURY_DATA_ASSET stay: they are
-  // code linked into this executable, not data to reload.
+  // Removes dynamically registered game scripts and data assets. Types
+  // registered by MERCURY_SCRIPT / MERCURY_DATA_ASSET stay: they are code
+  // linked into this executable, not data to reload.
   void ClearGameTypes();
 
   // --- component snapshots (replication, save games, undo) ----------------

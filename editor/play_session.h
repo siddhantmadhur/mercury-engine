@@ -5,20 +5,15 @@
 /*
  * play_session.h
  *
- * Drives Build and Play from the editor. AngelScript projects use the
- * mercury_player build from the same checkout (next to the editor, or in
- * <build>/bin):
- *
- *   mercury_player <project.mproj> --build-scripts     (AngelScript compile)
- *     -> mercury_player <project.mproj> --dump-schema .mercury/scripts.mschema
- *     -> mercury_player <project.mproj> --map <current map>      (Play only)
- *
- * A project with C++ scripts names a CMake target in `[build] target`. Play
- * configures and builds the project's own CMake tree in
- * <project>/.mercury/build/debug against the SDK the editor is running from,
- * then executes <build>/bin/<target>. The configure and build run as child
- * processes whose output streams to the Console, so the editor stays
- * responsive. (See project_scaffold.h for the generated CMakeLists.txt.)
+ * Drives Build and Play from the editor. A C++ project names a CMake target
+ * in `[build] target`. Build/Play configures and builds the project's own CMake
+ * tree in <project>/.mercury/build/debug against the SDK the editor is running
+ * from, dumps .mercury/scripts.mschema from <build>/bin/<target>, then
+ * executes <build>/bin/<target> (with --map <current map> on Play). Projects
+ * without `[build] target` run the shared mercury_player directly. The
+ * configure and build run as child processes whose output streams to the
+ * Console, so the editor stays responsive. (See project_scaffold.h for the
+ * generated CMakeLists.txt.)
  */
 #ifndef MERCURY_EDITOR_PLAY_SESSION_H
 #define MERCURY_EDITOR_PLAY_SESSION_H
@@ -62,8 +57,8 @@ class PlaySession {
     return process_->WriteStdin(line + "\n");
   }
 
-  // Whether the most recent Build/Play's build step (the player's
-  // --build-scripts, or the CMake configure and build) exited 0. False until
+  // Whether the most recent Build/Play's build step (the CMake configure and
+  // build, or immediate no-op for data-only projects) exited 0. False until
   // that build finishes, and after a failure, a refusal or a Stop. It says
   // nothing about the schema dump that follows (see TakeSchemaUpdated).
   bool LastBuildSucceeded() const { return last_build_succeeded_; }

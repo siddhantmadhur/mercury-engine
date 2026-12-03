@@ -8,9 +8,8 @@
 @tableofcontents
 
 Most Mercury games are projects: their maps, assets and UI are data, and their
-gameplay is AngelScript, C++, or both. AngelScript projects run on the shared
-player; C++ projects build their own executable with `mercury_add_game`. This page
-explains the C++ interface for writing C++ scripts, extending the engine,
+gameplay is C++ linked into their own executable with `mercury_add_game`. This
+page explains the C++ interface for writing C++ scripts, extending the engine,
 writing tools and tests, or embedding the player in another executable.
 
 @section cpp_api_entry The player entry point
@@ -26,11 +25,11 @@ int main(int argc, char** argv) {
 }
 @endcode
 
-@ref Mercury::RunPlayer loads a `.mproj`, compiles and runs its AngelScript
-scripts, and creates a @ref Mercury::MapScene. C++ scripts are already
-registered by the time `main()` runs; the player leaves those types in place.
-Passing a default project makes a dedicated executable that runs your game
-when it is started without arguments:
+@ref Mercury::RunPlayer loads a `.mproj` and creates a @ref Mercury::MapScene.
+Game scripts are registered via `MERCURY_SCRIPT` before `main()` runs;
+`RunPlayer` keeps those registered types in place. Passing a default project
+makes a dedicated executable that runs your game when it is started without
+arguments:
 
 @code{.cpp}
 #include "player/player.h"
@@ -57,7 +56,7 @@ mercury_add_game(my_game PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
 | @ref Mercury::RenderHost | What a scene may ask the application to render. Used by the editor for viewports. |
 | @ref Mercury::Project | A `.mproj` file and its `res://` path resolution. |
 | @ref Mercury::AssetDatabase | Loads and caches `.masset` assets. |
-| @ref Mercury::Behaviour | The base class the engine runs; scripts are driven by `ScriptBehaviour`. |
+| @ref Mercury::Behaviour | The base class the engine runs for C++ `MERCURY_SCRIPT` components. |
 | @ref Mercury::EditorUI::MercuryEditorApp | The wxWidgets editor application. |
 
 The application owns the loop and the scene owns the game state. The scene
@@ -129,7 +128,7 @@ if (map.Load(project->Resolve(project->GetMainMap()), &error)) {
 
 The same @ref Mercury::Behaviour a custom scene runs can be used as game
 scripting: register a subclass with `MERCURY_SCRIPT` and put it on a map node
-by name. This is the C++ counterpart of an AngelScript `[script]` class:
+by name:
 
 @code{.cpp}
 class Spinner : public Mercury::Behaviour {
@@ -159,49 +158,27 @@ mercury_add_game(my_game PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
 @endcode
 
 @code{.ini}
-[build]
+[[build]]
+[build.props]
 target = "my_game"
 @endcode
 
-Projects with only `.as` scripts keep using `mercury_player`; both languages
-can coexist in one project. `examples/cpp_hello` is a complete native example.
+`examples/cpp_hello` (and the other projects in `examples/`) show complete setups.
 
-
-@section cpp_api_depths Two depths of C++
+@section cpp_api_depths Two levels of C++
 
 C++ gameplay has two scopes, and they use different extension points:
 
-| Depth | Use it for | Base class / registration |
+| Level | Use it for | Base class / registration |
 |---|---|---|
-| A faster AngelScript | A component with fields and callbacks, ported line by line from an `.as` script | @ref Mercury::Behaviour + `MERCURY_SCRIPT` |
+| Per-node Behaviour | A component with fields and callbacks attached to map nodes | @ref Mercury::Behaviour + `MERCURY_SCRIPT` |
 | Whole features | Networking, replication, streaming, custom rendering, process setup | @ref Mercury::System, @ref Mercury::AppHook, @ref Mercury::EventBus, @ref Mercury::RenderHooks |
 
-Both write the same `.mmap` components and reflect the same fields. They can
-coexist in one project and on one node.
+Both work together cleanly in the same project and scene.
 
-@section cpp_api_behaviour C++ as a faster AngelScript
+@section cpp_api_behaviour Writing a Behaviour
 
-This is the smallest script. The AngelScript version:
-
-@code{.cpp}
-// scripts/player_mover.as
-[script]
-class PlayerMover : Behaviour
-{
-    [field tooltip="Units per second"]
-    float speed = 8.0f;
-
-    void onStart() { Debug::Log("PlayerMover ready"); }
-
-    void onTick(double dt)
-    {
-        GameObject self = GetGameObject();
-        self.position = self.position + Vector3(speed * dt, 0.0f, 0.0f);
-    }
-}
-@endcode
-
-The C++ version writes the same class name in `src/`:
+A `Mercury::Behaviour` subclass in `src/` becomes a component:
 
 @code{.cpp}
 // src/player_mover.h
@@ -237,19 +214,17 @@ class PlayerMover : public Mercury::Behaviour {
 MERCURY_SCRIPT(PlayerMover);
 @endcode
 
-The callback names are the C++ spellings of the AngelScript ones:
-`Awake`, `OnEnable`, `OnStart`, `OnFrame`, `OnLateFrame`, `OnTick`,
-`OnCollisionEnter`, `OnTriggerEnter`, `OnDestroy`. `Reflect` supports the same
-field types as `[field]` (`bool`, `int`, `float`, `std::string`, `glm::vec2`,
-`glm::vec3`, a `glm::vec4` Color, `NodeRef`, `AssetRef`, their arrays, and
-`Enum`), plus `ReflectData` for computed UI bindings and `ReflectMethods` for
-Event targets. `MERCURY_DATA_ASSET(Type)` registers a reflected struct as a
-`.masset` type.
+Lifecycle callbacks: `Awake`, `OnEnable`, `OnStart`, `OnFrame`, `OnLateFrame`,
+`OnTick`, `OnCollisionEnter`, `OnTriggerEnter`, `OnDestroy`. `Reflect`
+supports `bool`, `int`, `float`, `std::string`, `glm::vec2`, `glm::vec3`, a
+`glm::vec4` Color, `NodeRef`, `AssetRef`, their arrays, and `Enum`, plus
+`ReflectData` for computed UI bindings and `ReflectMethods` for Event targets.
+`MERCURY_DATA_ASSET(Type)` registers a reflected struct as a `.masset` type.
 
 The collision/trigger callbacks take a `GameObject`; `GetGameObject()`,
 `GetTransform()`, `GetComponent<T>()`, `Find`, `Instantiate`, `Physics()` and
-the input helpers work the same way as in AngelScript. Events saved in a map
-can call a method registered with `ReflectMethods`.
+the input helpers are available on `Behaviour`. Events saved in a map can call
+a method registered with `ReflectMethods`.
 
 @section cpp_api_layout Project layout
 
@@ -258,13 +233,12 @@ my_game/
   my_game.mproj        project settings; [build] target names the executable
   maps/*.mmap          maps and their components
   assets/*.masset      materials, physics materials, data assets
-  scripts/*.as         AngelScript gameplay (optional)
-  src/*.cc, *.h        C++ gameplay and runtime systems (optional, static)
+  src/*.cc, *.h        C++ gameplay and runtime systems (static)
   system/*.cc, *.h     editor extension modules (optional, dynamic)
   CMakeLists.txt       generated once, then owned by the project
   CMakePresets.json    generated once, then owned by the project
   .clangd              generated on every project open
-  .mercury/            generated: schema, stamp, build trees (never committed)
+  .mercury/            generated: schema, build trees (never committed)
   .gitignore           ignores the generated files
 @endcode
 
@@ -273,7 +247,7 @@ module the editor loads. Use the editor's **New Script** dialog (**Create >
 Script...**, **Add Component > New Script...**, or **Create > C++ System...**
 / **Editor System...**) to create the right pair of files in the right folder.
 The dialog previews the paths, refuses to overwrite, and "Open after creating"
-opens the `.cc`/`.as`.
+opens the `.cc` in your external editor.
 
 @section cpp_api_systems Whole features: systems, app hooks and the event bus
 
@@ -525,23 +499,22 @@ succeed. `scripts/setup_project.pl` installs it on a development machine.
 
 @section cpp_api_new_script The New Script dialog
 
-**Create > Script...** offers four kinds (the Project Browser also has direct
+**Create > Script...** offers three C++ kinds (the Project Browser also has direct
 **C++ System...** and **Editor System...** entries, and **Add Component > New
-Script...** limits the choice to gameplay components):
+Script...** creates a C++ Behaviour):
 
 | Kind | Files | Registered by |
 |---|---|---|
-| AngelScript Behaviour | `scripts/<snake>.as` | `[script]` |
 | C++ Behaviour | `src/<snake>.h`, `src/<snake>.cc` | `MERCURY_SCRIPT` |
 | C++ System | `src/<snake>.h`, `src/<snake>.cc` | `MERCURY_SYSTEM` |
 | C++ Editor System | `system/<snake>.h`, `system/<snake>.cc` | `MERCURY_EDITOR_EXTENSION` |
 
 The dialog shows the exact files, validates the class name, and disables
-Create if either file exists. **Open after creating** opens the `.cc` (or the
-`.as` in the built-in editor); the choice and the last kind are remembered.
-Creating C++ files gives the project a default `[build] target` when it has
-none, and (for trusted projects) reconfigures the build tree in the background
-so clangd sees the new file immediately. The next Play/Build compiles it.
+Create if either file exists. **Open after creating** opens the `.cc` in your
+external editor; the choice and the last kind are remembered. Creating C++ files
+gives the project a default `[build] target` when it has none, and (for
+trusted projects) reconfigures the build tree in the background so clangd sees
+the new file immediately. The next Play/Build compiles it.
 
 @section cpp_api_editor The editor
 

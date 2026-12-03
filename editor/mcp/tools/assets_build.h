@@ -28,17 +28,17 @@ class EditorScene;
 namespace Mercury::mcp {
 
 /**
- * @brief One compiler, AngelScript or CMake message found in build output
+ * @brief One compiler or CMake message found in build output
  */
 struct BuildDiagnostic {
   // As the tool printed it, except that a path inside the project is made
-  // relative to the project root ("scripts/player.as"). "" when the message
+  // relative to the project root ("src/player.cc"). "" when the message
   // names no file.
   std::string file;
   int line = 0;  // 1-based; 0 when the message has none
   int col = 0;   // 1-based; 0 when the message has none
   // "error", "warning" or "note" (context a tool attaches to another
-  // message: a gcc/clang "note:", an AngelScript information message).
+  // message: a gcc/clang "note:").
   std::string severity;
   std::string message;
 };
@@ -46,12 +46,8 @@ struct BuildDiagnostic {
 /**
  * @brief Finds the diagnostics in the lines a build printed
  *
- * Understands four formats (the same four build_scripts documents):
+ * Understands three formats (the same three build_scripts documents):
  *
- *   AngelScript (mercury_player, through PDebug)
- *       [ERROR] 2026-11-21 10:15:42 scripts/player.as:12:5: Expected ';'
- *       The tag is ERROR, WARN or INFO (INFO becomes a "note"); the file is
- *       the script's project-relative path; row and column are 1-based.
  *   GCC / Clang
  *       src/a.cc:12:5: error: expected ';' after expression
  *       The column is optional; severity is error, fatal error, warning or

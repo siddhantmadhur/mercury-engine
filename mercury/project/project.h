@@ -121,8 +121,8 @@ class Project {
   std::string GetBuildOutput() const;
   void SetBuildOutput(std::string path);
   // [build] target: a CMake target for a C++ script project's executable,
-  // e.g. "cpp_hello". Empty for AngelScript-only projects, which run the
-  // shared mercury_player.
+  // e.g. "cpp_hello". Empty for data-only projects, which run the shared
+  // mercury_player.
   std::string GetBuildTarget() const;
   // Rejects a name that could inject CMake syntax (validated with
   // IsValidTargetName); returns false and leaves the file unchanged.

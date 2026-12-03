@@ -265,14 +265,14 @@ std::string InputActionsWindow::ActionUsageSnippet(int action_idx) const {
           : std::string(InputActionIdentifier(desc_.class_name));
   const std::string member =
       desc_.header.empty()
-          ? std::format("Input::FindAction(\"{}\")", action.FullName())
-          : std::format("Input::RequireAction({}::{}.{})", class_name,
+          ? std::format("GetInputActions()->Find(\"{}\")", action.FullName())
+          : std::format("GetInputActions()->Find({}::k{}{})", class_name,
                         std::string(InputActionIdentifier(action.map)),
                         std::string(InputActionIdentifier(action.name)));
   if (action.type == InputAction::Type::kButton)
-    return member + ".wasPressedThisFrame";
-  if (action.vector2) return member + ".ReadVector2()";
-  return member + ".ReadFloat()";
+    return member + "->WasPressedThisFrame()";
+  if (action.vector2) return member + "->ReadValue<glm::vec2>()";
+  return member + "->ReadValue<float>()";
 }
 
 int InputActionsWindow::AddMap(std::string name) {
@@ -537,8 +537,8 @@ void InputActionsWindow::SetGenerateHeader(bool enabled) {
   Checkpoint();
   if (enabled) {
     if (desc_.class_name.empty()) desc_.class_name = "GameInput";
-    desc_.header = "res://scripts/generated/" +
-                   Templates::ToSnakeCase(desc_.class_name) + ".as";
+    desc_.header = "res://src/generated/" +
+                   Templates::ToSnakeCase(desc_.class_name) + ".h";
   } else {
     desc_.header.clear();
   }

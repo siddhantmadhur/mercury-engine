@@ -58,8 +58,8 @@ nlohmann::json FieldsJson(const std::vector<FieldInfo>& fields) {
         field.type == FieldType::kList ? FieldTypeName(field.element_type) : "";
     entry["runtime_writable"] = field.runtime_writable;
     // Clearer name for the same flag: it says whether the generic field API
-    // (AngelScript's SetFloat/SetBool/... and the runtime snapshot API) may
-    // write the field, not whether the component has a setter at all.
+    // (the runtime snapshot API) may write the field, not whether the
+    // component has a setter at all.
     entry["script_field_writable"] = field.runtime_writable;
     out.push_back(std::move(entry));
   }
@@ -67,8 +67,7 @@ nlohmann::json FieldsJson(const std::vector<FieldInfo>& fields) {
 }
 
 // Runtime APIs that are not reflected fields. Native components keep their
-// methods in C++, so the schema carries a hand-maintained table; AngelScript
-// sees the same calls through the global wrappers in bindings_components.cc.
+// methods in C++, so the schema carries a hand-maintained table.
 nlohmann::json NativeMethodsJson(std::string_view component) {
   struct Method {
     const char* name;
@@ -90,12 +89,6 @@ nlohmann::json NativeMethodsJson(std::string_view component) {
          "Changes the capsule center", "cpp"},
         {"SetRadius", "void SetRadius(float radius)",
          "Changes the capsule radius", "cpp"},
-        {"CharacterMove", "float CharacterMove(Component, const Vector3 &in)",
-         "AngelScript form of CharacterController.Move", "as"},
-        {"CharacterGrounded", "bool CharacterGrounded(Component)",
-         "AngelScript form of CharacterController.IsGrounded", "as"},
-        {"CharacterVelocity", "Vector3 CharacterVelocity(Component)",
-         "AngelScript form of CharacterController.GetVelocity", "as"},
         {"SetCollideWithCharacters", "void SetCollideWithCharacters(bool)",
          "Turns character-character blocking on/off at run time", "cpp"}}},
       {"Animator",
@@ -120,23 +113,10 @@ nlohmann::json NativeMethodsJson(std::string_view component) {
          "normalizedTime = 0)",
          "Jumps a layer to a state", "cpp"},
         {"GetCurrentState", "string GetCurrentState(int layer = 0)",
-         "The current state's name", "cpp"},
-        {"AnimatorSetFloat",
-         "void AnimatorSetFloat(Component, const string &in, float)",
-         "AngelScript form of Animator.SetFloat", "as"},
-        {"AnimatorSetTrigger",
-         "void AnimatorSetTrigger(Component, const string &in)",
-         "AngelScript form of Animator.SetTrigger", "as"},
-        {"AnimatorPlay",
-         "void AnimatorPlay(Component, const string &in, int, float)",
-         "AngelScript form of Animator.Play", "as"},
-        {"AnimatorCurrentState", "string AnimatorCurrentState(Component, int)",
-         "AngelScript form of Animator.GetCurrentState", "as"}}},
+         "The current state's name", "cpp"}}},
       {"MeshRenderer",
        {{"SetModel", "void SetModel(string res_path)",
-         "Swaps the model through the model cache at run time", "cpp"},
-        {"MeshSetModel", "void MeshSetModel(Component, const string &in)",
-         "AngelScript form of MeshRenderer.SetModel", "as"}}},
+         "Swaps the model through the model cache at run time", "cpp"}}},
       {"UIDocument",
        {{"rootVisualElement", "VisualElement* rootVisualElement()",
          "Root of the runtime UI tree (null in the editor or on load "
@@ -164,7 +144,7 @@ nlohmann::json MethodsJson(const ComponentInfo& component) {
     out.push_back({{"name", method.name},
                    {"signature", signature},
                    {"doc", "Callable from an Event field saved in the map"},
-                   {"languages", nlohmann::json::array({"cpp", "as"})}});
+                   {"languages", nlohmann::json::array({"cpp"})}});
   }
   return out;
 }
@@ -1075,8 +1055,8 @@ std::string EngineSchemaJson() {
   out["runtime_writable_note"] =
       "runtime_writable (also reported as script_field_writable) means the "
       "field can be set through the generic script field API. It does not "
-      "mean the component has no runtime setter: see methods for the C++/"
-      "AngelScript API (for example CharacterController.Move).";
+      "mean the component has no runtime setter: see methods for the C++ API "
+      "(for example CharacterController.Move).";
   nlohmann::json components = nlohmann::json::array();
   for (const ComponentInfo* component : registry.Components()) {
     nlohmann::json entry;

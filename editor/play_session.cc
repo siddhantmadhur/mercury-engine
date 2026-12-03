@@ -126,6 +126,17 @@ void PlaySession::Begin(const Project& project, bool run) {
         "checkout.",
         true);
     return;
+  } else {
+    built_this_session_ = true;
+    last_build_succeeded_ = true;
+    DumpSchema();
+    if (run_after_build_) {
+      console_.Info("Starting the game");
+      StartGame();
+    } else {
+      Finish("No C++ [build] target configured; schema updated", false);
+    }
+    return;
   }
   StartBuild();
 }
@@ -151,16 +162,12 @@ bool PlaySession::Launch(const std::vector<std::string>& args,
 bool PlaySession::StartBuild() {
   std::vector<std::string> args;
   configuring_ = false;
-  if (native_) {
-    if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
-      configuring_ = true;
-      args = cmake_build::ConfigureArguments(project_root_, build_dir_,
-                                             cmake_build::SdkCmakeDir());
-    } else {
-      args = cmake_build::BuildArguments(build_dir_, build_target_);
-    }
+  if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
+    configuring_ = true;
+    args = cmake_build::ConfigureArguments(project_root_, build_dir_,
+                                           cmake_build::SdkCmakeDir());
   } else {
-    args = {PlayerPath().string(), project_file_.string(), "--build-scripts"};
+    args = cmake_build::BuildArguments(build_dir_, build_target_);
   }
   if (!Launch(args, Console::Source::kBuild)) return false;
   state_ = State::kBuilding;

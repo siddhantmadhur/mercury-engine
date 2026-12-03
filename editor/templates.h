@@ -17,14 +17,13 @@
 namespace Mercury::Templates {
 
 /**
- * @brief The kinds of script the New Script dialog can create
+ * @brief The kinds of C++ script the New Script dialog can create
  *
- * AngelScript and C++ Behaviour are gameplay components (scripts/ and src/);
- * a C++ System is a scene-wide subsystem (src/); a C++ Editor System is a
- * module the editor loads from system/.
+ * A C++ Behaviour is a gameplay component (`src/`); a C++ System is a
+ * scene-wide subsystem (`src/`); a C++ Editor System is a module the editor
+ * loads from `system/`.
  */
 enum class ScriptKind {
-  kAngelScript,
   kCppBehaviour,
   kCppSystem,
   kCppEditorSystem,
@@ -32,11 +31,11 @@ enum class ScriptKind {
 
 // Settings/config spelling, e.g. "cpp_behaviour".
 const char* ScriptKindName(ScriptKind kind);
+// Unknown names (including legacy "angel_script") fall back to kCppBehaviour.
 ScriptKind ScriptKindFromName(std::string_view name);
-bool IsCppScript(ScriptKind kind);
 bool IsEditorSystem(ScriptKind kind);
 
-// The files a script of `kind` is made of. `header` is empty for AngelScript.
+// The files a script of `kind` is made of.
 struct ScriptPaths {
   std::filesystem::path header;
   std::filesystem::path source;
@@ -46,8 +45,7 @@ ScriptPaths GetScriptPaths(const std::filesystem::path& project_root,
                            ScriptKind kind, const std::string& class_name);
 
 /**
- * @brief Create `<parent>/<name>/` with a .mproj, a main map, an AngelScript
- * scripts folder, and empty folders
+ * @brief Create `<parent>/<name>/` with a .mproj, a main map, and empty folders
  * @return The .mproj path, or empty with `error` filled
  */
 std::filesystem::path CreateProject(const std::filesystem::path& parent,
@@ -55,8 +53,8 @@ std::filesystem::path CreateProject(const std::filesystem::path& parent,
                                     std::string* error);
 
 /**
- * @brief Write `scripts/<snake_name>.as` with a [script] Behaviour class
- * @return The .as path, or empty with `error` filled
+ * @brief Write `src/<snake_name>.{h,cc}` with a C++ Behaviour class
+ * @return The .cc path, or empty with `error` filled
  */
 std::filesystem::path CreateScript(const std::filesystem::path& project_root,
                                    const std::string& class_name,
@@ -64,7 +62,7 @@ std::filesystem::path CreateScript(const std::filesystem::path& project_root,
 
 /**
  * @brief Write the files a script kind is made of, never overwriting
- * @return The .as/.cc path (the file to open), or empty with `error` filled
+ * @return The .cc path (the file to open), or empty with `error` filled
  */
 std::filesystem::path CreateScript(const std::filesystem::path& project_root,
                                    const std::string& class_name,

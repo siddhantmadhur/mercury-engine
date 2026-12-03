@@ -41,8 +41,8 @@ constexpr size_t kSampleAssetsPerKind = 20;
 const std::vector<std::string_view>& StructureKinds();
 
 // The kind of one res:// path ("" when it is none of them): by extension, so
-// ".as" is a script, and ".h" / ".cc" are scripts only under res://src/.
-// Models, textures and audio clips are what the AssetImporterRegistry says.
+// ".h" / ".cc" under res://src/ are scripts. Models, textures and audio clips
+// are what the AssetImporterRegistry says.
 std::string StructureKindOf(std::string_view res_path);
 
 /**

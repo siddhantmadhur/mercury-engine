@@ -58,11 +58,11 @@ std::string Lower(std::string text) {
   return text;
 }
 
-// Exactly the four spellings Templates::ScriptKindFromName recognises. It
-// silently maps anything else to AngelScript, so the tool checks the name
+// Exactly the three spellings Templates::ScriptKindFromName recognises. It
+// silently maps anything else to kCppBehaviour, so the tool checks the name
 // first instead of creating a different kind than the caller asked for.
-constexpr std::string_view kScriptKinds[] = {"angel_script", "cpp_behaviour",
-                                             "cpp_system", "cpp_editor_system"};
+constexpr std::string_view kScriptKinds[] = {"cpp_behaviour", "cpp_system",
+                                             "cpp_editor_system"};
 
 bool IsScriptKind(std::string_view name) {
   return std::find(std::begin(kScriptKinds), std::end(kScriptKinds), name) !=
@@ -90,8 +90,7 @@ void ScaffoldScriptTool(EditorScene& scene, const json& args, ToolDone done) {
   if (!IsScriptKind(kind)) {
     done(
         Error(std::format("unknown script kind '{}'; expected one of "
-                          "angel_script, cpp_behaviour, cpp_system, "
-                          "cpp_editor_system",
+                          "cpp_behaviour, cpp_system, cpp_editor_system",
                           kind)));
     return;
   }

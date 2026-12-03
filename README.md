@@ -82,37 +82,32 @@ SteamDeck or the controllers. Along with support for controller layouts, battery
 
 ## Architecture
 
-A game is a project (`.mproj`) of maps (`.mmap`), assets, UI documents and scripts. Gameplay can be
-written in [AngelScript](https://www.angelcode.com/angelscript/) (`.as`, compiled in-process) or C++
-(linked into a per-project executable). The player (or the editor's Play button) loads a map into an
-EnTT scene and runs a fixed-step tick plus a per-frame render. Everything native (physics, audio,
-rendering) sits behind the engine, and scripts reach it only through a small checked native API.
+A game is a project (`.mproj`) of maps (`.mmap`), assets, UI documents and C++ scripts (`src/`),
+linked into a per-project executable via CMake. The game executable (or the editor's Play button) loads
+a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 
 
 | Layer | Dependency | Used for |
 |---|---|---|
-| Scripting | [AngelScript](https://www.angelcode.com/angelscript/), C++ | Compile and run `.as` scripts, or link C++ `MERCURY_SCRIPT` components |
+| Scripting | C++ (`MERCURY_SCRIPT`, `MERCURY_SYSTEM`) | Link gameplay behaviours and systems directly into the game executable |
 | Scene | [EnTT](https://github.com/skypjack/entt), [GLM](https://github.com/g-truc/glm) | Entity-component storage, math |
 | Physics | [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | Rigid bodies, colliders, character controller |
 | Rendering | [Filament](https://github.com/google/filament) (Vulkan), [GLFW](https://www.glfw.org) | Drawing, lighting, shadows, post-processing, window and input |
 | Assets | [Assimp](https://github.com/assimp/assimp), [stb](https://github.com/nothings/stb), [nanosvg](https://github.com/memononen/nanosvg), [meshoptimizer](https://github.com/zeux/meshoptimizer) | Models, images, SVG, mesh simplification |
 | UI | [Yoga](https://github.com/facebook/yoga), [tinyxml2](https://github.com/leethomason/tinyxml2) | Flexbox layout, UXML parsing |
-| Audio | [miniaudio](https://miniaud.io) | Playback with 3D attenuation |
-| Editor | [wxWidgets](https://www.wxwidgets.org) (wxAUI, wxStyledTextCtrl), [Dear ImGui](https://github.com/ocornut/imgui) | Editor panels and code editor; Dear ImGui for debug overlays |
+| Audio | [miniaudio](https://miniaudio.io) | Playback with 3D attenuation |
+| Editor | [wxWidgets](https://www.wxwidgets.org) (wxAUI), [Dear ImGui](https://github.com/ocornut/imgui) | Editor panels; Dear ImGui for debug overlays |
 | Build | [CMake](https://cmake.org) + [Ninja](https://ninja-build.org) | Builds everything, runs the tests; ccache caches compiles |
 
 ## Building
 
-Game scripts are AngelScript (`.as`) or C++ (`scripts/*.cc` linked into the game executable).
-AngelScript is a C++ library built directly by CMake from the pinned
-`third_party/angelscript` submodule; there is no external code generation or bundler.
+Game scripts are C++ (`src/*.cc`, `src/*.h`) linked into the game executable via `mercury_add_game`.
 
 The build uses CMake with Ninja. `ccache` (installed by the setup script) caches compiler
 output, so rebuilding after a branch switch or in a second build directory is fast.
 Rust modules are built by Cargo from the `Cargo.toml` workspace; CMake runs `cxxbridge` to
 generate their C++ bridge code, and both `cargo` and `cxxbridge` are installed by the setup
-script. The editor's built-in code editor uses `wxStyledTextCtrl`, so the system wxWidgets
-installation must provide the `stc` library (`wx-config --libs ...,stc`).
+script.
 
 Build directories live in `build/<preset>/` and are ignored by git. `cmake --build` builds
 the player, editor, examples and compiled materials; tests are built and run by the `check`
