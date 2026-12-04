@@ -98,6 +98,10 @@ class EditorFrame : public wxFrame {
   void SetupMenuBindings();
   void RefreshToolbarAndStatus();
   void SyncWindowMenuChecks();
+#if defined(__APPLE__)
+  void SetMetalHudEnabled(bool enabled);
+  void SyncMetalHudControls();
+#endif
 
   void TogglePane(const char* pane_name, bool show);
   void ShowCameraPreviewPopout(bool show);
@@ -157,6 +161,9 @@ class EditorFrame : public wxFrame {
   // Toolbar widgets
   wxPanel* toolbar_ = nullptr;
   wxButton* play_btn_ = nullptr;
+#if defined(__APPLE__)
+  wxCheckBox* metal_hud_cb_ = nullptr;
+#endif
   wxButton* build_scripts_btn_ = nullptr;
   wxButton* build_game_btn_ = nullptr;
   wxButton* save_btn_ = nullptr;
@@ -202,6 +209,9 @@ class EditorFrame : public wxFrame {
   wxMenuItem* mi_uibuilder_ = nullptr;
   wxMenuItem* mi_input_actions_ = nullptr;
   wxMenuItem* mi_cam_preview_ = nullptr;
+#if defined(__APPLE__)
+  wxMenuItem* mi_metal_hud_ = nullptr;
+#endif
 
   int last_game_fps_ = -1;
   std::chrono::steady_clock::time_point last_fps_update_{};

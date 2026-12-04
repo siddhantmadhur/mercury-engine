@@ -103,6 +103,15 @@ TEST(PlayerArgs, ParsesHeadlessAndFrames) {
   EXPECT_EQ(args.frames, 30);
 }
 
+TEST(PlayerArgs, ParsesMetalHud) {
+  EXPECT_FALSE(Parse({"player"}, false).metal_hud);
+  EXPECT_TRUE(Parse({"player", "--metal-hud"}, false).metal_hud);
+  const PlayerArgs hook_args =
+      Parse({"player", "--metal-hud", "--server", "7777"}, true);
+  EXPECT_TRUE(hook_args.metal_hud);
+  EXPECT_TRUE(hook_args.unknown_option.empty());
+}
+
 TEST(PlayerArgs, FramesRejectsANonCount) {
   EXPECT_FALSE(
       Parse({"player", "--frames", "abc"}, false).option_error.empty());

@@ -32,7 +32,8 @@ class Process {
   /**
    * @brief Start `args[0]` (searched on PATH) with the remaining arguments
    * @param environment "NAME=VALUE" entries added to (or overriding) the
-   *        inherited environment for this child only
+   *        inherited environment for this child only; "NAME" (without '=')
+   *        unsets NAME in the child
    * @return false with `error` filled if it could not be started
    */
   bool Start(const std::vector<std::string>& args,

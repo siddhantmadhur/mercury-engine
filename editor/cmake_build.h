@@ -32,8 +32,7 @@ namespace Mercury::cmake_build {
 // build tree and returns an empty path.
 inline std::filesystem::path BuildDir() { return os::EngineSdkDir().build_dir; }
 
-// True for the Debug configuration. Used to keep developer-only behavior
-// (such as the Metal HUD) out of release builds.
+// True for the Debug configuration.
 inline bool IsDebugBuild() {
 #if defined(NDEBUG)
   return false;

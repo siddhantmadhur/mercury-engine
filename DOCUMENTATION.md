@@ -53,7 +53,7 @@ Open a project with the editor:
 # or no argument for the project launcher
 ```
 
-The editor has a Hierarchy, Inspector, Scene view, Project browser and Console. Double-click a script file (or use **Open** in the Project Browser) to open it in an external editor; **File > Preferences** configures the external editor command, which supports `{project}` and `{file}` placeholders. On macOS Debug builds, Preferences also has **Debug Play FPS**, which launches Play with `MTL_HUD_ENABLED=1` so Metal's frame-rate and GPU statistics overlay is visible over the game. Lines in the Console that name a C++ source location (`src/ball.cc:42:5`, from a build error or log) open that file when clicked.
+The editor has a Hierarchy, Inspector, Scene view, Project browser and Console. Double-click a script file (or use **Open** in the Project Browser) to open it in an external editor; **File > Preferences** configures the external editor command, which supports `{project}` and `{file}` placeholders. On macOS, **Project > Metal Performance HUD on Play** (also available on the toolbar as **Metal HUD** and in **File > Preferences**) launches Play with `MTL_HUD_ENABLED=1` for the game process only so Metal's FPS, GPU, and memory statistics overlay is visible over the game without affecting the editor. Lines in the Console that name a C++ source location (`src/ball.cc:42:5`, from a build error or log) open that file when clicked.
 
 - **Creating nodes:** GameObject menu, **+ Create** in the Hierarchy, or right-click a node for a child. You can add empty nodes, 3D objects (cube, sphere, capsule, cylinder, plane, quad, each with a matching collider), 2D sprites, directional lights and cameras. New projects from the launcher start from a 2D or 3D template.
 - **Scene view:** opens in 2D or 3D to suit the map (the **2D** button switches). Click to select, drag to move (along the ground in 3D), **Move / Rotate / Scale** handles on W / E / R, Ctrl to snap. F frames the selection.
@@ -70,8 +70,9 @@ The player also has options the MCP server and other automation use; every one o
 - `--inspect-asset res://assets/x.masset` prints one asset of the project as JSON and exits 1 if the asset does not exist.
 - `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver, so CI images without one fail at start.
 - `--frames N` steps exactly N frames and exits 0. With `--headless` this plays a game with no display: `mercury_player examples/roll_a_ball/roll_a_ball.mproj --headless --frames 30`. CTest covers it as `mercury_player_headless_frames`.
+- `--metal-hud` sets `MTL_HUD_ENABLED=1` before renderer initialization on macOS so `mercury_player` and game executables show Metal's FPS, GPU, and memory HUD (no-op on other platforms).
 
-A game's app hooks cannot reuse these option names (`--dump-engine-schema`, `--validate`, `--json`, `--inspect-asset`, `--headless`, `--frames`): the player recognizes them itself, so they never reach the hooks' `argv`.
+A game's app hooks cannot reuse these option names (`--dump-engine-schema`, `--validate`, `--json`, `--inspect-asset`, `--headless`, `--frames`, `--metal-hud`): the player recognizes them itself, so they never reach the hooks' `argv`.
 
 ## File formats
 

@@ -6,6 +6,7 @@
 
 #include <wx/aui/floatpane.h>
 #include <wx/bookctrl.h>
+#include <wx/checkbox.h>
 #include <wx/choice.h>
 #include <wx/combobox.h>
 #include <wx/filedlg.h>
@@ -53,6 +54,7 @@ enum MenuId {
 
   kIdProjectBuildScripts,
   kIdProjectTogglePlay,
+  kIdProjectMetalHud,
   kIdProjectReloadSystems,
   kIdProjectTrustSystems,
 
@@ -227,6 +229,9 @@ EditorFrame::EditorFrame(EditorScene& scene,
   aui_.Bind(wxEVT_AUI_PANE_BUTTON, &EditorFrame::OnAuiPaneButton, this);
 
   SyncWindowMenuChecks();
+#if defined(__APPLE__)
+  SyncMetalHudControls();
+#endif
   RefreshToolbarAndStatus();
   CentreOnScreen();
 }
@@ -315,6 +320,11 @@ void EditorFrame::BuildMenuBar() {
   auto* proj_menu = new wxMenu();
   proj_menu->Append(kIdProjectBuildScripts, "Build Project\tF7");
   proj_menu->Append(kIdProjectTogglePlay, "Play / Stop\tF5");
+#if defined(__APPLE__)
+  mi_metal_hud_ = proj_menu->AppendCheckItem(
+      kIdProjectMetalHud, "Metal Performance HUD on Play",
+      "Show macOS Metal FPS, GPU, and memory HUD for the game during Play");
+#endif
   proj_menu->AppendSeparator();
   proj_menu->Append(kIdProjectReloadSystems, "Reload Systems");
   proj_menu->Append(kIdProjectTrustSystems, "Trust Editor Systems...");
@@ -361,6 +371,16 @@ void EditorFrame::BuildToolbar() {
     ShowReleaseBuildDialog(this, scene_);
   });
 
+#if defined(__APPLE__)
+  metal_hud_cb_ = new wxCheckBox(toolbar_, wxID_ANY, "Metal HUD");
+  metal_hud_cb_->SetToolTip(
+      "Show macOS Metal Performance HUD (FPS, GPU, memory) in the game when "
+      "pressing Play");
+  metal_hud_cb_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& evt) {
+    SetMetalHudEnabled(evt.IsChecked());
+  });
+#endif
+
   save_btn_ = new wxButton(toolbar_, wxID_ANY, "Save");
   save_btn_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     scene_.SaveAllDirty();
@@ -396,6 +416,11 @@ void EditorFrame::BuildToolbar() {
   s->Add(play_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
   s->Add(build_scripts_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
   s->Add(build_game_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+#if defined(__APPLE__)
+  if (metal_hud_cb_) {
+    s->Add(metal_hud_cb_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+  }
+#endif
   s->Add(map_status_lbl_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
   s->Add(fps_lbl_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
   toolbar_->SetSizer(s);
@@ -568,6 +593,9 @@ void EditorFrame::SetupMenuBindings() {
       [this](wxCommandEvent&) {
         if (ShowPreferencesDialog(this, scene_)) {
           if (console_panel_) console_panel_->ApplySettings();
+#if defined(__APPLE__)
+          SyncMetalHudControls();
+#endif
         }
       },
       kIdFilePreferences);
@@ -611,6 +639,12 @@ void EditorFrame::SetupMenuBindings() {
   Bind(
       wxEVT_MENU, [this](wxCommandEvent&) { HandleTogglePlay(); },
       kIdProjectTogglePlay);
+#if defined(__APPLE__)
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent& evt) { SetMetalHudEnabled(evt.IsChecked()); },
+      kIdProjectMetalHud);
+#endif
   Bind(
       wxEVT_MENU,
       [this](wxCommandEvent&) {
@@ -898,6 +932,20 @@ void EditorFrame::SyncWindowMenuChecks() {
                            input_actions_frame_ != nullptr);
   mi_cam_preview_->Check(camera_preview_frame_ != nullptr);
 }
+
+#if defined(__APPLE__)
+void EditorFrame::SetMetalHudEnabled(bool enabled) {
+  scene_.Settings().show_metal_hud = enabled;
+  scene_.Settings().Save();
+  SyncMetalHudControls();
+}
+
+void EditorFrame::SyncMetalHudControls() {
+  const bool enabled = scene_.Settings().show_metal_hud;
+  if (mi_metal_hud_) mi_metal_hud_->Check(enabled);
+  if (metal_hud_cb_) metal_hud_cb_->SetValue(enabled);
+}
+#endif
 
 void EditorFrame::HandleBuildProject() {
   if (!EnsureNativeProjectTrusted(this, scene_)) return;

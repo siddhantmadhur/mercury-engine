@@ -543,17 +543,14 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
       });
 
 #if defined(__APPLE__)
-  wxStaticText* hud_lbl = nullptr;
-  wxCheckBox* hud_check = nullptr;
-  if (cmake_build::IsDebugBuild()) {
-    hud_lbl = new wxStaticText(general, wxID_ANY, "Debug Play FPS:");
-    hud_check = new wxCheckBox(general, wxID_ANY,
-                               "Show the Metal performance HUD in the game");
-    hud_check->SetValue(scene.Settings().show_metal_hud);
-    hud_check->SetToolTip(
-        "Sets MTL_HUD_ENABLED=1 for the game process, which draws Metal's "
-        "frame-rate and GPU statistics overlay. Debug builds only.");
-  }
+  auto* hud_lbl = new wxStaticText(general, wxID_ANY, "Metal Performance HUD:");
+  auto* hud_check = new wxCheckBox(general, wxID_ANY,
+                                   "Show Metal Performance HUD when playing");
+  hud_check->SetName("show_metal_hud");
+  hud_check->SetValue(scene.Settings().show_metal_hud);
+  hud_check->SetToolTip(
+      "Sets MTL_HUD_ENABLED=1 for the launched game process on Play, showing "
+      "Metal's FPS, GPU, and memory statistics overlay on macOS.");
 #endif
 
   auto* lore_exe_lbl = new wxStaticText(general, wxID_ANY, "Lore Executable:");

@@ -165,7 +165,11 @@ bool Process::Start(const std::vector<std::string>& args,
     std::vector<std::string> keys;
     for (const auto& entry : environment) {
       const auto equal = entry.find('=');
-      if (equal != std::string::npos) keys.push_back(entry.substr(0, equal));
+      if (equal != std::string::npos) {
+        keys.push_back(entry.substr(0, equal));
+      } else if (!entry.empty()) {
+        keys.push_back(entry);
+      }
     }
     std::vector<std::string> entries;
     if (LPCH current = GetEnvironmentStringsA()) {
@@ -335,7 +339,11 @@ bool Process::Start(const std::vector<std::string>& args,
     std::vector<std::string> keys;
     for (const auto& entry : environment) {
       const auto equal = entry.find('=');
-      if (equal != std::string::npos) keys.push_back(entry.substr(0, equal));
+      if (equal != std::string::npos) {
+        keys.push_back(entry.substr(0, equal));
+      } else if (!entry.empty()) {
+        keys.push_back(entry);
+      }
     }
     for (char** item = environ; *item; ++item) {
       const std::string entry(*item);
