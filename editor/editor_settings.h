@@ -65,8 +65,8 @@ struct EditorSettings {
   static constexpr int kMaxConsoleTextScale = 300;
   int console_text_scale = 100;
 #if defined(__APPLE__)
-  // macOS Debug builds: set MTL_HUD_ENABLED=1 when Play launches the game, so
-  // Metal's FPS and GPU statistics overlay is visible over the game window.
+  // macOS: set MTL_HUD_ENABLED=1 when Play launches the game, so Metal's FPS,
+  // GPU, and memory statistics overlay is visible over the game window only.
   bool show_metal_hud = false;
 #endif
   // Build Game: size at which game.mpack rolls over into the next archive,

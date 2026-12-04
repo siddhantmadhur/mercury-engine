@@ -11,6 +11,7 @@
  *                  [--dump-schema file]
  *                  [--dump-engine-schema [file|-]] [--validate [--json]]
  *                  [--inspect-asset res://asset] [--headless] [--frames N]
+ *                  [--metal-hud]
  *
  * Without a project it runs the shipped game packs next to the executable.
  * --dump-schema writes the fields of every script and exits (the editor runs
@@ -52,6 +53,7 @@ struct PlayerArgs {
   // --json, alongside --validate.
   bool json = false;
   bool headless = false;
+  bool metal_hud = false;
   bool help = false;
   // The first unrecognised option, when `allow_unknown` is false. Empty when
   // the command line is valid.
@@ -89,6 +91,7 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown);
  *                [--dump-schema file]
  *                [--dump-engine-schema [file|-]] [--validate [--json]]
  *                [--inspect-asset res://asset] [--headless] [--frames N]
+ *                [--metal-hud]
  * @endcode
  *
  * - `--map` starts at another map of the project.
@@ -104,6 +107,8 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown);
  * - `--headless` renders offscreen without a window.
  * - `--frames N` steps exactly N frames and exits 0; tests and automation
  *   combine it with `--headless`.
+ * - `--metal-hud` enables the macOS Metal Performance HUD (`MTL_HUD_ENABLED=1`)
+ *   for the launched game process (macOS only; no-op on other platforms).
  * - Any other `--option` is passed to the game's app hooks (MERCURY_APP_HOOK).
  *   When no hook is registered it is an error, as before.
  *

@@ -132,6 +132,9 @@ class McpPrefsSmokeApp : public wxApp {
                                  scene_->Settings().mcp_port == 49152 &&
                                  !scene_->Settings().mcp_ephemeral &&
                                  !scene_->Settings().mcp_allow_edits &&
+#if defined(__APPLE__)
+                                 !scene_->Settings().show_metal_hud &&
+#endif
                                  scene_->Settings().console_text_scale == 100;
     if (!cancel_is_clean) {
       wxPrintf("FAIL: Cancel applied MCP settings\n");
@@ -149,7 +152,11 @@ class McpPrefsSmokeApp : public wxApp {
     const EditorSettings& settings = scene_->Settings();
     if (!settings.mcp_enabled || settings.mcp_port != 50153 ||
         !settings.mcp_ephemeral || !settings.mcp_allow_edits ||
-        settings.mcp_write_config || settings.console_text_scale != 160) {
+        settings.mcp_write_config || settings.console_text_scale != 160
+#if defined(__APPLE__)
+        || !settings.show_metal_hud
+#endif
+    ) {
       wxPrintf("FAIL: Save did not persist the preferences settings\n");
       exit_code_ = 1;
     }
@@ -196,6 +203,16 @@ class McpPrefsSmokeApp : public wxApp {
       return;
     }
     console_scale->SetValue(160);
+#if defined(__APPLE__)
+    auto* metal_hud = FindNamed<wxCheckBox>(dialog, "show_metal_hud");
+    if (!metal_hud) {
+      wxPrintf("FAIL: the Metal HUD checkbox is missing\n");
+      exit_code_ = 1;
+      dialog->EndModal(wxID_CANCEL);
+      return;
+    }
+    metal_hud->SetValue(true);
+#endif
     notebook->SetSelection(1);
     if (notebook->GetSelection() != 1) {
       wxPrintf("FAIL: could not switch to the MCP tab\n");

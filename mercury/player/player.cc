@@ -6,6 +6,7 @@
 
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -34,7 +35,8 @@ void PrintUsage(const char* program) {
       "usage: {} [project.mproj] [--map res://maps/name.mmap] "
       "[--dump-schema file] "
       "[--dump-engine-schema [file|-]] [--validate [--json]] "
-      "[--inspect-asset res://asset] [--headless] [--frames N]",
+      "[--inspect-asset res://asset] [--headless] [--frames N] "
+      "[--metal-hud]",
       program);
 }
 
@@ -144,6 +146,8 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
       args.json = true;
     } else if (arg == "--headless") {
       args.headless = true;
+    } else if (arg == "--metal-hud") {
+      args.metal_hud = true;
     } else if (arg == "--help" || arg == "-h") {
       args.help = true;
     } else if (!arg.starts_with("--")) {
@@ -184,6 +188,11 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     PrintUsage(argv[0]);
     return 0;
   }
+#if defined(__APPLE__)
+  if (parsed.metal_hud) {
+    setenv("MTL_HUD_ENABLED", "1", 1);
+  }
+#endif
   std::string project_path = parsed.project_given
                                  ? parsed.project_path
                                  : (default_project ? default_project : "");

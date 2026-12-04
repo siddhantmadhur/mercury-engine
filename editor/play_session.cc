@@ -246,8 +246,12 @@ bool PlaySession::StartGame() {
   }
   environment.emplace_back("MERCURY_STATUS_FILE=" + status_path_.string());
 #if defined(__APPLE__)
-  if (cmake_build::IsDebugBuild() && settings_.show_metal_hud) {
+  if (settings_.show_metal_hud) {
     environment.emplace_back("MTL_HUD_ENABLED=1");
+  } else {
+    // Explicitly unset in the game child process so an inherited environment
+    // cannot leak the HUD when the editor toggle is off.
+    environment.emplace_back("MTL_HUD_ENABLED");
   }
 #endif
   if (!Launch(args, Console::Source::kGame, environment)) return false;
