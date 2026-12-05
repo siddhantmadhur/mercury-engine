@@ -80,6 +80,8 @@ function(mercury_add_game TARGET)
                 get_filename_component(MERCURY_VK_DIR "${Vulkan_LIBRARY}" DIRECTORY)
                 target_link_options(${TARGET} PRIVATE "-Wl,-rpath,${MERCURY_VK_DIR}")
             endif ()
+            target_link_options(${TARGET} PRIVATE
+                    $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
         else ()
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}

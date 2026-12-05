@@ -8,6 +8,7 @@ material {
     blending: transparent,
     culling: none,
     flipUV: false,
+    variantFilter: [stereo, fog],
     requires: [
         position,
         tangents,

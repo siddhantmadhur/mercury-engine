@@ -142,10 +142,22 @@ set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "" FORCE)
 set(ASSIMP_INJECT_DEBUG_POSTFIX OFF CACHE BOOL "" FORCE)
 set(ASSIMP_INSTALL_PDB OFF CACHE BOOL "" FORCE)
 set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
-if (EMSCRIPTEN)
-    set(ASSIMP_NO_EXPORT ON CACHE BOOL "" FORCE)
-endif ()
+set(ASSIMP_NO_EXPORT ON CACHE BOOL "" FORCE)
+# Only compile the 3D model importers Mercury's AssetImporterRegistry exposes
+# (.obj, .fbx, .gltf/.glb, .dae). Skipping the remaining ~40 legacy importers
+# (IFC, Blend, X, COB, etc.) removes several megabytes from shipped binaries.
+set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_ALL_EXPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_OBJ_IMPORTER ON CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_FBX_IMPORTER ON CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_GLTF_IMPORTER ON CACHE BOOL "" FORCE)
+set(ASSIMP_BUILD_COLLADA_IMPORTER ON CACHE BOOL "" FORCE)
 add_subdirectory(assimp EXCLUDE_FROM_ALL)
+
+if (TARGET assimp AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(assimp PRIVATE
+            $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Os>)
+endif ()
 
 if (EMSCRIPTEN AND TARGET assimp)
     # Emscripten's newer libc++ drops transitive <ostream> includes used by

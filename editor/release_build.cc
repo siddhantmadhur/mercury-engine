@@ -39,9 +39,11 @@ bool IsSourceFile(const fs::path& path) {
 
 bool IsSkippedAtRoot(const std::string& name) {
   return name == "CMakeLists.txt" || name == "CMakePresets.json" ||
-         name == "CMakeCache.txt" || name == "CMakeFiles" ||
-         name == "Cargo.toml" || name == "Cargo.lock" || name == "build" ||
-         name == "target" || name == "compile_commands.json" ||
+         name == "CMakeUserPresets.json" || name == "CMakeCache.txt" ||
+         name == "CMakeFiles" || name == "Cargo.toml" || name == "Cargo.lock" ||
+         name == "build" || name == "target" ||
+         name == "compile_commands.json" || name == "imgui.ini" ||
+         name == "tests" || name == "system" ||
          name.starts_with("cmake-build") || name == "Builds";
 }
 
@@ -1120,6 +1122,7 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
   }
   for (const auto& entry : fs::recursive_directory_iterator(ui, ec)) {
     if (!entry.is_regular_file()) continue;
+    if (entry.path().filename() == "README.md") continue;
     engine.Add(std::string(mpack::kEngineUiFolder) +
                    entry.path().lexically_relative(ui).generic_string(),
                entry.path());
@@ -1296,6 +1299,14 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
                         fs::perms::group_exec | fs::perms::others_read |
                         fs::perms::others_exec,
                     fs::perm_options::replace, ec);
+    {
+      std::string strip_err;
+      if (!RunSync({"/usr/bin/strip", app_exe.string()}, output, result.log,
+                   strip_err)) {
+        result.log.push_back("Warning: could not strip executable (" +
+                             strip_err + ")");
+      }
+    }
 
     for (const auto& entry : fs::directory_iterator(pack_dest, ec)) {
       if (!entry.is_regular_file(ec)) continue;

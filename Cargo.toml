@@ -22,3 +22,9 @@ mercury_mcp = { path = "mercury/mcp", optional = true }
 [workspace]
 members = ["mercury/rust", "mercury/input", "mercury/uss", "mercury/mcp"]
 resolver = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

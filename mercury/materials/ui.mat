@@ -16,6 +16,7 @@ material {
     culling: none,
     flipUV: false,
     vertexDomain: device,
+    variantFilter: [shadowReceiver, skinning, vsm, fog, ssr, stereo, motionVectors],
     requires: [
         position,
         uv0,

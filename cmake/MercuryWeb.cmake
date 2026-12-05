@@ -15,6 +15,7 @@ function(mercury_apply_emscripten_link_options TARGET)
             "-sEXPORTED_RUNTIME_METHODS=['FS','callMain']"
             "-sMODULARIZE=1"
             "-sEXPORT_NAME=MercuryModule"
-            "-Wno-limited-postlink-optimizations")
+            "-Wno-limited-postlink-optimizations"
+            $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Oz>)
     set_target_properties(${TARGET} PROPERTIES SUFFIX ".js")
 endfunction()
