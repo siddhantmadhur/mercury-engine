@@ -63,6 +63,9 @@ function(mercury_add_game TARGET)
     mercury_link_rust(${TARGET})
     if (EMSCRIPTEN)
         mercury_apply_emscripten_link_options(${TARGET})
+    elseif (APPLE)
+        target_link_options(${TARGET} PRIVATE
+                $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
     endif ()
     set_target_properties(${TARGET} PROPERTIES
             OUTPUT_NAME "${TARGET}"

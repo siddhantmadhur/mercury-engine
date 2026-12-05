@@ -68,7 +68,7 @@ TEST_F(MPackTest, RoundTripsStoredAndCompressedEntries) {
   ASSERT_TRUE(reader) << error;
   ASSERT_EQ(reader->GetEntries().size(), 3u);
   EXPECT_EQ(reader->Find("maps/main.mmap")->compression,
-            mpack::Compression::kZlib);
+            mpack::Compression::kZstd);
   EXPECT_EQ(reader->Find("assets/noise.bin")->compression,
             mpack::Compression::kStored);
 
@@ -269,6 +269,54 @@ TEST_F(MPackTest, CompressedEntryWithAFalseSizeFailsToRead) {
     EXPECT_FALSE(reader->Read("text.txt", &error)) << claimed;
     EXPECT_FALSE(error.empty());
   }
+}
+
+TEST_F(MPackTest, SolidCompressesSimilarFilesAcrossEntries) {
+  std::string shared(8192, '\0');
+  for (size_t i = 0; i < shared.size(); i++) {
+    shared[i] = static_cast<char>('A' + (i * 7 + (i >> 3)) % 26);
+  }
+  mpack::Writer writer;
+  for (int i = 0; i < 6; i++) {
+    writer.AddBytes("materials/mat_" + std::to_string(i) + ".filamat",
+                    Bytes(shared + "variant=" + std::to_string(i)));
+  }
+  std::string error;
+  ASSERT_TRUE(
+      writer.Write(dir_, "engine", mpack::kDefaultMaxArchiveBytes, &error))
+      << error;
+
+  // Solid compression deduplicates the shared 8 KB payload across all 6 files.
+  EXPECT_LT(std::filesystem::file_size(dir_ / "engine.mpack"), 4096u);
+
+  auto reader = mpack::Reader::Open(dir_ / "engine.mpack", &error);
+  ASSERT_TRUE(reader) << error;
+  for (int i = 0; i < 6; i++) {
+    const std::string path = "materials/mat_" + std::to_string(i) + ".filamat";
+    const mpack::Entry* entry = reader->Find(path);
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->compression, mpack::Compression::kZstdSolid);
+    EXPECT_EQ(reader->Read(path, &error),
+              Bytes(shared + "variant=" + std::to_string(i)))
+        << error;
+  }
+}
+
+TEST_F(MPackTest, RejectsOutOfBoundsSolidBlockClaim) {
+  std::string shared(4096, 'x');
+  mpack::Writer writer;
+  writer.AddBytes("a.txt", Bytes(shared + "1"));
+  writer.AddBytes("b.txt", Bytes(shared + "2"));
+  ASSERT_TRUE(writer.Write(dir_, "game"));
+
+  const auto index = dir_ / "game.mindex";
+  const uint64_t index_size = std::filesystem::file_size(index);
+  // The solid block table is appended at the end (32 bytes per block);
+  // its uncompressed size field sits at the last 8 bytes of the record.
+  const uint64_t huge = 1ull << 30;
+  Patch(index, static_cast<std::streamoff>(index_size - 8), &huge, 8);
+  std::string error;
+  EXPECT_FALSE(mpack::Reader::Open(dir_ / "game.mpack", &error));
 }
 
 TEST_F(MPackTest, MissingDataArchiveFailsToRead) {

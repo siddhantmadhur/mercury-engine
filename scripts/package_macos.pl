@@ -321,6 +321,9 @@ make_path($macos, $res, $fw);
 my $exe = File::Spec->catfile($macos, $slug);
 copy($real_exe, $exe) or fail("cannot copy $real_exe: $!");
 chmod 0755, $exe or fail("cannot chmod $exe: $!");
+if ($opt{target} eq 'player' && which('strip')) {
+    run_or_die('strip', $exe);
+}
 
 # The editor runs games and packages them through mercury_player, so a released
 # editor has to carry it (PlaySession looks next to the editor).
@@ -524,10 +527,11 @@ sub is_source_file {
 sub is_skipped_at_root {
     my ($name) = @_;
     return 1 if $name eq 'CMakeLists.txt' || $name eq 'CMakePresets.json'
-        || $name eq 'CMakeCache.txt' || $name eq 'CMakeFiles'
-        || $name eq 'Cargo.toml' || $name eq 'Cargo.lock'
-        || $name eq 'build' || $name eq 'target'
-        || $name eq 'compile_commands.json' || $name eq 'Builds'
+        || $name eq 'CMakeUserPresets.json' || $name eq 'CMakeCache.txt'
+        || $name eq 'CMakeFiles' || $name eq 'Cargo.toml'
+        || $name eq 'Cargo.lock' || $name eq 'build' || $name eq 'target'
+        || $name eq 'compile_commands.json' || $name eq 'imgui.ini'
+        || $name eq 'tests' || $name eq 'system' || $name eq 'Builds'
         || $name =~ /^cmake-build/ || $name =~ /\.app$/;
     return 0;
 }
@@ -741,6 +745,7 @@ sub pack_engine {
         closedir $dh;
         for my $name (@names) {
             next if $name =~ /^\./;
+            next if $name eq 'README.md';
             my $path = File::Spec->catfile($dir, $name);
             my $entry = length($rel) ? "$rel/$name" : $name;
             if (-d $path) {

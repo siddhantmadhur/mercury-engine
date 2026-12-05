@@ -9,6 +9,7 @@ material {
     reflections: screenspace,
     culling: none,
     flipUV: false,
+    variantFilter: [stereo, fog],
     requires: [
         position,
         tangents,

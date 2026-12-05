@@ -148,7 +148,8 @@ target_include_directories(mercury PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/contrib/zlib"
-        "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib")
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament/third_party/zstd/lib")
 target_compile_definitions(mercury PUBLIC
         MERCURY_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -288,6 +289,9 @@ target_link_libraries(mercury_player PRIVATE mercury)
 mercury_link_rust(mercury_player)
 if (EMSCRIPTEN)
     mercury_apply_emscripten_link_options(mercury_player)
+elseif (APPLE)
+    target_link_options(mercury_player PRIVATE
+            $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
 endif ()
 
 if (NOT EMSCRIPTEN)
@@ -821,8 +825,18 @@ if (EMSCRIPTEN)
             libzstd.a
             libmercury_rust.a)
 else ()
+    if (UNIX AND NOT APPLE)
+        set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE
+                libmercury_rust.a
+                libmercury.a)
+        set(MERCURY_SDK_TRAILING_RUST "")
+    else ()
+        set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE "")
+        set(MERCURY_SDK_TRAILING_RUST libmercury_rust.a)
+    endif ()
     set(MERCURY_SDK_LIBRARY_NAMES
             libmercury.a
+            ${MERCURY_SDK_RUST_AND_MERCURY_CYCLE}
             libmercury_jolt.a
             libmercury_meshoptimizer.a
             libmercury_miniaudio.a
@@ -843,7 +857,7 @@ else ()
             libsmol-v.a
             libutils.a
             libzstd.a
-            libmercury_rust.a)
+            ${MERCURY_SDK_TRAILING_RUST})
 endif ()
 configure_package_config_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryConfig.cmake.in"

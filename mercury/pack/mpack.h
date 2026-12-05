@@ -26,16 +26,21 @@
  *   header (32 bytes)
  *     char[4] magic "MIDX"   u32 version   u32 archive_count
  *     u32 entry_count        u32 bucket_count (a power of two, >= entry_count)
- *     u32 reserved           u64 strings_size
+ *     u32 reserved (solid_block_count)   u64 strings_size
  *   u32 buckets[bucket_count]   open-addressed hash table (linear probing)
  *                               of entry number + 1, 0 when empty; a path
  *                               starts at HashPath(path) & (bucket_count - 1)
  *   entries[entry_count], 48 bytes each, sorted by path
  *     u64 hash (HashPath)   u32 path_offset   u16 path_length   u16 archive
  *     u64 offset   u64 stored_size   u64 size
- *     u8 compression (0 stored, 1 zlib)   3 reserved bytes   u32 crc32
- *       (of the uncompressed bytes)
+ *     u8 compression (0 stored, 1 zlib, 2 zstd, 3 zstd solid)
+ *     3 reserved bytes   u32 crc32 (of the uncompressed bytes)
  *   path strings (UTF-8, '/'-separated, relative to the pack root)
+ *   solid_blocks[solid_block_count], 32 bytes each (when solid_block_count > 0)
+ *     u16 archive   u16 flags (0)   u32 crc32   u64 offset
+ *     u64 stored_size   u64 size
+ *     (for compression == 3, entry.offset encodes (block_index << 32) |
+ * offset_in_block)
  */
 #ifndef MERCURY_PACK_MPACK_H
 #define MERCURY_PACK_MPACK_H
@@ -68,7 +73,12 @@ inline constexpr std::string_view kEnginePackName = "engine";
 inline constexpr std::string_view kEngineUiFolder = "ui/";
 inline constexpr std::string_view kEngineMaterialFolder = "materials/";
 
-enum class Compression : uint8_t { kStored = 0, kZlib = 1 };
+enum class Compression : uint8_t {
+  kStored = 0,
+  kZlib = 1,
+  kZstd = 2,
+  kZstdSolid = 3,
+};
 
 struct Entry {
   std::string path;
@@ -137,15 +147,34 @@ class Reader {
                                            std::string* error = nullptr) const;
 
  private:
+  struct SolidBlock {
+    uint16_t archive = 0;
+    uint32_t crc32 = 0;
+    uint64_t offset = 0;
+    uint64_t stored_size = 0;
+    uint64_t size = 0;
+  };
+
   Reader() = default;
+
+  std::optional<std::vector<uint8_t>> ReadArchiveSlice(
+      uint16_t archive_index, uint64_t offset, uint64_t size,
+      const char* outside_error, std::string* error) const;
+  std::optional<std::vector<uint8_t>> ReadSolidBlock(uint32_t block_index,
+                                                     std::string* error) const;
 
   std::filesystem::path dir_;
   std::string base_name_;
   std::vector<Entry> entries_;
   std::vector<uint32_t> buckets_;  // entry number + 1, 0 when empty
+  std::vector<SolidBlock> solid_blocks_;
 
   mutable std::mutex mutex_;
   mutable std::vector<std::unique_ptr<std::ifstream>> archives_;
+
+  mutable std::mutex cache_mutex_;
+  mutable uint32_t cached_block_index_ = UINT32_MAX;
+  mutable std::vector<uint8_t> cached_block_;
 };
 
 }  // namespace Mercury::mpack

@@ -207,9 +207,18 @@ function(mercury_link_rust TARGET)
     cmake_parse_arguments(RUST_LINK "EDITOR" "" "" ${ARGN})
     if (RUST_LINK_EDITOR)
         target_link_libraries(${TARGET} PRIVATE mercury mercury_rust_editor)
+        if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+            # With LTO/single-CGU Rust staticlibs, GNU ld needs the C++
+            # archives repeated after the Rust archive to resolve cxxbridge
+            # callbacks back into C++.
+            target_link_libraries(${TARGET} PRIVATE mercury_editor_lib mercury)
+        endif ()
         add_dependencies(${TARGET} mercury_rust_editor_build)
     else ()
         target_link_libraries(${TARGET} PRIVATE mercury mercury_rust)
+        if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+            target_link_libraries(${TARGET} PRIVATE mercury)
+        endif ()
         add_dependencies(${TARGET} mercury_rust_build)
     endif ()
 endfunction()
