@@ -86,7 +86,14 @@ TEST(ReleaseBuildTest, RenderWebPackageRendersTemplateAndEscapesMetadata) {
   meta.title = "Game <One> & \"Two\"";
   meta.publisher = "Acme & Co";
   meta.version = "1.2.0";
+  meta.bundle_id = "com.acme.game-one";
   meta.description = "Desc with \"quotes\"";
+
+  fs::create_directories(out_dir);
+  {
+    std::ofstream out(out_dir / "game.mpack", std::ios::binary);
+    out << "MPACK_TEST_PAYLOAD";
+  }
 
   std::string error;
   ASSERT_TRUE(ReleaseBuild::RenderWebPackage(
@@ -102,6 +109,12 @@ TEST(ReleaseBuildTest, RenderWebPackageRendersTemplateAndEscapesMetadata) {
   EXPECT_NE(html.find("game-one-two.js"), std::string::npos);
   EXPECT_NE(html.find("game-one-two.wasm"), std::string::npos);
   EXPECT_NE(html.find(R"("engine.mpack")"), std::string::npos);
+  EXPECT_NE(html.find(R"("game.mpack":{"size":18,"hash":")"),
+            std::string::npos);
+  EXPECT_NE(html.find(R"("engine.mpack":{"size":0,"hash":""})"),
+            std::string::npos);
+  EXPECT_NE(html.find(R"(const CACHE_SCOPE = "com.acme.game-one";)"),
+            std::string::npos);
   EXPECT_NE(html.find("favicon.png"), std::string::npos);
   EXPECT_TRUE(fs::is_regular_file(out_dir / "favicon.png"));
 
