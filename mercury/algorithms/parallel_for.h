@@ -40,6 +40,11 @@ inline size_t WorkerThreadCount() {
  */
 template <typename Fn>
 void ParallelFor(size_t count, Fn&& fn, size_t max_threads = 0) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  (void)max_threads;
+  for (size_t i = 0; i < count; i++) fn(i);
+  return;
+#else
   const size_t limit = max_threads ? max_threads : WorkerThreadCount();
   const size_t threads = std::min(count, limit);
   if (threads <= 1) {
@@ -74,6 +79,7 @@ void ParallelFor(size_t count, Fn&& fn, size_t max_threads = 0) {
   work();
   for (auto& helper : helpers) helper.join();
   if (failure) std::rethrow_exception(failure);
+#endif
 }
 
 }  // namespace Mercury

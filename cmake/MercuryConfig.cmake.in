@@ -7,12 +7,14 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(Threads)
-find_dependency(Vulkan)
+if (NOT EMSCRIPTEN)
+    find_dependency(Threads)
+    find_dependency(Vulkan)
+endif ()
 
 set(Mercury_SDK_DIR "${PACKAGE_PREFIX_DIR}/sdk")
 if (NOT EXISTS "${Mercury_SDK_DIR}/include/mercury/scripting/behaviour.h")
-    # The macOS app ships the SDK at Contents/Resources/sdk.
+    # The macOS app ships the SDK at Contents/Resources/sdk (and sdk-web).
     set(Mercury_SDK_DIR "${PACKAGE_PREFIX_DIR}")
 endif ()
 
@@ -36,6 +38,9 @@ foreach (LIBRARY_NAME @MERCURY_SDK_LIBRARY_NAMES@)
     list(APPEND Mercury_LIBRARIES "${LIBRARY_PATH}")
 endforeach ()
 
+if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/MercuryWeb.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/MercuryWeb.cmake")
+endif ()
 include("${CMAKE_CURRENT_LIST_DIR}/MercuryGame.cmake")
 
 check_required_components(Mercury)

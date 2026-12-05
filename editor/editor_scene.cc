@@ -974,6 +974,15 @@ bool EditorScene::DeleteProjectPath(const fs::path& target) {
 }
 
 bool EditorScene::BuildGame(const std::string& output_str) {
+  ReleaseBuild::Options options;
+  if (auto project = GetProject()) {
+    options.metadata = ReleaseBuild::ResolveMetadata(*project);
+  }
+  return BuildGame(output_str, options);
+}
+
+bool EditorScene::BuildGame(const std::string& output_str,
+                            const ReleaseBuild::Options& options) {
   auto project = GetProject();
   if (!project) return false;
   // The output folder is cleaned of old packs and written to, so it has to be
@@ -993,8 +1002,12 @@ bool EditorScene::BuildGame(const std::string& output_str) {
     if (!project->Save()) console_.Error("Could not save the project file");
   }
   if (!SaveMap()) return false;
-  release_.Start(*project, output,
-                 static_cast<uint64_t>(settings_.pack_size_mb) << 20);
+  ReleaseBuild::Options resolved = options;
+  resolved.max_archive_bytes =
+      options.max_archive_bytes > 0
+          ? options.max_archive_bytes
+          : (static_cast<uint64_t>(settings_.pack_size_mb) << 20);
+  release_.Start(*project, output, resolved);
   return true;
 }
 

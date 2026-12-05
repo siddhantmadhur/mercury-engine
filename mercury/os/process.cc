@@ -7,7 +7,7 @@
 #if defined(_WIN32)
 #include <shellapi.h>
 #include <windows.h>
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -25,6 +25,7 @@ extern char** environ;
 namespace Mercury::os {
 
 Process::~Process() {
+#if !defined(__EMSCRIPTEN__)
   Kill();
   if (reader_.joinable()) reader_.join();
 #if defined(_WIN32)
@@ -35,9 +36,14 @@ Process::~Process() {
   if (read_fd_ >= 0) close(read_fd_);
   if (write_fd_ >= 0) close(write_fd_);
 #endif
+#endif
 }
 
 bool Process::WriteStdin(std::string_view text) {
+#if defined(__EMSCRIPTEN__)
+  (void)text;
+  return false;
+#else
   if (!running_.load()) return false;
 #if defined(_WIN32)
   if (!write_pipe_) return false;
@@ -59,6 +65,7 @@ bool Process::WriteStdin(std::string_view text) {
     return false;
   }
   return true;
+#endif
 #endif
 }
 
@@ -103,7 +110,27 @@ std::optional<int> Process::GetExitCode() {
   return exit_code_;
 }
 
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+
+bool Process::Start(const std::vector<std::string>& /*args*/,
+                    const std::filesystem::path& /*working_dir*/,
+                    std::string* error,
+                    const std::vector<std::string>& /*environment*/) {
+  if (error) *error = "subprocesses are not supported on WebAssembly";
+  return false;
+}
+void Process::ReadLoop() {}
+void Process::Reap(bool /*block*/) {}
+bool Process::IsRunning() { return false; }
+void Process::Kill() {}
+bool LaunchDetached(const std::vector<std::string>& /*args*/,
+                    std::string* error) {
+  if (error) *error = "subprocesses are not supported on WebAssembly";
+  return false;
+}
+bool OpenWithDefaultApp(const std::filesystem::path& /*path*/) { return false; }
+
+#elif defined(_WIN32)
 
 namespace {
 std::string QuoteArgument(const std::string& arg) {

@@ -25,9 +25,14 @@ void ModelPreloader::Start(std::vector<Job> jobs) {
 
   const size_t cores = std::max(1u, std::thread::hardware_concurrency());
   const size_t count = std::clamp<size_t>(cores > 1 ? cores - 1 : 1, 1, 4);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  (void)count;
+  Work(run);
+#else
   for (size_t i = 0; i < std::min(count, run->jobs.size()); i++) {
     workers_.emplace_back([run] { Work(run); });
   }
+#endif
 }
 
 void ModelPreloader::Work(std::shared_ptr<Run> run) {

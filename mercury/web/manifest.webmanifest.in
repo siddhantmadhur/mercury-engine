@@ -1,0 +1,10 @@
+{
+  "name": "@TITLE_JSON@",
+  "short_name": "@SHORT_NAME_JSON@",
+  "description": "@DESCRIPTION_JSON@",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#111318",
+  "theme_color": "#111318",
+  "icons": @ICONS_JSON@
+}

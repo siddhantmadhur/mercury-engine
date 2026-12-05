@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>@TITLE@</title>
+  <meta name="author" content="@PUBLISHER@">
+  <meta name="description" content="@DESCRIPTION@">
+  @ICON_LINK@
+  <link rel="manifest" href="manifest.webmanifest">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111318;
+      color: #e6e9ef;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #111318;
+      z-index: 10;
+      transition: opacity 0.25s ease;
+    }
+    #overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .title {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .publisher {
+      font-size: 13px;
+      color: #9aa3b2;
+    }
+    .bar-wrap {
+      width: min(320px, 76vw);
+      height: 6px;
+      border-radius: 999px;
+      background: #232834;
+      overflow: hidden;
+    }
+    .bar-fill {
+      width: 0%;
+      height: 100%;
+      background: #4ea1ff;
+      transition: width 0.1s linear;
+    }
+    .status {
+      font-size: 12px;
+      color: #8b93a6;
+    }
+    .error-box {
+      display: none;
+      max-width: 520px;
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: #3a1a1d;
+      border: 1px solid #8a3139;
+      color: #ffd7db;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    #fullscreen-btn {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
+      z-index: 5;
+      padding: 6px 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 6px;
+      background: rgba(17, 19, 24, 0.72);
+      color: #e6e9ef;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    #fullscreen-btn:hover {
+      background: rgba(34, 38, 48, 0.9);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+  <div id="overlay">
+    <div class="title">@TITLE@</div>
+    <div class="publisher" id="publisher">@PUBLISHER@</div>
+    <div class="bar-wrap"><div class="bar-fill" id="progress-fill"></div></div>
+    <div class="status" id="status-text">Loading assets...</div>
+    <div class="error-box" id="error-box"></div>
+  </div>
+  <button id="fullscreen-btn" type="button" title="Toggle Fullscreen">Fullscreen</button>
+
+  <script src="@JS_FILE@"></script>
+  <script>
+    (function () {
+      const PACK_FILES = @PACK_FILES@;
+      const canvas = document.getElementById('canvas');
+      const overlay = document.getElementById('overlay');
+      const fill = document.getElementById('progress-fill');
+      const statusText = document.getElementById('status-text');
+      const errorBox = document.getElementById('error-box');
+      const publisherEl = document.getElementById('publisher');
+      const fsBtn = document.getElementById('fullscreen-btn');
+
+      if (!publisherEl.textContent.trim()) {
+        publisherEl.style.display = 'none';
+      }
+
+      function showError(msg) {
+        statusText.textContent = 'Failed to start';
+        errorBox.textContent = msg;
+        errorBox.style.display = 'block';
+        overlay.classList.remove('hidden');
+      }
+
+      fsBtn.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+          canvas.requestFullscreen?.();
+        } else {
+          document.exitFullscreen?.();
+        }
+      });
+
+      canvas.addEventListener('pointerdown', () => canvas.focus());
+
+      async function fetchAllPacks() {
+        const loaded = [];
+        let completed = 0;
+        const results = await Promise.all(PACK_FILES.map(async (name) => {
+          const resp = await fetch(name);
+          if (!resp.ok) {
+            throw new Error(`Failed to load ${name} (HTTP ${resp.status})`);
+          }
+          const buf = await resp.arrayBuffer();
+          completed += 1;
+          const pct = Math.round((completed / Math.max(1, PACK_FILES.length)) * 100);
+          fill.style.width = pct + '%';
+          statusText.textContent = `Loaded ${name} (${completed}/${PACK_FILES.length})`;
+          return [name, new Uint8Array(buf)];
+        }));
+        for (const item of results) loaded.push(item);
+        return loaded;
+      }
+
+      async function start() {
+        try {
+          const probe = document.createElement('canvas');
+          if (!window.WebGL2RenderingContext || !probe.getContext('webgl2')) {
+            throw new Error('WebGL 2 is required to run this game.');
+          }
+          const packs = await fetchAllPacks();
+          statusText.textContent = 'Starting engine...';
+          let hidden = false;
+          const hideOverlay = () => {
+            if (hidden) return;
+            hidden = true;
+            overlay.classList.add('hidden');
+            canvas.focus();
+          };
+          await MercuryModule({
+            canvas: canvas,
+            locateFile: function (path) {
+              if (path.endsWith('.wasm')) return '@WASM_FILE@';
+              return path;
+            },
+            preRun: [function (mod) {
+              for (const [name, data] of packs) {
+                mod.FS.writeFile('/' + name, data);
+              }
+            }],
+            postRun: [hideOverlay],
+            onRuntimeInitialized: function () {
+              requestAnimationFrame(hideOverlay);
+            },
+            print: function (text) { console.log(text); },
+            printErr: function (text) { console.error(text); },
+            onAbort: function (what) { showError('Runtime aborted: ' + what); }
+          });
+          hideOverlay();
+        } catch (err) {
+          if (err === 'unwind' || (err && err.name === 'ExitStatus' && err.status === 0)) {
+            overlay.classList.add('hidden');
+            canvas.focus();
+            return;
+          }
+          console.error(err);
+          showError(err && err.message ? err.message : String(err));
+        }
+      }
+
+      start();
+    })();
+  </script>
+</body>
+</html>

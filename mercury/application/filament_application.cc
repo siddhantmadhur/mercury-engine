@@ -110,6 +110,20 @@ FilamentApplication::~FilamentApplication() {
 bool FilamentApplication::Initialize() {
   if (!Application::Initialize()) return false;
 
+#if defined(__EMSCRIPTEN__)
+  engine_ = filament::Engine::create(filament::Engine::Backend::OPENGL);
+  if (!engine_) {
+    PDebug::error("Filament: could not create the WebGL2 backend");
+    return false;
+  }
+  renderer_ = engine_->createRenderer();
+
+  if (!IsHeadless()) {
+    swapchain_ = engine_->createSwapChain(nullptr);
+  } else {
+    headless_swap_ = engine_->createSwapChain(1, 1);
+  }
+#else
   // A bundled app carries its own MoltenVK; the loader has to be told
   // before Filament looks for a Vulkan driver.
   os::UseBundledVulkanDriver();
@@ -133,6 +147,7 @@ bool FilamentApplication::Initialize() {
     // No window: a 1x1 headless SwapChain drives the frame lifecycle.
     headless_swap_ = engine_->createSwapChain(1, 1);
   }
+#endif
   return true;
 }
 
@@ -687,6 +702,9 @@ void FilamentApplication::Render() {
   }
 
   renderer_->endFrame();
+#if defined(__EMSCRIPTEN__)
+  engine_->execute();
+#endif
 
   if (hook_view) {
     RenderHooks::Instance().InvokePostRender(*engine_, *hook_view);

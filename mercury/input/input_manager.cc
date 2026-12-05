@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <string>
 
 #include "math/time.h"
@@ -137,6 +138,13 @@ void InputManager::HandleKeyCallback(GLFWwindow* window, int key, int scancode,
   } else if (action == GLFW_REPEAT) {
     SetKeyRepeat(key);
   }
+#if defined(__EMSCRIPTEN__)
+  if (cursor_lock_requested_ && action == GLFW_PRESS && window_) {
+    if (glfwGetInputMode(window_, GLFW_CURSOR) != GLFW_CURSOR_DISABLED) {
+      glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    }
+  }
+#endif
 }
 void InputManager::HandleCursorCallback(GLFWwindow* window, double xpos,
                                         double ypos) {
@@ -148,6 +156,7 @@ void InputManager::HandleCursorCallback(GLFWwindow* window, double xpos,
 
 void InputManager::SetCursorLocked(bool locked) {
   cursor_locked_ = locked;
+  cursor_lock_requested_ = locked;
   if (cursor_lock_hook_) {
     cursor_lock_hook_(cursor_locked_, cursor_visible_);
     return;
@@ -156,13 +165,37 @@ void InputManager::SetCursorLocked(bool locked) {
   if (!window_) return;
   if (locked) {
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+#if !defined(__EMSCRIPTEN__)
     if (glfwRawMouseMotionSupported()) {
       glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
     }
+#endif
   } else {
     glfwSetInputMode(window_, GLFW_CURSOR,
                      cursor_visible_ ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_HIDDEN);
   }
+}
+
+void InputManager::SyncPlatformCursorLock() {
+#if defined(__EMSCRIPTEN__)
+  if (!window_ || cursor_lock_hook_) return;
+  const bool actual_locked =
+      glfwGetInputMode(window_, GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
+  if (actual_locked != was_pointer_locked_) {
+    // Discard any synthetic cursor jump emitted by contrib.glfw3 when
+    // entering or exiting Pointer Lock (e.g. restoring pre-lock position).
+    frame_mouse_delta_ = glm::vec2(0.0f);
+    last_mouse_position_ = mouse_position_;
+    if (was_pointer_locked_ && !actual_locked) {
+      // Browser exited Pointer Lock (e.g. user pressed Escape).
+      cursor_locked_ = false;
+      cursor_lock_requested_ = false;
+    } else if (actual_locked) {
+      cursor_locked_ = true;
+    }
+    was_pointer_locked_ = actual_locked;
+  }
+#endif
 }
 
 void InputManager::SetCursorVisible(bool visible) {
@@ -294,6 +327,14 @@ void InputManager::HandleMouseButtonCallback(GLFWwindow* window, int button,
     mouse_btn_fresh_status_[id] = kJustPressed;
     frame_mouse_btn_fresh_status_[id] = kJustPressed;
   }
+#if defined(__EMSCRIPTEN__)
+  if (cursor_lock_requested_ &&
+      (action == GLFW_PRESS || action == GLFW_RELEASE) && window_) {
+    if (glfwGetInputMode(window_, GLFW_CURSOR) != GLFW_CURSOR_DISABLED) {
+      glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    }
+  }
+#endif
 }
 
 float InputManager::GetScroll() { return this->scroll_offset_.y; }

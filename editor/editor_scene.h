@@ -272,6 +272,8 @@ class EditorScene : public MapScene {
   void CreateInputActionsFile(const std::filesystem::path& dir);
   void CreateUIFile(const std::filesystem::path& dir, const std::string& kind);
   bool BuildGame(const std::string& output_str);
+  bool BuildGame(const std::string& output_str,
+                 const ReleaseBuild::Options& options);
 
   // Subsystem accessors
   EditorSettings& Settings() { return settings_; }

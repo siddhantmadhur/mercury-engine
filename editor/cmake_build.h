@@ -53,6 +53,59 @@ inline std::filesystem::path SdkCmakeDir() {
   return sdk.cmake_dir;
 }
 
+inline std::filesystem::path WebSdkCmakeDir() {
+  return os::EngineWebSdkCmakeDir();
+}
+
+inline std::filesystem::path EmscriptenToolchainFile() {
+  std::error_code ec;
+  if (const char* emsdk = std::getenv("EMSDK"); emsdk && *emsdk) {
+    const std::filesystem::path tc = std::filesystem::path(emsdk) / "upstream" /
+                                     "emscripten" / "cmake" / "Modules" /
+                                     "Platform" / "Emscripten.cmake";
+    if (std::filesystem::is_regular_file(tc, ec)) return tc;
+  }
+  for (const char* candidate : {
+           "/opt/homebrew/opt/emscripten/libexec/cmake/Modules/Platform/"
+           "Emscripten.cmake",
+           "/usr/local/opt/emscripten/libexec/cmake/Modules/Platform/"
+           "Emscripten.cmake",
+           "/usr/share/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+       }) {
+    const std::filesystem::path tc(candidate);
+    if (std::filesystem::is_regular_file(tc, ec)) return tc;
+  }
+  const os::EngineSdkPaths sdk = os::EngineSdkDir();
+  if (!sdk.root.empty()) {
+    const std::filesystem::path wrapper =
+        sdk.root / "cmake" / "EmscriptenToolchain.cmake";
+    if (std::filesystem::is_regular_file(wrapper, ec)) return wrapper;
+  }
+  return {};
+}
+
+inline std::vector<std::string> WebConfigureArguments(
+    const std::filesystem::path& source_dir,
+    const std::filesystem::path& build_dir,
+    const std::filesystem::path& web_sdk_cmake_dir,
+    std::string_view build_type = "Release") {
+  std::vector<std::string> args = {
+      "cmake",
+      "-S",
+      source_dir.string(),
+      "-B",
+      build_dir.string(),
+      "-G",
+      "Ninja",
+      "-DCMAKE_BUILD_TYPE=" + std::string(build_type),
+      "-DMercury_DIR=" + web_sdk_cmake_dir.string()};
+  const std::filesystem::path toolchain = EmscriptenToolchainFile();
+  if (!toolchain.empty()) {
+    args.push_back("-DCMAKE_TOOLCHAIN_FILE=" + toolchain.string());
+  }
+  return args;
+}
+
 inline std::filesystem::path ProjectExecutable(
     const std::filesystem::path& build_dir, const std::string& target) {
   if (build_dir.empty()) return {};
@@ -70,16 +123,21 @@ inline std::vector<std::string> ConfigureArguments(
     const std::filesystem::path& build_dir,
     const std::filesystem::path& sdk_cmake_dir,
     std::string_view build_type = "Debug") {
-  return {"cmake",
-          "-S",
-          source_dir.string(),
-          "-B",
-          build_dir.string(),
-          "-G",
-          "Ninja",
-          "-DCMAKE_BUILD_TYPE=" + std::string(build_type),
-          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-          "-DMercury_DIR=" + sdk_cmake_dir.string()};
+  std::vector<std::string> args = {
+      "cmake",
+      "-S",
+      source_dir.string(),
+      "-B",
+      build_dir.string(),
+      "-G",
+      "Ninja",
+      "-DCMAKE_BUILD_TYPE=" + std::string(build_type),
+      "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+      "-DMercury_DIR=" + sdk_cmake_dir.string()};
+#if defined(__APPLE__)
+  args.push_back("-DCMAKE_OSX_DEPLOYMENT_TARGET=26.0");
+#endif
+  return args;
 }
 
 // True when there is no cache yet, or CMakeLists.txt/CMakePresets.json changed

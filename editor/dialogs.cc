@@ -9,12 +9,15 @@
 #include <wx/clipbrd.h>
 #include <wx/dataobj.h>
 #include <wx/dirdlg.h>
+#include <wx/filedlg.h>
+#include <wx/image.h>
 #include <wx/listctrl.h>
 #include <wx/msgdlg.h>
 #include <wx/notebook.h>
 #include <wx/panel.h>
 #include <wx/slider.h>
 #include <wx/spinctrl.h>
+#include <wx/statbmp.h>
 #include <wx/statbox.h>
 #include <wx/statline.h>
 #include <wx/timer.h>
@@ -300,32 +303,76 @@ bool EnsureNativeProjectTrusted(wxWindow* parent, EditorScene& scene) {
   return true;
 }
 
-bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
+bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
+                            ReleaseBuild::Target initial_target) {
   auto project = scene.GetProject();
   if (!project) return false;
   if (!EnsureNativeProjectTrusted(parent, scene)) return false;
 
-  wxDialog dlg(parent, wxID_ANY, "Build Game (Release)", wxDefaultPosition,
-               wxSize(520, -1));
+  wxInitAllImageHandlers();
+
+  wxDialog dlg(parent, wxID_ANY, "Build & Package Game", wxDefaultPosition,
+               wxSize(560, -1));
   auto* root = new wxBoxSizer(wxVERTICAL);
 
   auto* desc = new wxStaticText(
       &dlg, wxID_ANY,
-      "Creates a shippable folder containing the Release player executable and "
-      "packed .mpack archives.");
-  desc->Wrap(480);
+      "Packages the Release player, compiled engine materials, and packed "
+      "project assets for distribution on macOS, Linux, or WebAssembly.");
+  desc->Wrap(520);
   root->Add(desc, 0, wxLEFT | wxRIGHT | wxTOP, 14);
 
-  auto* grid = new wxFlexGridSizer(2, 10, 10);
+  auto target_to_index = [](ReleaseBuild::Target t) {
+    switch (t) {
+      case ReleaseBuild::Target::kMacOS:
+        return 0;
+      case ReleaseBuild::Target::kLinux:
+        return 1;
+      case ReleaseBuild::Target::kWeb:
+        return 2;
+    }
+    return 0;
+  };
+  auto index_to_target = [](int idx) {
+    switch (idx) {
+      case 0:
+        return ReleaseBuild::Target::kMacOS;
+      case 1:
+        return ReleaseBuild::Target::kLinux;
+      case 2:
+        return ReleaseBuild::Target::kWeb;
+    }
+    return ReleaseBuild::DefaultHostTarget();
+  };
+
+  auto* grid = new wxFlexGridSizer(2, 8, 10);
   grid->AddGrowableCol(1, 1);
+
+  auto* target_lbl = new wxStaticText(&dlg, wxID_ANY, "Target Platform:");
+  wxArrayString target_choices;
+  target_choices.Add("macOS (.app Bundle)");
+  target_choices.Add("Linux (Application Folder)");
+  target_choices.Add("Web (WebAssembly)");
+  auto* target_choice = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition,
+                                     wxDefaultSize, target_choices);
+  target_choice->SetSelection(target_to_index(initial_target));
+
+  ReleaseBuild::Target current_target = initial_target;
+  std::string initial_out = project->GetBuildOutput();
+  const std::string host_default = ReleaseBuild::DefaultOutput(*project);
+  const std::string target_default =
+      ReleaseBuild::DefaultOutput(*project, initial_target);
+  if (initial_out.empty() ||
+      (initial_target != ReleaseBuild::DefaultHostTarget() &&
+       (initial_out == host_default ||
+        initial_out == ("Builds/" + project->GetName())))) {
+    initial_out = target_default;
+  }
 
   auto* out_lbl = new wxStaticText(&dlg, wxID_ANY, "Output Folder:");
   auto* out_row = new wxBoxSizer(wxHORIZONTAL);
-  const std::string default_out = project->GetBuildOutput().empty()
-                                      ? ReleaseBuild::DefaultOutput(*project)
-                                      : project->GetBuildOutput();
   auto* out_ctrl =
-      new wxTextCtrl(&dlg, wxID_ANY, wxString::FromUTF8(default_out));
+      new wxTextCtrl(&dlg, wxID_ANY, wxString::FromUTF8(initial_out));
   auto* browse = new wxButton(&dlg, wxID_ANY, "Browse...");
   out_row->Add(out_ctrl, 1, wxEXPAND | wxRIGHT, 6);
   out_row->Add(browse, 0);
@@ -343,11 +390,148 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
                                    wxDefaultSize, pack_choices);
   pack_choice->SetSelection(pack_sel);
 
+  auto* archive_check = new wxCheckBox(
+      &dlg, wxID_ANY, "Create distributable archive (.zip / .tar.gz)");
+  archive_check->SetValue(true);
+
+  grid->Add(target_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  grid->Add(target_choice, 1, wxEXPAND);
   grid->Add(out_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(out_row, 1, wxEXPAND);
   grid->Add(pack_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(pack_choice, 1, wxEXPAND);
+  grid->AddSpacer(0);
+  grid->Add(archive_check, 0, wxALIGN_CENTER_VERTICAL);
   root->Add(grid, 0, wxEXPAND | wxALL, 14);
+
+  auto* target_note = new wxStaticText(&dlg, wxID_ANY, "");
+  target_note->SetForegroundColour(wxColour(205, 160, 70));
+  root->Add(target_note, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+  const auto update_target_note = [=](ReleaseBuild::Target t) {
+#if !defined(__linux__)
+    if (t == ReleaseBuild::Target::kLinux) {
+      target_note->SetLabel(
+          "Note: Compiling native Linux binaries requires running on a Linux "
+          "host.");
+      target_note->Show();
+      return;
+    }
+#endif
+#if !defined(__APPLE__)
+    if (t == ReleaseBuild::Target::kMacOS) {
+      target_note->SetLabel(
+          "Note: Packaging macOS .app bundles requires running on macOS.");
+      target_note->Show();
+      return;
+    }
+#endif
+    if (t == ReleaseBuild::Target::kWeb) {
+      target_note->SetLabel(
+          "Outputs a self-contained WebGL 2 + WebAssembly bundle (index.html, "
+          ".wasm, .js, .mpack).");
+      target_note->Show();
+      return;
+    }
+    target_note->Hide();
+  };
+  update_target_note(initial_target);
+
+  // Package metadata, persisted in the project's [package] section.
+  auto* meta_box = new wxStaticBoxSizer(wxVERTICAL, &dlg, "Package Metadata");
+  auto* meta_grid = new wxFlexGridSizer(2, 8, 10);
+  meta_grid->AddGrowableCol(1, 1);
+  wxWindow* mbox = meta_box->GetStaticBox();
+
+  auto* title_ctrl = new wxTextCtrl(
+      mbox, wxID_ANY, wxString::FromUTF8(project->GetPackageTitle()));
+  auto* publisher_ctrl = new wxTextCtrl(
+      mbox, wxID_ANY, wxString::FromUTF8(project->GetPackagePublisher()));
+  auto* version_ctrl = new wxTextCtrl(
+      mbox, wxID_ANY, wxString::FromUTF8(project->GetPackageVersion()));
+  auto* bundle_id_ctrl = new wxTextCtrl(
+      mbox, wxID_ANY, wxString::FromUTF8(project->GetPackageBundleId()));
+  auto* desc_ctrl = new wxTextCtrl(
+      mbox, wxID_ANY, wxString::FromUTF8(project->GetPackageDescription()));
+
+  auto* icon_row = new wxBoxSizer(wxHORIZONTAL);
+  auto* icon_preview = new wxStaticBitmap(mbox, wxID_ANY, wxBitmap(24, 24),
+                                          wxDefaultPosition, wxSize(24, 24));
+  auto* icon_ctrl = new wxTextCtrl(
+      mbox, wxID_ANY, wxString::FromUTF8(project->GetPackageIcon()));
+  auto* icon_browse = new wxButton(mbox, wxID_ANY, "Browse...");
+  icon_row->Add(icon_preview, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+  icon_row->Add(icon_ctrl, 1, wxEXPAND | wxRIGHT, 6);
+  icon_row->Add(icon_browse, 0);
+
+  const auto refresh_icon_preview = [=]() {
+    const std::string raw = icon_ctrl->GetValue().ToStdString();
+    const fs::path resolved = raw.empty() ? fs::path() : project->Resolve(raw);
+    std::error_code ec;
+    if (!resolved.empty() && fs::is_regular_file(resolved, ec)) {
+      wxLogNull no_log;
+      wxImage img(wxString::FromUTF8(resolved.string()));
+      if (img.IsOk()) {
+        img.Rescale(24, 24, wxIMAGE_QUALITY_HIGH);
+        icon_preview->SetBitmap(wxBitmap(img));
+        icon_preview->Show();
+        return;
+      }
+    }
+    wxBitmap empty_bmp(24, 24);
+    icon_preview->SetBitmap(empty_bmp);
+  };
+  refresh_icon_preview();
+
+  meta_grid->Add(new wxStaticText(mbox, wxID_ANY, "Game Title:"), 0,
+                 wxALIGN_CENTER_VERTICAL);
+  meta_grid->Add(title_ctrl, 1, wxEXPAND);
+  meta_grid->Add(new wxStaticText(mbox, wxID_ANY, "Publisher:"), 0,
+                 wxALIGN_CENTER_VERTICAL);
+  meta_grid->Add(publisher_ctrl, 1, wxEXPAND);
+  meta_grid->Add(new wxStaticText(mbox, wxID_ANY, "Version:"), 0,
+                 wxALIGN_CENTER_VERTICAL);
+  meta_grid->Add(version_ctrl, 1, wxEXPAND);
+  meta_grid->Add(new wxStaticText(mbox, wxID_ANY, "Bundle ID:"), 0,
+                 wxALIGN_CENTER_VERTICAL);
+  meta_grid->Add(bundle_id_ctrl, 1, wxEXPAND);
+  meta_grid->Add(new wxStaticText(mbox, wxID_ANY, "Description:"), 0,
+                 wxALIGN_CENTER_VERTICAL);
+  meta_grid->Add(desc_ctrl, 1, wxEXPAND);
+  meta_grid->Add(new wxStaticText(mbox, wxID_ANY, "Icon:"), 0,
+                 wxALIGN_CENTER_VERTICAL);
+  meta_grid->Add(icon_row, 1, wxEXPAND);
+  meta_box->Add(meta_grid, 1, wxEXPAND | wxALL, 8);
+  root->Add(meta_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+  icon_ctrl->Bind(wxEVT_TEXT, [=](wxCommandEvent&) { refresh_icon_preview(); });
+  icon_browse->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    wxFileDialog file_dlg(
+        &dlg, "Select Game Icon",
+        wxString::FromUTF8(project->GetRoot().string()), "",
+        "Images (*.png;*.icns)|*.png;*.icns|All Files (*.*)|*.*",
+        wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (file_dlg.ShowModal() != wxID_OK) return;
+    fs::path chosen(file_dlg.GetPath().ToStdString());
+    std::string res = project->ToResPath(chosen);
+    if (!res.starts_with("res://")) {
+      std::string dir_err;
+      const fs::path assets =
+          os::EnsureProjectContentDir(project->GetRoot(), "assets", &dir_err);
+      if (!assets.empty()) {
+        std::error_code ec;
+        const fs::path icons_dir = assets / "icons";
+        fs::create_directories(icons_dir, ec);
+        const fs::path copied =
+            os::CopyFileWithoutOverwriting(chosen, icons_dir, ec);
+        if (!copied.empty()) {
+          res = project->ToResPath(copied);
+        }
+      }
+    }
+    icon_ctrl->SetValue(wxString::FromUTF8(res));
+    refresh_icon_preview();
+  });
 
   // Rendering options, written to the project's [render] section.
   auto* render_box = new wxStaticBoxSizer(wxVERTICAL, &dlg, "Rendering");
@@ -421,6 +605,22 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
   fsr_check->Bind(wxEVT_CHECKBOX,
                   [=](wxCommandEvent&) { update_fsr_controls(); });
 
+  target_choice->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) {
+    const ReleaseBuild::Target next =
+        index_to_target(target_choice->GetSelection());
+    const std::string cur_out = out_ctrl->GetValue().ToStdString();
+    const std::string prev_def =
+        ReleaseBuild::DefaultOutput(*project, current_target);
+    if (cur_out.empty() || cur_out == prev_def || cur_out == host_default) {
+      out_ctrl->SetValue(
+          wxString::FromUTF8(ReleaseBuild::DefaultOutput(*project, next)));
+    }
+    current_target = next;
+    update_target_note(next);
+    dlg.Layout();
+    dlg.Fit();
+  });
+
   browse->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
     fs::path initial = project->Resolve(out_ctrl->GetValue().ToStdString());
     if (!fs::exists(initial)) initial = project->GetRoot();
@@ -434,7 +634,7 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
   });
 
   auto* btns = new wxBoxSizer(wxHORIZONTAL);
-  auto* ok = new wxButton(&dlg, wxID_OK, "Build Release");
+  auto* ok = new wxButton(&dlg, wxID_OK, "Build & Package");
   auto* cancel = new wxButton(&dlg, wxID_CANCEL, "Cancel");
   ok->SetDefault();
   btns->AddStretchSpacer();
@@ -443,7 +643,7 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
   root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
 
   dlg.SetSizerAndFit(root);
-  dlg.SetSize(wxSize(520, dlg.GetSize().y));
+  dlg.SetSize(wxSize(560, dlg.GetSize().y));
   dlg.CenterOnParent();
   if (dlg.ShowModal() != wxID_OK) return false;
 
@@ -452,6 +652,13 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
     scene.Settings().pack_size_mb = EditorScene::kPackSizes[idx].megabytes;
     scene.Settings().Save();
   }
+  project->SetPackageTitle(title_ctrl->GetValue().ToStdString());
+  project->SetPackagePublisher(publisher_ctrl->GetValue().ToStdString());
+  project->SetPackageVersion(version_ctrl->GetValue().ToStdString());
+  project->SetPackageBundleId(bundle_id_ctrl->GetValue().ToStdString());
+  project->SetPackageDescription(desc_ctrl->GetValue().ToStdString());
+  project->SetPackageIcon(icon_ctrl->GetValue().ToStdString());
+
   static constexpr const char* kAntiAliasing[] = {"none", "fxaa", "taa"};
   const int aa_sel = aa_choice->GetSelection();
   project->SetRenderAntiAliasing(
@@ -464,10 +671,19 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene) {
   project->SetRenderFsrSharpness(
       static_cast<float>(sharpness_slider->GetValue()) / 100.0f);
   if (!project->Save()) {
-    wxMessageBox("Could not save the rendering options to the project file.",
-                 "Build Game", wxOK | wxICON_WARNING, parent);
+    wxMessageBox(
+        "Could not save the build and rendering options to the "
+        "project file.",
+        "Build & Package", wxOK | wxICON_WARNING, parent);
   }
-  return scene.BuildGame(out_ctrl->GetValue().ToStdString());
+
+  ReleaseBuild::Options opts;
+  opts.target = index_to_target(target_choice->GetSelection());
+  opts.create_archive = archive_check->GetValue();
+  opts.max_archive_bytes = static_cast<uint64_t>(scene.Settings().pack_size_mb)
+                           << 20;
+  opts.metadata = ReleaseBuild::ResolveMetadata(*project);
+  return scene.BuildGame(out_ctrl->GetValue().ToStdString(), opts);
 }
 
 bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {

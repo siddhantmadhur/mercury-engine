@@ -13,6 +13,10 @@
 #endif
 
 #include <GLFW/glfw3.h>
+#if defined(__EMSCRIPTEN__)
+#include <GLFW/emscripten_glfw3.h>
+#include <emscripten.h>
+#endif
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -41,6 +45,8 @@ constexpr int kFrametimeSlidingWindowSize = 50;
 
 #if defined(_WIN32)
 constexpr const char* kPlatformName = "Windows";
+#elif defined(__EMSCRIPTEN__)
+constexpr const char* kPlatformName = "Web";
 #elif defined(__linux__)
 constexpr const char* kPlatformName = "Linux";
 #elif defined(__APPLE__)
@@ -96,7 +102,13 @@ bool Application::Initialize() {
 
   glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
 
+#if defined(__EMSCRIPTEN__)
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+#else
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+#endif
   // glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_FALSE);
 
   PDebug::info("Creating window: {}", title_);
@@ -107,11 +119,19 @@ bool Application::Initialize() {
     return false;
   }
 
+#if defined(__EMSCRIPTEN__)
+  glfwMakeContextCurrent(window_);
+  emscripten::glfw3::MakeCanvasResizable(window_, "window");
+  int fb_w = 0, fb_h = 0;
+  glfwGetFramebufferSize(window_, &fb_w, &fb_h);
+  if (fb_w > 0 && fb_h > 0) OnResize(fb_w, fb_h);
+#else
   if (videoMode != nullptr) {
     const int32_t windowLeft = videoMode->width / 2 - width_ / 2;
     const int32_t windowTop = videoMode->height / 2 - height_ / 2;
     glfwSetWindowPos(window_, windowLeft, windowTop);
   }
+#endif
 
   glfwSetWindowUserPointer(window_, this);
   glfwSetFramebufferSizeCallback(window_, HandleResize);
@@ -195,10 +215,18 @@ void Application::StepFrame() {
 
   // Each frame consumes its own just-pressed state, even in headless mode
   // where BeginFrame() (and glfwPollEvents()) is skipped.
+  // On Emscripten, DOM input callbacks run asynchronously between
+  // requestAnimationFrame calls, so preserve accumulated events/deltas until
+  // the end of StepFrame().
+#if !defined(__EMSCRIPTEN__)
   input_manager_.BeginFrameFreshPresses();
+#endif
   if (!headless_) {
+#if !defined(__EMSCRIPTEN__)
     input_manager_.BeginFrame();
+#endif
     glfwPollEvents();
+    input_manager_.SyncPlatformCursorLock();
     int window_w = 0, window_h = 0, fb_w = 0, fb_h = 0;
     glfwGetWindowSize(window_, &window_w, &window_h);
     glfwGetFramebufferSize(window_, &fb_w, &fb_h);
@@ -274,7 +302,12 @@ void Application::StepFrame() {
     int framebuffer_height = 0;
     glfwGetFramebufferSize(window_, &framebuffer_width, &framebuffer_height);
     if (framebuffer_width == 0 || framebuffer_height == 0) {
+#if defined(__EMSCRIPTEN__)
+      input_manager_.BeginFrameFreshPresses();
+      input_manager_.BeginFrame();
+#else
       glfwWaitEventsTimeout(0.05);
+#endif
       return;
     }
   }
@@ -290,11 +323,16 @@ void Application::StepFrame() {
     Render();
   }
   Profiler::EndFrame();
+#if defined(__EMSCRIPTEN__)
+  input_manager_.BeginFrameFreshPresses();
+  input_manager_.BeginFrame();
+#else
   if (headless_) {
     // Hosted UI (e.g. wxWidgets) injects input between StepFrame() calls; clear
     // per-frame deltas only after this frame has finished consuming them.
     input_manager_.BeginFrame();
   }
+#endif
   frame_index_++;
   if (frame_index_ % 5 == 0) WriteStatusFile();
   if (quit_after_frame_) {
@@ -311,6 +349,9 @@ void Application::RequestCapture(const std::string& file) {
 }
 
 void Application::PollLiveInput() {
+#if defined(__EMSCRIPTEN__)
+  return;
+#else
   if (!stdin_input_) return;
 #if defined(_WIN32)
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
@@ -347,6 +388,7 @@ void Application::PollLiveInput() {
     start = end + 1;
   }
   stdin_buffer_.erase(0, start);
+#endif
 }
 
 void Application::WritePendingDumps() {
@@ -425,7 +467,7 @@ bool Application::StartHosted() {
     stdin_input_ = std::string_view(live) == "1";
   }
   if (stdin_input_) {
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
     if (flags >= 0) fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
 #endif
@@ -448,6 +490,29 @@ int Application::Run() {
     }
   }
 
+#if defined(__EMSCRIPTEN__)
+  // Pass simulate_infinite_loop = 0 so main() returns to the browser event loop
+  // cleanly without triggering Wasm exception/unwind RAII destructors.
+  emscripten_set_main_loop_arg(
+      [](void* arg) {
+        auto* app = static_cast<Application*>(arg);
+        if (!app->game_scene_ || app->game_scene_->ShouldQuit()) {
+          emscripten_cancel_main_loop();
+          return;
+        }
+        if (!app->headless_ && app->window_ &&
+            glfwWindowShouldClose(app->window_)) {
+          if (app->game_scene_->OnCloseRequested()) {
+            emscripten_cancel_main_loop();
+            return;
+          }
+          glfwSetWindowShouldClose(app->window_, GLFW_FALSE);
+        }
+        app->StepFrame();
+      },
+      this, 0, 0);
+  return 0;
+#else
   while (game_scene_ && !game_scene_->ShouldQuit()) {
     if (!headless_ && window_ && glfwWindowShouldClose(window_)) {
       if (game_scene_->OnCloseRequested()) break;
@@ -456,6 +521,7 @@ int Application::Run() {
     StepFrame();
   }
   return 0;
+#endif
 }
 
 Application::~Application() {
