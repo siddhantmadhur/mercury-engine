@@ -70,6 +70,7 @@ class InputManager {
   // Unity's Cursor.lockState = Locked and Cursor.visible.
   void SetCursorLocked(bool locked);
   bool IsCursorLocked() const { return cursor_locked_; }
+  void SyncPlatformCursorLock();
   void SetCursorVisible(bool visible);
   bool IsCursorVisible() const { return cursor_visible_; }
 
@@ -186,6 +187,8 @@ class InputManager {
   glm::vec2 frame_scroll_ = glm::vec2(0.0f);
   bool have_mouse_position_ = false;
   bool cursor_locked_ = false;
+  bool cursor_lock_requested_ = false;
+  bool was_pointer_locked_ = false;
   bool cursor_visible_ = true;
   GamepadState gamepad_;
 };

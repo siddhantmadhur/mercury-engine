@@ -97,6 +97,20 @@ fs::path EngineUiResourceDir();
 // a packaged editor. A shipped game mounts engine.mpack at this path instead.
 fs::path EngineMaterialDir();
 
+// Where the WebGL2-compiled materials (.filamat) live for Web packaging:
+// <build>/materials_web in a development build, or
+// Contents/Resources/materials_web in a packaged editor.
+fs::path EngineWebMaterialDir();
+
+// Where the HTML5/WebAssembly shell templates live (index.html.in,
+// manifest.webmanifest.in).
+fs::path EngineWebTemplateDir();
+
+// Where the prebuilt WebAssembly player (mercury_player.js + .wasm) and Web
+// SDK live, when available.
+fs::path EngineWebPlayerDir();
+fs::path EngineWebSdkCmakeDir();
+
 /**
  * @brief Where the Mercury SDK (headers, archives, CMake package) lives
  *

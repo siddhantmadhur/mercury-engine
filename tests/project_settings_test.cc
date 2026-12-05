@@ -101,3 +101,40 @@ TEST(ProjectSettings, RejectsTargetsThatCouldInjectCMake) {
 
   std::filesystem::remove_all(dir);
 }
+
+TEST(ProjectSettings, PackageMetadataDefaultsAndRoundTrip) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_project_package_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+  const auto file = dir / "game.mproj";
+
+  auto project = Project::Create(file, "Cool Game");
+  ASSERT_NE(project, nullptr);
+  EXPECT_EQ(project->GetPackageTitle(), "Cool Game");
+  EXPECT_EQ(project->GetPackagePublisher(), "");
+  EXPECT_EQ(project->GetPackageVersion(), "1.0.0");
+  EXPECT_EQ(project->GetPackageBundleId(), "com.mercury.cool-game");
+  EXPECT_EQ(project->GetPackageDescription(), "");
+  EXPECT_EQ(project->GetPackageIcon(), "");
+
+  project->SetPackageTitle("Cool Game Deluxe");
+  project->SetPackagePublisher("Mercury Studio");
+  project->SetPackageVersion("2.3.4");
+  project->SetPackageBundleId("com.example.coolgame");
+  project->SetPackageDescription("An arcade physics game");
+  project->SetPackageIcon("res://assets/icons/game.png");
+  ASSERT_TRUE(project->Save());
+
+  std::string error;
+  auto reloaded = Project::Load(file, &error);
+  ASSERT_NE(reloaded, nullptr) << error;
+  EXPECT_EQ(reloaded->GetPackageTitle(), "Cool Game Deluxe");
+  EXPECT_EQ(reloaded->GetPackagePublisher(), "Mercury Studio");
+  EXPECT_EQ(reloaded->GetPackageVersion(), "2.3.4");
+  EXPECT_EQ(reloaded->GetPackageBundleId(), "com.example.coolgame");
+  EXPECT_EQ(reloaded->GetPackageDescription(), "An arcade physics game");
+  EXPECT_EQ(reloaded->GetPackageIcon(), "res://assets/icons/game.png");
+
+  std::filesystem::remove_all(dir);
+}

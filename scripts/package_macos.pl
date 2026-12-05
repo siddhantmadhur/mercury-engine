@@ -67,11 +67,13 @@ GetOptions(
     'target=s'       => \$opt{target},
     'name=s'         => \$opt{name},
     'display-name=s' => \$opt{display_name},
+    'publisher=s'    => \$opt{publisher},
     'bundle-id=s'    => \$opt{bundle_id},
     'version=s'      => \$opt{version},
     'min-macos=s'    => \$opt{min_macos},
     'output=s'       => \$opt{output},
     'icon=s'         => \$opt{icon},
+    'executable=s'   => \$opt{executable},
     'identity=s'     => \$opt{identity},
     'no-sign'        => \$no_sign,
     'packs=s'        => \$opt{packs},
@@ -117,11 +119,13 @@ usage: $name --project PATH/TO/game.mproj [options]
                         what to bundle (default: player)
   --name NAME           bundle and executable name (default: project name)
   --display-name NAME   name shown in Finder (default: --name)
+  --publisher NAME      publisher/copyright holder for Info.plist
   --bundle-id ID        CFBundleIdentifier (default: dev.smadhur.<name>)
   --version VERSION     CFBundleShortVersionString (default: 1.0.0)
   --min-macos VERSION   LSMinimumSystemVersion (default: 26.0)
   --output DIR          where to write the .app (default: Builds/)
   --icon PATH           .icns, or a .png to convert with sips/iconutil
+  --executable PATH     custom player/game executable (used with --skip-build)
   --identity IDENTITY   codesign identity; "-" signs ad-hoc (default)
   --no-sign             do not sign the bundle
   --packs DIR           reuse an editor "Build Game" output instead of packing
@@ -265,7 +269,7 @@ log_line("  build   : $build_dir");
 # Build
 # --------------------------------------------------------------------------
 
-unless ($skip_build) {
+unless ($skip_build || $opt{executable}) {
     my $cmake = which('cmake');
     fail("CMake was not found; install it with ./scripts/setup_project.pl")
         unless $cmake;
@@ -287,7 +291,8 @@ unless ($skip_build) {
 }
 
 my $source_exe =
-    $opt{target} eq 'editor'
+    $opt{executable} ? $opt{executable}
+    : $opt{target} eq 'editor'
     ? File::Spec->catfile($build_bin, 'mercury_editor')
     : File::Spec->catfile($build_bin, 'mercury_player');
 
@@ -408,6 +413,9 @@ sub write_info_plist {
     my $icon_entry = $icon_file
         ? "    <key>CFBundleIconFile</key>\n    <string>" . xml_escape($icon_file) . "</string>\n"
         : '';
+    my $copyright_entry = defined $opt{publisher} && length($opt{publisher})
+        ? "    <key>NSHumanReadableCopyright</key>\n    <string>" . xml_escape($opt{publisher}) . "</string>\n"
+        : '';
     my $category = $opt{target} eq 'player'
         ? "public.app-category.games" : "public.app-category.developer-tools";
     my $plist = <<"PLIST";
@@ -441,7 +449,7 @@ sub write_info_plist {
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
-$icon_entry</dict>
+$copyright_entry$icon_entry</dict>
 </plist>
 PLIST
     my $path = File::Spec->catfile($app_dir, 'Contents', 'Info.plist');
@@ -825,6 +833,42 @@ sub bundle_engine_resources {
     }
     log_line("Bundled the engine's UI resources ($ui_files files) and "
         . scalar(@filamat) . " materials");
+
+    # Bundle Web export resources (WebGL2 materials, HTML templates, and
+    # prebuilt Web player/SDK when present).
+    my $web_materials = File::Spec->catdir($build_dir, 'materials_web');
+    if (-d $web_materials) {
+        my $web_mat_count = copy_tree($web_materials, File::Spec->catdir($res, 'materials_web'));
+        log_line("Bundled $web_mat_count WebGL2 materials");
+    }
+    my $web_templates = File::Spec->catdir($REPO, 'mercury', 'web');
+    if (-d $web_templates) {
+        copy_tree($web_templates, File::Spec->catdir($res, 'web'));
+    }
+    my $web_build = File::Spec->catdir($REPO, 'build', 'web-release');
+    if (-f File::Spec->catfile($web_build, 'bin', 'mercury_player.wasm')) {
+        my $wp = File::Spec->catdir($res, 'web-player');
+        make_path($wp);
+        copy(File::Spec->catfile($web_build, 'bin', 'mercury_player.js'),
+            File::Spec->catfile($wp, 'mercury_player.js'));
+        copy(File::Spec->catfile($web_build, 'bin', 'mercury_player.wasm'),
+            File::Spec->catfile($wp, 'mercury_player.wasm'));
+        log_line("Bundled prebuilt WebAssembly player");
+    }
+    if ($engine_libs && -f File::Spec->catfile($web_build, 'CMakeCache.txt')) {
+        my $cmake = which('cmake');
+        if ($cmake) {
+            my $wstage = File::Spec->catdir($web_build, 'sdk-install');
+            remove_tree($wstage) if -d $wstage;
+            if (run($cmake, '--install', $web_build, '--prefix', $wstage, '--component', 'sdk')
+                && -d File::Spec->catdir($wstage, 'sdk')) {
+                my $wcount = copy_tree(File::Spec->catdir($wstage, 'sdk'),
+                    File::Spec->catdir($res, 'sdk-web'));
+                log_line("Bundled the WebAssembly SDK ($wcount files)");
+            }
+            remove_tree($wstage) if -d $wstage;
+        }
+    }
 
     bundle_sdk() if $engine_libs;
 }

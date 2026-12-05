@@ -27,6 +27,10 @@ const mtext::KeySpec kProjectKeys{
 const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
 const mtext::KeySpec kBuildKeys{
     "build", {}, {"output", "target", "systems_target"}};
+const mtext::KeySpec kPackageKeys{
+    "package",
+    {},
+    {"title", "publisher", "version", "bundle_id", "description", "icon"}};
 const mtext::KeySpec kRenderKeys{"render",
                                  {},
                                  {"anti_aliasing", "fxaa", "fsr", "fsr_quality",
@@ -42,6 +46,7 @@ const mtext::KeySpec* SpecFor(std::string_view tag) {
   if (tag == "project") return &kProjectKeys;
   if (tag == "window") return &kWindowKeys;
   if (tag == "build") return &kBuildKeys;
+  if (tag == "package") return &kPackageKeys;
   if (tag == "render") return &kRenderKeys;
   if (tag == "physics") return &kPhysicsKeys;
   if (tag == "layers") return &kLayersKeys;
@@ -161,6 +166,96 @@ int Project::GetWindowHeight() const {
   auto section = document_.Find("window");
   return section ? static_cast<int>(section->properties.GetInt("height", 720))
                  : 720;
+}
+
+namespace {
+
+std::string SlugifyIdentifierPart(std::string_view text,
+                                  std::string_view fallback) {
+  std::string out;
+  bool prev_dash = false;
+  for (unsigned char c : text) {
+    if (std::isalnum(c)) {
+      out.push_back(static_cast<char>(std::tolower(c)));
+      prev_dash = false;
+    } else if (!out.empty() && !prev_dash) {
+      out.push_back('-');
+      prev_dash = true;
+    }
+  }
+  while (!out.empty() && out.back() == '-') out.pop_back();
+  return out.empty() ? std::string(fallback) : out;
+}
+
+}  // namespace
+
+std::string Project::GetPackageTitle() const {
+  if (auto section = document_.Find("package")) {
+    const std::string title = section->properties.GetString("title");
+    if (!title.empty()) return title;
+  }
+  return GetWindowTitle();
+}
+
+void Project::SetPackageTitle(std::string title) {
+  GetOrAddSection("package").properties.Set("title", std::move(title));
+}
+
+std::string Project::GetPackagePublisher() const {
+  auto section = document_.Find("package");
+  return section ? section->properties.GetString("publisher") : "";
+}
+
+void Project::SetPackagePublisher(std::string publisher) {
+  GetOrAddSection("package").properties.Set("publisher", std::move(publisher));
+}
+
+std::string Project::GetPackageVersion() const {
+  if (auto section = document_.Find("package")) {
+    const std::string version = section->properties.GetString("version");
+    if (!version.empty()) return version;
+  }
+  const std::string proj_version = GetVersion();
+  return (!proj_version.empty() && proj_version != "dev") ? proj_version
+                                                          : "1.0.0";
+}
+
+void Project::SetPackageVersion(std::string version) {
+  GetOrAddSection("package").properties.Set("version", std::move(version));
+}
+
+std::string Project::GetPackageBundleId() const {
+  if (auto section = document_.Find("package")) {
+    const std::string id = section->properties.GetString("bundle_id");
+    if (!id.empty()) return id;
+  }
+  const std::string pub =
+      SlugifyIdentifierPart(GetPackagePublisher(), "mercury");
+  const std::string app = SlugifyIdentifierPart(GetPackageTitle(), "game");
+  return "com." + pub + "." + app;
+}
+
+void Project::SetPackageBundleId(std::string bundle_id) {
+  GetOrAddSection("package").properties.Set("bundle_id", std::move(bundle_id));
+}
+
+std::string Project::GetPackageDescription() const {
+  auto section = document_.Find("package");
+  return section ? section->properties.GetString("description") : "";
+}
+
+void Project::SetPackageDescription(std::string description) {
+  GetOrAddSection("package").properties.Set("description",
+                                            std::move(description));
+}
+
+std::string Project::GetPackageIcon() const {
+  auto section = document_.Find("package");
+  return section ? section->properties.GetString("icon") : "";
+}
+
+void Project::SetPackageIcon(std::string res_path) {
+  GetOrAddSection("package").properties.Set("icon", std::move(res_path));
 }
 
 std::string Project::GetBuildOutput() const {

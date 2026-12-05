@@ -283,6 +283,9 @@ std::vector<std::string> ListFilesRecursive(const fs::path& dir) {
 }
 
 fs::path CacheDir() {
+#if defined(__EMSCRIPTEN__)
+  return {};
+#else
   const fs::path dir = [] {
     fs::path base;
     if (const char* custom = std::getenv("MERCURY_CACHE_DIR");
@@ -309,13 +312,16 @@ fs::path CacheDir() {
     fs::create_directories(dir, ec);
   }
   return dir;
+#endif
 }
 
 fs::path UserPath(const fs::path& path) { return path; }
 
 fs::path ExecutableDir() {
   std::error_code ec;
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+  return fs::path("/");
+#elif defined(_WIN32)
   std::wstring buffer(MAX_PATH, L'\0');
   for (;;) {
     const DWORD size = GetModuleFileNameW(nullptr, buffer.data(),
@@ -407,6 +413,104 @@ fs::path EngineMaterialDir() {
   const fs::path compiled("materials");
 #endif
   return FirstExistingDir(ResourceCandidates("materials", compiled));
+}
+
+namespace {
+
+std::vector<fs::path> WebBuildRoots() {
+  std::vector<fs::path> roots;
+  std::error_code ec;
+#ifdef MERCURY_BUILD_DIR
+  const fs::path build_dir(MERCURY_BUILD_DIR);
+  if (!build_dir.empty()) {
+    const fs::path parent = build_dir.parent_path();
+    roots.push_back(parent / "web-release");
+    roots.push_back(parent / "web-debug");
+  }
+#endif
+#ifdef MERCURY_ENGINE_DIR
+  const fs::path engine_dir(MERCURY_ENGINE_DIR);
+  if (!engine_dir.empty()) {
+    roots.push_back(engine_dir / "build" / "web-release");
+    roots.push_back(engine_dir / "build" / "web-debug");
+  }
+#endif
+  return roots;
+}
+
+}  // namespace
+
+fs::path EngineWebMaterialDir() {
+#ifdef MERCURY_BUILD_DIR
+  const fs::path compiled = fs::path(MERCURY_BUILD_DIR) / "materials_web";
+#else
+  const fs::path compiled("materials_web");
+#endif
+  std::vector<fs::path> candidates =
+      ResourceCandidates("materials_web", compiled);
+  for (const fs::path& root : WebBuildRoots()) {
+    candidates.push_back(root / "materials");
+  }
+  return FirstExistingDir(candidates);
+}
+
+fs::path EngineWebTemplateDir() {
+#ifdef MERCURY_ENGINE_DIR
+  const fs::path compiled = fs::path(MERCURY_ENGINE_DIR) / "mercury" / "web";
+#else
+  const fs::path compiled("mercury/web");
+#endif
+  return FirstExistingDir(ResourceCandidates("web", compiled));
+}
+
+fs::path EngineWebPlayerDir() {
+  std::error_code ec;
+  const fs::path resources = BundleResourcesDir();
+  if (!resources.empty() &&
+      fs::is_regular_file(resources / "web-player" / "mercury_player.wasm",
+                          ec)) {
+    return resources / "web-player";
+  }
+  const fs::path exe_dir = ExecutableDir();
+  if (!exe_dir.empty() &&
+      fs::is_regular_file(exe_dir / "web-player" / "mercury_player.wasm", ec)) {
+    return exe_dir / "web-player";
+  }
+  for (const fs::path& root : WebBuildRoots()) {
+    const fs::path bin = root / "bin";
+    if (fs::is_regular_file(bin / "mercury_player.js", ec) &&
+        fs::is_regular_file(bin / "mercury_player.wasm", ec)) {
+      return bin;
+    }
+  }
+  return {};
+}
+
+fs::path EngineWebSdkCmakeDir() {
+  std::error_code ec;
+  const fs::path resources = BundleResourcesDir();
+  if (!resources.empty() &&
+      fs::is_regular_file(
+          resources / "sdk-web" / "cmake" / "MercuryConfig.cmake", ec)) {
+    return resources / "sdk-web" / "cmake";
+  }
+  const fs::path exe_dir = ExecutableDir();
+  if (!exe_dir.empty() &&
+      fs::is_regular_file(exe_dir / "sdk-web" / "cmake" / "MercuryConfig.cmake",
+                          ec)) {
+    return exe_dir / "sdk-web" / "cmake";
+  }
+  for (const fs::path& root : WebBuildRoots()) {
+    const fs::path installed = root / "sdk-install" / "sdk" / "cmake";
+    if (fs::is_regular_file(installed / "MercuryConfig.cmake", ec)) {
+      return installed;
+    }
+    const fs::path dev_sdk = root / "dev-sdk";
+    if (fs::is_regular_file(dev_sdk / "MercuryConfig.cmake", ec)) {
+      return dev_sdk;
+    }
+  }
+  return {};
 }
 
 namespace {

@@ -392,7 +392,7 @@ bool TomlValueToVariant(const toml::node& node, Variant& out,
             "inline table values carry exactly one tag, "
             "like { vec2 = [x, y] }");
       }
-      const auto& [key, value] = *table.begin();
+      const auto [key, value] = *table.begin();
       const std::string_view tag = key.str();
       if (tag == "nil") {
         if (!value.is_boolean() || !value.as_boolean()->get()) {

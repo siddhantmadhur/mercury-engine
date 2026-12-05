@@ -346,6 +346,28 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     application.reset();
     return 0;
   }
+#if defined(__EMSCRIPTEN__)
+  // Browser frames run via emscripten_set_main_loop_arg (simulate_infinite_loop
+  // = 0) after RunPlayer() returns; keep the application and app hooks alive
+  // across frames instead of destroying them on return.
+  if (frames == 0) {
+    auto persistent_hooks =
+        std::make_unique<std::vector<std::unique_ptr<AppHook>>>(
+            std::move(app_hooks));
+    DefaultApplication* raw_app = application.release();
+    const int result = raw_app->Run();
+    if (result != 0) {
+      delete raw_app;
+      for (auto it = persistent_hooks->rbegin(); it != persistent_hooks->rend();
+           ++it) {
+        (*it)->OnShutdown();
+      }
+      return result;
+    }
+    (void)persistent_hooks.release();
+    return 0;
+  }
+#endif
   const int result = application->Run();
   // The scene (and so every script) goes before the script engine does.
   application.reset();

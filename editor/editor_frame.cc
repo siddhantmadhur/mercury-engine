@@ -58,6 +58,12 @@ enum MenuId {
   kIdProjectReloadSystems,
   kIdProjectTrustSystems,
 
+  kIdBuildPackageDialog,
+  kIdBuildPackageMacOS,
+  kIdBuildPackageLinux,
+  kIdBuildPackageWeb,
+  kIdBuildScripts,
+
   kIdWinHierarchy,
   kIdWinScene,
   kIdWinInspector,
@@ -269,7 +275,7 @@ void EditorFrame::BuildMenuBar() {
   file_menu->Append(kIdFileSaveAs, "Save Map As...\tCtrl+Shift+S");
   file_menu->Append(kIdFileSetMainMap, "Set Current Map as Main Map");
   file_menu->AppendSeparator();
-  file_menu->Append(kIdFileBuildGame, "Build Game...\tCtrl+B");
+  file_menu->Append(kIdFileBuildGame, "Build Game...");
   file_menu->Append(kIdFilePreferences, "Preferences...");
   file_menu->AppendSeparator();
   file_menu->Append(kIdFileCloseProject, "Close Project");
@@ -329,6 +335,16 @@ void EditorFrame::BuildMenuBar() {
   proj_menu->Append(kIdProjectReloadSystems, "Reload Systems");
   proj_menu->Append(kIdProjectTrustSystems, "Trust Editor Systems...");
   mb->Append(proj_menu, "&Project");
+
+  auto* build_menu = new wxMenu();
+  build_menu->Append(kIdBuildPackageDialog, "Build & Package...\tCtrl+B");
+  build_menu->AppendSeparator();
+  build_menu->Append(kIdBuildPackageMacOS, "Package for macOS...");
+  build_menu->Append(kIdBuildPackageLinux, "Package for Linux...");
+  build_menu->Append(kIdBuildPackageWeb, "Package for Web (WebAssembly)...");
+  build_menu->AppendSeparator();
+  build_menu->Append(kIdBuildScripts, "Build Project Scripts\tF7");
+  mb->Append(build_menu, "&Build");
 
   window_menu_ = new wxMenu();
   mi_hierarchy_ = window_menu_->AppendCheckItem(kIdWinHierarchy, "Hierarchy");
@@ -636,6 +652,31 @@ void EditorFrame::SetupMenuBindings() {
   Bind(
       wxEVT_MENU, [this](wxCommandEvent&) { HandleBuildProject(); },
       kIdProjectBuildScripts);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent&) { ShowReleaseBuildDialog(this, scene_); },
+      kIdBuildPackageDialog);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent&) {
+        ShowReleaseBuildDialog(this, scene_, ReleaseBuild::Target::kMacOS);
+      },
+      kIdBuildPackageMacOS);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent&) {
+        ShowReleaseBuildDialog(this, scene_, ReleaseBuild::Target::kLinux);
+      },
+      kIdBuildPackageLinux);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent&) {
+        ShowReleaseBuildDialog(this, scene_, ReleaseBuild::Target::kWeb);
+      },
+      kIdBuildPackageWeb);
+  Bind(
+      wxEVT_MENU, [this](wxCommandEvent&) { HandleBuildProject(); },
+      kIdBuildScripts);
   Bind(
       wxEVT_MENU, [this](wxCommandEvent&) { HandleTogglePlay(); },
       kIdProjectTogglePlay);

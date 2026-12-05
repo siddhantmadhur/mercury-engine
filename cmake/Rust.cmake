@@ -124,6 +124,19 @@ set(MERCURY_CARGO_EDITOR_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-editor")
 file(GLOB_RECURSE MERCURY_RUST_SOURCES CONFIGURE_DEPENDS
         "${MERCURY_ENGINE_SOURCE_DIR}/mercury/*.rs")
 
+set(MERCURY_CARGO_TARGET_ARGS "")
+set(MERCURY_CARGO_TARGET_SUBDIR "")
+set(MERCURY_CARGO_ENV "")
+if (EMSCRIPTEN)
+    set(MERCURY_CARGO_TARGET_ARGS "--target" "wasm32-unknown-emscripten")
+    set(MERCURY_CARGO_TARGET_SUBDIR "wasm32-unknown-emscripten/")
+    list(APPEND MERCURY_CARGO_ENV
+            "CC_wasm32_unknown_emscripten=${CMAKE_C_COMPILER}"
+            "CXX_wasm32_unknown_emscripten=${CMAKE_CXX_COMPILER}"
+            "AR_wasm32_unknown_emscripten=${CMAKE_AR}"
+            "CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_LINKER=${CMAKE_C_COMPILER}")
+endif ()
+
 # MACOSX_DEPLOYMENT_TARGET would leak into rustc and make freshly built
 # proc-macro crates (phf_macros, and others pulled in by new dependencies)
 # unloadable by rustc itself, so build the Rust code without it. The C++ link
@@ -133,10 +146,12 @@ add_custom_command(
         COMMAND "${CMAKE_COMMAND}" -E env
                 "CARGO_TARGET_DIR=${MERCURY_CARGO_TARGET_DIR}"
                 --unset=MACOSX_DEPLOYMENT_TARGET
+                ${MERCURY_CARGO_ENV}
                 "${CARGO_EXECUTABLE}" build ${MERCURY_CARGO_PROFILE_FLAG}
+                ${MERCURY_CARGO_TARGET_ARGS}
                 --manifest-path "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml" --locked
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${MERCURY_CARGO_TARGET_DIR}/${MERCURY_CARGO_PROFILE}/libmercury_rust.a"
+                "${MERCURY_CARGO_TARGET_DIR}/${MERCURY_CARGO_TARGET_SUBDIR}${MERCURY_CARGO_PROFILE}/libmercury_rust.a"
                 "${MERCURY_RUST_STATICLIB}"
         DEPENDS ${MERCURY_RUST_SOURCES}
                 "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml"
@@ -148,36 +163,39 @@ add_custom_command(
         COMMENT "Building the Mercury Rust modules"
         VERBATIM)
 
-add_custom_command(
-        OUTPUT "${MERCURY_RUST_EDITOR_STATICLIB}"
-        COMMAND "${CMAKE_COMMAND}" -E env
-                "CARGO_TARGET_DIR=${MERCURY_CARGO_EDITOR_TARGET_DIR}"
-                --unset=MACOSX_DEPLOYMENT_TARGET
-                "${CARGO_EXECUTABLE}" build ${MERCURY_CARGO_PROFILE_FLAG}
-                --features mcp
-                --manifest-path "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml" --locked
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${MERCURY_CARGO_EDITOR_TARGET_DIR}/${MERCURY_CARGO_PROFILE}/libmercury_rust.a"
-                "${MERCURY_RUST_EDITOR_STATICLIB}"
-        DEPENDS ${MERCURY_RUST_SOURCES}
-                "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml"
-                "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.lock"
-                "${MERCURY_ENGINE_SOURCE_DIR}/mercury/rust/Cargo.toml"
-                "${MERCURY_ENGINE_SOURCE_DIR}/mercury/input/Cargo.toml"
-                "${MERCURY_ENGINE_SOURCE_DIR}/mercury/uss/Cargo.toml"
-                "${MERCURY_ENGINE_SOURCE_DIR}/mercury/mcp/Cargo.toml"
-        COMMENT "Building the Mercury Rust modules with the MCP transport"
-        VERBATIM)
+if (NOT EMSCRIPTEN)
+    add_custom_command(
+            OUTPUT "${MERCURY_RUST_EDITOR_STATICLIB}"
+            COMMAND "${CMAKE_COMMAND}" -E env
+                    "CARGO_TARGET_DIR=${MERCURY_CARGO_EDITOR_TARGET_DIR}"
+                    --unset=MACOSX_DEPLOYMENT_TARGET
+                    "${CARGO_EXECUTABLE}" build ${MERCURY_CARGO_PROFILE_FLAG}
+                    --features mcp
+                    --manifest-path "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml" --locked
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${MERCURY_CARGO_EDITOR_TARGET_DIR}/${MERCURY_CARGO_PROFILE}/libmercury_rust.a"
+                    "${MERCURY_RUST_EDITOR_STATICLIB}"
+            DEPENDS ${MERCURY_RUST_SOURCES}
+                    "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml"
+                    "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.lock"
+                    "${MERCURY_ENGINE_SOURCE_DIR}/mercury/rust/Cargo.toml"
+                    "${MERCURY_ENGINE_SOURCE_DIR}/mercury/input/Cargo.toml"
+                    "${MERCURY_ENGINE_SOURCE_DIR}/mercury/uss/Cargo.toml"
+                    "${MERCURY_ENGINE_SOURCE_DIR}/mercury/mcp/Cargo.toml"
+            COMMENT "Building the Mercury Rust modules with the MCP transport"
+            VERBATIM)
+
+    add_custom_target(mercury_rust_editor_build
+            DEPENDS "${MERCURY_RUST_EDITOR_STATICLIB}")
+    add_library(mercury_rust_editor STATIC IMPORTED)
+    set_target_properties(mercury_rust_editor PROPERTIES
+            IMPORTED_LOCATION "${MERCURY_RUST_EDITOR_STATICLIB}")
+endif ()
 
 add_custom_target(mercury_rust_build DEPENDS "${MERCURY_RUST_STATICLIB}")
-add_custom_target(mercury_rust_editor_build
-        DEPENDS "${MERCURY_RUST_EDITOR_STATICLIB}")
 add_library(mercury_rust STATIC IMPORTED)
 set_target_properties(mercury_rust PROPERTIES
         IMPORTED_LOCATION "${MERCURY_RUST_STATICLIB}")
-add_library(mercury_rust_editor STATIC IMPORTED)
-set_target_properties(mercury_rust_editor PROPERTIES
-        IMPORTED_LOCATION "${MERCURY_RUST_EDITOR_STATICLIB}")
 
 # mercury_link_rust(<target> [EDITOR])
 #

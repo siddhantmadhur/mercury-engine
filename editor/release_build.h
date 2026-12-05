@@ -38,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "console.h"
@@ -50,6 +51,23 @@ namespace Mercury {
 class ReleaseBuild {
  public:
   enum class State { kIdle, kBuilding, kPacking };
+  enum class Target { kMacOS, kLinux, kWeb };
+
+  struct PackageMetadata {
+    std::string title;
+    std::string publisher;
+    std::string version;
+    std::string bundle_id;
+    std::string description;
+    std::string icon_path;
+  };
+
+  struct Options {
+    Target target = DefaultHostTarget();
+    uint64_t max_archive_bytes = 0;
+    bool create_archive = false;
+    PackageMetadata metadata;
+  };
 
   explicit ReleaseBuild(Console& console, const EditorSettings& settings)
       : console_(console), settings_(settings) {}
@@ -59,6 +77,8 @@ class ReleaseBuild {
   // and so on, 0 for a single archive.
   void Start(const Project& project, const std::filesystem::path& output_dir,
              uint64_t max_archive_bytes);
+  void Start(const Project& project, const std::filesystem::path& output_dir,
+             const Options& options);
   // Stops the configure or build. Packing finishes, but its result is
   // dropped.
   void Cancel();
@@ -69,8 +89,38 @@ class ReleaseBuild {
   State GetState() const { return state_; }
   bool IsBusy() const { return state_ != State::kIdle; }
 
-  // "Builds/<project name>", relative to the project root.
-  static std::string DefaultOutput(const Project& project);
+  static Target DefaultHostTarget();
+  static std::string_view TargetSlug(Target target);
+  static std::string_view TargetLabel(Target target);
+
+  // "Builds/<project name>-<target>", relative to the project root.
+  static std::string DefaultOutput(const Project& project,
+                                   Target target = DefaultHostTarget());
+
+  static PackageMetadata ResolveMetadata(const Project& project,
+                                         const PackageMetadata& overrides = {});
+  static std::string Slugify(std::string_view text);
+  static std::string SanitizeBundleName(std::string_view text);
+
+  // Renders the Web shell (index.html, manifest.webmanifest, favicon.png) into
+  // `output_dir` from `template_dir`.
+  static bool RenderWebPackage(const std::filesystem::path& template_dir,
+                               const std::filesystem::path& output_dir,
+                               const PackageMetadata& metadata,
+                               const std::string& js_filename,
+                               const std::string& wasm_filename,
+                               const std::vector<std::string>& pack_files,
+                               const std::filesystem::path& icon_source,
+                               std::string* error = nullptr);
+
+  // Stages a standalone Linux bundle folder containing `launch.sh`,
+  // `<slug>.desktop`, `metadata.json`, `icon.png` (when PNG icon provided),
+  // and executable permissions.
+  static bool StageLinuxBundle(const std::filesystem::path& output_dir,
+                               const std::filesystem::path& executable_path,
+                               const PackageMetadata& metadata,
+                               const std::filesystem::path& icon_source,
+                               std::string* error = nullptr);
 
   // The runtime support a packaged editor carries for its player: the list of
   // dylibs it needs and the Vulkan ICD manifest for a plain game folder.
@@ -83,11 +133,16 @@ class ReleaseBuild {
 
  private:
   struct Config {
+    Target target = DefaultHostTarget();
+    bool create_archive = false;
+    PackageMetadata metadata;
+    std::string project_file;
     std::string executable;   // the Release mercury_player, or the game exe
     std::string source_dir;   // the engine checkout
     std::string target_name;  // what the shipped executable is called
     std::string materials_dir;
     std::string ui_resources;
+    std::string web_template_dir;
     // C++ script projects: a CMake target and the build directory that holds
     // it.
     std::string build_target;
@@ -126,8 +181,10 @@ class ReleaseBuild {
   bool holds_build_lock_ = false;
 
   std::filesystem::path project_root_;
+  std::filesystem::path project_file_;
   std::string project_name_;
   std::filesystem::path output_dir_;
+  Options options_;
   uint64_t max_archive_bytes_ = 0;
   std::string build_target_;
   std::filesystem::path build_dir_;

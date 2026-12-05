@@ -60,6 +60,12 @@ option(MERCURY_BUILD_EXAMPLES "Build the example games" ${PROJECT_IS_TOP_LEVEL})
 option(MERCURY_BUILD_TESTS "Build the unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(MERCURY_BUILD_EDITOR "Build mercury_editor" ${PROJECT_IS_TOP_LEVEL})
 
+if (EMSCRIPTEN)
+    # Web builds target games only (no desktop wxWidgets editor or GTest host suite).
+    set(MERCURY_BUILD_EDITOR OFF CACHE BOOL "Build mercury_editor" FORCE)
+    set(MERCURY_BUILD_TESTS OFF CACHE BOOL "Build the unit tests" FORCE)
+endif ()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -99,12 +105,14 @@ if (CCACHE_PROGRAM AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
             "C++ compiler launcher")
 endif ()
 
-if (APPLE)
+if (APPLE AND NOT EMSCRIPTEN)
     list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew" "/usr/local")
 endif ()
 
-find_package(Threads REQUIRED)
-find_package(Vulkan REQUIRED)
+if (NOT EMSCRIPTEN)
+    find_package(Threads REQUIRED)
+    find_package(Vulkan REQUIRED)
+endif ()
 
 # --------------------------------------------------------------------------
 # Third-party dependencies
@@ -117,6 +125,7 @@ find_package(Vulkan REQUIRED)
 # --------------------------------------------------------------------------
 
 add_subdirectory(third_party)
+include(cmake/MercuryWeb.cmake)
 include(cmake/MercuryGame.cmake)
 
 # --------------------------------------------------------------------------
@@ -147,9 +156,16 @@ target_compile_definitions(mercury PUBLIC
         MERCURY_MATERIAL_PATH="${CMAKE_BINARY_DIR}/materials"
         MERCURY_ASSET_PATH="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
         MERCURY_UI_RESOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources"
-        MERCURY_GRAPHICS_VULKAN=1
-        GLFW_INCLUDE_VULKAN=1
         GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
+
+if (EMSCRIPTEN)
+    target_compile_definitions(mercury PUBLIC MERCURY_GRAPHICS_WEBGL=1)
+    target_compile_options(mercury PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
+else ()
+    target_compile_definitions(mercury PUBLIC
+            MERCURY_GRAPHICS_VULKAN=1
+            GLFW_INCLUDE_VULKAN=1)
+endif ()
 
 target_link_libraries(mercury PUBLIC
         mercury_entt
@@ -164,9 +180,13 @@ target_link_libraries(mercury PUBLIC
         assimp
         zlibstatic
         glfw
-        mercury_filament
-        Vulkan::Vulkan
-        Threads::Threads)
+        mercury_filament)
+
+if (NOT EMSCRIPTEN)
+    target_link_libraries(mercury PUBLIC
+            Vulkan::Vulkan
+            Threads::Threads)
+endif ()
 
 # toml++ stays private: no public engine header includes it, so SDK installs
 # and consumers never see it.
@@ -177,7 +197,7 @@ target_link_libraries(mercury PRIVATE mercury_tomlplusplus)
 # keeps plain std::string results.
 target_link_libraries(mercury PRIVATE nlohmann_json::nlohmann_json)
 
-if (APPLE)
+if (APPLE AND NOT EMSCRIPTEN)
     target_compile_options(mercury PRIVATE -Wno-deprecated-declarations)
     target_link_libraries(mercury PUBLIC
             "-framework AppKit"
@@ -187,7 +207,7 @@ if (APPLE)
             "-framework Metal"
             "-framework QuartzCore"
             "-lobjc")
-elseif (UNIX)
+elseif (UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(mercury PUBLIC ${CMAKE_DL_LIBS})
 endif ()
 
@@ -195,7 +215,7 @@ endif ()
 # absolute loader is not enough on macOS: dyld would load it, but dlopen would
 # still search the default paths. Add the loader's directory to the run path so
 # the backend finds it.
-if (APPLE AND Vulkan_LIBRARY)
+if (APPLE AND NOT EMSCRIPTEN AND Vulkan_LIBRARY)
     get_filename_component(MERCURY_VULKAN_LIBRARY_DIR "${Vulkan_LIBRARY}" DIRECTORY)
     target_link_options(mercury PUBLIC "-Wl,-rpath,${MERCURY_VULKAN_LIBRARY_DIR}")
 endif ()
@@ -214,13 +234,18 @@ file(GLOB MERCURY_MATERIAL_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury/materials/*.mat")
 set(MERCURY_MATERIAL_OUTPUT_DIR "${CMAKE_BINARY_DIR}/materials")
 set(MERCURY_MATERIAL_OUTPUTS "")
+if (EMSCRIPTEN)
+    set(MERCURY_MATC_FLAGS -a opengl -p mobile)
+else ()
+    set(MERCURY_MATC_FLAGS -a vulkan -p desktop)
+endif ()
 foreach (MATERIAL ${MERCURY_MATERIAL_SOURCES})
     get_filename_component(MATERIAL_NAME "${MATERIAL}" NAME_WE)
     set(MATERIAL_OUTPUT "${MERCURY_MATERIAL_OUTPUT_DIR}/${MATERIAL_NAME}.filamat")
     add_custom_command(
             OUTPUT "${MATERIAL_OUTPUT}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${MERCURY_MATERIAL_OUTPUT_DIR}"
-            COMMAND "${FILAMENT_MATC}" -a vulkan -p desktop -o "${MATERIAL_OUTPUT}" "${MATERIAL}"
+            COMMAND "${FILAMENT_MATC}" ${MERCURY_MATC_FLAGS} -o "${MATERIAL_OUTPUT}" "${MATERIAL}"
             DEPENDS "${MATERIAL}" "${FILAMENT_MATC}"
             COMMENT "MATC ${MATERIAL_NAME}"
             VERBATIM)
@@ -233,6 +258,27 @@ add_dependencies(mercury_materials filament_ext)
 # rebuild them when a .mat changes; the ALL target alone is not enough.
 add_dependencies(mercury mercury_materials)
 
+if (NOT EMSCRIPTEN)
+    # Also precompile WebGL2 materials in host builds so the editor can package
+    # Web builds even from a desktop checkout/app bundle.
+    set(MERCURY_WEB_MATERIAL_OUTPUT_DIR "${CMAKE_BINARY_DIR}/materials_web")
+    set(MERCURY_WEB_MATERIAL_OUTPUTS "")
+    foreach (MATERIAL ${MERCURY_MATERIAL_SOURCES})
+        get_filename_component(MATERIAL_NAME "${MATERIAL}" NAME_WE)
+        set(MATERIAL_OUTPUT "${MERCURY_WEB_MATERIAL_OUTPUT_DIR}/${MATERIAL_NAME}.filamat")
+        add_custom_command(
+                OUTPUT "${MATERIAL_OUTPUT}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${MERCURY_WEB_MATERIAL_OUTPUT_DIR}"
+                COMMAND "${FILAMENT_MATC}" -a opengl -p mobile -o "${MATERIAL_OUTPUT}" "${MATERIAL}"
+                DEPENDS "${MATERIAL}" "${FILAMENT_MATC}"
+                COMMENT "MATC (WebGL2) ${MATERIAL_NAME}"
+                VERBATIM)
+        list(APPEND MERCURY_WEB_MATERIAL_OUTPUTS "${MATERIAL_OUTPUT}")
+    endforeach ()
+    add_custom_target(mercury_materials_web ALL DEPENDS ${MERCURY_WEB_MATERIAL_OUTPUTS})
+    add_dependencies(mercury_materials_web filament_ext)
+endif ()
+
 # --------------------------------------------------------------------------
 # Player and tools
 # --------------------------------------------------------------------------
@@ -240,10 +286,15 @@ add_dependencies(mercury mercury_materials)
 add_executable(mercury_player mercury/player/main.cc)
 target_link_libraries(mercury_player PRIVATE mercury)
 mercury_link_rust(mercury_player)
+if (EMSCRIPTEN)
+    mercury_apply_emscripten_link_options(mercury_player)
+endif ()
 
-add_executable(mercury_model_info tools/model_info.cc)
-target_link_libraries(mercury_model_info PRIVATE mercury)
-mercury_link_rust(mercury_model_info)
+if (NOT EMSCRIPTEN)
+    add_executable(mercury_model_info tools/model_info.cc)
+    target_link_libraries(mercury_model_info PRIVATE mercury)
+    mercury_link_rust(mercury_model_info)
+endif ()
 
 # --------------------------------------------------------------------------
 # Editor
@@ -548,6 +599,7 @@ if (MERCURY_BUILD_TESTS)
                 tests/editor_templates_test.cc
                 tests/lore_config_test.cc
                 tests/project_scaffold_test.cc
+                tests/release_build_test.cc
                 tests/test_paths.h)
 
         mercury_add_test(project_trust_test EDITOR
@@ -698,8 +750,10 @@ if (MERCURY_CXX_INCLUDE_DIR)
 endif ()
 
 # Only the third-party headers reachable from Mercury's public headers.
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include/"
-        DESTINATION sdk/include COMPONENT sdk)
+if (NOT EMSCRIPTEN)
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include/"
+            DESTINATION sdk/include COMPONENT sdk)
+endif ()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics/Jolt/"
         DESTINATION sdk/include/Jolt COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include/"
@@ -747,29 +801,50 @@ endif ()
 include(CMakePackageConfigHelpers)
 set(MERCURY_SDK_CONFIG_DIR "${CMAKE_BINARY_DIR}/sdk-config")
 # The in-tree link order; see cmake/MercuryConfig.cmake.in.
-set(MERCURY_SDK_LIBRARY_NAMES
-        libmercury.a
-        libmercury_jolt.a
-        libmercury_meshoptimizer.a
-        libmercury_miniaudio.a
-        libtinyxml2.a
-        libmercury_yoga.a
-        libassimp.a
-        libzlibstatic.a
-        libglfw3.a
-        libfilament.a
-        libbackend.a
-        libbluevk.a
-        libfilaflat.a
-        libfilabridge.a
-        libfilament-iblprefilter.a
-        libgeometry.a
-        libibl.a
-        libimage.a
-        libsmol-v.a
-        libutils.a
-        libzstd.a
-        libmercury_rust.a)
+if (EMSCRIPTEN)
+    set(MERCURY_SDK_LIBRARY_NAMES
+            libmercury.a
+            libmercury_jolt.a
+            libmercury_meshoptimizer.a
+            libmercury_miniaudio.a
+            libtinyxml2.a
+            libmercury_yoga.a
+            libassimp.a
+            libzlibstatic.a
+            libfilament.a
+            libbackend.a
+            libfilaflat.a
+            libfilabridge.a
+            libfilament-iblprefilter.a
+            libgeometry.a
+            libutils.a
+            libzstd.a
+            libmercury_rust.a)
+else ()
+    set(MERCURY_SDK_LIBRARY_NAMES
+            libmercury.a
+            libmercury_jolt.a
+            libmercury_meshoptimizer.a
+            libmercury_miniaudio.a
+            libtinyxml2.a
+            libmercury_yoga.a
+            libassimp.a
+            libzlibstatic.a
+            libglfw3.a
+            libfilament.a
+            libbackend.a
+            libbluevk.a
+            libfilaflat.a
+            libfilabridge.a
+            libfilament-iblprefilter.a
+            libgeometry.a
+            libibl.a
+            libimage.a
+            libsmol-v.a
+            libutils.a
+            libzstd.a
+            libmercury_rust.a)
+endif ()
 configure_package_config_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryConfig.cmake.in"
         "${MERCURY_SDK_CONFIG_DIR}/MercuryConfig.cmake"
@@ -781,6 +856,7 @@ write_basic_package_version_file(
 install(FILES
         "${MERCURY_SDK_CONFIG_DIR}/MercuryConfig.cmake"
         "${MERCURY_SDK_CONFIG_DIR}/MercuryConfigVersion.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryWeb.cmake"
         DESTINATION sdk/cmake COMPONENT sdk)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryGameSdk.cmake"
         DESTINATION sdk/cmake RENAME MercuryGame.cmake COMPONENT sdk)
@@ -794,7 +870,6 @@ set(MERCURY_DEV_SDK_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src"
@@ -802,6 +877,10 @@ set(MERCURY_DEV_SDK_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
         "${MERCURY_GENERATED_DIR}"
         "${MERCURY_GENERATED_DIR}/mercury")
+if (NOT EMSCRIPTEN)
+    list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include")
+endif ()
 if (MERCURY_CXX_INCLUDE_DIR)
     list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS "${MERCURY_CXX_INCLUDE_DIR}")
 endif ()
@@ -862,11 +941,15 @@ file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
 foreach (LIB ${MERCURY_DEV_SDK_LIBRARIES})
     file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake" "  \"${LIB}\"\n")
 endforeach ()
+file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake" ")\n")
+if (NOT EMSCRIPTEN)
+    file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
+            "include(CMakeFindDependencyMacro)\n"
+            "find_dependency(Threads)\n"
+            "find_dependency(Vulkan)\n")
+endif ()
 file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
-        ")\n"
-        "include(CMakeFindDependencyMacro)\n"
-        "find_dependency(Threads)\n"
-        "find_dependency(Vulkan)\n"
+        "include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryWeb.cmake\")\n"
         "include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryGameSdk.cmake\")\n")
 
 # --------------------------------------------------------------------------

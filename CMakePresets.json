@@ -47,6 +47,36 @@
         "MERCURY_BUILD_EXAMPLES": "ON",
         "MERCURY_BUILD_TESTS": "ON"
       }
+    },
+    {
+      "name": "web-release",
+      "displayName": "Web Release (Emscripten + Ninja)",
+      "description": "WebAssembly (WebGL2) release build of the player, Web SDK and example games.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/web-release",
+      "toolchainFile": "${sourceDir}/cmake/EmscriptenToolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MERCURY_BUILD_EDITOR": "OFF",
+        "MERCURY_BUILD_EXAMPLES": "ON",
+        "MERCURY_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "web-debug",
+      "displayName": "Web Debug (Emscripten + Ninja)",
+      "description": "WebAssembly (WebGL2) debug build of the player, Web SDK and example games.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/web-debug",
+      "toolchainFile": "${sourceDir}/cmake/EmscriptenToolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MERCURY_BUILD_EDITOR": "OFF",
+        "MERCURY_BUILD_EXAMPLES": "ON",
+        "MERCURY_BUILD_TESTS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -61,6 +91,14 @@
     {
       "name": "relwithdebinfo",
       "configurePreset": "relwithdebinfo"
+    },
+    {
+      "name": "web-release",
+      "configurePreset": "web-release"
+    },
+    {
+      "name": "web-debug",
+      "configurePreset": "web-debug"
     },
     {
       "name": "check",

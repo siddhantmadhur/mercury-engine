@@ -117,6 +117,20 @@ class Project {
   std::string GetWindowTitle() const;
   int GetWindowWidth() const;
   int GetWindowHeight() const;
+  // [package] metadata used when packaging distributable builds
+  // (macOS/Linux/Web).
+  std::string GetPackageTitle() const;
+  void SetPackageTitle(std::string title);
+  std::string GetPackagePublisher() const;
+  void SetPackagePublisher(std::string publisher);
+  std::string GetPackageVersion() const;
+  void SetPackageVersion(std::string version);
+  std::string GetPackageBundleId() const;
+  void SetPackageBundleId(std::string bundle_id);
+  std::string GetPackageDescription() const;
+  void SetPackageDescription(std::string description);
+  std::string GetPackageIcon() const;
+  void SetPackageIcon(std::string res_path);
   // [build] output: a folder, absolute or relative to the root; empty if unset
   std::string GetBuildOutput() const;
   void SetBuildOutput(std::string path);

@@ -20,11 +20,15 @@ use File::Find qw(find);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
+use Getopt::Long qw(GetOptions);
 
 if ($^O ne 'linux' && $^O ne 'darwin') {
     print STDERR "OS not supported\n";
     exit 1;
 }
+
+my $want_web = 0;
+GetOptions('web' => \$want_web) or die "Usage: $0 [--web]\n";
 
 my (undef, $SCRIPT_DIR, undef) = File::Spec->splitpath(File::Spec->rel2abs($0));
 my $PROJECT_ROOT = abs_path(File::Spec->catdir($SCRIPT_DIR, '..'));
@@ -56,6 +60,7 @@ sub setup_linux {
     install_rust();
     install_cxxbridge();
     fetch_rust_deps();
+    setup_web() if $want_web;
 
     print "\nDone. Next:\n";
     print "  git submodule update --init --recursive\n";
@@ -215,6 +220,7 @@ sub setup_macos {
     install_cxxbridge();
     fetch_rust_deps();
     install_dxc_macos();
+    setup_web() if $want_web;
 
     print "\n==> Setup complete! Next steps:\n";
     print "  cmake --preset release\n";
@@ -311,4 +317,23 @@ sub run {
     my (@cmd) = @_;
     system(@cmd);
     die "command failed (@cmd): $!\n" if $? != 0;
+}
+
+sub setup_web {
+    print "==> Setting up WebAssembly (Emscripten) support...\n";
+    if (!command_exists('emcc') || !command_exists('emcmake')) {
+        if ($^O eq 'darwin' && command_exists('brew')) {
+            run('brew', 'install', 'emscripten');
+        } else {
+            die "Emscripten (emcc/emcmake) not found. Install via Homebrew (`brew install emscripten`) or activate emsdk.\n";
+        }
+    } else {
+        print "emcc found: " . command_exists('emcc') . "\n";
+    }
+    if (command_exists('rustup')) {
+        run('rustup', 'target', 'add', 'wasm32-unknown-emscripten');
+    }
+    if (command_exists('embuilder')) {
+        run('embuilder', 'build', 'contrib.glfw3');
+    }
 }

@@ -49,8 +49,10 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
     wxWindow* parent, EditorScene& scene,
     const std::vector<Templates::ScriptKind>& allowed_kinds = {});
 
-// Build Game (Release) modal dialog.
-bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene);
+// Build & Package Game (Release) modal dialog.
+bool ShowReleaseBuildDialog(
+    wxWindow* parent, EditorScene& scene,
+    ReleaseBuild::Target initial_target = ReleaseBuild::DefaultHostTarget());
 
 /**
  * @brief Asks (once) before building/running a project's C++ code

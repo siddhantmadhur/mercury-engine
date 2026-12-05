@@ -12,6 +12,10 @@
 #   #include "stb/stb_image.h", <glm/glm.hpp>, <entt/entt.hpp>, ...
 # --------------------------------------------------------------------------
 
+if (EMSCRIPTEN)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
+endif ()
+
 add_library(mercury_glm INTERFACE)
 target_include_directories(mercury_glm INTERFACE
         "${CMAKE_CURRENT_SOURCE_DIR}/glm")
@@ -66,7 +70,9 @@ target_include_directories(mercury_jolt PUBLIC
 # Jolt's version check aborts if the client disagrees about the object layer
 # width, so publish the same value its CMake build uses.
 target_compile_definitions(mercury_jolt PUBLIC JPH_OBJECT_LAYER_BITS=16)
-target_link_libraries(mercury_jolt PUBLIC Threads::Threads)
+if (NOT EMSCRIPTEN)
+    target_link_libraries(mercury_jolt PUBLIC Threads::Threads)
+endif ()
 
 # --------------------------------------------------------------------------
 # Yoga (flexbox layout for the UI Toolkit)
@@ -95,9 +101,13 @@ target_compile_definitions(mercury_miniaudio PRIVATE
         MA_NO_GENERATION)
 target_include_directories(mercury_miniaudio PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(mercury_miniaudio PUBLIC Threads::Threads)
-if (UNIX)
-    target_link_libraries(mercury_miniaudio PUBLIC ${CMAKE_DL_LIBS} m)
+if (EMSCRIPTEN)
+    target_link_libraries(mercury_miniaudio PUBLIC m)
+else ()
+    target_link_libraries(mercury_miniaudio PUBLIC Threads::Threads)
+    if (UNIX)
+        target_link_libraries(mercury_miniaudio PUBLIC ${CMAKE_DL_LIBS} m)
+    endif ()
 endif ()
 
 set(tinyxml2_BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -108,11 +118,19 @@ add_library(mercury_tinyxml2 ALIAS tinyxml2)
 # glfw
 # --------------------------------------------------------------------------
 
-set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(glfw EXCLUDE_FROM_ALL)
+if (EMSCRIPTEN)
+    # Use Emscripten's maintained GLFW 3.5 C++ port for HTML5 canvas, input,
+    # pointer lock and Gamepad API support.
+    add_library(glfw INTERFACE)
+    target_compile_options(glfw INTERFACE "--use-port=contrib.glfw3")
+    target_link_options(glfw INTERFACE "--use-port=contrib.glfw3")
+else ()
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(glfw EXCLUDE_FROM_ALL)
+endif ()
 
 # --------------------------------------------------------------------------
 # Assimp
@@ -124,7 +142,16 @@ set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "" FORCE)
 set(ASSIMP_INJECT_DEBUG_POSTFIX OFF CACHE BOOL "" FORCE)
 set(ASSIMP_INSTALL_PDB OFF CACHE BOOL "" FORCE)
 set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+if (EMSCRIPTEN)
+    set(ASSIMP_NO_EXPORT ON CACHE BOOL "" FORCE)
+endif ()
 add_subdirectory(assimp EXCLUDE_FROM_ALL)
+
+if (EMSCRIPTEN AND TARGET assimp)
+    # Emscripten's newer libc++ drops transitive <ostream> includes used by
+    # Assimp's bundled poly2tri.
+    target_compile_options(assimp PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include;ostream>)
+endif ()
 
 if (APPLE AND TARGET zlibstatic)
     # Assimp's bundled zlib defines fdopen() NULL on macOS, which breaks the
@@ -148,21 +175,102 @@ set(FILAMENT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/filament")
 set(FILAMENT_PREFIX "${CMAKE_BINARY_DIR}/_deps/filament")
 set(FILAMENT_BUILD_DIR "${FILAMENT_PREFIX}/build")
 set(FILAMENT_OUTPUT_DIR "${FILAMENT_PREFIX}/out")
-set(FILAMENT_MATC "${FILAMENT_OUTPUT_DIR}/bin/matc")
 
-set(FILAMENT_LIBRARY_NAMES
-        filament
-        backend
-        bluevk
-        filaflat
-        filabridge
-        filament-iblprefilter
-        geometry
-        ibl
-        image
-        smol-v
-        utils
-        zstd)
+if (EMSCRIPTEN)
+    set(FILAMENT_HOST_TOOLS_PREFIX "${CMAKE_BINARY_DIR}/_deps/filament-host-tools")
+    set(FILAMENT_HOST_TOOLS_BUILD "${FILAMENT_HOST_TOOLS_PREFIX}/build")
+    set(FILAMENT_HOST_TOOLS_OUT "${FILAMENT_HOST_TOOLS_PREFIX}/out")
+    set(FILAMENT_HOST_TOOLS_EXPORT "${FILAMENT_HOST_TOOLS_PREFIX}/export")
+    file(MAKE_DIRECTORY "${FILAMENT_HOST_TOOLS_EXPORT}")
+    file(RELATIVE_PATH FILAMENT_HOST_TOOLS_REL
+            "${FILAMENT_SOURCE_DIR}" "${FILAMENT_HOST_TOOLS_EXPORT}")
+    set(FILAMENT_MATC "${FILAMENT_HOST_TOOLS_OUT}/bin/matc")
+    set(FILAMENT_RESGEN "${FILAMENT_HOST_TOOLS_OUT}/bin/resgen")
+
+    # Find host C/C++ compilers (not emcc/em++) to build Filament's host tools
+    # (matc, resgen) needed during the WASM cross-compile.
+    if (CMAKE_HOST_APPLE)
+        set(HOST_C_COMPILER "/usr/bin/cc")
+        set(HOST_CXX_COMPILER "/usr/bin/c++")
+    else ()
+        find_program(HOST_C_COMPILER NAMES clang gcc cc REQUIRED)
+        find_program(HOST_CXX_COMPILER NAMES clang++ g++ c++ REQUIRED)
+    endif ()
+
+    set(FILAMENT_HOST_TOOLS_ARGS "")
+    if (CMAKE_HOST_APPLE)
+        list(APPEND FILAMENT_HOST_TOOLS_ARGS
+                "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0")
+    endif ()
+    if (CCACHE_PROGRAM)
+        list(APPEND FILAMENT_HOST_TOOLS_ARGS
+                "-DCMAKE_C_COMPILER_LAUNCHER=${CCACHE_PROGRAM}"
+                "-DCMAKE_CXX_COMPILER_LAUNCHER=${CCACHE_PROGRAM}")
+    endif ()
+
+    ExternalProject_Add(filament_host_tools
+            PREFIX "${FILAMENT_HOST_TOOLS_PREFIX}"
+            SOURCE_DIR "${FILAMENT_SOURCE_DIR}"
+            BINARY_DIR "${FILAMENT_HOST_TOOLS_BUILD}"
+            CMAKE_GENERATOR Ninja
+            CMAKE_ARGS
+            "-DCMAKE_BUILD_TYPE=Release"
+            "-DCMAKE_C_COMPILER=${HOST_C_COMPILER}"
+            "-DCMAKE_CXX_COMPILER=${HOST_CXX_COMPILER}"
+            "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+            "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${FILAMENT_HOST_TOOLS_OUT}/lib"
+            "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${FILAMENT_HOST_TOOLS_OUT}/lib"
+            "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${FILAMENT_HOST_TOOLS_OUT}/bin"
+            "-DBUILD_SHARED_LIBS=OFF"
+            "-DFILAMENT_BUILD_FILAMAT=ON"
+            "-DFILAMENT_BUILD_TESTING=OFF"
+            "-DFILAMENT_ENABLE_MATDBG=OFF"
+            "-DFILAMENT_SKIP_SAMPLES=ON"
+            "-DFILAMENT_SKIP_SDL2=ON"
+            "-DFILAMENT_SUPPORTS_METAL=OFF"
+            "-DFILAMENT_SUPPORTS_OPENGL=OFF"
+            "-DFILAMENT_SUPPORTS_VULKAN=OFF"
+            "-DFILAMENT_EXPORT_PREBUILT_EXECUTABLES_DIR=${FILAMENT_HOST_TOOLS_REL}"
+            ${FILAMENT_HOST_TOOLS_ARGS}
+            BUILD_COMMAND "${CMAKE_COMMAND}" --build "${FILAMENT_HOST_TOOLS_BUILD}"
+            --parallel --target matc resgen cmgen filamesh mipgen uberz glslminifier
+            BUILD_BYPRODUCTS "${FILAMENT_MATC}" "${FILAMENT_RESGEN}"
+            "${FILAMENT_HOST_TOOLS_OUT}/bin/cmgen"
+            "${FILAMENT_HOST_TOOLS_EXPORT}/ImportExecutables-Prebuilt.cmake"
+            INSTALL_COMMAND ""
+            UPDATE_COMMAND ""
+            DOWNLOAD_COMMAND "")
+
+    set(FILAMENT_LIBRARY_NAMES
+            filament
+            backend
+            filaflat
+            filabridge
+            filament-iblprefilter
+            geometry
+            utils
+            zstd)
+    set(FILAMENT_BUILD_BYPRODUCTS
+            "${FILAMENT_OUTPUT_DIR}/lib/libfilament.a")
+else ()
+    set(FILAMENT_MATC "${FILAMENT_OUTPUT_DIR}/bin/matc")
+    set(FILAMENT_LIBRARY_NAMES
+            filament
+            backend
+            bluevk
+            filaflat
+            filabridge
+            filament-iblprefilter
+            geometry
+            ibl
+            image
+            smol-v
+            utils
+            zstd)
+    set(FILAMENT_BUILD_BYPRODUCTS
+            "${FILAMENT_MATC}"
+            "${FILAMENT_OUTPUT_DIR}/lib/libfilament.a")
+endif ()
 
 set(FILAMENT_LIBRARIES "")
 foreach (LIBRARY ${FILAMENT_LIBRARY_NAMES})
@@ -172,9 +280,6 @@ foreach (LIBRARY ${FILAMENT_LIBRARY_NAMES})
     list(APPEND FILAMENT_LIBRARIES mercury_filament_${LIBRARY})
 endforeach ()
 
-set(FILAMENT_BUILD_BYPRODUCTS
-        "${FILAMENT_MATC}"
-        "${FILAMENT_OUTPUT_DIR}/lib/libfilament.a")
 foreach (LIBRARY ${FILAMENT_LIBRARY_NAMES})
     if (NOT LIBRARY STREQUAL "filament")
         list(APPEND FILAMENT_BUILD_BYPRODUCTS
@@ -190,13 +295,32 @@ if (CCACHE_PROGRAM)
 endif ()
 
 set(FILAMENT_PLATFORM_ARGS "")
-if (APPLE)
+if (EMSCRIPTEN)
     list(APPEND FILAMENT_PLATFORM_ARGS
-            "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+            "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+            "-DWASM=1"
+            "-DFILAMENT_BUILD_FILAMAT=OFF"
+            "-DFILAMENT_SUPPORTS_OPENGL=ON"
+            "-DFILAMENT_SUPPORTS_VULKAN=OFF"
+            "-DFILAMENT_SUPPORTS_METAL=OFF"
+            "-DFILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR=${FILAMENT_HOST_TOOLS_REL}")
+elseif (APPLE)
+    list(APPEND FILAMENT_PLATFORM_ARGS
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            "-DFILAMENT_BUILD_FILAMAT=ON"
+            "-DFILAMENT_SUPPORTS_METAL=OFF"
+            "-DFILAMENT_SUPPORTS_OPENGL=OFF"
+            "-DFILAMENT_SUPPORTS_VULKAN=ON")
     if (CMAKE_OSX_ARCHITECTURES)
         list(APPEND FILAMENT_PLATFORM_ARGS
                 "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
     endif ()
+else ()
+    list(APPEND FILAMENT_PLATFORM_ARGS
+            "-DFILAMENT_BUILD_FILAMAT=ON"
+            "-DFILAMENT_SUPPORTS_METAL=OFF"
+            "-DFILAMENT_SUPPORTS_OPENGL=OFF"
+            "-DFILAMENT_SUPPORTS_VULKAN=ON")
 endif ()
 
 set(FILAMENT_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
@@ -207,7 +331,7 @@ endif ()
 set(FILAMENT_C_COMPILER "${CMAKE_C_COMPILER}")
 set(FILAMENT_CXX_COMPILER "${CMAKE_CXX_COMPILER}")
 set(FILAMENT_LINUX_ARGS "")
-if (UNIX AND NOT APPLE)
+if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         find_program(FILAMENT_CLANG_C clang REQUIRED)
         find_program(FILAMENT_CLANG_CXX clang++ REQUIRED)
@@ -246,35 +370,46 @@ if (UNIX AND NOT APPLE)
     endif ()
 endif ()
 
+set(FILAMENT_EXT_DEPENDS "")
+set(FILAMENT_BUILD_TARGETS filament filament-iblprefilter geometry)
+if (EMSCRIPTEN)
+    list(APPEND FILAMENT_EXT_DEPENDS filament_host_tools)
+else ()
+    list(PREPEND FILAMENT_BUILD_TARGETS matc)
+endif ()
+
+set(FILAMENT_COMPILER_ARGS "")
+if (NOT EMSCRIPTEN)
+    list(APPEND FILAMENT_COMPILER_ARGS
+            "-DCMAKE_C_COMPILER=${FILAMENT_C_COMPILER}"
+            "-DCMAKE_CXX_COMPILER=${FILAMENT_CXX_COMPILER}")
+endif ()
+
 ExternalProject_Add(filament_ext
         PREFIX "${FILAMENT_PREFIX}"
         SOURCE_DIR "${FILAMENT_SOURCE_DIR}"
         BINARY_DIR "${FILAMENT_BUILD_DIR}"
+        DEPENDS ${FILAMENT_EXT_DEPENDS}
         CMAKE_GENERATOR Ninja
         CMAKE_ARGS
         "-DCMAKE_BUILD_TYPE=${FILAMENT_BUILD_TYPE}"
         "-DCMAKE_INSTALL_PREFIX=${FILAMENT_PREFIX}/install"
-        "-DCMAKE_C_COMPILER=${FILAMENT_C_COMPILER}"
-        "-DCMAKE_CXX_COMPILER=${FILAMENT_CXX_COMPILER}"
         "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
         "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/lib"
         "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/lib"
         "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/bin"
         "-DBUILD_SHARED_LIBS=OFF"
-        "-DFILAMENT_BUILD_FILAMAT=ON"
         "-DFILAMENT_BUILD_TESTING=OFF"
         "-DFILAMENT_ENABLE_MATDBG=OFF"
         "-DFILAMENT_SKIP_SAMPLES=ON"
         "-DFILAMENT_SKIP_SDL2=ON"
-        "-DFILAMENT_SUPPORTS_METAL=OFF"
-        "-DFILAMENT_SUPPORTS_OPENGL=OFF"
-        "-DFILAMENT_SUPPORTS_VULKAN=ON"
+        ${FILAMENT_COMPILER_ARGS}
         ${FILAMENT_PLATFORM_ARGS}
         ${FILAMENT_LINUX_ARGS}
         ${FILAMENT_C_COMPILER_LAUNCHER}
         ${FILAMENT_CXX_COMPILER_LAUNCHER}
         BUILD_COMMAND "${CMAKE_COMMAND}" --build "${FILAMENT_BUILD_DIR}"
-        --parallel --target matc filament filament-iblprefilter geometry
+        --parallel --target ${FILAMENT_BUILD_TARGETS}
         BUILD_BYPRODUCTS ${FILAMENT_BUILD_BYPRODUCTS}
         INSTALL_COMMAND ""
         UPDATE_COMMAND ""
@@ -303,7 +438,7 @@ if (APPLE)
     target_link_libraries(mercury_filament INTERFACE
             "-framework CoreFoundation"
             "-framework Foundation")
-elseif (UNIX)
+elseif (UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(mercury_filament INTERFACE
             ${CMAKE_DL_LIBS} Threads::Threads)
 endif ()
