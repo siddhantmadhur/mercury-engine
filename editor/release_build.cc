@@ -252,6 +252,43 @@ std::string JsonStringArray(const std::vector<std::string>& items) {
   return out;
 }
 
+std::string BuildPackMetadataJson(const fs::path& output_dir,
+                                  const std::vector<std::string>& pack_files) {
+  std::string out = "{";
+  bool first = true;
+  std::error_code ec;
+  char buf[65536];
+  for (const std::string& name : pack_files) {
+    if (!first) out += ", ";
+    first = false;
+    uint64_t size = 0;
+    std::string hash_hex;
+    const fs::path file_path = output_dir / name;
+    if (fs::is_regular_file(file_path, ec)) {
+      std::ifstream in(file_path, std::ios::binary);
+      if (in) {
+        uint64_t fnv = 14695981039346656037ULL;
+        constexpr uint64_t kFnvPrime = 1099511628211ULL;
+        while (in) {
+          in.read(buf, sizeof(buf));
+          const std::streamsize count = in.gcount();
+          if (count <= 0) break;
+          size += static_cast<uint64_t>(count);
+          for (std::streamsize i = 0; i < count; ++i) {
+            fnv ^= static_cast<unsigned char>(buf[i]);
+            fnv *= kFnvPrime;
+          }
+        }
+        hash_hex = std::format("{:016x}", fnv);
+      }
+    }
+    out += std::format("\"{}\":{{\"size\":{},\"hash\":\"{}\"}}",
+                       EscapeJson(name), size, hash_hex);
+  }
+  out += "}";
+  return out;
+}
+
 bool ReadTextFile(const fs::path& path, std::string& content,
                   std::string* error) {
   std::ifstream in(path, std::ios::binary);
@@ -498,6 +535,8 @@ bool ReleaseBuild::RenderWebPackage(const fs::path& template_dir,
   const std::string title =
       metadata.title.empty() ? "Mercury Game" : metadata.title;
 
+  const std::string cache_scope =
+      metadata.bundle_id.empty() ? Slugify(title) : metadata.bundle_id;
   ReplaceAll(html, "@TITLE@", EscapeHtml(title));
   ReplaceAll(html, "@PUBLISHER@", EscapeHtml(metadata.publisher));
   ReplaceAll(html, "@DESCRIPTION@", EscapeHtml(metadata.description));
@@ -508,6 +547,9 @@ bool ReleaseBuild::RenderWebPackage(const fs::path& template_dir,
   ReplaceAll(html, "@JS_FILE@", EscapeHtml(js_filename));
   ReplaceAll(html, "@WASM_FILE@", EscapeJsSingleQuote(wasm_filename));
   ReplaceAll(html, "@PACK_FILES@", JsonStringArray(pack_files));
+  ReplaceAll(html, "@PACK_META@",
+             BuildPackMetadataJson(output_dir, pack_files));
+  ReplaceAll(html, "@CACHE_SCOPE@", EscapeJson(cache_scope));
 
   if (!os::WriteFileAtomic(output_dir / "index.html", html)) {
     if (error) *error = "could not write index.html";

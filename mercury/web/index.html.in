@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Cache-Control" content="no-cache">
   <title>@TITLE@</title>
   <meta name="author" content="@PUBLISHER@">
   <meta name="description" content="@DESCRIPTION@">
@@ -111,6 +112,8 @@
   <script>
     (function () {
       const PACK_FILES = @PACK_FILES@;
+      const PACK_META = @PACK_META@;
+      const CACHE_SCOPE = "@CACHE_SCOPE@";
       const canvas = document.getElementById('canvas');
       const overlay = document.getElementById('overlay');
       const fill = document.getElementById('progress-fill');
@@ -140,23 +143,268 @@
 
       canvas.addEventListener('pointerdown', () => canvas.focus());
 
-      async function fetchAllPacks() {
-        const loaded = [];
-        let completed = 0;
-        const results = await Promise.all(PACK_FILES.map(async (name) => {
-          const resp = await fetch(name);
-          if (!resp.ok) {
-            throw new Error(`Failed to load ${name} (HTTP ${resp.status})`);
-          }
+      function formatMB(bytes) {
+        return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      }
+
+      function basePathUrl() {
+        return new URL('.', window.location.href).href;
+      }
+
+      function packCacheKey(name) {
+        const url = new URL(name, basePathUrl());
+        const meta = PACK_META[name];
+        if (meta && meta.hash) {
+          url.searchParams.set('v', meta.hash);
+        }
+        return url.href;
+      }
+
+      function createPackStore() {
+        const scope = 'mercury-packs:' + (CACHE_SCOPE || 'game') + ':' +
+          window.location.pathname.replace(/\/[^/]*$/, '/');
+        if ('caches' in window) {
+          let cachePromise = null;
+          const openCache = () => {
+            if (!cachePromise) cachePromise = caches.open(scope);
+            return cachePromise;
+          };
+          return {
+            async get(key, expectedSize) {
+              try {
+                const cache = await openCache();
+                const match = await cache.match(key);
+                if (!match) return null;
+                const buf = await match.arrayBuffer();
+                if (expectedSize > 0 && buf.byteLength !== expectedSize) {
+                  await cache.delete(key);
+                  return null;
+                }
+                return new Uint8Array(buf);
+              } catch (_) {
+                return null;
+              }
+            },
+            async put(key, bytes) {
+              try {
+                const cache = await openCache();
+                await cache.put(key, new Response(bytes, {
+                  headers: {
+                    'Content-Type': 'application/octet-stream',
+                    'Content-Length': String(bytes.byteLength)
+                  }
+                }));
+              } catch (_) {}
+            },
+            async prune(validKeys) {
+              try {
+                const cache = await openCache();
+                const reqs = await cache.keys();
+                await Promise.all(reqs.map((req) => {
+                  if (!validKeys.has(req.url)) return cache.delete(req);
+                }));
+              } catch (_) {}
+            }
+          };
+        }
+        if ('indexedDB' in window) {
+          const openDb = () => new Promise((resolve, reject) => {
+            const req = indexedDB.open(scope, 1);
+            req.onupgradeneeded = () => {
+              if (!req.result.objectStoreNames.contains('packs')) {
+                req.result.createObjectStore('packs');
+              }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+          let dbPromise = null;
+          const getDb = () => {
+            if (!dbPromise) dbPromise = openDb();
+            return dbPromise;
+          };
+          return {
+            async get(key, expectedSize) {
+              try {
+                const db = await getDb();
+                const entry = await new Promise((resolve, reject) => {
+                  const tx = db.transaction('packs', 'readonly');
+                  const r = tx.objectStore('packs').get(key);
+                  r.onsuccess = () => resolve(r.result);
+                  r.onerror = () => reject(r.error);
+                });
+                if (!entry || !entry.blob) return null;
+                const buf = await entry.blob.arrayBuffer();
+                if (expectedSize > 0 && buf.byteLength !== expectedSize) {
+                  return null;
+                }
+                return new Uint8Array(buf);
+              } catch (_) {
+                return null;
+              }
+            },
+            async put(key, bytes) {
+              try {
+                const db = await getDb();
+                const blob = new Blob([bytes], { type: 'application/octet-stream' });
+                await new Promise((resolve, reject) => {
+                  const tx = db.transaction('packs', 'readwrite');
+                  tx.objectStore('packs').put({ blob: blob }, key);
+                  tx.oncomplete = resolve;
+                  tx.onerror = () => reject(tx.error);
+                });
+              } catch (_) {}
+            },
+            async prune(validKeys) {
+              try {
+                const db = await getDb();
+                await new Promise((resolve, reject) => {
+                  const tx = db.transaction('packs', 'readwrite');
+                  const store = tx.objectStore('packs');
+                  const req = store.getAllKeys();
+                  req.onsuccess = () => {
+                    for (const k of req.result) {
+                      if (!validKeys.has(k)) store.delete(k);
+                    }
+                  };
+                  tx.oncomplete = resolve;
+                  tx.onerror = () => reject(tx.error);
+                });
+              } catch (_) {}
+            }
+          };
+        }
+        return {
+          async get() { return null; },
+          async put() {},
+          async prune() {}
+        };
+      }
+
+      async function readResponseBytes(resp, onChunk) {
+        if (!resp.body || !resp.body.getReader) {
           const buf = await resp.arrayBuffer();
-          completed += 1;
-          const pct = Math.round((completed / Math.max(1, PACK_FILES.length)) * 100);
+          onChunk(buf.byteLength);
+          return new Uint8Array(buf);
+        }
+        const total = Number(resp.headers.get('Content-Length')) || 0;
+        const reader = resp.body.getReader();
+        if (total > 0) {
+          const out = new Uint8Array(total);
+          let offset = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (offset + value.byteLength <= out.byteLength) {
+              out.set(value, offset);
+              offset += value.byteLength;
+              onChunk(value.byteLength);
+            } else {
+              const merged = new Uint8Array(offset + value.byteLength);
+              merged.set(out.subarray(0, offset));
+              merged.set(value, offset);
+              const tail = [merged];
+              onChunk(value.byteLength);
+              while (true) {
+                const nxt = await reader.read();
+                if (nxt.done) break;
+                tail.push(nxt.value);
+                onChunk(nxt.value.byteLength);
+              }
+              const len = tail.reduce((s, c) => s + c.byteLength, 0);
+              const full = new Uint8Array(len);
+              let pos = 0;
+              for (const c of tail) { full.set(c, pos); pos += c.byteLength; }
+              return full;
+            }
+          }
+          return offset === total ? out : out.subarray(0, offset);
+        }
+        const chunks = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          onChunk(value.byteLength);
+        }
+        const out = new Uint8Array(received);
+        let pos = 0;
+        for (const c of chunks) { out.set(c, pos); pos += c.byteLength; }
+        return out;
+      }
+
+      async function fetchAllPacks() {
+        const store = createPackStore();
+        const totalExpectedBytes = PACK_FILES.reduce((sum, name) => {
+          const m = PACK_META[name];
+          return sum + (m && m.size > 0 ? m.size : 0);
+        }, 0);
+        let loadedBytes = 0;
+        let cachedCount = 0;
+        let completedCount = 0;
+        const results = new Array(PACK_FILES.length);
+        const validKeys = new Set();
+
+        function updateProgress(lastName, fromCache) {
+          let pct = 0;
+          if (totalExpectedBytes > 0) {
+            pct = Math.min(100, Math.round((loadedBytes / totalExpectedBytes) * 100));
+          } else {
+            pct = Math.round((completedCount / Math.max(1, PACK_FILES.length)) * 100);
+          }
           fill.style.width = pct + '%';
-          statusText.textContent = `Loaded ${name} (${completed}/${PACK_FILES.length})`;
-          return [name, new Uint8Array(buf)];
-        }));
-        for (const item of results) loaded.push(item);
-        return loaded;
+          if (totalExpectedBytes > 0) {
+            const source = fromCache ? 'cache' : 'network';
+            statusText.textContent = `Loading ${lastName} from ${source} (${formatMB(loadedBytes)} / ${formatMB(totalExpectedBytes)})`;
+          } else {
+            statusText.textContent = `Loaded ${lastName} (${completedCount}/${PACK_FILES.length})`;
+          }
+        }
+
+        let nextIndex = 0;
+        const workerCount = Math.min(2, PACK_FILES.length);
+        async function worker() {
+          while (nextIndex < PACK_FILES.length) {
+            const idx = nextIndex++;
+            const name = PACK_FILES[idx];
+            const meta = PACK_META[name] || {};
+            const expectedSize = meta.size || 0;
+            const cacheKey = packCacheKey(name);
+            if (meta.hash) validKeys.add(cacheKey);
+
+            let bytes = meta.hash ? await store.get(cacheKey, expectedSize) : null;
+            if (bytes) {
+              cachedCount += 1;
+              completedCount += 1;
+              loadedBytes += bytes.byteLength;
+              updateProgress(name, true);
+              results[idx] = [name, bytes];
+              continue;
+            }
+
+            const resp = await fetch(name, { cache: 'no-cache' });
+            if (!resp.ok) {
+              throw new Error(`Failed to load ${name} (HTTP ${resp.status})`);
+            }
+            bytes = await readResponseBytes(resp, (delta) => {
+              loadedBytes += delta;
+              updateProgress(name, false);
+            });
+            if (meta.hash) {
+              await store.put(cacheKey, bytes);
+            }
+            completedCount += 1;
+            updateProgress(name, false);
+            results[idx] = [name, bytes];
+          }
+        }
+
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        await store.prune(validKeys);
+        console.log(`[Mercury] Packs ready: ${PACK_FILES.length} total (${cachedCount} from browser cache)`);
+        return results;
       }
 
       async function start() {
