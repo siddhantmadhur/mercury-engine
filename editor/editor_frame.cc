@@ -367,6 +367,10 @@ void EditorFrame::BuildMenuBar() {
   window_menu_->Append(kIdWinResetLayout, "Reset Window Layout");
   mb->Append(window_menu_, "&Window");
 
+  auto* help_menu = new wxMenu();
+  help_menu->Append(wxID_ABOUT, "About Mercury Editor");
+  mb->Append(help_menu, "&Help");
+
   SetMenuBar(mb);
 }
 
@@ -698,6 +702,9 @@ void EditorFrame::SetupMenuBindings() {
         if (on_trust_systems_) on_trust_systems_();
       },
       kIdProjectTrustSystems);
+  Bind(
+      wxEVT_MENU, [this](wxCommandEvent&) { ShowAboutDialog(this); },
+      wxID_ABOUT);
 
   Bind(
       wxEVT_MENU,

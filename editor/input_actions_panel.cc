@@ -868,7 +868,7 @@ void InputActionsPanel::RefreshProperties() {
           new wxTextCtrl(props_scroll_, wxID_ANY, wxString::FromUTF8(snippet),
                          wxDefaultPosition, wxSize(-1, 68),
                          wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP);
-      code->SetFont(MonospaceFont(9));
+      code->SetFont(MonospaceFont());
       props_sizer_->Add(code, 0, wxEXPAND | wxBOTTOM, 4);
 
       auto* copy_btn = new wxButton(props_scroll_, wxID_ANY, "Copy Snippet");

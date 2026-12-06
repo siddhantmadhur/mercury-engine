@@ -56,14 +56,29 @@ std::vector<MeasureTextCacheEntry>& MeasureTextCache() {
 }
 }  // namespace
 
+namespace {
+
+int DefaultBodyPointSize() {
+  if (wxNORMAL_FONT && wxNORMAL_FONT->IsOk()) {
+    const int pts = wxNORMAL_FONT->GetPointSize();
+    if (pts > 0) return pts;
+  }
+  const wxFont gui = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+  const int pts = gui.IsOk() ? gui.GetPointSize() : 0;
+  return pts > 0 ? pts : 10;
+}
+
+}  // namespace
+
 wxFont MonospaceFont(int point_delta) {
-  wxFont font(wxFontInfo(9 + point_delta).Family(wxFONTFAMILY_TELETYPE));
-  return font;
+  const int points = std::max(7, DefaultBodyPointSize() + point_delta);
+  return wxFont(wxFontInfo(points).Family(wxFONTFAMILY_TELETYPE));
 }
 
 wxFont ScaledMonospaceFont(int scale_percent, int point_delta) {
   const double scale = std::clamp(scale_percent, 50, 300) / 100.0;
-  const double points = std::max(6.0, (9.0 + point_delta) * scale);
+  const double points = std::max(
+      6.0, (static_cast<double>(DefaultBodyPointSize()) + point_delta) * scale);
   return wxFont(wxFontInfo(points).Family(wxFONTFAMILY_TELETYPE));
 }
 

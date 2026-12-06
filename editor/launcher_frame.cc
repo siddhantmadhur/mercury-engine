@@ -80,6 +80,11 @@ void LauncherFrame::BuildLayout() {
   title_box->Add(title, 0);
   title_box->Add(sub, 0, wxTOP, 2);
 
+  auto* about_btn = new wxButton(hdr, wxID_ANY, "About...");
+  ApplyButtonPadding(about_btn, 10);
+  about_btn->Bind(wxEVT_BUTTON,
+                  [this](wxCommandEvent&) { ShowAboutDialog(this); });
+
   auto* prefs_btn = new wxButton(hdr, wxID_ANY, "Preferences...");
   ApplyButtonIconAndPadding(prefs_btn, EditorIcon::kPreferences);
   prefs_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -87,6 +92,7 @@ void LauncherFrame::BuildLayout() {
   });
 
   hdr_s->Add(title_box, 1, wxALIGN_CENTER_VERTICAL | wxALL, 12);
+  hdr_s->Add(about_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
   hdr_s->Add(prefs_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
   hdr->SetSizer(hdr_s);
   root->Add(hdr, 0, wxEXPAND);

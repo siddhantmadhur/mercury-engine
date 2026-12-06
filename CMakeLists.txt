@@ -42,11 +42,23 @@ project(MercuryEngine VERSION 1.0.0 LANGUAGES C CXX ASM)
 
 # One version source. The generated version.h is what every engine component,
 # the extension ABI check and the SDK's package version use. A non-release
-# build carries a -dev suffix; extension compatibility is compared on
-# major.minor, so that suffix (and a patch release) never rejects a module.
-set(MERCURY_VERSION_STRING "${PROJECT_VERSION}")
-if (NOT CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(MERCURY_VERSION_STRING "${PROJECT_VERSION}-dev")
+# build carries a -dev suffix; Release builds pick up the release tag when
+# present (e.g. release/1.0 or 1.0-rc.1). Extension compatibility compares
+# major.minor, so pre-release/tag suffixes never reject a module.
+set(MERCURY_RELEASE_TAG "" CACHE STRING
+        "Optional release tag override (used on Release builds)")
+include(cmake/MercuryVersion.cmake)
+mercury_resolve_version("${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_VERSION}"
+        "${CMAKE_BUILD_TYPE}" MERCURY_VERSION_STRING MERCURY_VERSION_TAG
+        MERCURY_GIT_COMMIT)
+if (CMAKE_BUILD_TYPE)
+    set(MERCURY_BUILD_TYPE_STRING "${CMAKE_BUILD_TYPE}")
+else ()
+    set(MERCURY_BUILD_TYPE_STRING "Default")
+endif ()
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git/HEAD")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/.git/HEAD")
 endif ()
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/mercury")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.h.in"
@@ -614,12 +626,29 @@ if (MERCURY_BUILD_TESTS)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
                 mcp_prefs_dialog_smoke)
 
+        add_executable(about_dialog_smoke
+                tests/about_dialog_smoke.cc)
+        target_link_libraries(about_dialog_smoke
+                PRIVATE mercury_editor_lib)
+        mercury_link_mcp_tools(about_dialog_smoke)
+        mercury_link_rust(about_dialog_smoke EDITOR)
+        set_target_properties(about_dialog_smoke PROPERTIES
+                EXCLUDE_FROM_ALL TRUE)
+        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
+                about_dialog_smoke)
+
         mercury_add_test(editor_test EDITOR
                 tests/editor_templates_test.cc
+                tests/editor_version_test.cc
                 tests/lore_config_test.cc
                 tests/project_scaffold_test.cc
                 tests/release_build_test.cc
                 tests/test_paths.h)
+
+        add_test(NAME editor_version_cmake_test
+                COMMAND "${CMAKE_COMMAND}"
+                        "-DMERCURY_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/version_cmake_test.cmake")
 
         mercury_add_test(project_trust_test EDITOR
                 tests/project_trust_test.cc)

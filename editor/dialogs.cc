@@ -33,6 +33,7 @@
 #include "project_trust.h"
 #include "scripting/type_registry.h"
 #include "templates.h"
+#include "version.h"
 #include "wx_theme.h"
 
 namespace Mercury::EditorUI {
@@ -1285,6 +1286,250 @@ std::optional<std::string> ShowAddComponentDialog(wxWindow* parent,
   dlg.CenterOnParent();
   if (dlg.ShowModal() != wxID_OK) return std::nullopt;
   return chosen;
+}
+
+EditorVersionInfo GetEditorVersionInfo() {
+  EditorVersionInfo info;
+  info.version = MERCURY_VERSION_STRING;
+  info.tag = MERCURY_VERSION_TAG;
+  info.commit = MERCURY_GIT_COMMIT;
+  info.build_type = MERCURY_BUILD_TYPE;
+  return info;
+}
+
+std::string FormatEditorVersionDisplay(const EditorVersionInfo& info) {
+  std::string text = "Version " + info.version;
+  if (!info.tag.empty() && info.tag != info.version) {
+    text += " (" + info.tag + ")";
+  }
+  return text;
+}
+
+std::string FormatEditorVersionClipboardText(const EditorVersionInfo& info) {
+  std::string out = "Mercury Editor " + info.version;
+  if (!info.tag.empty()) out += "\nRelease Tag: " + info.tag;
+  if (!info.build_type.empty()) out += "\nBuild: " + info.build_type;
+  if (!info.commit.empty()) out += "\nCommit: " + info.commit;
+  return out;
+}
+
+const std::vector<ThirdPartyCredit>& GetThirdPartyCredits() {
+  static const std::vector<ThirdPartyCredit> kCredits = {
+      {"Filament", "Apache License 2.0",
+       "Real-time physically based rendering engine.\n"
+       "Copyright (c) Google LLC / Filament Authors.\n"
+       "Licensed under the Apache License, Version 2.0."},
+      {"EnTT", "MIT License",
+       "Entity-Component-System (ECS) library.\n"
+       "Copyright (c) 2017-2021 Michele Caini, author of EnTT.\n"
+       "Licensed under the MIT License."},
+      {"Jolt Physics", "MIT License",
+       "Multi-core friendly rigid body physics and collision detection.\n"
+       "Copyright 2021 Jorrit Rouwe.\n"
+       "Licensed under the MIT License."},
+      {"Yoga", "MIT License",
+       "Cross-platform Flexbox layout engine for Mercury UI.\n"
+       "Copyright (c) Facebook, Inc. and its affiliates.\n"
+       "Licensed under the MIT License."},
+      {"Assimp", "BSD 3-Clause License",
+       "Open Asset Import Library for 3D model loading.\n"
+       "Copyright (c) 2006-2026, assimp team. All rights reserved.\n"
+       "Licensed under the 3-Clause BSD License."},
+      {"GLFW", "zlib/libpng License",
+       "Multi-platform windowing, OpenGL/Vulkan context, and input.\n"
+       "Copyright (c) 2002-2006 Marcus Geelnard; 2006-2019 Camilla Lowy.\n"
+       "Licensed under the zlib/libpng License."},
+      {"GLM", "Happy Bunny / MIT License",
+       "OpenGL Mathematics header-only math library.\n"
+       "Licensed under The Happy Bunny License or MIT License."},
+      {"meshoptimizer", "MIT License",
+       "Mesh indexing, vertex cache optimization, and simplification.\n"
+       "Copyright (c) 2016-2026 Arseny Kapoulkine.\n"
+       "Licensed under the MIT License."},
+      {"miniaudio", "Unlicense / MIT-0",
+       "Audio playback and device abstraction library.\n"
+       "Copyright 2026 David Reid.\n"
+       "Dual-licensed under Public Domain (Unlicense) and MIT-0."},
+      {"NanoSVG", "zlib License",
+       "Simple stupid SVG parser and rasterizer.\n"
+       "Copyright (c) 2013-14 Mikko Mononen.\n"
+       "Licensed under the zlib License."},
+      {"stb", "Public Domain / MIT License",
+       "Single-file public domain libraries (stb_image, stb_truetype, etc.).\n"
+       "Copyright (c) 2017 Sean Barrett.\n"
+       "Dual-licensed under Public Domain (Unlicense) and MIT License."},
+      {"TinyXML-2", "zlib License",
+       "Lightweight C++ XML parser.\n"
+       "Licensed under the zlib License."},
+      {"toml++", "MIT License",
+       "Header-only TOML parser and serializer for Mercury text formats.\n"
+       "Copyright (c) Mark Gillard.\n"
+       "Licensed under the MIT License."},
+      {"nlohmann/json", "MIT License",
+       "JSON for Modern C++.\n"
+       "Copyright (c) 2013-2025 Niels Lohmann.\n"
+       "Licensed under the MIT License."},
+      {"wxWidgets", "wxWindows Library Licence",
+       "Cross-platform native GUI toolkit powering Mercury Editor.\n"
+       "Licensed under the wxWindows Library Licence (LGPL with static "
+       "linking exception)."},
+      {"cxx", "MIT / Apache-2.0",
+       "Safe interop between Rust and C++.\n"
+       "Dual-licensed under the MIT and Apache 2.0 Licenses."},
+      {"zlib", "zlib License",
+       "General-purpose lossless data compression library."},
+      {"Zstandard (zstd)", "BSD 3-Clause / GPLv2",
+       "Fast real-time compression algorithm (bundled via Filament)."},
+      {"MoltenVK", "Apache License 2.0",
+       "Vulkan portability layer over Apple Metal on macOS."},
+  };
+  return kCredits;
+}
+
+void ShowAboutDialog(wxWindow* parent) {
+  const EditorVersionInfo info = GetEditorVersionInfo();
+  const auto& credits = GetThirdPartyCredits();
+
+  wxDialog dlg(parent, wxID_ANY, "About Mercury Editor", wxDefaultPosition,
+               wxSize(560, 440), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  dlg.SetName("about_dialog");
+  auto* root = new wxBoxSizer(wxVERTICAL);
+
+  auto* title = new wxStaticText(&dlg, wxID_ANY, "Mercury Editor");
+  title->SetFont(HeaderFont(14));
+  root->Add(title, 0, wxLEFT | wxRIGHT | wxTOP, 16);
+
+  auto* version_lbl = new wxStaticText(
+      &dlg, wxID_ANY, wxString::FromUTF8(FormatEditorVersionDisplay(info)));
+  version_lbl->SetName("about_version_text");
+  version_lbl->SetFont(HeaderFont(1));
+  version_lbl->SetForegroundColour(
+      wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  root->Add(version_lbl, 0, wxLEFT | wxRIGHT | wxTOP, 6);
+
+  auto* notebook = new wxNotebook(&dlg, wxID_ANY);
+  notebook->SetName("about_notebook");
+
+  // --- About tab ---
+  auto* about_panel = new wxPanel(notebook);
+  auto* about_box = new wxBoxSizer(wxVERTICAL);
+  auto* grid = new wxFlexGridSizer(2, 10, 16);
+  grid->AddGrowableCol(1, 1);
+
+  auto add_row = [&](const char* label, const std::string& value,
+                     const char* name, bool mono = false) {
+    auto* k = new wxStaticText(about_panel, wxID_ANY, label);
+    k->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    auto* v =
+        new wxStaticText(about_panel, wxID_ANY, wxString::FromUTF8(value));
+    v->SetName(name);
+    if (mono) v->SetFont(MonospaceFont());
+    grid->Add(k, 0, wxALIGN_CENTER_VERTICAL);
+    grid->Add(v, 1, wxALIGN_CENTER_VERTICAL);
+  };
+
+  add_row("Engine Version:", info.version, "about_engine_version");
+  if (!info.tag.empty()) {
+    add_row("Release Tag:", info.tag, "about_release_tag");
+  }
+  if (!info.build_type.empty()) {
+    add_row("Build Type:", info.build_type, "about_build_type");
+  }
+  if (!info.commit.empty()) {
+    add_row("Git Commit:", info.commit, "about_commit", true);
+  }
+  add_row("License:", "Mozilla Public License 2.0", "about_license");
+
+  about_box->Add(grid, 0, wxEXPAND | wxALL, 14);
+  about_panel->SetSizer(about_box);
+  notebook->AddPage(about_panel, "About", true);
+
+  // --- Third-Party Credits tab ---
+  auto* credits_panel = new wxPanel(notebook);
+  auto* credits_box = new wxBoxSizer(wxVERTICAL);
+
+  auto* credits_intro = new wxStaticText(
+      credits_panel, wxID_ANY,
+      "Mercury Engine and Mercury Editor incorporate the following third-party "
+      "software:");
+  credits_intro->SetForegroundColour(
+      wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  credits_box->Add(credits_intro, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+
+  auto* credits_list =
+      new wxListCtrl(credits_panel, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                     wxLC_REPORT | wxLC_SINGLE_SEL);
+  credits_list->SetName("about_credits_list");
+  credits_list->InsertColumn(0, "Library", wxLIST_FORMAT_LEFT, 170);
+  credits_list->InsertColumn(1, "License", wxLIST_FORMAT_LEFT, 290);
+  for (size_t i = 0; i < credits.size(); ++i) {
+    const long row = credits_list->InsertItem(
+        static_cast<long>(i), wxString::FromUTF8(credits[i].name));
+    credits_list->SetItem(row, 1, wxString::FromUTF8(credits[i].license));
+  }
+  credits_box->Add(credits_list, 1, wxEXPAND | wxALL, 10);
+
+  auto* detail_ctrl = new wxTextCtrl(
+      credits_panel, wxID_ANY,
+      credits.empty() ? wxString() : wxString::FromUTF8(credits[0].notice),
+      wxDefaultPosition, wxSize(-1, 78),
+      wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
+  detail_ctrl->SetName("about_credit_details");
+  credits_box->Add(detail_ctrl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+  if (!credits.empty()) {
+    credits_list->SetItemState(0, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
+  }
+  credits_list->Bind(
+      wxEVT_LIST_ITEM_SELECTED, [&credits, detail_ctrl](wxListEvent& evt) {
+        const long idx = evt.GetIndex();
+        if (idx >= 0 && static_cast<size_t>(idx) < credits.size()) {
+          detail_ctrl->SetValue(wxString::FromUTF8(credits[idx].notice));
+        }
+      });
+  credits_list->Bind(wxEVT_SIZE, [credits_list](wxSizeEvent& evt) {
+    const int w = credits_list->GetClientSize().x;
+    const int lib_w = std::clamp(w * 36 / 100, 140, 220);
+    credits_list->SetColumnWidth(0, lib_w);
+    credits_list->SetColumnWidth(1, std::max(160, w - lib_w - 8));
+    evt.Skip();
+  });
+
+  credits_panel->SetSizer(credits_box);
+  notebook->AddPage(credits_panel, "Third-Party Credits");
+
+  root->Add(notebook, 1, wxEXPAND | wxALL, 12);
+
+  auto* btns = new wxBoxSizer(wxHORIZONTAL);
+  auto* copy_btn = new wxButton(&dlg, wxID_ANY, "Copy Version Info");
+  copy_btn->SetName("about_copy_btn");
+  ApplyButtonPadding(copy_btn, 10);
+  auto* close_btn = new wxButton(&dlg, wxID_OK, "Close");
+  ApplyButtonPadding(close_btn, 12);
+  close_btn->SetDefault();
+  btns->Add(copy_btn, 0);
+  btns->AddStretchSpacer();
+  btns->Add(close_btn, 0);
+  root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+  copy_btn->Bind(wxEVT_BUTTON, [info, copy_btn](wxCommandEvent&) {
+    if (wxTheClipboard && wxTheClipboard->Open()) {
+      wxTheClipboard->SetData(new wxTextDataObject(
+          wxString::FromUTF8(FormatEditorVersionClipboardText(info))));
+      wxTheClipboard->Close();
+      copy_btn->SetLabel("Copied");
+    }
+  });
+
+  dlg.SetSizer(root);
+  dlg.SetMinSize(wxSize(500, 380));
+  dlg.SetSize(wxSize(560, 440));
+  if (parent) {
+    dlg.CenterOnParent();
+  } else {
+    dlg.CentreOnScreen();
+  }
+  dlg.ShowModal();
 }
 
 }  // namespace Mercury::EditorUI

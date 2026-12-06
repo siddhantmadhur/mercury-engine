@@ -107,6 +107,9 @@ bool MercuryEditorApp::OnInit() {
   wxInitAllImageHandlers();
   SetAppName("Mercury Editor");
   SetAppDisplayName("Mercury Editor");
+  Bind(
+      wxEVT_MENU, [this](wxCommandEvent&) { ShowAboutDialog(GetTopWindow()); },
+      wxID_ABOUT);
 
   std::filesystem::path initial_project;
   std::string initial_map;

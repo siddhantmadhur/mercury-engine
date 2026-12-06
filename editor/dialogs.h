@@ -87,6 +87,29 @@ bool ShowDeleteConfirmDialog(wxWindow* parent,
 std::optional<std::string> ShowAddComponentDialog(wxWindow* parent,
                                                   const MapNode& node);
 
+struct EditorVersionInfo {
+  std::string version;
+  std::string tag;
+  std::string commit;
+  std::string build_type;
+};
+
+struct ThirdPartyCredit {
+  std::string name;
+  std::string license;
+  std::string notice;
+};
+
+// Returns the version metadata compiled into the editor from version.h.
+EditorVersionInfo GetEditorVersionInfo();
+std::string FormatEditorVersionDisplay(const EditorVersionInfo& info);
+std::string FormatEditorVersionClipboardText(const EditorVersionInfo& info);
+const std::vector<ThirdPartyCredit>& GetThirdPartyCredits();
+
+// About Mercury Editor modal dialog showing version, release tag, build,
+// git commit details, and third-party library attributions.
+void ShowAboutDialog(wxWindow* parent);
+
 }  // namespace Mercury::EditorUI
 
 #endif  // MERCURY_EDITOR_DIALOGS_H
