@@ -6,6 +6,7 @@
 
 #include <wx/colordlg.h>
 #include <wx/dcbuffer.h>
+#include <wx/display.h>
 #include <wx/settings.h>
 
 #include <algorithm>
@@ -181,6 +182,74 @@ wxGraphicsFont CachedGraphicsFont(wxGraphicsContext* gc, const wxFont& font,
 void ClearThemeCaches() {
   GraphicsFontCache().clear();
   MeasureTextCache().clear();
+}
+
+void CaptureWindowGeometry(const wxTopLevelWindow& window,
+                           WindowGeometry& out) {
+  const bool maximized = window.IsMaximized();
+  const bool iconized = window.IsIconized();
+  if (!maximized && !iconized) {
+    const wxRect rect = window.GetRect();
+    if (rect.width > 0 && rect.height > 0) {
+      out.has_geometry = true;
+      out.x = rect.x;
+      out.y = rect.y;
+      out.width = rect.width;
+      out.height = rect.height;
+    }
+  } else if (!out.has_geometry) {
+    const wxRect rect = window.GetRect();
+    if (rect.width > 0 && rect.height > 0) {
+      out.has_geometry = true;
+      out.x = rect.x;
+      out.y = rect.y;
+      out.width = rect.width;
+      out.height = rect.height;
+    }
+  }
+  out.maximized = maximized;
+}
+
+void RestoreWindowGeometry(wxTopLevelWindow& window,
+                           const WindowGeometry& geometry,
+                           const wxSize& default_size) {
+  if (!geometry.has_geometry || geometry.width < 200 || geometry.height < 120) {
+    window.SetSize(default_size);
+    window.CentreOnScreen();
+    return;
+  }
+
+  int w = std::max(200, geometry.width);
+  int h = std::max(120, geometry.height);
+  int x = geometry.x;
+  int y = geometry.y;
+
+  const unsigned display_count = wxDisplay::GetCount();
+  if (display_count > 0) {
+    int display_idx = wxDisplay::GetFromPoint(wxPoint(x + w / 2, y + h / 2));
+    if (display_idx == wxNOT_FOUND) {
+      display_idx = wxDisplay::GetFromPoint(wxPoint(x, y));
+    }
+    if (display_idx == wxNOT_FOUND ||
+        static_cast<unsigned>(display_idx) >= display_count) {
+      display_idx = 0;
+    }
+    const wxRect area =
+        wxDisplay(static_cast<unsigned>(display_idx)).GetClientArea();
+    if (area.width > 0 && area.height > 0) {
+      w = std::min(w, area.width);
+      h = std::min(h, area.height);
+      const int max_x = std::max(area.GetLeft(), area.GetRight() - w + 1);
+      const int max_y = std::max(area.GetTop(), area.GetBottom() - h + 1);
+      x = std::clamp(x, area.GetLeft(), max_x);
+      y = std::clamp(y, area.GetTop(), max_y);
+    }
+  }
+
+  window.SetSize(x, y, w, h);
+  if (geometry.maximized) {
+    window.Maximize(true);
+  }
 }
 
 // ------------------------------------------------------------ OverlayCanvas

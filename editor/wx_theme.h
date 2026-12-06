@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "editor_settings.h"
 #include "overlay_canvas.h"
 
 namespace Mercury::EditorUI {
@@ -50,6 +51,15 @@ void DrawCheckerboard(wxGraphicsContext* gc, double x, double y, double w,
 wxGraphicsFont CachedGraphicsFont(wxGraphicsContext* gc, const wxFont& font,
                                   const wxColour& color);
 void ClearThemeCaches();
+
+// Captures a top-level window's current position, size, and maximized state
+// (preserving the non-maximized bounds while maximized or iconized).
+void CaptureWindowGeometry(const wxTopLevelWindow& window, WindowGeometry& out);
+// Restores saved geometry clamped onto an available display, or applies
+// `default_size` and centers on screen when no saved geometry is present.
+void RestoreWindowGeometry(wxTopLevelWindow& window,
+                           const WindowGeometry& geometry,
+                           const wxSize& default_size);
 
 // wxGraphicsContext-backed OverlayCanvas for Scene Viewport & gizmo overlays.
 class WxOverlayCanvas : public OverlayCanvas {

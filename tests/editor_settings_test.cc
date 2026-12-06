@@ -1,0 +1,196 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "editor_settings.h"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+
+namespace Mercury {
+namespace {
+
+namespace fs = std::filesystem;
+
+struct ConfigEnvGuard {
+  fs::path dir;
+  bool had_prev = false;
+  std::string prev;
+  const char* env_name =
+#if defined(_WIN32)
+      "APPDATA";
+#else
+      "XDG_CONFIG_HOME";
+#endif
+
+  ConfigEnvGuard() {
+    dir = fs::temp_directory_path() / ("mercury_editor_settings_test_" +
+                                       std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    if (const char* old = std::getenv(env_name)) {
+      had_prev = true;
+      prev = old;
+    }
+#if defined(_WIN32)
+    _putenv_s(env_name, dir.string().c_str());
+#else
+    setenv(env_name, dir.c_str(), 1);
+#endif
+  }
+
+  ~ConfigEnvGuard() {
+#if defined(_WIN32)
+    _putenv_s(env_name, had_prev ? prev.c_str() : "");
+#else
+    if (had_prev) {
+      setenv(env_name, prev.c_str(), 1);
+    } else {
+      unsetenv(env_name);
+    }
+#endif
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+};
+
+TEST(EditorSettingsTest, DefaultsAreSensibleWhenConfigMissing) {
+  ConfigEnvGuard env;
+  EditorSettings settings;
+  settings.Load();
+
+  EXPECT_TRUE(settings.show_hierarchy);
+  EXPECT_TRUE(settings.show_scene);
+  EXPECT_TRUE(settings.show_inspector);
+  EXPECT_TRUE(settings.show_project);
+  EXPECT_TRUE(settings.show_console);
+  EXPECT_TRUE(settings.show_lore);
+  EXPECT_FALSE(settings.show_ui_builder);
+  EXPECT_FALSE(settings.show_input_actions);
+  EXPECT_FALSE(settings.popout_camera_preview);
+  EXPECT_FALSE(settings.popout_ui_builder);
+  EXPECT_FALSE(settings.popout_input_actions);
+  EXPECT_TRUE(settings.aui_perspective.empty());
+  EXPECT_FALSE(settings.editor_window.has_geometry);
+  EXPECT_FALSE(settings.launcher_window.has_geometry);
+  EXPECT_EQ(settings.mcp_port, 49152);
+  EXPECT_FALSE(settings.mcp_enabled);
+}
+
+TEST(EditorSettingsTest, PersistsWindowsLayoutGeometriesAndMcpConfig) {
+  ConfigEnvGuard env;
+
+  EditorSettings saved;
+  saved.external_editor = "code {project} {file}";
+  saved.console_text_scale = 140;
+  saved.pack_size_mb = 512;
+  saved.mcp_enabled = true;
+  saved.mcp_port = 51234;
+  saved.mcp_ephemeral = false;
+  saved.mcp_allow_edits = true;
+  saved.mcp_write_config = false;
+  saved.mcp_token = "deadbeefcafebabe";
+  saved.lore_executable = "/usr/local/bin/lore";
+  saved.lore_server = "lore://127.0.0.1:42000";
+
+  saved.show_hierarchy = false;
+  saved.show_scene = true;
+  saved.show_inspector = false;
+  saved.show_project = true;
+  saved.show_console = false;
+  saved.show_lore = false;
+  saved.show_ui_builder = true;
+  saved.show_input_actions = true;
+  saved.popout_camera_preview = true;
+  saved.popout_ui_builder = true;
+  saved.popout_input_actions = false;
+  saved.aui_perspective =
+      "layout2|name=scene;caption=Scene Viewport;state=2044;dir=5;layer=0|"
+      "name=inspector;caption=Inspector;state=2099198;dir=2;layer=1|"
+      "dock_size(5,0,0)=800|";
+
+  saved.editor_window = {true, 120, 60, 1440, 900, true};
+  saved.launcher_window = {true, 200, 140, 900, 600, false};
+  saved.camera_preview_window = {true, 1600, 100, 480, 320, false};
+  saved.ui_builder_window = {true, 40, 80, 1280, 800, false};
+  saved.input_actions_window = {true, 80, 120, 1000, 640, true};
+
+  ASSERT_TRUE(saved.Save());
+  EXPECT_TRUE(fs::exists(EditorSettings::ConfigDir() / "editor.cfg"));
+
+  EditorSettings loaded;
+  loaded.Load();
+
+  EXPECT_EQ(loaded.external_editor, "code {project} {file}");
+  EXPECT_EQ(loaded.console_text_scale, 140);
+  EXPECT_EQ(loaded.pack_size_mb, 512);
+  EXPECT_TRUE(loaded.mcp_enabled);
+  EXPECT_EQ(loaded.mcp_port, 51234);
+  EXPECT_FALSE(loaded.mcp_ephemeral);
+  EXPECT_TRUE(loaded.mcp_allow_edits);
+  EXPECT_FALSE(loaded.mcp_write_config);
+  EXPECT_EQ(loaded.mcp_token, "deadbeefcafebabe");
+  EXPECT_EQ(loaded.lore_executable, "/usr/local/bin/lore");
+  EXPECT_EQ(loaded.lore_server, "lore://127.0.0.1:42000");
+
+  EXPECT_FALSE(loaded.show_hierarchy);
+  EXPECT_TRUE(loaded.show_scene);
+  EXPECT_FALSE(loaded.show_inspector);
+  EXPECT_TRUE(loaded.show_project);
+  EXPECT_FALSE(loaded.show_console);
+  EXPECT_FALSE(loaded.show_lore);
+  EXPECT_TRUE(loaded.show_ui_builder);
+  EXPECT_TRUE(loaded.show_input_actions);
+  EXPECT_TRUE(loaded.popout_camera_preview);
+  EXPECT_TRUE(loaded.popout_ui_builder);
+  EXPECT_FALSE(loaded.popout_input_actions);
+  EXPECT_EQ(loaded.aui_perspective, saved.aui_perspective);
+
+  auto expect_geom = [](const WindowGeometry& actual,
+                        const WindowGeometry& expected) {
+    EXPECT_EQ(actual.has_geometry, expected.has_geometry);
+    EXPECT_EQ(actual.x, expected.x);
+    EXPECT_EQ(actual.y, expected.y);
+    EXPECT_EQ(actual.width, expected.width);
+    EXPECT_EQ(actual.height, expected.height);
+    EXPECT_EQ(actual.maximized, expected.maximized);
+  };
+  expect_geom(loaded.editor_window, saved.editor_window);
+  expect_geom(loaded.launcher_window, saved.launcher_window);
+  expect_geom(loaded.camera_preview_window, saved.camera_preview_window);
+  expect_geom(loaded.ui_builder_window, saved.ui_builder_window);
+  expect_geom(loaded.input_actions_window, saved.input_actions_window);
+}
+
+TEST(EditorSettingsTest, IgnoresInvalidWindowGeometryEntries) {
+  ConfigEnvGuard env;
+  fs::create_directories(EditorSettings::ConfigDir());
+  {
+    std::ofstream out(EditorSettings::ConfigDir() / "editor.cfg");
+    out << "[editor]\n"
+           "format = 2\n"
+           "[[window_geometry]]\n"
+           "id = \"editor\"\n"
+           "[window_geometry.props]\n"
+           "x = 10\n"
+           "y = 20\n"
+           "width = 0\n"
+           "height = -50\n"
+           "[[window_geometry]]\n"
+           "id = \"unknown_window\"\n"
+           "[window_geometry.props]\n"
+           "width = 500\n"
+           "height = 400\n";
+  }
+
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_FALSE(loaded.editor_window.has_geometry);
+}
+
+}  // namespace
+}  // namespace Mercury
