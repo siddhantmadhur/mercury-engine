@@ -6,12 +6,18 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 
+#include "console.h"
+#include "editor_settings.h"
+#include "os/process.h"
+#include "project/map.h"
 #include "project/project.h"
 
 namespace Mercury {
@@ -172,6 +178,103 @@ TEST(ReleaseBuildTest, StageLinuxBundleWritesDesktopLaunchScriptAndMetadata) {
 
   fs::remove_all(dir);
 }
+
+#if defined(__linux__)
+TEST(ReleaseBuildTest, PackagesAndRunsLinuxBundleAndTarball) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_rb_linux_e2e_" + std::to_string(std::random_device{}()));
+  const fs::path project_dir = dir / "project";
+  const fs::path maps_dir = project_dir / "maps";
+  fs::create_directories(maps_dir);
+
+  auto project = Project::Create(project_dir / "demo.mproj", "Linux Demo");
+  ASSERT_NE(project, nullptr);
+  Map map;
+  ASSERT_TRUE(map.Save(maps_dir / "main.mmap"));
+  project->SetMainMap("res://maps/main.mmap");
+  project->SetPackageVersion("1.2.3");
+  ASSERT_TRUE(project->Save());
+
+  const fs::path out_dir = project_dir / "Builds" / "Linux Demo-linux";
+  Console console;
+  EditorSettings settings;
+  ReleaseBuild release(console, settings);
+  ReleaseBuild::Options opts;
+  opts.target = ReleaseBuild::Target::kLinux;
+  opts.create_archive = true;
+  opts.metadata = ReleaseBuild::ResolveMetadata(*project);
+  release.Start(*project, out_dir, opts);
+
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  while (release.IsBusy() && std::chrono::steady_clock::now() < deadline) {
+    release.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+  ASSERT_FALSE(release.IsBusy()) << "ReleaseBuild timed out";
+
+  const std::vector<Console::Line> lines = console.Snapshot();
+  std::string errors;
+  for (const auto& line : lines) {
+    if (line.level == Console::Level::kError) {
+      errors += line.text + "\n";
+    }
+  }
+  ASSERT_TRUE(errors.empty()) << errors;
+
+  const fs::path exe = out_dir / "linux-demo";
+  const fs::path launch = out_dir / "launch.sh";
+  const fs::path tgz = out_dir / "linux-demo-1.2.3-linux.tar.gz";
+  ASSERT_TRUE(fs::is_regular_file(exe));
+  ASSERT_TRUE(fs::is_regular_file(launch));
+  ASSERT_TRUE(fs::is_regular_file(out_dir / "engine.mpack"));
+  ASSERT_TRUE(fs::is_regular_file(out_dir / "game.mpack"));
+  ASSERT_TRUE(fs::is_regular_file(tgz));
+
+  // Extract the tarball into a separate directory and verify the shipped
+  // launcher and packed archives boot headlessly outside the project tree.
+  const fs::path extracted = dir / "extracted";
+  fs::create_directories(extracted);
+  {
+    os::Process tar;
+    std::string err;
+    ASSERT_TRUE(
+        tar.Start({"tar", "-xzf", tgz.string(), "-C", extracted.string()},
+                  extracted, &err))
+        << err;
+    while (tar.IsRunning()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_EQ(tar.GetExitCode().value_or(-1), 0);
+  }
+
+  const fs::path shipped_launch = extracted / "linux-demo" / "launch.sh";
+  ASSERT_TRUE(fs::is_regular_file(shipped_launch));
+  const auto launch_perms = fs::status(shipped_launch).permissions();
+  EXPECT_NE(launch_perms & fs::perms::owner_exec, fs::perms::none);
+  const auto exe_perms =
+      fs::status(extracted / "linux-demo" / "linux-demo").permissions();
+  EXPECT_NE(exe_perms & fs::perms::owner_exec, fs::perms::none);
+
+  {
+    os::Process game;
+    std::string err;
+    ASSERT_TRUE(
+        game.Start({shipped_launch.string(), "--headless", "--frames", "2"},
+                   extracted / "linux-demo", &err))
+        << err;
+    while (game.IsRunning()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::string output;
+    for (const auto& l : game.TakeOutput()) output += l + "\n";
+    EXPECT_EQ(game.GetExitCode().value_or(-1), 0) << output;
+  }
+
+  fs::remove_all(dir);
+}
+#endif
 
 }  // namespace
 }  // namespace Mercury

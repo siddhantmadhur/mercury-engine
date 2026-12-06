@@ -140,6 +140,19 @@ list(REMOVE_ITEM MERCURY_ENGINE_SOURCES
 
 add_library(mercury STATIC ${MERCURY_ENGINE_SOURCES})
 
+# Filament builds without RTTI (-fno-rtti), so a translation unit that
+# subclasses filament::backend::VulkanPlatform must match to avoid referencing
+# missing typeinfo symbols for VulkanPlatform.
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_source_files_properties(
+            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
+            PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+elseif (MSVC)
+    set_source_files_properties(
+            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
+            PROPERTIES COMPILE_OPTIONS "/GR-")
+endif ()
+
 target_compile_features(mercury PUBLIC cxx_std_20)
 target_include_directories(mercury PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury"
@@ -149,7 +162,8 @@ target_include_directories(mercury PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/contrib/zlib"
         "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament/third_party/zstd/lib")
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament/third_party/zstd/lib"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament/libs/bluevk/include")
 target_compile_definitions(mercury PUBLIC
         MERCURY_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"

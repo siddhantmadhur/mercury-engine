@@ -126,11 +126,14 @@ bool Application::Initialize() {
   glfwGetFramebufferSize(window_, &fb_w, &fb_h);
   if (fb_w > 0 && fb_h > 0) OnResize(fb_w, fb_h);
 #else
-  if (videoMode != nullptr) {
+  if (videoMode != nullptr && glfwGetPlatform() != GLFW_PLATFORM_WAYLAND) {
     const int32_t windowLeft = videoMode->width / 2 - width_ / 2;
     const int32_t windowTop = videoMode->height / 2 - height_ / 2;
     glfwSetWindowPos(window_, windowLeft, windowTop);
   }
+  int fb_w = 0, fb_h = 0;
+  glfwGetFramebufferSize(window_, &fb_w, &fb_h);
+  if (fb_w > 0 && fb_h > 0) OnResize(fb_w, fb_h);
 #endif
 
   glfwSetWindowUserPointer(window_, this);

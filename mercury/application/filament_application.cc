@@ -25,6 +25,7 @@
 #include "components/components.h"
 #include "debugger/debugger.h"
 #include "filament/metal_layer.h"
+#include "filament/vulkan_platform_glfw.h"
 #include "os/filesystem.h"
 #include "properties/camera.h"
 #include "properties/transform.h"
@@ -105,6 +106,9 @@ FilamentApplication::~FilamentApplication() {
     engine_->flushAndWait();
     filament::Engine::destroy(&engine_);
   }
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  vulkan_platform_.reset();
+#endif
 }
 
 bool FilamentApplication::Initialize() {
@@ -127,7 +131,17 @@ bool FilamentApplication::Initialize() {
   // A bundled app carries its own MoltenVK; the loader has to be told
   // before Filament looks for a Vulkan driver.
   os::UseBundledVulkanDriver();
+#if defined(__APPLE__)
   engine_ = filament::Engine::create(filament::Engine::Backend::VULKAN);
+#else
+  if (!IsHeadless()) {
+    vulkan_platform_ = fil::CreateGlfwVulkanPlatform(GetWindow());
+  }
+  engine_ = filament::Engine::Builder()
+                .backend(filament::Engine::Backend::VULKAN)
+                .platform(vulkan_platform_.get())
+                .build();
+#endif
   if (!engine_) {
     PDebug::error("Filament: could not create the Vulkan backend");
     return false;
@@ -135,14 +149,24 @@ bool FilamentApplication::Initialize() {
   renderer_ = engine_->createRenderer();
 
   if (!IsHeadless()) {
-    void* layer = fil::CocoaGetMetalLayer(GetWindow());
 #if defined(__APPLE__)
-    if (!layer) {
+    void* native_window = fil::CocoaGetMetalLayer(GetWindow());
+    if (!native_window) {
       PDebug::error("Filament: no metal layer for the window");
       return false;
     }
+#else
+    void* native_window = GetWindow();
+    if (!native_window) {
+      PDebug::error("Filament: no GLFW window for swapchain");
+      return false;
+    }
 #endif
-    swapchain_ = engine_->createSwapChain(layer);
+    swapchain_ = engine_->createSwapChain(native_window);
+    if (!swapchain_) {
+      PDebug::error("Filament: could not create the swapchain");
+      return false;
+    }
   } else {
     // No window: a 1x1 headless SwapChain drives the frame lifecycle.
     headless_swap_ = engine_->createSwapChain(1, 1);
@@ -472,6 +496,18 @@ bool FilamentApplication::CopyOffscreen(Offscreen& target, int& width,
 
 void FilamentApplication::Render() {
   if (!engine_ || !renderer_ || !game_scene_) return;
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  // Wayland surfaces report an undefined currentExtent, so Filament's
+  // swapchain resize check only sees the initial fallback extent; rebuild the
+  // swapchain when the framebuffer size changes.
+  if (!IsHeadless() && wayland_swapchain_dirty_ && GetWidth() > 0 &&
+      GetHeight() > 0) {
+    wayland_swapchain_dirty_ = false;
+    engine_->flushAndWait();
+    engine_->destroy(swapchain_);
+    swapchain_ = engine_->createSwapChain(GetWindow());
+  }
+#endif
   filament::SwapChain* frame_swap = IsHeadless() ? headless_swap_ : swapchain_;
   if (!frame_swap) return;
   if (!renderer_->shouldRenderFrame()) {
@@ -731,7 +767,16 @@ void FilamentApplication::Render() {
 
 void FilamentApplication::OnResize(int32_t width, int32_t height) {
   Application::OnResize(width, height);
-  // The scene view follows the window; nothing to rebuild.
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (vulkan_platform_ && width > 0 && height > 0) {
+    fil::SetGlfwVulkanPlatformExtent(vulkan_platform_.get(),
+                                     static_cast<uint32_t>(width),
+                                     static_cast<uint32_t>(height));
+    if (swapchain_ && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+      wayland_swapchain_dirty_ = true;
+    }
+  }
+#endif
 }
 
 void FilamentApplication::EnableSceneTexture(bool enabled) {

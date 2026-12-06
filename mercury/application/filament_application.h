@@ -27,6 +27,7 @@
 #include "application.h"
 #include "filament/filament_renderer.h"
 #include "filament/filament_ui.h"
+#include "filament/vulkan_platform_glfw.h"
 
 namespace Mercury {
 
@@ -131,6 +132,11 @@ class FilamentApplication : public Application {
   filament::Renderer* renderer_ = nullptr;
   filament::SwapChain* swapchain_ = nullptr;
   filament::SwapChain* headless_swap_ = nullptr;  // drives frames offscreen
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  fil::VulkanPlatformPtr vulkan_platform_{nullptr,
+                                          fil::VulkanPlatformDeleter{}};
+  bool wayland_swapchain_dirty_ = false;
+#endif
 
   filament::View* scene_view_ = nullptr;
   filament::Camera* scene_camera_ = nullptr;

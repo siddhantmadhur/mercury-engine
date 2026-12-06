@@ -1411,11 +1411,31 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
     const fs::path folder = tar_staging / slug;
     fs::remove_all(tar_staging, ec);
     fs::create_directories(folder, ec);
+    if (ec) {
+      return fail("could not create Linux archive staging folder: " +
+                  ec.message());
+    }
     for (const auto& entry : fs::directory_iterator(output, ec)) {
+      if (ec) {
+        fs::remove_all(tar_staging, ec);
+        return fail("could not enumerate " + output.string() + ": " +
+                    ec.message());
+      }
       if (!entry.is_regular_file(ec)) continue;
       if (LowerExtEquals(entry.path(), ".gz")) continue;
-      fs::copy_file(entry.path(), folder / entry.path().filename(),
-                    fs::copy_options::overwrite_existing, ec);
+      const fs::path dst = folder / entry.path().filename();
+      fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing,
+                    ec);
+      if (ec) {
+        fs::remove_all(tar_staging, ec);
+        return fail("could not stage " + entry.path().filename().string() +
+                    ": " + ec.message());
+      }
+      std::error_code perm_ec;
+      const auto perms = entry.symlink_status(perm_ec).permissions();
+      if (!perm_ec) {
+        fs::permissions(dst, perms, fs::perm_options::replace, perm_ec);
+      }
     }
     fs::remove(tgz_out, ec);
     const bool archived = RunSync(
