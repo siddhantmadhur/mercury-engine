@@ -347,6 +347,43 @@ their `MapNode` uid (so ids survive reloads); runtime-created entities use a
 separate high-range counter. `SetGuid` refuses an id already owned by another
 live entity.
 
+**Save files and user storage.** @ref Mercury::UserStorage provides a
+platform-abstracted key/blob store for save games and user preferences under
+logical keys (or `user://...` paths). By default `RunPlayer` configures:
+- Desktop: `LocalUserStorageBackend` rooted at `Mercury::os::UserDataDir`
+  (`%APPDATA%\<scope>` on Windows, `~/Library/Application Support/<scope>` on
+  macOS, `$XDG_DATA_HOME/<scope>` or `~/.local/share/<scope>` on Linux).
+- Web: `WebUserStorageBackend` backed by Emscripten `IDBFS` (IndexedDB).
+
+Gameplay scripts read and write saves through the same API regardless of
+backend:
+
+@code{.cpp}
+#include "storage/user_storage.h"
+
+Mercury::mtext::Document doc;
+doc.Add("save").properties.Set("level", 3);
+Mercury::UserStorage::SaveMTextAsync("user://slots/slot1.mtext", doc,
+    [](Mercury::StorageStatus status) {
+      if (!status) Mercury::PDebug::warn("Save failed: {}", status.error);
+    });
+@endcode
+
+To swap in Steamworks Cloud (`ISteamRemoteStorage`) or Epic Online Services
+(`EOS_PlayerDataStorage`) without changing gameplay code, subclass
+@ref Mercury::UserStorageBackend and install it from a `MERCURY_APP_HOOK`:
+
+@code{.cpp}
+class CloudStorageHook : public Mercury::AppHook {
+ public:
+  bool OnInit() override {
+    auto backend = std::make_shared<MyCloudStorageBackend>();
+    return Mercury::UserStorage::SetBackend(backend, "com.studio.mygame");
+  }
+};
+MERCURY_APP_HOOK(CloudStorageHook);
+@endcode
+
 **RenderHooks and Filament.** @ref Mercury::RenderHooks receives the live
 `filament::Engine` and `filament::View` just before the frame is submitted:
 

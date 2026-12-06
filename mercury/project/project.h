@@ -38,6 +38,7 @@ namespace Mercury {
 namespace fs = std::filesystem;
 
 constexpr std::string_view kResPrefix = "res://";
+constexpr std::string_view kUserPrefix = "user://";
 constexpr std::string_view kProjectExtension = ".mproj";
 constexpr std::string_view kMapExtension = ".mmap";
 constexpr std::string_view kAssetExtension = ".masset";
@@ -235,6 +236,7 @@ class Project {
 };
 
 bool IsResPath(std::string_view path);
+bool IsUserPath(std::string_view path);
 
 }  // namespace Mercury
 

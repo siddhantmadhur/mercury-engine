@@ -15,6 +15,7 @@
 namespace Mercury {
 
 bool IsResPath(std::string_view path) { return path.starts_with(kResPrefix); }
+bool IsUserPath(std::string_view path) { return path.starts_with(kUserPrefix); }
 
 namespace {
 

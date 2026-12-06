@@ -432,6 +432,91 @@
               for (const [name, data] of packs) {
                 mod.FS.writeFile('/' + name, data);
               }
+              const saveScope = (CACHE_SCOPE || 'game')
+                .replace(/[^A-Za-z0-9._-]/g, '_')
+                .replace(/^[._-]+|[._-]+$/g, '') || 'mercury-game';
+              const mountPoint = '/user/' + saveScope;
+              mod._mercuryDefaultUserDir = mountPoint;
+              const root = mod._mercuryUserStorage = mod._mercuryUserStorage || { mounts: {} };
+              if (!root.mounts[mountPoint]) {
+                let cur = '';
+                for (const part of mountPoint.split('/').filter(Boolean)) {
+                  cur += '/' + part;
+                  try { mod.FS.mkdir(cur); } catch (_) {}
+                }
+                const state = {
+                  ready: false,
+                  persistent: false,
+                  syncing: false,
+                  resync: false,
+                  dirty: false,
+                  syncGen: 0,
+                  lastError: ''
+                };
+                const finishSync = (err) => {
+                  state.syncing = false;
+                  state.syncGen += 1;
+                  state.lastError = err ? String(err) : '';
+                  if (state.resync) {
+                    state.resync = false;
+                    runPersistSync();
+                  }
+                };
+                const runPersistSync = () => {
+                  if (!state.persistent) {
+                    state.dirty = false;
+                    state.syncGen += 1;
+                    return;
+                  }
+                  if (state.syncing) {
+                    state.resync = true;
+                    return;
+                  }
+                  state.syncing = true;
+                  state.dirty = false;
+                  try {
+                    mod.FS.syncfs(false, finishSync);
+                  } catch (e) {
+                    finishSync(e);
+                  }
+                };
+                state.runPersistSync = runPersistSync;
+                root.mounts[mountPoint] = state;
+                try {
+                  if (mod.IDBFS && typeof indexedDB !== 'undefined') {
+                    mod.FS.mount(mod.IDBFS, {}, mountPoint);
+                    state.persistent = true;
+                    state.syncing = true;
+                    mod.addRunDependency('mercury-idbfs');
+                    mod.FS.syncfs(true, (err) => {
+                      state.ready = true;
+                      state.syncing = false;
+                      state.syncGen += 1;
+                      state.lastError = err ? String(err) : '';
+                      mod.removeRunDependency('mercury-idbfs');
+                      if (state.resync) {
+                        state.resync = false;
+                        runPersistSync();
+                      }
+                    });
+                  } else {
+                    state.ready = true;
+                  }
+                } catch (e) {
+                  state.persistent = false;
+                  state.ready = true;
+                  state.lastError = String(e);
+                }
+                if (state.persistent && navigator.storage && typeof navigator.storage.persist === 'function') {
+                  navigator.storage.persist().catch(() => {});
+                }
+                state.listenersAttached = true;
+                const flushIfDirty = () => { if (state.dirty) runPersistSync(); };
+                window.addEventListener('pagehide', flushIfDirty);
+                document.addEventListener('visibilitychange', () => {
+                  if (document.visibilityState === 'hidden') flushIfDirty();
+                });
+              }
             }],
             postRun: [hideOverlay],
             onRuntimeInitialized: function () {

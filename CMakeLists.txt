@@ -517,6 +517,7 @@ if (MERCURY_BUILD_TESTS)
             tests/test_scripts.h
             tests/ui_test.cc
             tests/user_path_test.cc
+            tests/user_storage_test.cc
             tests/asset_importer_test.cc
             tests/component_serialization_test.cc
             tests/engine_sdk_dir_test.cc

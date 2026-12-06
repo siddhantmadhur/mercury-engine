@@ -27,6 +27,7 @@
 #include "scripting/event.h"
 #include "scripting/reflection.h"
 #include "scripting/type_registry.h"
+#include "storage/user_storage.h"
 #include "ui/data_source.h"
 #include "ui/ui_document.h"
 

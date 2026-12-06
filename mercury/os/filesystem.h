@@ -156,6 +156,20 @@ fs::path UserPath(const fs::path& path);
 // Created on first use; empty when there is none (the web).
 fs::path CacheDir();
 
+// Sanitizes a game bundle id or project name into a safe single directory
+// component for per-game user storage paths (falls back to "mercury-game").
+std::string SanitizeAppScope(std::string_view raw);
+
+// Platform-standard directory for persistent per-game user/save data:
+// MERCURY_USER_DATA_DIR, or:
+//   - Windows: %APPDATA%/<scope> (fallback %LOCALAPPDATA%/<scope>)
+//   - macOS:   ~/Library/Application Support/<scope>
+//   - Linux:   $XDG_DATA_HOME/<scope> or ~/.local/share/<scope>
+//   - Web:     /user/<scope> (IDBFS mount point)
+// Returns an empty path only if no home/data directory is available. Does not
+// create the directory on disk.
+fs::path UserDataDir(std::string_view app_scope);
+
 /**
  * @brief Ensures the project's .mercury folder is a real directory, never a
  * symlink

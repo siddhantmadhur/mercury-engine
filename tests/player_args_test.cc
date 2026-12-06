@@ -36,11 +36,12 @@ PlayerArgs Parse(std::initializer_list<const char*> args, bool allow_unknown) {
 TEST(PlayerArgs, ParsesEngineOptions) {
   const PlayerArgs args =
       Parse({"player", "proj.mproj", "--map", "res://maps/other.mmap",
-             "--dump-schema", "out.mschema"},
+             "--user-dir", "tmp/saves", "--dump-schema", "out.mschema"},
             false);
   EXPECT_TRUE(args.project_given);
   EXPECT_EQ(std::filesystem::path(args.project_path).filename(), "proj.mproj");
   EXPECT_EQ(args.map_path, "res://maps/other.mmap");
+  EXPECT_EQ(args.user_dir, "tmp/saves");
   EXPECT_EQ(args.schema_path, "out.mschema");
   EXPECT_FALSE(args.help);
   EXPECT_TRUE(args.unknown_option.empty());

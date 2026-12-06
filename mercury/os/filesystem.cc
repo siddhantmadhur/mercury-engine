@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -312,6 +313,81 @@ fs::path CacheDir() {
     fs::create_directories(dir, ec);
   }
   return dir;
+#endif
+}
+
+std::string SanitizeAppScope(std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char ch : raw) {
+    const bool allowed = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                         (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' ||
+                         ch == '_';
+    if (allowed) {
+      out.push_back(static_cast<char>(ch));
+    } else if (ch == ' ') {
+      if (!out.empty() && out.back() != '-' && out.back() != '_') {
+        out.push_back('-');
+      }
+    } else {
+      out.push_back('_');
+    }
+  }
+  while (!out.empty() &&
+         (out.front() == '.' || out.front() == '-' || out.front() == '_')) {
+    out.erase(out.begin());
+  }
+  while (!out.empty() && (out.back() == '.' || out.back() == '-' ||
+                          out.back() == '_' || out.back() == ' ')) {
+    out.pop_back();
+  }
+  if (out.empty() || out == "." || out == "..") return "mercury-game";
+
+  // Avoid Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+  std::string upper;
+  for (unsigned char ch : out) {
+    if (ch == '.') break;
+    upper.push_back(static_cast<char>(std::toupper(ch)));
+  }
+  const bool is_com_or_lpt =
+      upper.size() == 4 &&
+      (upper.starts_with("COM") || upper.starts_with("LPT")) &&
+      upper[3] >= '1' && upper[3] <= '9';
+  if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
+      is_com_or_lpt) {
+    return "mercury-" + out;
+  }
+  return out;
+}
+
+fs::path UserDataDir(std::string_view app_scope) {
+  if (const char* custom = std::getenv("MERCURY_USER_DATA_DIR");
+      custom && *custom) {
+    return fs::path(custom);
+  }
+  const std::string scope = SanitizeAppScope(app_scope);
+#if defined(__EMSCRIPTEN__)
+  return fs::path("/user") / scope;
+#else
+  fs::path base;
+#if defined(_WIN32)
+  if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
+    base = fs::path(appdata);
+  } else if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) {
+    base = fs::path(local);
+  }
+#elif defined(__APPLE__)
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    base = fs::path(home) / "Library" / "Application Support";
+  }
+#else
+  if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) {
+    base = fs::path(xdg);
+  } else if (const char* home = std::getenv("HOME"); home && *home) {
+    base = fs::path(home) / ".local" / "share";
+  }
+#endif
+  return base.empty() ? fs::path() : base / scope;
 #endif
 }
 

@@ -8,7 +8,7 @@
  * The generic game executable (mercury_player). It runs any project:
  *
  *   mercury_player [project.mproj] [--map res://maps/other.mmap]
- *                  [--dump-schema file]
+ *                  [--user-dir dir] [--dump-schema file]
  *                  [--dump-engine-schema [file|-]] [--validate [--json]]
  *                  [--inspect-asset res://asset] [--headless] [--frames N]
  *                  [--metal-hud]
@@ -38,6 +38,7 @@ namespace Mercury {
 struct PlayerArgs {
   std::string project_path;
   std::string map_path;
+  std::string user_dir;
   std::string schema_path;
   // --dump-engine-schema: where to write the engine's component types as
   // JSON, "-" for stdout (also when the option carries no value). Empty when
@@ -88,7 +89,7 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown);
  * The command line is:
  * @code{.text}
  * mercury_player [project.mproj] [--map res://maps/other.mmap]
- *                [--dump-schema file]
+ *                [--user-dir dir] [--dump-schema file]
  *                [--dump-engine-schema [file|-]] [--validate [--json]]
  *                [--inspect-asset res://asset] [--headless] [--frames N]
  *                [--metal-hud]

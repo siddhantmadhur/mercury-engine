@@ -24,6 +24,8 @@
 #include "scene/map_scene.h"
 #include "scripting/app_hook.h"
 #include "scripting/type_registry.h"
+#include "storage/local_storage_backend.h"
+#include "storage/user_storage.h"
 #include "ui/resources.h"
 
 namespace Mercury {
@@ -33,7 +35,7 @@ namespace {
 void PrintUsage(const char* program) {
   PDebug::info(
       "usage: {} [project.mproj] [--map res://maps/name.mmap] "
-      "[--dump-schema file] "
+      "[--user-dir dir] [--dump-schema file] "
       "[--dump-engine-schema [file|-]] [--validate [--json]] "
       "[--inspect-asset res://asset] [--headless] [--frames N] "
       "[--metal-hud]",
@@ -106,6 +108,12 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
     };
     if (arg == "--map") {
       if (auto value = next()) args.map_path = value;
+    } else if (arg == "--user-dir") {
+      if (auto value = next()) {
+        args.user_dir = os::UserPath(value).string();
+      } else {
+        args.option_error = "--user-dir needs a directory path";
+      }
     } else if (arg == "--dump-schema") {
       if (auto value = next()) args.schema_path = value;
     } else if (arg == "--dump-engine-schema") {
@@ -277,6 +285,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   struct AppHookGuard {
     std::vector<std::unique_ptr<AppHook>>* hooks;
     ~AppHookGuard() {
+      UserStorage::Shutdown();
       for (auto it = hooks->rbegin(); it != hooks->rend(); ++it) {
         (*it)->OnShutdown();
       }
@@ -292,6 +301,23 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     if (!hook->OnInit()) {
       PDebug::error("A game app hook failed to initialize");
       return 1;
+    }
+  }
+
+  if (!UserStorage::HasBackend()) {
+    std::string storage_error;
+    bool storage_ok = false;
+    if (!parsed.user_dir.empty()) {
+      storage_ok = UserStorage::SetBackend(
+          std::make_shared<LocalUserStorageBackend>(parsed.user_dir), "custom",
+          &storage_error);
+    } else {
+      std::string app_scope = project->GetPackageBundleId();
+      if (app_scope.empty()) app_scope = project->GetName();
+      storage_ok = UserStorage::InitializeDefault(app_scope, &storage_error);
+    }
+    if (!storage_ok) {
+      PDebug::warn("UserStorage unavailable: {}", storage_error);
     }
   }
 
@@ -358,6 +384,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     const int result = raw_app->Run();
     if (result != 0) {
       delete raw_app;
+      UserStorage::Shutdown();
       for (auto it = persistent_hooks->rbegin(); it != persistent_hooks->rend();
            ++it) {
         (*it)->OnShutdown();

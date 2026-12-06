@@ -36,6 +36,7 @@
 #include "debugger/profiler.h"
 #include "introspection/runtime_dump.h"
 #include "os/filesystem.h"
+#include "storage/user_storage.h"
 #include "properties/texture2d.h"
 #include "scene/map_scene.h"
 
@@ -271,6 +272,7 @@ void Application::StepFrame() {
 
   {
     MERCURY_PROFILE_SCOPE("update");
+    UserStorage::Tick();
     game_scene_->OnFrame(delta_time_);
   }
   // Run every tick that is due (Unity runs several FixedUpdates when a frame
