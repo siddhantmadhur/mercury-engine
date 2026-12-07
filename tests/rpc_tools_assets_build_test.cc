@@ -130,6 +130,19 @@ TEST(RpcToolsAssetsBuildTest, ParsesCompilerAndCMakeMessages) {
   EXPECT_EQ(found[8].message, "Error in cmake code at");
 }
 
+TEST(RpcToolsAssetsBuildTest, NormalizesBuildDirRelativeDiagnosticPaths) {
+  const std::vector<std::string> lines = {
+      "../../../src/rotator.cc:18:14: error: expected expression",
+      "../../../../outside/lib.h:5:1: warning: external header",
+  };
+  const auto found = ParseBuildDiagnostics(lines, "/tmp/proj");
+  ASSERT_EQ(found.size(), 2u);
+  EXPECT_EQ(found[0].file, "src/rotator.cc");
+  EXPECT_EQ(found[0].line, 18);
+  EXPECT_EQ(found[0].col, 14);
+  EXPECT_EQ(found[1].file, "../../../../outside/lib.h");
+}
+
 // ------------------------------------------------------ list_project_assets
 
 TEST(RpcToolsAssetsBuildTest, ListsAssetsSortedWithTypeAndSize) {

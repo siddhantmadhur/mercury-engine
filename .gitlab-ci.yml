@@ -102,6 +102,9 @@ ctest-build-job:
     GIT_SUBMODULE_FORCE_CLEAN: "true"
     CMAKE_C_COMPILER_LAUNCHER: ccache
     CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    # Allow nested CMake builds in temporary test directories to reuse ccache.
+    CCACHE_NOHASHDIR: "true"
+    CCACHE_BASEDIR: "/tmp"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   cache:

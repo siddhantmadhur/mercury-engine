@@ -472,11 +472,14 @@ if (MERCURY_BUILD_TESTS)
             "Folder of the benchmark project (models and maps) used by tests")
     set(MERCURY_TEST_TARGETS "")
 
-    # mercury_add_test(<target> [EDITOR] <sources...>)
+    # mercury_add_test(<target> [EDITOR] [DISCOVER] <sources...>)
     #
     # EDITOR marks tests that link mercury_editor_lib and its RPC tool handlers.
+    # DISCOVER registers each GoogleTest case as its own CTest entry so slow
+    # integration/GPU tests run in parallel across cores; fast unit binaries
+    # omit it and run in a single process to avoid hundreds of process spawns.
     function(mercury_add_test TARGET)
-        cmake_parse_arguments(TEST "EDITOR" "" "" ${ARGN})
+        cmake_parse_arguments(TEST "EDITOR;DISCOVER" "" "" ${ARGN})
         add_executable(${TARGET} ${TEST_UNPARSED_ARGUMENTS})
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -484,7 +487,11 @@ if (MERCURY_BUILD_TESTS)
                 MERCURY_BENCHMARK_DIR="${MERCURY_BENCHMARK_DIR}")
         # Keep the plain build fast: tests are built by the `check` target.
         set_target_properties(${TARGET} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-        gtest_discover_tests(${TARGET} DISCOVERY_MODE PRE_TEST)
+        if (TEST_DISCOVER)
+            gtest_discover_tests(${TARGET} DISCOVERY_MODE PRE_TEST)
+        else ()
+            add_test(NAME ${TARGET} COMMAND ${TARGET})
+        endif ()
         if (TEST_EDITOR)
             target_link_libraries(${TARGET} PRIVATE mercury_editor_lib)
             mercury_link_rpc_tools(${TARGET})
@@ -549,7 +556,7 @@ if (MERCURY_BUILD_TESTS)
                 monkey_ball)
     endif ()
 
-    mercury_add_test(filament_smoke_test
+    mercury_add_test(filament_smoke_test DISCOVER
             tests/filament_smoke_test.cc
             tests/test_paths.h)
 
@@ -654,7 +661,7 @@ if (MERCURY_BUILD_TESTS)
 
         # The RPC host: registry dispatch, mode re-check, instance descriptor
         # management, disabled-means-no-socket rule, and CLI end-to-end checks.
-        mercury_add_test(rpc_host_test EDITOR
+        mercury_add_test(rpc_host_test EDITOR DISCOVER
                 tests/rpc_host_test.cc)
         # The test includes <nlohmann/json.hpp> directly; mercury_editor_lib
         # links it PRIVATE, so the usage requirement does not propagate.
@@ -670,7 +677,7 @@ if (MERCURY_BUILD_TESTS)
         file(GLOB RPC_TOOLS_TESTS CONFIGURE_DEPENDS
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/rpc_tools_*_test.cc")
         if (RPC_TOOLS_TESTS)
-            mercury_add_test(rpc_tools_test EDITOR ${RPC_TOOLS_TESTS}
+            mercury_add_test(rpc_tools_test EDITOR DISCOVER ${RPC_TOOLS_TESTS}
                     tests/rpc_tools_fixture.h)
             target_link_libraries(rpc_tools_test PRIVATE
                     nlohmann_json::nlohmann_json)
@@ -710,8 +717,13 @@ if (MERCURY_BUILD_TESTS)
                 editor_test_extension editor_test_extension_bad_abi)
     endif ()
 
+    include(ProcessorCount)
+    ProcessorCount(MERCURY_CTEST_JOBS)
+    if (MERCURY_CTEST_JOBS EQUAL 0)
+        set(MERCURY_CTEST_JOBS 4)
+    endif ()
     add_custom_target(check
-            COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
+            COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --parallel "${MERCURY_CTEST_JOBS}"
             DEPENDS ${MERCURY_TEST_TARGETS}
             COMMENT "Running the Mercury tests"
             USES_TERMINAL)
