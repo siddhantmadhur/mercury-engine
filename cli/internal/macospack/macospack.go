@@ -382,7 +382,6 @@ type packager struct {
 
 	exePath    string
 	playerPath string
-	cliPath    string
 	iconFile   string
 
 	moltenvkName    string
@@ -498,12 +497,12 @@ func Package(opts Options) (Result, error) {
 		}
 	}
 
-	realExe, realPlayer, realCLI, err := p.locateExecutables()
+	realExe, realPlayer, err := p.locateExecutables()
 	if err != nil {
 		return Result{}, err
 	}
 
-	if err := p.createSkeleton(realExe, realPlayer, realCLI); err != nil {
+	if err := p.createSkeleton(realExe, realPlayer); err != nil {
 		return Result{}, err
 	}
 
@@ -714,7 +713,7 @@ func (p *packager) buildTargets() error {
 	}
 	targets := []string{"mercury_player"}
 	if p.opts.Target == "editor" {
-		targets = []string{"mercury_editor", "mercury_player", "mercury_cli"}
+		targets = []string{"mercury_editor", "mercury_player"}
 	}
 	p.log("Building %s (Release)", strings.Join(targets, " "))
 	if err := p.runCmdStream(cmake, "-S", p.repoRoot, "-B", p.buildDir, "-G", "Ninja",
@@ -747,7 +746,7 @@ func resolveRegularFile(path string) (string, bool) {
 	return absPath, true
 }
 
-func (p *packager) locateExecutables() (realExe, realPlayer, realCLI string, err error) {
+func (p *packager) locateExecutables() (realExe, realPlayer string, err error) {
 	sourceExe := p.opts.Executable
 	if sourceExe == "" {
 		if p.opts.Target == "editor" {
@@ -759,21 +758,16 @@ func (p *packager) locateExecutables() (realExe, realPlayer, realCLI string, err
 	var ok bool
 	realExe, ok = resolveRegularFile(sourceExe)
 	if !ok {
-		return "", "", "", fmt.Errorf("the build did not produce %s", sourceExe)
+		return "", "", fmt.Errorf("the build did not produce %s", sourceExe)
 	}
 	if p.opts.Target == "editor" {
 		sourcePlayer := filepath.Join(p.buildBin, "mercury_player")
 		realPlayer, ok = resolveRegularFile(sourcePlayer)
 		if !ok {
-			return "", "", "", fmt.Errorf("the build did not produce %s", sourcePlayer)
-		}
-		sourceCLI := filepath.Join(p.buildBin, "mercury")
-		realCLI, ok = resolveRegularFile(sourceCLI)
-		if !ok {
-			return "", "", "", fmt.Errorf("the build did not produce %s", sourceCLI)
+			return "", "", fmt.Errorf("the build did not produce %s", sourcePlayer)
 		}
 	}
-	return realExe, realPlayer, realCLI, nil
+	return realExe, realPlayer, nil
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {
@@ -799,7 +793,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Chmod(dst, mode)
 }
 
-func (p *packager) createSkeleton(realExe, realPlayer, realCLI string) error {
+func (p *packager) createSkeleton(realExe, realPlayer string) error {
 	if _, err := os.Lstat(p.appDir); err == nil {
 		if err := os.RemoveAll(p.appDir); err != nil {
 			return err
@@ -828,15 +822,11 @@ func (p *packager) createSkeleton(realExe, realPlayer, realCLI string) error {
 	}
 	if p.opts.Target == "editor" {
 		p.playerPath = filepath.Join(p.macosDir, "mercury_player")
-		p.cliPath = filepath.Join(p.macosDir, "mercury")
-		if p.exePath == p.playerPath || p.exePath == p.cliPath {
+		if p.exePath == p.playerPath {
 			return fmt.Errorf("editor bundle executable %q collides with bundled helper binary", p.exePath)
 		}
 		if err := copyFile(realPlayer, p.playerPath, 0o755); err != nil {
 			return fmt.Errorf("cannot copy %s: %w", realPlayer, err)
-		}
-		if err := copyFile(realCLI, p.cliPath, 0o755); err != nil {
-			return fmt.Errorf("cannot copy %s: %w", realCLI, err)
 		}
 	}
 	return nil
@@ -1557,11 +1547,6 @@ func (p *packager) signBundle() error {
 			return err
 		}
 	}
-	if p.cliPath != "" {
-		if err := p.signFile(p.cliPath); err != nil {
-			return err
-		}
-	}
 	if err := p.signFile(p.exePath); err != nil {
 		return err
 	}
@@ -1657,9 +1642,6 @@ func (p *packager) verifyBundle() error {
 	} else {
 		if _, ok := resolveRegularFile(p.playerPath); !ok {
 			return errors.New("missing Contents/MacOS/mercury_player")
-		}
-		if _, ok := resolveRegularFile(p.cliPath); !ok {
-			return errors.New("missing Contents/MacOS/mercury")
 		}
 		for _, req := range []string{"ui", "materials"} {
 			st, err := os.Stat(filepath.Join(p.resDir, req))
