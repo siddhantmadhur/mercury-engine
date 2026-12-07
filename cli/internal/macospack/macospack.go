@@ -93,6 +93,16 @@ func Slugify(text string) string {
 	return clean
 }
 
+// BundleExecutableName returns the CFBundleExecutable binary name inside
+// Contents/MacOS. Editor bundles always use "mercury_editor" so they never
+// collide with the bundled "mercury" CLI or "mercury_player".
+func BundleExecutableName(target, name string) string {
+	if target == "editor" {
+		return "mercury_editor"
+	}
+	return Slugify(name)
+}
+
 // SanitizeBundleName strips path separators, colons, control chars, and leading
 // dots/dashes/whitespace so an untrusted project name cannot escape outputDir.
 func SanitizeBundleName(raw string) string {
@@ -647,10 +657,10 @@ func (p *packager) resolvePaths() error {
 	if p.displayName == "" {
 		p.displayName = p.name
 	}
-	p.slug = Slugify(p.name)
+	p.slug = BundleExecutableName(p.opts.Target, p.name)
 	p.bundleID = p.opts.BundleID
 	if p.bundleID == "" {
-		p.bundleID = "dev.smadhur." + p.slug
+		p.bundleID = "dev.smadhur." + Slugify(p.name)
 	}
 
 	outDir := p.opts.OutputDir
@@ -818,10 +828,13 @@ func (p *packager) createSkeleton(realExe, realPlayer, realCLI string) error {
 	}
 	if p.opts.Target == "editor" {
 		p.playerPath = filepath.Join(p.macosDir, "mercury_player")
+		p.cliPath = filepath.Join(p.macosDir, "mercury")
+		if p.exePath == p.playerPath || p.exePath == p.cliPath {
+			return fmt.Errorf("editor bundle executable %q collides with bundled helper binary", p.exePath)
+		}
 		if err := copyFile(realPlayer, p.playerPath, 0o755); err != nil {
 			return fmt.Errorf("cannot copy %s: %w", realPlayer, err)
 		}
-		p.cliPath = filepath.Join(p.macosDir, "mercury")
 		if err := copyFile(realCLI, p.cliPath, 0o755); err != nil {
 			return fmt.Errorf("cannot copy %s: %w", realCLI, err)
 		}

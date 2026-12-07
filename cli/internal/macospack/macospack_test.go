@@ -19,6 +19,12 @@ func TestSlugify(t *testing.T) {
 	if got := Slugify("___"); got != "game" {
 		t.Fatalf("got %q", got)
 	}
+	if got := BundleExecutableName("editor", "Mercury"); got != "mercury_editor" {
+		t.Fatalf("editor BundleExecutableName got %q", got)
+	}
+	if got := BundleExecutableName("player", "Mercury"); got != "mercury" {
+		t.Fatalf("player BundleExecutableName got %q", got)
+	}
 }
 
 func TestSanitizeBundleName(t *testing.T) {
