@@ -23,7 +23,7 @@ variables:
   # Bump BUILD_IMAGE_TAG whenever docker/Dockerfile changes. Runners use the
   # "if-not-present" pull policy, so a reused tag (like :latest) would keep running
   # jobs in the old cached image instead of the one build-image-job just pushed.
-  BUILD_IMAGE_TAG: "3"
+  BUILD_IMAGE_TAG: "4"
   BUILD_IMAGE: "$CI_REGISTRY_IMAGE/build-env:$BUILD_IMAGE_TAG"
 
 
@@ -107,6 +107,7 @@ ctest-build-job:
   script:
     - ccache --zero-stats
     - cargo fetch --manifest-path Cargo.toml --locked
+    - go -C cli mod download
     - cmake --preset release
     - cmake --build --preset check
     - ccache --show-stats
