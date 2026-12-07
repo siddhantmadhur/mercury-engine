@@ -40,10 +40,12 @@ static inline void mercury_rpc_call_invoke(
 import "C"
 
 import (
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 
+	"git.smadhur.dev/mercury/cli/internal/macospack"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
 )
 
@@ -252,6 +254,54 @@ func MercuryRpcCompleteReply(
 		ResultJSON: resStr,
 		Images:     imgs,
 	}
+}
+
+//export MercuryRpcPackageMacOS
+func MercuryRpcPackageMacOS(
+	requestJSON *C.char,
+	resultJSONOut **C.char,
+	errOut **C.char,
+) C.int {
+	if resultJSONOut != nil {
+		*resultJSONOut = nil
+	}
+	if errOut != nil {
+		*errOut = nil
+	}
+	if requestJSON == nil {
+		if errOut != nil {
+			*errOut = C.CString("request JSON must not be null")
+		}
+		return 0
+	}
+
+	var opts macospack.Options
+	if err := json.Unmarshal([]byte(C.GoString(requestJSON)), &opts); err != nil {
+		if errOut != nil {
+			*errOut = C.CString(err.Error())
+		}
+		return 0
+	}
+
+	res, err := macospack.Package(opts)
+	if err != nil {
+		if errOut != nil {
+			*errOut = C.CString(err.Error())
+		}
+		return 0
+	}
+
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		if errOut != nil {
+			*errOut = C.CString(err.Error())
+		}
+		return 0
+	}
+	if resultJSONOut != nil {
+		*resultJSONOut = C.CString(string(encoded))
+	}
+	return 1
 }
 
 //export MercuryRpcFreeString

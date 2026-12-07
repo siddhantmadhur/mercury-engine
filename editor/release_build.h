@@ -62,11 +62,20 @@ class ReleaseBuild {
     std::string icon_path;
   };
 
+  struct MacOSOptions {
+    std::string bundle_name;
+    std::string min_macos = "26.0";
+    std::string identity = "-";
+    bool no_sign = false;
+    bool verbose = false;
+  };
+
   struct Options {
     Target target = DefaultHostTarget();
     uint64_t max_archive_bytes = 0;
     bool create_archive = false;
     PackageMetadata metadata;
+    MacOSOptions macos;
   };
 
   explicit ReleaseBuild(Console& console, const EditorSettings& settings)
@@ -88,6 +97,9 @@ class ReleaseBuild {
 
   State GetState() const { return state_; }
   bool IsBusy() const { return state_ != State::kIdle; }
+  bool LastBuildSucceeded() const { return last_build_succeeded_; }
+  const std::string& LastError() const { return last_error_; }
+  const std::filesystem::path& LastOutputDir() const { return output_dir_; }
 
   static Target DefaultHostTarget();
   static std::string_view TargetSlug(Target target);
@@ -149,6 +161,7 @@ class ReleaseBuild {
     std::string build_dir;
     bool native = false;
     Runtime runtime;
+    MacOSOptions macos;
   };
   struct PackResult {
     bool ok = false;
@@ -179,6 +192,8 @@ class ReleaseBuild {
   // missing or stale.
   bool configuring_ = false;
   bool holds_build_lock_ = false;
+  bool last_build_succeeded_ = false;
+  std::string last_error_;
 
   std::filesystem::path project_root_;
   std::filesystem::path project_file_;

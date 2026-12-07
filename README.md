@@ -125,16 +125,18 @@ mercury setup                           # detects macOS; Homebrew: CMake, Ninja,
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
+./build/release/bin/mercury editor examples/pong/pong.mproj   # launch the editor via CLI
+./build/release/bin/mercury editor state                     # inspect the live editor over gRPC
 ./build/release/bin/mercury_player examples/pong/pong.mproj
 # C++ gameplay example (its own executable)
 ./build/release/bin/cpp_hello
 ```
 
-To ship a game as a self-contained `.app` bundle:
+To ship a game as a self-contained `.app` bundle (with the project open in the editor or using existing packs):
 
 ```sh
-./scripts/package_macos.pl --project examples/pong/pong.mproj
-open Builds/Pong.app
+mercury editor package --project examples/pong/pong.mproj
+open examples/pong/Builds/Pong-macos/Pong.app
 ```
 
 The bundle carries the player, MoltenVK, the Vulkan loader and the project's `.mpack`
@@ -144,7 +146,7 @@ archives; it does not read anything from this checkout. See
 To publish the editor itself (Play and Build Game work without this checkout):
 
 ```sh
-./scripts/package_macos.pl --target editor --name "Mercury Editor" --zip
+mercury editor package --target editor --name "Mercury Editor" --zip
 ```
 
 ### Linux (X11 and Wayland)

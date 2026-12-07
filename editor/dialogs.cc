@@ -923,11 +923,10 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   rpc_box->Add(rpc_grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
   rpc_box->Add(status, 0, wxLEFT | wxRIGHT | wxTOP, 14);
   rpc_box->Add(url_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
-  rpc_box->Add(
-      new wxStaticText(
-          rpc, wxID_ANY,
-          "Run \"mercury state\" in a terminal to verify the connection."),
-      0, wxLEFT | wxRIGHT | wxTOP, 10);
+  rpc_box->Add(new wxStaticText(rpc, wxID_ANY,
+                                "Run \"mercury editor state\" in a terminal to "
+                                "verify the connection."),
+               0, wxLEFT | wxRIGHT | wxTOP, 10);
   rpc_box->AddSpacer(4);
   rpc->SetSizer(rpc_box);
   notebook->AddPage(rpc, "CLI / gRPC");

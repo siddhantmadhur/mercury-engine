@@ -375,36 +375,37 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   test.scene.Rpc().ApplySettings();
   ASSERT_TRUE(test.scene.Rpc().Running());
 
-  // 1. Auto-discovery via `mercury editors --json`.
-  auto editors = RunCliPumpingUi({"editors", "--json"}, config, ui);
+  // 1. Auto-discovery via `mercury editor list --json`.
+  auto editors = RunCliPumpingUi({"editor", "list", "--json"}, config, ui);
   ASSERT_EQ(editors.exit_code, 0) << editors.output;
   auto editors_json = nlohmann::json::parse(editors.output);
   ASSERT_EQ(editors_json.size(), 1u);
   EXPECT_EQ(editors_json[0]["project_name"], "CliE2eGame");
 
-  // 2. `mercury ping --json`
-  auto ping = RunCliPumpingUi({"ping", "--json"}, config, ui);
+  // 2. `mercury editor ping --json`
+  auto ping = RunCliPumpingUi({"editor", "ping", "--json"}, config, ui);
   ASSERT_EQ(ping.exit_code, 0) << ping.output;
   auto ping_json = nlohmann::json::parse(ping.output);
   EXPECT_EQ(ping_json["pong"], true);
 
-  // 3. `mercury info --json`
-  auto info = RunCliPumpingUi({"info", "--json"}, config, ui);
+  // 3. `mercury editor info --json`
+  auto info = RunCliPumpingUi({"editor", "info", "--json"}, config, ui);
   ASSERT_EQ(info.exit_code, 0) << info.output;
   auto info_json = nlohmann::json::parse(info.output);
-  EXPECT_EQ(info_json["tool_count"], 32);
+  EXPECT_EQ(info_json["tool_count"], 33);
   EXPECT_EQ(info_json["read_only"], false);
   EXPECT_EQ(info_json["project_name"], "CliE2eGame");
 
-  // 4. `mercury state --json`
-  auto state = RunCliPumpingUi({"state", "--json"}, config, ui);
+  // 4. `mercury editor state --json`
+  auto state = RunCliPumpingUi({"editor", "state", "--json"}, config, ui);
   ASSERT_EQ(state.exit_code, 0) << state.output;
   auto state_json = nlohmann::json::parse(state.output);
   EXPECT_EQ(state_json["project"]["name"], "CliE2eGame");
   EXPECT_EQ(state_json["rpc"]["read_only"], false);
 
-  // 5. `mercury resources list --json`
-  auto res_list = RunCliPumpingUi({"resources", "list", "--json"}, config, ui);
+  // 5. `mercury editor resources list --json`
+  auto res_list =
+      RunCliPumpingUi({"editor", "resources", "list", "--json"}, config, ui);
   ASSERT_EQ(res_list.exit_code, 0) << res_list.output;
   auto res_json = nlohmann::json::parse(res_list.output);
   EXPECT_TRUE(res_json["resources"].is_array());
@@ -413,16 +414,17 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   // 6. Read-only mode blocks write tools via gRPC.
   test.scene.Settings().rpc_allow_edits = false;
   test.scene.Rpc().ApplySettings();
-  auto denied =
-      RunCliPumpingUi({"call", "save_map", "{}", "--json"}, config, ui);
+  auto denied = RunCliPumpingUi({"editor", "call", "save_map", "{}", "--json"},
+                                config, ui);
   EXPECT_NE(denied.exit_code, 0);
   EXPECT_NE(denied.output.find("read-only"), std::string::npos)
       << denied.output;
 
   // 7. Wrong bearer token via --endpoint is rejected.
-  auto bad_auth = RunCliPumpingUi(
-      {"ping", "--endpoint", test.scene.Rpc().Url(), "--token", "wrong-token"},
-      config, ui);
+  auto bad_auth =
+      RunCliPumpingUi({"editor", "ping", "--endpoint", test.scene.Rpc().Url(),
+                       "--token", "wrong-token"},
+                      config, ui);
   EXPECT_NE(bad_auth.exit_code, 0);
 
   test.scene.Rpc().Stop();
@@ -443,8 +445,8 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
   // it.
   os::Process proc;
   std::string err;
-  ASSERT_TRUE(proc.Start({MERCURY_CLI_PATH, "ping", "--json"}, {}, &err,
-                         {"XDG_CONFIG_HOME=" + config.string()}))
+  ASSERT_TRUE(proc.Start({MERCURY_CLI_PATH, "editor", "ping", "--json"}, {},
+                         &err, {"XDG_CONFIG_HOME=" + config.string()}))
       << err;
 
   const auto deadline =
@@ -471,8 +473,8 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
   // Now test shutdown while an async call is still open.
   AsyncPingGuard async_ping2;
   os::Process proc2;
-  ASSERT_TRUE(proc2.Start({MERCURY_CLI_PATH, "ping", "--json"}, {}, &err,
-                          {"XDG_CONFIG_HOME=" + config.string()}))
+  ASSERT_TRUE(proc2.Start({MERCURY_CLI_PATH, "editor", "ping", "--json"}, {},
+                          &err, {"XDG_CONFIG_HOME=" + config.string()}))
       << err;
   const auto deadline2 =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);

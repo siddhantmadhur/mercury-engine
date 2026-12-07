@@ -64,7 +64,7 @@ func NewRootCmd(app *App) *cobra.Command {
 
 	root := &cobra.Command{
 		Use:           "mercury",
-		Short:         "Mercury Engine CLI: control running editors via gRPC, manage SDKs, setup, and updates",
+		Short:         "Mercury Engine CLI: launch and control the editor via gRPC, manage SDKs, setup, and updates",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -74,37 +74,9 @@ func NewRootCmd(app *App) *cobra.Command {
 
 	pf := root.PersistentFlags()
 	pf.BoolVar(&app.JSON, "json", false, "Output raw JSON instead of human-readable text")
-	pf.StringVar(&app.Project, "project", "", "Target running editor by project name or root path")
-	pf.IntVar(&app.PID, "pid", 0, "Target running editor by process ID")
-	pf.StringVar(&app.Endpoint, "endpoint", "", "Connect directly to an editor gRPC endpoint (e.g. http://127.0.0.1:54321)")
-	pf.StringVar(&app.Token, "token", "", "Bearer token when using --endpoint (or set MERCURY_TOKEN)")
-	pf.DurationVar(&app.Timeout, "timeout", 0, "Override the per-tool gRPC call deadline (e.g. 60s)")
 
 	root.AddCommand(
-		newEditorsCmd(app),
-		newPingCmd(app),
-		newInfoCmd(app),
-		newToolsCmd(app),
-		newCallCmd(app),
-		newStateCmd(app),
-		newSchemaCmd(app),
-		newConsoleCmd(app),
-		newSceneCmd(app),
-		newSpatialCmd(app),
-		newCaptureCmd(app),
-		newAssetsCmd(app),
-		newValidateCmd(app),
-		newBuildCmd(app),
-		newScriptCmd(app),
-		newInputCmd(app),
-		newMapCmd(app),
-		newSettingsCmd(app),
-		newPlayCmd(app),
-		newGuidesCmd(app),
-		newAPICmd(app),
-		newResourcesCmd(app),
-		newProjectCmd(app),
-		newExamplesCmd(app),
+		newEditorCmd(app),
 		newSetupCmd(app),
 		newDoctorCmd(app),
 		newSDKCmd(app),

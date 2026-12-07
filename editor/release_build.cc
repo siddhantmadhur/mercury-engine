@@ -13,7 +13,10 @@
 #include <sstream>
 #include <thread>
 
+#include <nlohmann/json.hpp>
+
 #include "cmake_build.h"
+#include "mercury/rpc/libmercury_rpc.h"
 #include "os/filesystem.h"
 #include "pack/mpack.h"
 #include "play_session.h"
@@ -77,58 +80,6 @@ std::string Trim(std::string text) {
   text.erase(std::find_if(text.rbegin(), text.rend(), not_space).base(),
              text.end());
   return text;
-}
-
-// The runtime libraries and the MoltenVK manifest that the editor bundle
-// carries for its player. A game folder written by Build Game needs its own
-// copies: the player it ships is the same binary, with @rpath install names.
-bool CopyBundledRuntime(const ReleaseBuild::Runtime& runtime,
-                        const fs::path& output, std::vector<std::string>& log,
-                        std::string& error) {
-  std::error_code ec;
-  if (!runtime.library_list.empty()) {
-    std::ifstream list(runtime.library_list);
-    if (list) {
-      int copied = 0;
-      for (std::string line; std::getline(list, line);) {
-        const std::string name = Trim(line);
-        if (name.empty() || name.starts_with('#')) continue;
-        const fs::path source = fs::path(runtime.frameworks_dir) / name;
-        if (!fs::exists(source, ec)) {
-          error = "the editor is missing its bundled runtime library " + name +
-                  " (" + source.string() + ")";
-          return false;
-        }
-        fs::copy_file(source, output / name,
-                      fs::copy_options::overwrite_existing, ec);
-        if (ec) {
-          error = "could not copy " + source.string() + ": " + ec.message();
-          return false;
-        }
-        copied++;
-      }
-      if (copied > 0) {
-        log.push_back(std::format(
-            "Copied {} runtime libraries next to the game", copied));
-      }
-    }
-  }
-  if (!runtime.icd_manifest.empty() && fs::exists(runtime.icd_manifest, ec)) {
-    const fs::path dir = output / "vulkan" / "icd.d";
-    fs::create_directories(dir, ec);
-    if (ec) {
-      error = "could not create " + dir.string() + ": " + ec.message();
-      return false;
-    }
-    fs::copy_file(runtime.icd_manifest, dir / "MoltenVK_icd.json",
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-      error = "could not copy the Vulkan driver manifest: " + ec.message();
-      return false;
-    }
-    log.push_back("Copied the bundled MoltenVK driver manifest");
-  }
-  return true;
 }
 
 bool RunSync(const std::vector<std::string>& args, const fs::path& working_dir,
@@ -214,15 +165,6 @@ std::string StripControlChars(std::string_view text) {
   return out;
 }
 
-void ReplaceAll(std::string& text, std::string_view from, std::string_view to) {
-  if (from.empty()) return;
-  size_t pos = 0;
-  while ((pos = text.find(from, pos)) != std::string::npos) {
-    text.replace(pos, from.size(), to);
-    pos += to.size();
-  }
-}
-
 std::string EscapeHtml(std::string_view text) {
   std::string out;
   out.reserve(text.size());
@@ -250,8 +192,6 @@ std::string EscapeHtml(std::string_view text) {
   }
   return out;
 }
-
-std::string EscapeXml(std::string_view text) { return EscapeHtml(text); }
 
 std::string EscapeJson(std::string_view text) {
   std::string out;
@@ -402,59 +342,6 @@ bool ConvertIconToPng(const fs::path& icon_source, const fs::path& dest_png,
 #endif
   return false;
 }
-
-#if defined(__APPLE__)
-bool BuildIcnsFromImage(const fs::path& icon_source, const fs::path& dest_icns,
-                        std::vector<std::string>& log, std::string& error) {
-  std::error_code ec;
-  if (LowerExtEquals(icon_source, ".icns")) {
-    fs::copy_file(icon_source, dest_icns, fs::copy_options::overwrite_existing,
-                  ec);
-    if (ec) {
-      error = "could not copy icon: " + ec.message();
-      return false;
-    }
-    return true;
-  }
-  const fs::path iconset =
-      dest_icns.parent_path() / (dest_icns.stem().string() + ".iconset");
-  fs::remove_all(iconset, ec);
-  fs::create_directories(iconset, ec);
-  if (ec) {
-    error = "could not create iconset folder: " + ec.message();
-    return false;
-  }
-  struct SizeSpec {
-    int px;
-    const char* name;
-  };
-  for (const SizeSpec& spec : {
-           SizeSpec{16, "icon_16x16.png"},
-           SizeSpec{32, "icon_16x16@2x.png"},
-           SizeSpec{32, "icon_32x32.png"},
-           SizeSpec{64, "icon_32x32@2x.png"},
-           SizeSpec{128, "icon_128x128.png"},
-           SizeSpec{256, "icon_128x128@2x.png"},
-           SizeSpec{256, "icon_256x256.png"},
-           SizeSpec{512, "icon_256x256@2x.png"},
-           SizeSpec{512, "icon_512x512.png"},
-           SizeSpec{1024, "icon_512x512@2x.png"},
-       }) {
-    const std::string sz = std::to_string(spec.px);
-    if (!RunSync({"/usr/bin/sips", "-z", sz, sz, icon_source.string(), "--out",
-                  (iconset / spec.name).string()},
-                 dest_icns.parent_path(), log, error)) {
-      fs::remove_all(iconset, ec);
-      return false;
-    }
-  }
-  const bool ok = RunSync({"/usr/bin/iconutil", "-c", "icns", iconset.string(),
-                           "-o", dest_icns.string()},
-                          dest_icns.parent_path(), log, error);
-  fs::remove_all(iconset, ec);
-  return ok;
-}
-#endif
 
 std::vector<std::string> CollectPackNames(const fs::path& dir) {
   std::vector<std::string> names;
@@ -773,6 +660,8 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
   build_target_ = project.GetBuildTarget();
   build_dir_.clear();
   configuring_ = false;
+  last_build_succeeded_ = false;
+  last_error_.clear();
 
 #if !defined(__linux__)
   if (options_.target == Target::kLinux) {
@@ -971,6 +860,7 @@ ReleaseBuild::Config ReleaseBuild::MakeConfig() const {
         (engine / "icd.d" / "MoltenVK_icd.json").string();
   }
   config.target_name = Slugify(config.metadata.title);
+  config.macos = options_.macos;
   return config;
 }
 
@@ -1311,180 +1201,74 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
 
   if (config.target == Target::kMacOS) {
 #if defined(__APPLE__)
-    const fs::path script =
-        fs::path(config.source_dir) / "scripts" / "package_macos.pl";
-    const std::string bundle_name = SanitizeBundleName(config.metadata.title);
-    if (fs::is_regular_file(script, ec) && !config.project_file.empty()) {
-      std::vector<std::string> args = {
-          "/usr/bin/perl",
-          script.string(),
-          "--target",
-          "player",
-          "--project",
-          config.project_file,
-          "--name",
-          bundle_name,
-          "--display-name",
-          config.metadata.title.empty() ? bundle_name : config.metadata.title,
-          "--bundle-id",
-          config.metadata.bundle_id.empty() ? ("com.mercury." + slug)
-                                            : config.metadata.bundle_id,
-          "--version",
-          version,
-          "--output",
-          output.string(),
-          "--executable",
-          config.executable,
-          "--packs",
-          pack_dest.string(),
-      };
-      const fs::path eng_build = cmake_build::BuildDir();
-      if (!eng_build.empty()) {
-        args.push_back("--build-dir");
-        args.push_back(eng_build.string());
-      }
-      if (!config.metadata.publisher.empty()) {
-        args.push_back("--publisher");
-        args.push_back(config.metadata.publisher);
-      }
-      if (!icon_source.empty() && fs::is_regular_file(icon_source, ec)) {
-        args.push_back("--icon");
-        args.push_back(icon_source.string());
-      }
-      if (config.create_archive) {
-        args.push_back("--zip");
-      }
-      const bool ok = RunSync(args, config.source_dir, result.log, error);
-      fs::remove_all(pack_dest, ec);
-      if (!ok) return fail(error);
-      result.ok = true;
-      return result;
+    const std::string bundle_name = SanitizeBundleName(
+        config.macos.bundle_name.empty() ? config.metadata.title
+                                         : config.macos.bundle_name);
+    nlohmann::json req = {
+        {"target", "player"},
+        {"project_path", config.project_file},
+        {"repo_root", config.source_dir},
+        {"name", bundle_name},
+        {"display_name",
+         config.metadata.title.empty() ? bundle_name : config.metadata.title},
+        {"bundle_id", config.metadata.bundle_id.empty()
+                          ? ("com.mercury." + slug)
+                          : config.metadata.bundle_id},
+        {"version", version},
+        {"min_macos",
+         config.macos.min_macos.empty() ? "26.0" : config.macos.min_macos},
+        {"output_dir", output.string()},
+        {"executable", config.executable},
+        {"packs_dir", pack_dest.string()},
+        {"identity",
+         config.macos.identity.empty() ? "-" : config.macos.identity},
+        {"no_sign", config.macos.no_sign},
+        {"skip_build", true},
+        {"zip", config.create_archive},
+        {"verbose", config.macos.verbose},
+    };
+    const fs::path eng_build = cmake_build::BuildDir();
+    if (!eng_build.empty()) req["build_dir"] = eng_build.string();
+    if (!config.metadata.publisher.empty()) {
+      req["publisher"] = config.metadata.publisher;
     }
-
-    // Packaged editor fallback: assemble the .app bundle using bundled runtime
-    // libraries and macOS system tools without requiring an engine checkout.
-    const fs::path app_dir = output / (bundle_name + ".app");
-    const fs::path contents = app_dir / "Contents";
-    const fs::path macos_dir = contents / "MacOS";
-    const fs::path res_dir = contents / "Resources";
-    const fs::path fw_dir = contents / "Frameworks";
-    fs::remove_all(app_dir, ec);
-    fs::create_directories(macos_dir, ec);
-    fs::create_directories(res_dir, ec);
-    fs::create_directories(fw_dir, ec);
-    if (ec) {
-      fs::remove_all(pack_dest, ec);
-      return fail("could not create .app bundle folders: " + ec.message());
-    }
-
-    const fs::path app_exe = macos_dir / slug;
-    fs::copy_file(config.executable, app_exe,
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-      fs::remove_all(pack_dest, ec);
-      return fail("could not copy executable: " + ec.message());
-    }
-    fs::permissions(app_exe,
-                    fs::perms::owner_all | fs::perms::group_read |
-                        fs::perms::group_exec | fs::perms::others_read |
-                        fs::perms::others_exec,
-                    fs::perm_options::replace, ec);
-    {
-      std::string strip_err;
-      if (!RunSync({"/usr/bin/strip", app_exe.string()}, output, result.log,
-                   strip_err)) {
-        result.log.push_back("Warning: could not strip executable (" +
-                             strip_err + ")");
-      }
-    }
-
-    for (const auto& entry : fs::directory_iterator(pack_dest, ec)) {
-      if (!entry.is_regular_file(ec)) continue;
-      fs::copy_file(entry.path(), res_dir / entry.path().filename(),
-                    fs::copy_options::overwrite_existing, ec);
-    }
-    fs::remove_all(pack_dest, ec);
-
-    std::string icon_file_plist;
     if (!icon_source.empty() && fs::is_regular_file(icon_source, ec)) {
-      if (BuildIcnsFromImage(icon_source, res_dir / "app.icns", result.log,
-                             error)) {
-        icon_file_plist =
-            "    <key>CFBundleIconFile</key>\n    <string>app</string>\n";
-      } else {
-        result.log.push_back("Warning: skipped app icon (" + error + ")");
-        error.clear();
-      }
+      req["icon_path"] = icon_source.string();
+    }
+    if (!config.runtime.library_list.empty()) {
+      req["runtime"] = {
+          {"library_list", config.runtime.library_list},
+          {"frameworks_dir", config.runtime.frameworks_dir},
+          {"icd_manifest", config.runtime.icd_manifest},
+      };
     }
 
-    if (!CopyBundledRuntime(config.runtime, fw_dir, result.log, error)) {
-      return fail(error);
+    const std::string req_str = req.dump();
+    char* res_json = nullptr;
+    char* err_msg = nullptr;
+    const int ok = MercuryRpcPackageMacOS(const_cast<char*>(req_str.c_str()),
+                                          &res_json, &err_msg);
+    const std::string err_str = err_msg ? err_msg : "";
+    const std::string res_str = res_json ? res_json : "";
+    if (res_json) MercuryRpcFreeString(res_json);
+    if (err_msg) MercuryRpcFreeString(err_msg);
+    fs::remove_all(pack_dest, ec);
+    if (!ok) {
+      return fail(err_str.empty() ? "macOS packaging failed" : err_str);
     }
-    // Rewrite ICD manifest inside Resources/vulkan/icd.d to ../../../Frameworks
-    const fs::path icd_src = fw_dir / "vulkan" / "icd.d" / "MoltenVK_icd.json";
-    if (fs::is_regular_file(icd_src, ec)) {
-      const fs::path icd_res = res_dir / "vulkan" / "icd.d";
-      fs::create_directories(icd_res, ec);
-      std::string icd_text;
-      if (ReadTextFile(icd_src, icd_text, &error)) {
-        ReplaceAll(icd_text, "../../", "../../../Frameworks/");
-        os::WriteFileAtomic(icd_res / "MoltenVK_icd.json", icd_text);
+    try {
+      const nlohmann::json parsed = nlohmann::json::parse(res_str);
+      if (parsed.contains("log") && parsed["log"].is_array()) {
+        for (const auto& entry : parsed["log"]) {
+          if (entry.is_string()) result.log.push_back(entry.get<std::string>());
+        }
       }
-      fs::remove_all(fw_dir / "vulkan", ec);
-    }
-
-    const std::string display_name =
-        config.metadata.title.empty() ? bundle_name : config.metadata.title;
-    const std::string copyright_entry =
-        config.metadata.publisher.empty()
-            ? ""
-            : ("    <key>NSHumanReadableCopyright</key>\n    <string>" +
-               EscapeXml(config.metadata.publisher) + "</string>\n");
-    const std::string plist =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\"\n"
-        "  \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-        "<plist version=\"1.0\">\n"
-        "<dict>\n"
-        "    <key>CFBundlePackageType</key>\n    <string>APPL</string>\n"
-        "    <key>CFBundleExecutable</key>\n    <string>" +
-        EscapeXml(slug) + "</string>\n" +
-        "    <key>CFBundleIdentifier</key>\n    <string>" +
-        EscapeXml(config.metadata.bundle_id) + "</string>\n" +
-        "    <key>CFBundleName</key>\n    <string>" + EscapeXml(bundle_name) +
-        "</string>\n" + "    <key>CFBundleDisplayName</key>\n    <string>" +
-        EscapeXml(display_name) + "</string>\n" +
-        "    <key>CFBundleVersion</key>\n    <string>" + EscapeXml(version) +
-        "</string>\n" +
-        "    <key>CFBundleShortVersionString</key>\n    <string>" +
-        EscapeXml(version) + "</string>\n" + icon_file_plist + copyright_entry +
-        "    <key>NSHighResolutionCapable</key>\n    <true/>\n"
-        "    <key>LSApplicationCategoryType</key>\n"
-        "    <string>public.app-category.games</string>\n"
-        "</dict>\n"
-        "</plist>\n";
-    if (!os::WriteFileAtomic(contents / "Info.plist", plist) ||
-        !os::WriteFileAtomic(contents / "PkgInfo", "APPL????\n")) {
-      return fail("could not write bundle Info.plist");
-    }
-    RunSync({"/usr/bin/codesign", "--force", "--deep", "--sign", "-",
-             app_dir.string()},
-            output, result.log, error);
-    result.log.push_back("Packaged " + app_dir.filename().string());
-    if (config.create_archive) {
-      const fs::path zip_out =
-          output / (bundle_name + "-" + version + "-macos.zip");
-      fs::remove(zip_out, ec);
-      if (!RunSync({"/usr/bin/ditto", "-c", "-k", "--sequesterRsrc",
-                    "--keepParent", app_dir.string(), zip_out.string()},
-                   output, result.log, error)) {
-        return fail("could not create macOS zip: " + error);
-      }
-      result.log.push_back("Created archive " + zip_out.filename().string());
+    } catch (const nlohmann::json::exception&) {
     }
     result.ok = true;
     return result;
 #else
+    fs::remove_all(pack_dest, ec);
     return fail("macOS packaging is only supported on macOS");
 #endif
   }
@@ -1544,6 +1328,8 @@ void ReleaseBuild::Finish(const std::string& message, bool error) {
     cmake_build::ReleaseProjectBuild(project_root_);
     holds_build_lock_ = false;
   }
+  last_build_succeeded_ = !error;
+  last_error_ = error ? message : "";
   console_.Add(error ? Console::Level::kError : Console::Level::kInfo,
                Console::Source::kBuild, message);
   state_ = State::kIdle;

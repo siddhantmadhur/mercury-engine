@@ -154,10 +154,10 @@ TEST(RpcToolsGuidesTest, AgentHeadersDiffer) {
   const std::string gemini = GuideContent(fixture, "GEMINI.md");
 
   EXPECT_TRUE(Contains(claude, "Claude Code"));
-  EXPECT_TRUE(Contains(claude, "mercury state"));
+  EXPECT_TRUE(Contains(claude, "mercury editor state"));
   EXPECT_TRUE(Contains(gemini, "Gemini CLI"));
-  EXPECT_TRUE(Contains(gemini, "mercury state"));
-  EXPECT_TRUE(Contains(agents, "mercury editors"));
+  EXPECT_TRUE(Contains(gemini, "mercury editor state"));
+  EXPECT_TRUE(Contains(agents, "mercury editor list"));
   EXPECT_FALSE(Contains(agents, "Claude Code"));
   EXPECT_FALSE(Contains(gemini, "Claude Code"));
 }
@@ -245,7 +245,7 @@ TEST(RpcToolsGuidesTest, GuidesWithNoProjectOpenStillRender) {
   fixture.Scene().CloseProject();
   const std::string text = GuideContent(fixture, "GEMINI.md");
   EXPECT_TRUE(Contains(text, "No project is open"));
-  EXPECT_TRUE(Contains(text, "mercury state"));
+  EXPECT_TRUE(Contains(text, "mercury editor state"));
 }
 
 // ------------------------------------------------- structure and schema ----
@@ -586,7 +586,7 @@ TEST(RpcToolsGuidesTest, WorkflowNamesRegisteredTools) {
   const size_t end = text.find("\n## ", begin + 1);
   const std::string section = text.substr(begin, end - begin);
 
-  // Numbered steps: "1. `mercury state` (`get_editor_state`): ..."
+  // Numbered steps: "1. `mercury editor state` (`get_editor_state`): ..."
   std::vector<std::string> tokens;
   size_t line_start = 0;
   while (line_start < section.size()) {
@@ -609,11 +609,12 @@ TEST(RpcToolsGuidesTest, WorkflowNamesRegisteredTools) {
   }
   EXPECT_EQ(tokens,
             (std::vector<std::string>{
-                "mercury state", "get_editor_state", "mercury scene find",
-                "mercury scene get", "find_nodes", "get_node",
-                "mercury scene apply", "apply_scene_operations",
-                "mercury capture", "capture_viewport", "mercury validate",
-                "validate_project", "mercury scene save", "save_map"}));
+                "mercury editor state", "get_editor_state",
+                "mercury editor scene find", "mercury editor scene get",
+                "find_nodes", "get_node", "mercury editor scene apply",
+                "apply_scene_operations", "mercury editor capture",
+                "capture_viewport", "mercury editor validate",
+                "validate_project", "mercury editor scene save", "save_map"}));
 
   for (const std::string& token : tokens) {
     if (token.starts_with("mercury ")) continue;

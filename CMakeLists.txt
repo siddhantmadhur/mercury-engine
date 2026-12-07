@@ -86,7 +86,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
 # Everything lands in a few predictable folders, which keeps the editor's
-# Build/Play and scripts/package_macos.pl independent of the generator.
+# Build/Play and `mercury editor package` independent of the generator.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
@@ -732,8 +732,8 @@ endif ()
 #
 #   cmake --install <build> --prefix <prefix> --component sdk
 #
-# produces <prefix>/sdk/{include,lib,cmake}. scripts/package_macos.pl copies
-# the same tree into <app>/Contents/Resources/sdk.
+# produces <prefix>/sdk/{include,lib,cmake}. `mercury editor package --target editor`
+# copies the same tree into <app>/Contents/Resources/sdk.
 # --------------------------------------------------------------------------
 
 # Example projects, read through mercury://examples (the RPC resources).

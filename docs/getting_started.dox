@@ -75,8 +75,8 @@ The editor is a separate executable. Give it a project, or no argument to see
 the project launcher:
 
 @code{.sh}
-./build/release/bin/mercury_editor examples/pong/pong.mproj
-./build/release/bin/mercury_editor
+mercury editor examples/pong/pong.mproj
+mercury editor
 @endcode
 
 The launcher lists recent projects and has a **New Project** card. Enter a

@@ -20,9 +20,10 @@ import (
 
 func newEditorsCmd(app *App) *cobra.Command {
 	return &cobra.Command{
-		Use:   "editors",
-		Short: "List all currently running Mercury Editor instances",
-		Args:  cobra.NoArgs,
+		Use:     "list",
+		Aliases: []string{"ls", "editors"},
+		Short:   "List all currently running Mercury Editor instances",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			live, err := app.listInstances()
 			if err != nil {

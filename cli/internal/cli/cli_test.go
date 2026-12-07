@@ -39,6 +39,8 @@ func (m *mockCLIServer) Invoke(tool string, argsJSON string, replyCh chan<- rpcs
 		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"applied":1,"created":[{"op":0,"uid":42,"path":"Root/Crate"}],"warnings":[]}`}
 	case "read_console":
 		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"entries":[{"seq":1,"level":"info","source":"editor","text":"hello"}],"next_cursor":2,"truncated":false,"dropped":false}`}
+	case "package_project":
+		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"ok":true,"target":"web","output":"/tmp/tp/Builds/web","message":"Packaged web build to /tmp/tp/Builds/web"}`}
 	case "__resources/list":
 		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"resources":[{"uri":"mercury://project/structure","name":"project-structure","mimeType":"application/json","description":"files"}],"templates":[]}`}
 	case "__resources/read":
@@ -115,32 +117,32 @@ func TestCLIEditorControlRoundTrip(t *testing.T) {
 	}
 
 	// Editors listing.
-	out, _, err := runCLI(t, instDir, "editors")
+	out, _, err := runCLI(t, instDir, "editor", "list")
 	if err != nil || !strings.Contains(out, "TestProj") {
-		t.Fatalf("editors: out=%q err=%v", out, err)
+		t.Fatalf("editor list: out=%q err=%v", out, err)
 	}
 
 	// Ping (human + json).
-	out, _, err = runCLI(t, instDir, "ping")
+	out, _, err = runCLI(t, instDir, "editor", "ping")
 	if err != nil || !strings.Contains(out, "1.0.0-test") {
-		t.Fatalf("ping: out=%q err=%v", out, err)
+		t.Fatalf("editor ping: out=%q err=%v", out, err)
 	}
-	out, _, err = runCLI(t, instDir, "ping", "--json")
+	out, _, err = runCLI(t, instDir, "editor", "ping", "--json")
 	if err != nil || !strings.Contains(out, `"pong": true`) {
-		t.Fatalf("ping --json: out=%q err=%v", out, err)
+		t.Fatalf("editor ping --json: out=%q err=%v", out, err)
 	}
 
 	// State (human).
-	out, _, err = runCLI(t, instDir, "state")
+	out, _, err = runCLI(t, instDir, "editor", "state")
 	if err != nil || !strings.Contains(out, "TestProj") {
-		t.Fatalf("state: out=%q err=%v", out, err)
+		t.Fatalf("editor state: out=%q err=%v", out, err)
 	}
 
 	// Capture saves PNG bytes directly.
 	pngOut := filepath.Join(t.TempDir(), "shot.png")
-	out, _, err = runCLI(t, instDir, "capture", "--output", pngOut, "--offscreen")
+	out, _, err = runCLI(t, instDir, "editor", "capture", "--output", pngOut, "--offscreen")
 	if err != nil || !strings.Contains(out, pngOut) {
-		t.Fatalf("capture: out=%q err=%v", out, err)
+		t.Fatalf("editor capture: out=%q err=%v", out, err)
 	}
 	data, err := os.ReadFile(pngOut)
 	if err != nil || len(data) != 4 {
@@ -148,21 +150,64 @@ func TestCLIEditorControlRoundTrip(t *testing.T) {
 	}
 
 	// Scene create builds apply_scene_operations payload.
-	out, _, err = runCLI(t, instDir, "scene", "create", "Crate", "--pos", "1,2,3")
+	out, _, err = runCLI(t, instDir, "editor", "scene", "create", "Crate", "--pos", "1,2,3")
 	if err != nil || !strings.Contains(out, "Root/Crate") {
-		t.Fatalf("scene create: out=%q err=%v", out, err)
+		t.Fatalf("editor scene create: out=%q err=%v", out, err)
 	}
 	if host.lastTool != "apply_scene_operations" || !strings.Contains(host.lastArgs, `"Crate"`) {
 		t.Fatalf("unexpected apply call: tool=%s args=%s", host.lastTool, host.lastArgs)
 	}
 
 	// Resources list & read.
-	out, _, err = runCLI(t, instDir, "resources", "list")
+	out, _, err = runCLI(t, instDir, "editor", "resources", "list")
 	if err != nil || !strings.Contains(out, "mercury://project/structure") {
-		t.Fatalf("resources list: out=%q err=%v", out, err)
+		t.Fatalf("editor resources list: out=%q err=%v", out, err)
 	}
-	out, _, err = runCLI(t, instDir, "project", "structure")
+	out, _, err = runCLI(t, instDir, "editor", "project", "structure")
 	if err != nil || !strings.Contains(out, `"total": 3`) {
-		t.Fatalf("project structure: out=%q err=%v", out, err)
+		t.Fatalf("editor project structure: out=%q err=%v", out, err)
+	}
+
+	// Package invokes package_project via gRPC and supports --json.
+	out, _, err = runCLI(t, instDir, "editor", "package", "--target", "web", "--output", "Builds/web", "--zip")
+	if err != nil || !strings.Contains(out, "Packaged web build") {
+		t.Fatalf("editor package web: out=%q err=%v", out, err)
+	}
+	if host.lastTool != "package_project" || !strings.Contains(host.lastArgs, `"target":"web"`) || !strings.Contains(host.lastArgs, `"zip":true`) {
+		t.Fatalf("unexpected package_project call: tool=%s args=%s", host.lastTool, host.lastArgs)
+	}
+	out, _, err = runCLI(t, instDir, "editor", "package", "--target", "web", "--json")
+	if err != nil || !strings.Contains(out, `"output": "/tmp/tp/Builds/web"`) {
+		t.Fatalf("editor package web --json: out=%q err=%v", out, err)
+	}
+}
+
+func TestCLIEditorLaunchAndTypos(t *testing.T) {
+	dir := t.TempDir()
+	mockBin := filepath.Join(dir, "mock_editor.sh")
+	script := "#!/bin/sh\necho \"MOCK_ARGS:$*\"\n"
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(dir, "game.mproj")
+	if err := os.WriteFile(proj, []byte("[project]\nname = \"Game\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := runCLI(t, dir, "editor", proj, "--map", "res://maps/main.mmap", "--editor-bin", mockBin)
+	if err != nil {
+		t.Fatalf("editor launch failed: %v", err)
+	}
+	if !strings.Contains(out, "MOCK_ARGS:"+proj+" --map res://maps/main.mmap") {
+		t.Fatalf("unexpected launch output: %q", out)
+	}
+
+	out, _, err = runCLI(t, dir, "editor", "open", "--editor-bin", mockBin)
+	if err != nil || !strings.Contains(out, "MOCK_ARGS:") {
+		t.Fatalf("editor open failed: out=%q err=%v", out, err)
+	}
+
+	if _, _, err := runCLI(t, dir, "editor", "nosuchcmd"); err == nil {
+		t.Fatal("expected unknown command error for non-project arg")
 	}
 }

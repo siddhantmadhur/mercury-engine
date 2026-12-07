@@ -49,7 +49,7 @@ editor's SDK.
 Open a project with the editor:
 
 ```sh
-./build/release/bin/mercury_editor examples/pong/pong.mproj
+mercury editor examples/pong/pong.mproj
 # or no argument for the project launcher
 ```
 
@@ -457,19 +457,19 @@ Builds/Pong/game.mindex   index of game.mpack and the archives below
 
 The format is described in `mercury/pack/mpack.h`. The reader and the VFS that mounts packs (`mercury/os/filesystem.h`) are in the engine; the packing step is in `editor/release_build.cc`.
 
-On macOS, `scripts/package_macos.pl` wraps that output in a self-contained `.app`:
+On macOS, `mercury editor package` wraps that output in a self-contained `.app` via the running editor's RPC pipeline (or from existing packs with `--packs`):
 
 ```sh
-./scripts/package_macos.pl --project examples/pong/pong.mproj
-open Builds/Pong.app
+mercury editor package --project examples/pong/pong.mproj
+open examples/pong/Builds/Pong-macos/Pong.app
 ```
 
-It builds the Release player with CMake, writes `game.mpack`/`engine.mpack` (the same format, with the same split, compression and CRC rules as Build Game) and puts them in `Contents/Resources`. The player, the Vulkan loader (`libvulkan`) and MoltenVK are copied into the bundle, their install names are rewritten to `@rpath`, and a relative `vulkan/icd.d/MoltenVK_icd.json` tells the loader to use the bundled driver, so nothing points at the checkout or Homebrew. The bundle is ad-hoc signed by default; pass `--identity "Developer ID Application: ..."` for a distributable, hardened-runtime signature and `--zip` to also produce a zip for `ditto`/notarization.
+It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compression and CRC rules as Build Game) and puts them in `Contents/Resources`. The player, the Vulkan loader (`libvulkan`) and MoltenVK are copied into the bundle, their install names are rewritten to `@rpath`, and a relative `vulkan/icd.d/MoltenVK_icd.json` tells the loader to use the bundled driver, so nothing points at the checkout or Homebrew. The bundle is ad-hoc signed by default; pass `--identity "Developer ID Application: ..."` for a distributable, hardened-runtime signature and `--zip` to also produce a zip for `ditto`/notarization.
 
 `--target editor` packages the editor instead, as a complete development and packaging install:
 
 ```sh
-./scripts/package_macos.pl --target editor --name "Mercury Editor" --zip
+mercury editor package --target editor --name "Mercury Editor" --zip
 ```
 
 Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loose UI theme/fonts and compiled materials in `Contents/Resources/ui` and `Contents/Resources/materials`, the Vulkan loader and MoltenVK, and the engine's static libraries in `Contents/Resources/engine/lib`. Play therefore runs the bundled player, and Build Game packages a game without a compiler or the engine checkout: it reuses the bundled Release player and engine resources, then copies the player's runtime libraries (`Contents/Resources/engine/player-libs.txt`) and a `vulkan/icd.d` manifest next to the game so the output folder is self-contained. Pass `--no-engine-libs` to leave the static libraries out of an editor bundle.

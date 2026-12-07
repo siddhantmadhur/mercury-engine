@@ -259,7 +259,7 @@ func canonicalPath(p string) string {
 }
 
 func formatAmbiguousError(live []Instance) error {
-	return fmt.Errorf("multiple Mercury Editors are running and none matches the current directory:\n%s\nPass --project <name|path> or --pid <pid> (or run `mercury editors`).",
+	return fmt.Errorf("multiple Mercury Editors are running and none matches the current directory:\n%s\nPass --project <name|path> or --pid <pid> (or run `mercury editor list`).",
 		formatInstancesList(live))
 }
 

@@ -563,8 +563,8 @@ between @ref Mercury::EditorUI::LauncherFrame and
 under `editor/`. The editor is built separately:
 
 @code{.sh}
-cmake --build --preset release --target mercury_editor
-./build/release/bin/mercury_editor examples/pong/pong.mproj
+cmake --build --preset release --target mercury_editor mercury_cli
+./build/release/bin/mercury editor examples/pong/pong.mproj
 @endcode
 
 @section cpp_api_paths Include paths

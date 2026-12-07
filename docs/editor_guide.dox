@@ -17,13 +17,13 @@ is documented at the C++ level starting at
 
 @code{.sh}
 # open a project at its main map
-./build/release/bin/mercury_editor examples/pong/pong.mproj
+mercury editor examples/pong/pong.mproj
 
 # open a project at a specific map
-./build/release/bin/mercury_editor examples/pong/pong.mproj --map res://maps/main.mmap
+mercury editor examples/pong/pong.mproj --map res://maps/main.mmap
 
 # open the project launcher
-./build/release/bin/mercury_editor
+mercury editor
 @endcode
 
 The launcher shows recent projects, an **Open** button for a `.mproj` or a

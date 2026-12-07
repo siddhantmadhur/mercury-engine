@@ -821,6 +821,30 @@ func buildAll() []ToolSpec {
 				},
 			}, []string{"query"}, nil),
 		),
+		spec(
+			"package_project",
+			"Builds and packages the open project for macOS (.app bundle), Linux, or WebAssembly using the editor's ReleaseBuild pipeline.",
+			ModeExec,
+			600,
+			objSchema(map[string]any{
+				"target":         map[string]any{"type": "string", "enum": []string{"macos", "player", "linux", "web"}, "description": "Release target (default: host OS)."},
+				"output":         map[string]any{"type": "string", "description": "Output folder inside the project root (default: Builds/<project>-<target>)."},
+				"name":           map[string]any{"type": "string", "description": "Bundle / executable name override."},
+				"display_name":   map[string]any{"type": "string", "description": "Finder / window title display name override."},
+				"publisher":      map[string]any{"type": "string", "description": "Publisher / copyright string override."},
+				"bundle_id":      map[string]any{"type": "string", "description": "Bundle identifier override."},
+				"version":        map[string]any{"type": "string", "description": "Version string override."},
+				"description":    map[string]any{"type": "string", "description": "Package description override."},
+				"icon":           map[string]any{"type": "string", "description": "Path or res:// path to .icns or .png icon."},
+				"pack_size_mb":   map[string]any{"type": "integer", "minimum": 0, "description": "Split .mpack archives past N MiB (0 keeps one file)."},
+				"min_macos":      map[string]any{"type": "string", "description": "LSMinimumSystemVersion for macOS (default: 26.0)."},
+				"identity":       map[string]any{"type": "string", "description": "macOS codesign identity (default: '-')."},
+				"no_sign":        map[string]any{"type": "boolean", "description": "Skip macOS codesigning."},
+				"zip":            map[string]any{"type": "boolean", "description": "Also create a .zip / .tar.gz archive."},
+				"create_archive": map[string]any{"type": "boolean", "description": "Alias for zip."},
+				"verbose":        map[string]any{"type": "boolean", "description": "Include verbose packaging logs."},
+			}, nil, nil),
+		),
 	)
 
 	return tools

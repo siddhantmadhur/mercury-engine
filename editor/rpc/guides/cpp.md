@@ -220,7 +220,7 @@ smoothness = 0.6
 
 `MERCURY_CAPTURE=<file>`, `MERCURY_CAPTURE_FRAME=<app frame>` and `MERCURY_CAPTURE_QUIT=1` capture without a script. The frame is an application frame, not an input-script frame. A headless capture renders the main camera offscreen.
 
-The `play_input` tool (`mercury play input`) sends the same commands (without a frame number) to a running Play session; `play_dump` (`mercury play dump`) and `play_capture` (`mercury play capture`) return a runtime dump and a PNG respectively.
+The `play_input` tool (`mercury editor play input`) sends the same commands (without a frame number) to a running Play session; `play_dump` (`mercury editor play dump`) and `play_capture` (`mercury editor play capture`) return a runtime dump and a PNG respectively.
 
 ## Notes and intentional behavior
 
