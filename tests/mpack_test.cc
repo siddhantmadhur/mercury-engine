@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -547,4 +548,102 @@ TEST_F(MPackTest, RejectsZeroArchiveCountInIndex) {
   std::string error;
   EXPECT_EQ(mpack::Reader::Open(pack_path, &error), nullptr);
   EXPECT_FALSE(error.empty());
+}
+
+TEST_F(MPackTest, SkipsCompressionForAlreadyCompressedExtensions) {
+  const std::string repetitive(8192, 'a');
+  mpack::Writer writer;
+  writer.AddBytes("textures/hero.PNG", Bytes(repetitive));
+  writer.AddBytes("raw/archive.zip", Bytes(repetitive));
+  writer.AddBytes("maps/main.mmap", Bytes(repetitive));
+
+  std::string error;
+  ASSERT_TRUE(
+      writer.Write(dir_, "game", mpack::kDefaultMaxArchiveBytes, &error))
+      << error;
+
+  auto reader = mpack::Reader::Open(dir_ / "game.mpack", &error);
+  ASSERT_TRUE(reader) << error;
+  EXPECT_EQ(reader->Find("textures/hero.PNG")->compression,
+            mpack::Compression::kStored);
+  EXPECT_EQ(reader->Find("raw/archive.zip")->compression,
+            mpack::Compression::kStored);
+  EXPECT_EQ(reader->Find("maps/main.mmap")->compression,
+            mpack::Compression::kZstd);
+  EXPECT_EQ(reader->Read("textures/hero.PNG", &error), Bytes(repetitive));
+  EXPECT_EQ(reader->Read("raw/archive.zip", &error), Bytes(repetitive));
+  EXPECT_EQ(reader->Read("maps/main.mmap", &error), Bytes(repetitive));
+}
+
+TEST_F(MPackTest, WriteReportsProgressAndHonorsCancellation) {
+  mpack::Writer writer;
+  const std::vector<uint8_t> payload(4096, 42);
+  for (int i = 0; i < 4; i++) {
+    writer.AddBytes("assets/blob_" + std::to_string(i) + ".bin", payload);
+  }
+
+  std::vector<size_t> done_files;
+  uint64_t last_bytes = 0;
+  std::atomic<bool> cancel{false};
+  std::string error;
+  ASSERT_TRUE(writer.Write(dir_, "prog", mpack::kDefaultMaxArchiveBytes, &error,
+                           &cancel,
+                           [&](const mpack::WriteProgress& p) {
+                             EXPECT_EQ(p.total_files, 4u);
+                             EXPECT_EQ(p.total_bytes, 4u * payload.size());
+                             EXPECT_GE(p.done_bytes, last_bytes);
+                             last_bytes = p.done_bytes;
+                             done_files.push_back(p.done_files);
+                           }))
+      << error;
+  EXPECT_EQ(done_files, (std::vector<size_t>{1u, 2u, 3u, 4u}));
+  EXPECT_EQ(last_bytes, 4u * payload.size());
+
+  std::atomic<bool> cancel_early{false};
+  std::string cancel_error;
+  EXPECT_FALSE(writer.Write(dir_, "aborted", mpack::kDefaultMaxArchiveBytes,
+                            &cancel_error, &cancel_early,
+                            [&](const mpack::WriteProgress& p) {
+                              if (p.done_files >= 2) {
+                                cancel_early.store(true);
+                              }
+                            }));
+  EXPECT_FALSE(cancel_error.empty());
+  EXPECT_FALSE(std::filesystem::exists(mpack::ArchivePath(dir_, "aborted", 0)));
+  EXPECT_FALSE(std::filesystem::exists(mpack::IndexPath(dir_, "aborted")));
+}
+
+TEST_F(MPackTest, SupportsAllCompressionLevels) {
+  const std::string payload(16384, 'm');
+  struct Case {
+    const char* name;
+    mpack::CompressionLevel level;
+    mpack::Compression expected_compression;
+  };
+  for (const Case& c : {
+           Case{"lvl_none", mpack::CompressionLevel::kNone,
+                mpack::Compression::kStored},
+           Case{"lvl_fast", mpack::CompressionLevel::kFast,
+                mpack::Compression::kZstd},
+           Case{"lvl_bal", mpack::CompressionLevel::kBalanced,
+                mpack::Compression::kZstd},
+           Case{"lvl_max", mpack::CompressionLevel::kMax,
+                mpack::Compression::kZstd},
+       }) {
+    mpack::Writer writer;
+    writer.AddBytes("maps/main.mmap", Bytes(payload));
+    mpack::WriteOptions opts;
+    opts.compression = c.level;
+    std::string error;
+    ASSERT_TRUE(writer.Write(dir_, c.name, opts, &error))
+        << c.name << ": " << error;
+
+    auto reader =
+        mpack::Reader::Open(mpack::ArchivePath(dir_, c.name, 0), &error);
+    ASSERT_TRUE(reader) << c.name << ": " << error;
+    const mpack::Entry* entry = reader->Find("maps/main.mmap");
+    ASSERT_NE(entry, nullptr) << c.name;
+    EXPECT_EQ(entry->compression, c.expected_compression) << c.name;
+    EXPECT_EQ(reader->Read("maps/main.mmap", &error), Bytes(payload)) << c.name;
+  }
 }

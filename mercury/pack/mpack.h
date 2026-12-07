@@ -45,9 +45,11 @@
 #ifndef MERCURY_PACK_MPACK_H
 #define MERCURY_PACK_MPACK_H
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -104,6 +106,30 @@ uint64_t HashPath(std::string_view path);
 // False for paths a pack can't hold: empty, absolute, or with "." or "..".
 bool IsValidEntryPath(std::string_view path);
 
+enum class CompressionLevel : uint8_t {
+  kNone = 0,      // uncompressed (kStored)
+  kFast = 1,      // zstd level 1
+  kBalanced = 2,  // zstd level 3
+  kMax = 3,       // zstd level 19
+};
+
+struct WriteProgress {
+  size_t done_files = 0;
+  size_t total_files = 0;
+  uint64_t done_bytes = 0;
+  uint64_t total_bytes = 0;
+  std::string_view current_path;
+};
+
+using ProgressCallback = std::function<void(const WriteProgress&)>;
+
+struct WriteOptions {
+  uint64_t max_archive_bytes = kDefaultMaxArchiveBytes;
+  CompressionLevel compression = CompressionLevel::kBalanced;
+  const std::atomic<bool>* cancel = nullptr;
+  ProgressCallback progress;
+};
+
 class Writer {
  public:
   // The file is read when Write() runs, one at a time.
@@ -115,12 +141,16 @@ class Writer {
   /**
    * @brief Writes `<dir>/<base_name>.mindex`, `<base_name>.mpack` and any _NNN
    * archives it needs; max_archive_bytes 0 keeps everything in one archive
-   * @return false with `error` filled if a source could not be read or an
-   * archive could not be written
+   * @return false with `error` filled if a source could not be read, an
+   * archive could not be written, or `cancel` was signalled
    */
   bool Write(const std::filesystem::path& dir, std::string_view base_name,
+             const WriteOptions& options, std::string* error = nullptr) const;
+  bool Write(const std::filesystem::path& dir, std::string_view base_name,
              uint64_t max_archive_bytes = kDefaultMaxArchiveBytes,
-             std::string* error = nullptr) const;
+             std::string* error = nullptr,
+             const std::atomic<bool>* cancel = nullptr,
+             const ProgressCallback& progress = {}) const;
 
  private:
   struct Source {

@@ -8,10 +8,12 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstring>
 #include <format>
 #include <system_error>
+#include <thread>
 
 namespace Mercury::mpack {
 
@@ -27,14 +29,47 @@ constexpr size_t kSolidBlockEntrySize = 32;
 constexpr uint32_t kMinBuckets = 16;
 constexpr uint64_t kAlignment = 16;
 // Compressed bytes are only kept when they save at least this much, so
-// PNGs, JPEGs and fonts are stored as they are.
+// incompressible blobs are stored verbatim.
 constexpr double kMinCompressionRatio = 0.95;
-constexpr int kZstdLevel = 19;
+
+int ZstdLevelFor(CompressionLevel level) {
+  switch (level) {
+    case CompressionLevel::kNone:
+      return 0;
+    case CompressionLevel::kFast:
+      return 1;
+    case CompressionLevel::kBalanced:
+      return 3;
+    case CompressionLevel::kMax:
+      return 19;
+  }
+  return 3;
+}
 // Small/medium compressible files are batched into solid zstd blocks so
 // similar assets (like compiled .filamat shader variants) share a dictionary.
 constexpr uint64_t kMaxSolidEntryBytes = 1ull << 20;
 constexpr uint64_t kMaxSolidBlockBytes = 4ull << 20;
 constexpr uint64_t kMaxSolidBlockCap = 16ull << 20;
+
+bool IsAlreadyCompressedExtension(std::string_view path) {
+  const size_t slash = path.find_last_of("/\\");
+  const size_t dot = path.rfind('.');
+  if (dot == std::string_view::npos ||
+      (slash != std::string_view::npos && dot < slash)) {
+    return false;
+  }
+  std::string ext(path.substr(dot));
+  for (char& c : ext) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  for (std::string_view compressed_ext :
+       {".png",  ".jpg", ".jpeg", ".webp", ".gif",  ".ktx2",  ".mp3",  ".ogg",
+        ".opus", ".aac", ".m4a",  ".mp4",  ".webm", ".mov",   ".zip",  ".gz",
+        ".tgz",  ".bz2", ".xz",   ".7z",   ".zst",  ".woff2", ".mpack"}) {
+    if (ext == compressed_ext) return true;
+  }
+  return false;
+}
 
 struct Header {
   uint32_t version = kVersion;
@@ -157,22 +192,25 @@ uint32_t Crc32(const std::vector<uint8_t>& data) {
   return Crc32Bytes(data.data(), data.size());
 }
 
-std::optional<std::vector<uint8_t>> CompressZstd(const uint8_t* data,
+std::optional<std::vector<uint8_t>> CompressZstd(ZSTD_CCtx* cctx,
+                                                 int zstd_level,
+                                                 const uint8_t* data,
                                                  size_t size) {
-  if (size == 0 || size > UINT32_MAX) return std::nullopt;
+  if (size == 0 || size > UINT32_MAX || zstd_level <= 0) return std::nullopt;
   const size_t bound = ZSTD_compressBound(size);
   if (ZSTD_isError(bound)) return std::nullopt;
   std::vector<uint8_t> out(bound);
   const size_t written =
-      ZSTD_compress(out.data(), out.size(), data, size, kZstdLevel);
+      cctx ? ZSTD_compress2(cctx, out.data(), out.size(), data, size)
+           : ZSTD_compress(out.data(), out.size(), data, size, zstd_level);
   if (ZSTD_isError(written)) return std::nullopt;
   out.resize(written);
   return out;
 }
 
 std::optional<std::vector<uint8_t>> CompressZstd(
-    const std::vector<uint8_t>& data) {
-  return CompressZstd(data.data(), data.size());
+    ZSTD_CCtx* cctx, int zstd_level, const std::vector<uint8_t>& data) {
+  return CompressZstd(cctx, zstd_level, data.data(), data.size());
 }
 
 std::optional<std::vector<uint8_t>> DecompressZlib(
@@ -306,14 +344,58 @@ void Writer::AddBytes(std::string path, std::vector<uint8_t> data) {
 }
 
 bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
-                   uint64_t max_archive_bytes, std::string* error) const {
+                   uint64_t max_archive_bytes, std::string* error,
+                   const std::atomic<bool>* cancel,
+                   const ProgressCallback& progress) const {
+  WriteOptions options;
+  options.max_archive_bytes = max_archive_bytes;
+  options.compression = CompressionLevel::kBalanced;
+  options.cancel = cancel;
+  options.progress = progress;
+  return Write(dir, base_name, options, error);
+}
+
+bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
+                   const WriteOptions& options, std::string* error) const {
+  const uint64_t max_archive_bytes = options.max_archive_bytes;
+  const int zstd_level = ZstdLevelFor(options.compression);
+  const std::atomic<bool>* cancel = options.cancel;
+  const ProgressCallback& progress = options.progress;
+
   auto fail = [&](std::string message) {
     if (error) *error = std::move(message);
     return false;
   };
+  auto cancelled = [&]() {
+    return cancel && cancel->load(std::memory_order_relaxed);
+  };
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   if (ec) return fail("could not create " + dir.string() + ": " + ec.message());
+
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> cctx(
+      zstd_level > 0 ? ZSTD_createCCtx() : nullptr, ZSTD_freeCCtx);
+  if (cctx) {
+    (void)ZSTD_CCtx_setParameter(cctx.get(), ZSTD_c_compressionLevel,
+                                 zstd_level);
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int workers =
+        static_cast<int>(std::clamp<unsigned>(hw == 0 ? 1u : hw, 1u, 4u));
+    (void)ZSTD_CCtx_setParameter(cctx.get(), ZSTD_c_nbWorkers, workers);
+  }
+
+  const size_t total_files = sources_.size();
+  uint64_t total_bytes = 0;
+  for (const auto& [path, source] : sources_) {
+    (void)path;
+    if (source.bytes) {
+      total_bytes += source.bytes->size();
+    } else {
+      std::error_code sz_ec;
+      const uintmax_t sz = std::filesystem::file_size(source.file, sz_ec);
+      if (!sz_ec) total_bytes += sz;
+    }
+  }
 
   struct SolidBlock {
     uint16_t archive = 0;
@@ -344,6 +426,16 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
     archive_has_data = false;
     return true;
   };
+  auto abort_cancelled = [&]() {
+    out.close();
+    std::error_code rm_ec;
+    for (int i = 0; i <= archive; i++) {
+      std::filesystem::remove(ArchivePath(dir, base_name, i), rm_ec);
+    }
+    std::filesystem::remove(IndexPath(dir, base_name), rm_ec);
+    return fail("cancelled");
+  };
+  if (cancelled()) return abort_cancelled();
   if (!open_next()) return false;
 
   auto write_blob = [&](const uint8_t* bytes, size_t size,
@@ -379,6 +471,7 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
 
   auto flush_pending = [&]() -> bool {
     if (pending.empty()) return true;
+    if (cancelled()) return abort_cancelled();
     auto write_individual = [&]() {
       for (const PendingItem& item : pending) {
         Entry entry;
@@ -403,7 +496,7 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
       for (const PendingItem& item : pending) {
         solid_raw.insert(solid_raw.end(), item.data.begin(), item.data.end());
       }
-      auto solid_compressed = CompressZstd(solid_raw);
+      auto solid_compressed = CompressZstd(cctx.get(), zstd_level, solid_raw);
       const bool fits_archive =
           max_archive_bytes == 0 ||
           (solid_compressed && solid_compressed->size() <= max_archive_bytes);
@@ -443,7 +536,10 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
     return true;
   };
 
+  size_t done_files = 0;
+  uint64_t done_bytes = 0;
   for (const auto& [path, source] : sources_) {
+    if (cancelled()) return abort_cancelled();
     if (!IsValidEntryPath(path))
       return fail("invalid pack path \"" + path + "\"");
     std::optional<std::vector<uint8_t>> loaded;
@@ -454,7 +550,10 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
     const std::vector<uint8_t>& data = source.bytes ? *source.bytes : *loaded;
 
     const uint32_t crc = Crc32(data);
-    auto compressed = CompressZstd(data);
+    std::optional<std::vector<uint8_t>> compressed;
+    if (zstd_level > 0 && !IsAlreadyCompressedExtension(path)) {
+      compressed = CompressZstd(cctx.get(), zstd_level, data);
+    }
     const bool use_compressed =
         compressed && compressed->size() <= data.size() * kMinCompressionRatio;
 
@@ -476,26 +575,33 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
       pending_raw_bytes += item.data.size();
       pending_indiv_bytes += item.compressed.size();
       pending.push_back(std::move(item));
-      continue;
+    } else {
+      if (!flush_pending()) return false;
+
+      Entry entry;
+      entry.path = path;
+      entry.size = data.size();
+      entry.crc32 = crc;
+      const std::vector<uint8_t>& stored = use_compressed ? *compressed : data;
+      entry.compression =
+          use_compressed ? Compression::kZstd : Compression::kStored;
+      entry.stored_size = stored.size();
+      if (!write_blob(stored.data(), stored.size(), entry.archive,
+                      entry.offset)) {
+        return false;
+      }
+      entries.push_back(std::move(entry));
     }
 
-    if (!flush_pending()) return false;
-
-    Entry entry;
-    entry.path = path;
-    entry.size = data.size();
-    entry.crc32 = crc;
-    const std::vector<uint8_t>& stored = use_compressed ? *compressed : data;
-    entry.compression =
-        use_compressed ? Compression::kZstd : Compression::kStored;
-    entry.stored_size = stored.size();
-    if (!write_blob(stored.data(), stored.size(), entry.archive,
-                    entry.offset)) {
-      return false;
+    done_files++;
+    done_bytes += data.size();
+    if (progress) {
+      progress(WriteProgress{done_files, total_files, done_bytes, total_bytes,
+                             path});
     }
-    entries.push_back(std::move(entry));
   }
   if (!flush_pending()) return false;
+  if (cancelled()) return abort_cancelled();
   out.close();
   const int archive_count = archive + 1;
 
