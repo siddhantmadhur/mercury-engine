@@ -142,13 +142,17 @@ inline std::vector<std::string> ConfigureArguments(
   return args;
 }
 
-// True when there is no cache yet, or CMakeLists.txt/CMakePresets.json changed
-// since the last configure.
+// True when there is no completed Ninja cache yet, or
+// CMakeLists.txt/CMakePresets.json changed since the last configure.
 inline bool NeedsConfigure(const std::filesystem::path& source_dir,
                            const std::filesystem::path& build_dir) {
   std::error_code ec;
   const std::filesystem::path cache = build_dir / "CMakeCache.txt";
-  if (!std::filesystem::exists(cache, ec)) return true;
+  const std::filesystem::path ninja = build_dir / "build.ninja";
+  if (!std::filesystem::exists(cache, ec) ||
+      !std::filesystem::exists(ninja, ec)) {
+    return true;
+  }
   const auto cache_time = std::filesystem::last_write_time(cache, ec);
   if (ec) return true;
   for (const char* name : {"CMakeLists.txt", "CMakePresets.json"}) {
@@ -158,6 +162,16 @@ inline bool NeedsConfigure(const std::filesystem::path& source_dir,
     if (!ec && file_time > cache_time) return true;
   }
   return false;
+}
+
+// Removes a partial CMakeCache.txt / CMakeFiles left by an interrupted or
+// failed configure (when build.ninja was never generated) so retries start
+// clean instead of reusing stale *-NOTFOUND cache entries.
+inline void CleanIncompleteConfigure(const std::filesystem::path& build_dir) {
+  std::error_code ec;
+  if (std::filesystem::exists(build_dir / "build.ninja", ec)) return;
+  std::filesystem::remove(build_dir / "CMakeCache.txt", ec);
+  std::filesystem::remove_all(build_dir / "CMakeFiles", ec);
 }
 
 // `cmake --build <build-dir> --target <target>`.
@@ -190,8 +204,11 @@ inline void ReleaseProjectBuild(const std::filesystem::path& root) {
 
 inline bool IsProjectBuildBusy() { return !ActiveProjectBuild().empty(); }
 
-// Preserves existing PATH entries in order (deduplicated) and appends any
-// existing directories from `extra_dirs` not already present.
+// Inserts missing existing directories from `extra_dirs` before standard
+// system directories (/usr/bin, /bin, /usr/sbin, /sbin) while preserving the
+// caller's existing PATH order and deduplicating entries. Placing Homebrew and
+// user bin directories ahead of /usr/bin ensures Finder/LaunchServices GUI
+// launches find modern tools instead of Apple's /usr/bin stubs (e.g. python3).
 inline std::string BuildAugmentedToolPath(
     std::string_view current_path,
     const std::vector<std::filesystem::path>& extra_dirs) {
@@ -201,11 +218,15 @@ inline std::string BuildAugmentedToolPath(
   constexpr char kSep = ':';
 #endif
   std::vector<std::string> entries;
-  auto add_unique = [&](std::string_view item) {
-    if (item.empty()) return;
-    for (const std::string& existing : entries) {
-      if (existing == item) return;
+  auto contains = [](const std::vector<std::string>& list,
+                     std::string_view item) {
+    for (const std::string& existing : list) {
+      if (existing == item) return true;
     }
+    return false;
+  };
+  auto add_unique = [&](std::string_view item) {
+    if (item.empty() || contains(entries, item)) return;
     entries.emplace_back(item);
   };
 
@@ -220,13 +241,28 @@ inline std::string BuildAugmentedToolPath(
     pos = next + 1;
   }
 
+  std::vector<std::string> to_insert;
   std::error_code ec;
   for (const std::filesystem::path& dir : extra_dirs) {
     if (dir.empty()) continue;
+    const std::string dir_str = dir.string();
+    if (contains(entries, dir_str) || contains(to_insert, dir_str)) continue;
     if (std::filesystem::is_directory(dir, ec) && !ec) {
-      add_unique(dir.string());
+      to_insert.push_back(dir_str);
     }
   }
+
+  auto insert_pos = entries.end();
+#if !defined(_WIN32)
+  for (auto it = entries.begin(); it != entries.end(); ++it) {
+    if (*it == "/usr/bin" || *it == "/bin" || *it == "/usr/sbin" ||
+        *it == "/sbin") {
+      insert_pos = it;
+      break;
+    }
+  }
+#endif
+  entries.insert(insert_pos, to_insert.begin(), to_insert.end());
 
   std::string out;
   for (size_t i = 0; i < entries.size(); ++i) {

@@ -165,6 +165,7 @@ bool PlaySession::StartBuild() {
   std::vector<std::string> args;
   configuring_ = false;
   if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
+    cmake_build::CleanIncompleteConfigure(build_dir_);
     configuring_ = true;
     args = cmake_build::ConfigureArguments(project_root_, build_dir_,
                                            cmake_build::SdkCmakeDir());

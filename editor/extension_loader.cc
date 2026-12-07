@@ -415,6 +415,7 @@ bool EditorExtensionLoader::StartSystemsBuild() {
   holds_build_lock_ = true;
   std::string error;
   if (cmake_build::NeedsConfigure(build_project_root_, build_dir_)) {
+    cmake_build::CleanIncompleteConfigure(build_dir_);
     console_.Info("Configuring the project build in " + build_dir_.string());
     const std::vector<std::string> args = cmake_build::ConfigureArguments(
         build_project_root_, build_dir_, sdk_cmake);
