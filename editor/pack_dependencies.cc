@@ -68,7 +68,8 @@ bool IsSkippedAtRoot(std::string_view name) {
 
 bool IsTextMtextExtension(std::string_view ext) {
   return ext == ".mproj" || ext == ".mmap" || ext == ".mprefab" ||
-         ext == ".masset" || ext == ".manim" || ext == ".minput";
+         ext == ".masset" || ext == ".manim" || ext == ".minput" ||
+         ext == ".mimport";
 }
 
 bool ReadFileToString(const fs::path& path, std::string* out) {
@@ -291,6 +292,11 @@ class DependencyWalker {
     if (visited_.insert(key).second) {
       files_.push_back(rel);
       queue_.push_back(rel);
+      if (ToLower(rel.extension().string()) != ".mimport") {
+        fs::path sidecar = real_file;
+        sidecar += ".mimport";
+        EnqueueFilesystemPath(sidecar, key + ".mimport", false);
+      }
     }
   }
 

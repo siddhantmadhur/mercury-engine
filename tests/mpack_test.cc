@@ -457,6 +457,34 @@ TEST_F(MPackTest, ModelFindsItsTexturesInAPack) {
   EXPECT_EQ(textured, 2);
 }
 
+TEST_F(MPackTest, ModelAppliesImportSettingsFromAPack) {
+  mpack::Writer writer;
+  writer.AddBytes("models/box/box.obj",
+                  Bytes("v 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n"));
+  writer.AddBytes("models/box/box.obj.mimport",
+                  Bytes("[mimport]\nformat = 2\n[mimport.props]\n"
+                        "scale = 0.01\nuse_file_scale = false\n"));
+  std::string error;
+  ASSERT_TRUE(
+      writer.Write(dir_, "game", mpack::kDefaultMaxArchiveBytes, &error))
+      << error;
+  auto reader = mpack::Reader::Open(dir_ / "game.mpack", &error);
+  ASSERT_TRUE(reader) << error;
+
+  const std::filesystem::path root = dir_ / "shipped";
+  os::Mount(root, reader);
+  const std::string model_path = (root / "models/box/box.obj").string();
+  const ModelImportSettings settings =
+      ModelImportSettings::ForFile(model_path, ModelImportSettings{});
+  EXPECT_FLOAT_EQ(settings.scale, 0.01f);
+  EXPECT_FALSE(settings.use_file_scale);
+
+  auto model = Model::Load(model_path, settings, &error);
+  ASSERT_TRUE(model) << error;
+  EXPECT_NEAR(model->BoundsMax().x, 1.0f, 1e-4f);
+  EXPECT_NEAR(model->BoundsMax().y, 1.0f, 1e-4f);
+}
+
 // Dropping a file into the project must not replace what is there nor write
 // through a symlink to somewhere else.
 TEST_F(MPackTest, CopyIntoProjectNeverOverwritesOrFollowsLinks) {

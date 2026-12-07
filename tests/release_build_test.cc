@@ -565,6 +565,9 @@ TEST(ReleaseBuildTest,
 
   write(root / "assets" / "models" / "house.obj",
         "mtllib house.mtl\nv 0 0 0\n");
+  write(root / "assets" / "models" / "house.obj.mimport",
+        "[mimport]\nformat = 2\n[mimport.props]\nscale = 0.01\n"
+        "use_file_scale = false\n");
   write(root / "assets" / "models" / "house.mtl",
         "newmtl wall\nmap_Bump -bm 1.0 textures\\brick.png\n");
   write(root / "assets" / "models" / "Textures" / "Brick.PNG", "png");
@@ -582,6 +585,9 @@ TEST(ReleaseBuildTest,
   // Unreferenced files that must NOT be packed.
   write(root / "private:" / "San_Miguel.zip", "bigzip");
   write(root / "assets" / "unused.png", "unused");
+  write(root / "assets" / "unused.obj", "v 0 0 0\n");
+  write(root / "assets" / "unused.obj.mimport",
+        "[mimport]\nformat = 2\n[mimport.props]\nscale = 0.01\n");
   write(root / "maps" / "unused.mmap", "[mmap]\nformat = 2\n");
 
   const PackDependencyResult deps = CollectReferencedProjectFiles(root, mproj);
@@ -608,6 +614,7 @@ TEST(ReleaseBuildTest,
            "assets/ui/inline.png",
            "assets/ui/bg.png",
            "assets/models/house.obj",
+           "assets/models/house.obj.mimport",
            "assets/models/house.mtl",
            "assets/models/Textures/Brick.PNG",
            "assets/models/crate.gltf",
@@ -619,6 +626,8 @@ TEST(ReleaseBuildTest,
   for (const char* unexpected : {
            "private:/San_Miguel.zip",
            "assets/unused.png",
+           "assets/unused.obj",
+           "assets/unused.obj.mimport",
            "maps/unused.mmap",
            "src/menu.cc",
        }) {
