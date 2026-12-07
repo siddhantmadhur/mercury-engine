@@ -961,8 +961,11 @@ Clickable::Clickable(std::function<void()> handler, double delay_ms,
       interval_ms_(interval_ms) {}
 
 void Clickable::Invoke(EventBase& event) {
+  auto alive =
+      target() ? target()->aliveToken() : std::shared_ptr<const bool>();
+  auto simple = clicked;
   if (clickedWithEventInfo) clickedWithEventInfo(event);
-  if (clicked) clicked();
+  if ((!alive || *alive) && simple) simple();
 }
 
 void Clickable::RegisterCallbacksOnTarget() {
@@ -975,16 +978,22 @@ void Clickable::RegisterCallbacksOnTarget() {
         target()->SetPseudoState(kPseudoActive, true);
         e.StopPropagation();
         if (interval_ms_ > 0.0) {
-          // Repeating (scroller arrows): fire now, then after the delay.
-          Invoke(e);
+          // Repeating (scroller arrows): schedule before Invoke(e) in case
+          // Invoke destroys target() or this manipulator.
+          std::shared_ptr<const bool> alive = target()->aliveToken();
+          if (repeater_) {
+            repeater_->Cancel();
+            repeater_ = nullptr;
+          }
           repeater_ = &target()
-                           ->Schedule([this] {
-                             if (!active_) return;
+                           ->Schedule([this, alive] {
+                             if (!*alive || !active_) return;
                              PointerDownEvent repeat;
                              Invoke(repeat);
                            })
                            .StartingIn(delay_ms_)
                            .Every(interval_ms_);
+          Invoke(e);
         }
       }));
   callbacks_.push_back(
@@ -1013,6 +1022,10 @@ void Clickable::RegisterCallbacksOnTarget() {
       }));
   callbacks_.push_back(t->RegisterCallback<PointerCaptureOutEvent>(
       [this](PointerCaptureOutEvent&) {
+        if (repeater_) {
+          repeater_->Cancel();
+          repeater_ = nullptr;
+        }
         if (!active_) return;
         active_ = false;
         target()->SetPseudoState(kPseudoActive, false);

@@ -239,7 +239,32 @@ EditorFrame::EditorFrame(EditorScene& scene,
   SyncMetalHudControls();
 #endif
   RefreshToolbarAndStatus();
-  CentreOnScreen();
+  RestoreWindowGeometry(*this, scene_.Settings().editor_window,
+                        wxSize(1560, 920));
+  Bind(wxEVT_MOVE, [this](wxMoveEvent& evt) {
+    if (!closing_ && IsShownOnScreen()) {
+      CaptureWindowGeometry(*this, scene_.Settings().editor_window);
+    }
+    evt.Skip();
+  });
+  Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
+    if (!closing_ && IsShownOnScreen()) {
+      CaptureWindowGeometry(*this, scene_.Settings().editor_window);
+    }
+    evt.Skip();
+  });
+  if (scene_.Settings().popout_ui_builder ||
+      scene_.Settings().popout_input_actions ||
+      scene_.Settings().popout_camera_preview) {
+    CallAfter([this]() {
+      if (closing_) return;
+      if (scene_.Settings().popout_ui_builder) ShowUIBuilderPopout(true);
+      if (scene_.Settings().popout_input_actions) ShowInputActionsPopout(true);
+      if (scene_.Settings().popout_camera_preview) {
+        ShowCameraPreviewPopout(true);
+      }
+    });
+  }
 }
 
 EditorFrame::~EditorFrame() {
@@ -249,16 +274,22 @@ EditorFrame::~EditorFrame() {
 
 void EditorFrame::DestroyChildFrames() {
   if (camera_preview_frame_) {
+    CaptureWindowGeometry(*camera_preview_frame_,
+                          scene_.Settings().camera_preview_window);
     camera_preview_frame_->ClearOnClosed();
     camera_preview_frame_->Destroy();
     camera_preview_frame_ = nullptr;
   }
   if (ui_builder_frame_) {
+    CaptureWindowGeometry(*ui_builder_frame_,
+                          scene_.Settings().ui_builder_window);
     ui_builder_frame_->ClearOnClosed();
     ui_builder_frame_->Destroy();
     ui_builder_frame_ = nullptr;
   }
   if (input_actions_frame_) {
+    CaptureWindowGeometry(*input_actions_frame_,
+                          scene_.Settings().input_actions_window);
     input_actions_frame_->ClearOnClosed();
     input_actions_frame_->Destroy();
     input_actions_frame_ = nullptr;
@@ -477,9 +508,11 @@ void EditorFrame::BuildAuiPanes() {
                              .MinSize(wxSize(-1, 38))
                              .BestSize(wxSize(-1, 38)));
 
-  aui_.AddPane(
-      scene_panel_,
-      wxAuiPaneInfo().Name("scene").Caption("Scene Viewport").CenterPane());
+  aui_.AddPane(scene_panel_, wxAuiPaneInfo()
+                                 .Name("scene")
+                                 .Caption("Scene Viewport")
+                                 .CenterPane()
+                                 .Show(scene_.Settings().show_scene));
 
   aui_.AddPane(hierarchy_panel_, wxAuiPaneInfo()
                                      .Name("hierarchy")
@@ -488,6 +521,7 @@ void EditorFrame::BuildAuiPanes() {
                                      .Layer(1)
                                      .BestSize(wxSize(270, 520))
                                      .MinSize(wxSize(190, 200))
+                                     .Show(scene_.Settings().show_hierarchy)
                                      .PinButton(true)
                                      .CloseButton(true));
 
@@ -498,6 +532,7 @@ void EditorFrame::BuildAuiPanes() {
                                      .Layer(1)
                                      .BestSize(wxSize(360, 520))
                                      .MinSize(wxSize(260, 200))
+                                     .Show(scene_.Settings().show_inspector)
                                      .PinButton(true)
                                      .CloseButton(true));
 
@@ -509,6 +544,7 @@ void EditorFrame::BuildAuiPanes() {
                                    .Position(0)
                                    .BestSize(wxSize(680, 250))
                                    .MinSize(wxSize(240, 150))
+                                   .Show(scene_.Settings().show_project)
                                    .PinButton(true)
                                    .CloseButton(true));
 
@@ -520,6 +556,7 @@ void EditorFrame::BuildAuiPanes() {
                                    .Position(1)
                                    .BestSize(wxSize(460, 250))
                                    .MinSize(wxSize(220, 150))
+                                   .Show(scene_.Settings().show_console)
                                    .PinButton(true)
                                    .CloseButton(true));
 
@@ -535,16 +572,18 @@ void EditorFrame::BuildAuiPanes() {
                                 .PinButton(true)
                                 .CloseButton(true));
 
-  aui_.AddPane(ui_builder_panel_, wxAuiPaneInfo()
-                                      .Name("ui_builder")
-                                      .Caption("UI Builder")
-                                      .Bottom()
-                                      .Layer(2)
-                                      .BestSize(wxSize(980, 380))
-                                      .MinSize(wxSize(480, 280))
-                                      .Show(scene_.Settings().show_ui_builder)
-                                      .PinButton(true)
-                                      .CloseButton(true));
+  aui_.AddPane(ui_builder_panel_,
+               wxAuiPaneInfo()
+                   .Name("ui_builder")
+                   .Caption("UI Builder")
+                   .Bottom()
+                   .Layer(2)
+                   .BestSize(wxSize(980, 380))
+                   .MinSize(wxSize(480, 280))
+                   .Show(scene_.Settings().show_ui_builder &&
+                         !scene_.Settings().popout_ui_builder)
+                   .PinButton(true)
+                   .CloseButton(true));
 
   aui_.AddPane(input_actions_panel_,
                wxAuiPaneInfo()
@@ -554,40 +593,48 @@ void EditorFrame::BuildAuiPanes() {
                    .Layer(2)
                    .BestSize(wxSize(880, 360))
                    .MinSize(wxSize(440, 260))
-                   .Show(scene_.Settings().show_input_actions)
+                   .Show(scene_.Settings().show_input_actions &&
+                         !scene_.Settings().popout_input_actions)
                    .PinButton(true)
                    .CloseButton(true));
 
   aui_.Update();
   default_perspective_ = aui_.SavePerspective();
 
-  // Load saved perspective if it exists
-  std::ifstream in(LayoutFilePath());
-  if (in.is_open()) {
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    const std::string saved = ss.str();
-    if (!saved.empty()) {
-      aui_.LoadPerspective(wxString::FromUTF8(saved), false);
-      // Enforce persisted panel visibility flags and ensure pin buttons exist
-      if (auto& p = aui_.GetPane("lore"); p.IsOk()) {
-        p.Show(scene_.Settings().show_lore);
-      }
-      if (auto& p = aui_.GetPane("ui_builder"); p.IsOk()) {
-        p.Show(scene_.Settings().show_ui_builder);
-      }
-      if (auto& p = aui_.GetPane("input_actions"); p.IsOk()) {
-        p.Show(scene_.Settings().show_input_actions);
-      }
-      wxAuiPaneInfoArray& panes = aui_.GetAllPanes();
-      for (size_t i = 0; i < panes.GetCount(); ++i) {
-        auto& p = panes.Item(i);
-        if (p.name != "toolbar" && p.name != "scene") {
-          p.PinButton(true);
-        }
-      }
-      aui_.Update();
+  // Load saved perspective from editor.cfg (falling back to legacy
+  // editor_aui_layout.txt if present).
+  std::string saved = scene_.Settings().aui_perspective;
+  if (saved.empty()) {
+    std::ifstream in(LayoutFilePath());
+    if (in.is_open()) {
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      saved = ss.str();
     }
+  }
+  if (!saved.empty()) {
+    aui_.LoadPerspective(wxString::FromUTF8(saved), false);
+    auto apply_show = [&](const char* name, bool show) {
+      if (auto& p = aui_.GetPane(name); p.IsOk()) p.Show(show);
+    };
+    apply_show("hierarchy", scene_.Settings().show_hierarchy);
+    apply_show("scene", scene_.Settings().show_scene);
+    apply_show("inspector", scene_.Settings().show_inspector);
+    apply_show("project", scene_.Settings().show_project);
+    apply_show("console", scene_.Settings().show_console);
+    apply_show("lore", scene_.Settings().show_lore);
+    apply_show("ui_builder", scene_.Settings().show_ui_builder &&
+                                 !scene_.Settings().popout_ui_builder);
+    apply_show("input_actions", scene_.Settings().show_input_actions &&
+                                    !scene_.Settings().popout_input_actions);
+    wxAuiPaneInfoArray& panes = aui_.GetAllPanes();
+    for (size_t i = 0; i < panes.GetCount(); ++i) {
+      auto& p = panes.Item(i);
+      if (p.name != "toolbar" && p.name != "scene") {
+        p.PinButton(true);
+      }
+    }
+    aui_.Update();
   }
 }
 
@@ -623,7 +670,7 @@ void EditorFrame::SetupMenuBindings() {
       wxEVT_MENU,
       [this](wxCommandEvent&) {
         if (!ConfirmDiscardOrSave("Close this project?")) return;
-        SaveLayoutPerspective();
+        PersistWindowStates();
         DestroyChildFrames();
         scene_.CloseProject();
         if (on_close_project_) {
@@ -783,16 +830,24 @@ void EditorFrame::SetupMenuBindings() {
         if (!default_perspective_.empty()) {
           ShowCameraPreviewPopout(false);
           if (ui_builder_frame_) {
+            CaptureWindowGeometry(*ui_builder_frame_,
+                                  scene_.Settings().ui_builder_window);
             ui_builder_frame_->ClearOnClosed();
             ui_builder_frame_->Destroy();
             ui_builder_frame_ = nullptr;
           }
           if (input_actions_frame_) {
+            CaptureWindowGeometry(*input_actions_frame_,
+                                  scene_.Settings().input_actions_window);
             input_actions_frame_->ClearOnClosed();
             input_actions_frame_->Destroy();
             input_actions_frame_ = nullptr;
           }
           aui_.LoadPerspective(default_perspective_, true);
+          scene_.Settings().popout_camera_preview = false;
+          scene_.Settings().popout_ui_builder = false;
+          scene_.Settings().popout_input_actions = false;
+          PersistWindowStates();
           SyncWindowMenuChecks();
         }
       },
@@ -804,6 +859,7 @@ void EditorFrame::TogglePane(const char* pane_name, bool show) {
   if (!pane.IsOk()) return;
   pane.Show(show);
   aui_.Update();
+  PersistWindowStates();
   SyncWindowMenuChecks();
 }
 
@@ -812,17 +868,13 @@ void EditorFrame::DockPane(const wxString& pane_name) {
   auto& pane = aui_.GetPane(pane_name);
   if (!pane.IsOk()) return;
   pane.Dock().Show(true);
-  if (pane_name == "lore") {
-    scene_.Settings().show_lore = true;
-    scene_.Settings().Save();
-  } else if (pane_name == "ui_builder") {
-    scene_.Settings().show_ui_builder = true;
-    scene_.Settings().Save();
+  if (pane_name == "ui_builder") {
+    scene_.Settings().popout_ui_builder = false;
   } else if (pane_name == "input_actions") {
-    scene_.Settings().show_input_actions = true;
-    scene_.Settings().Save();
+    scene_.Settings().popout_input_actions = false;
   }
   aui_.Update();
+  PersistWindowStates();
   SyncWindowMenuChecks();
 }
 
@@ -836,27 +888,30 @@ void EditorFrame::DockAllFloatingPanels() {
     }
   }
   if (ui_builder_frame_) {
+    CaptureWindowGeometry(*ui_builder_frame_,
+                          scene_.Settings().ui_builder_window);
     ui_builder_frame_->ClearOnClosed();
     ui_builder_frame_->Destroy();
     ui_builder_frame_ = nullptr;
-    scene_.Settings().show_ui_builder = true;
-    scene_.Settings().Save();
+    scene_.Settings().popout_ui_builder = false;
     if (auto& p = aui_.GetPane("ui_builder"); p.IsOk()) {
       p.Dock().Show(true);
     }
   }
   if (input_actions_frame_) {
+    CaptureWindowGeometry(*input_actions_frame_,
+                          scene_.Settings().input_actions_window);
     input_actions_frame_->ClearOnClosed();
     input_actions_frame_->Destroy();
     input_actions_frame_ = nullptr;
-    scene_.Settings().show_input_actions = true;
-    scene_.Settings().Save();
+    scene_.Settings().popout_input_actions = false;
     if (auto& p = aui_.GetPane("input_actions"); p.IsOk()) {
       p.Dock().Show(true);
     }
   }
   ShowCameraPreviewPopout(false);
   aui_.Update();
+  PersistWindowStates();
   SyncWindowMenuChecks();
 }
 
@@ -864,82 +919,178 @@ void EditorFrame::ShowCameraPreviewPopout(bool show) {
   if (show) {
     if (!camera_preview_frame_) {
       camera_preview_frame_ = new CameraPreviewFrame(this, scene_, [this]() {
+        if (camera_preview_frame_) {
+          CaptureWindowGeometry(*camera_preview_frame_,
+                                scene_.Settings().camera_preview_window);
+        }
         camera_preview_frame_ = nullptr;
         if (!closing_ && scene_panel_) {
           scene_panel_->SetPreviewPoppedOut(false);
+          scene_.Settings().popout_camera_preview = false;
+          PersistWindowStates();
           SyncWindowMenuChecks();
         }
+      });
+      RestoreWindowGeometry(*camera_preview_frame_,
+                            scene_.Settings().camera_preview_window,
+                            wxSize(420, 290));
+      camera_preview_frame_->Bind(wxEVT_MOVE, [this](wxMoveEvent& evt) {
+        if (!closing_ && camera_preview_frame_ &&
+            camera_preview_frame_->IsShownOnScreen()) {
+          CaptureWindowGeometry(*camera_preview_frame_,
+                                scene_.Settings().camera_preview_window);
+        }
+        evt.Skip();
+      });
+      camera_preview_frame_->Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
+        if (!closing_ && camera_preview_frame_ &&
+            camera_preview_frame_->IsShownOnScreen()) {
+          CaptureWindowGeometry(*camera_preview_frame_,
+                                scene_.Settings().camera_preview_window);
+        }
+        evt.Skip();
       });
     }
     camera_preview_frame_->Show();
     camera_preview_frame_->Raise();
     scene_panel_->SetPreviewPoppedOut(true);
+    scene_.Settings().popout_camera_preview = true;
   } else if (camera_preview_frame_) {
+    CaptureWindowGeometry(*camera_preview_frame_,
+                          scene_.Settings().camera_preview_window);
     camera_preview_frame_->ClearOnClosed();
     camera_preview_frame_->Destroy();
     camera_preview_frame_ = nullptr;
     scene_panel_->SetPreviewPoppedOut(false);
+    scene_.Settings().popout_camera_preview = false;
   }
+  PersistWindowStates();
   SyncWindowMenuChecks();
 }
 
 void EditorFrame::ShowUIBuilderPopout(bool show) {
   if (show) {
     scene_.Settings().show_ui_builder = true;
-    scene_.Settings().Save();
-    TogglePane("ui_builder", false);
+    scene_.Settings().popout_ui_builder = true;
+    if (auto& p = aui_.GetPane("ui_builder"); p.IsOk()) {
+      p.Show(false);
+      aui_.Update();
+    }
     if (!ui_builder_frame_) {
       ui_builder_frame_ = new UIBuilderFrame(this, scene_, [this]() {
+        if (ui_builder_frame_) {
+          CaptureWindowGeometry(*ui_builder_frame_,
+                                scene_.Settings().ui_builder_window);
+        }
         ui_builder_frame_ = nullptr;
         if (!closing_) {
           DockPane("ui_builder");
         }
+      });
+      RestoreWindowGeometry(*ui_builder_frame_,
+                            scene_.Settings().ui_builder_window,
+                            wxSize(1280, 780));
+      ui_builder_frame_->Bind(wxEVT_MOVE, [this](wxMoveEvent& evt) {
+        if (!closing_ && ui_builder_frame_ &&
+            ui_builder_frame_->IsShownOnScreen()) {
+          CaptureWindowGeometry(*ui_builder_frame_,
+                                scene_.Settings().ui_builder_window);
+        }
+        evt.Skip();
+      });
+      ui_builder_frame_->Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
+        if (!closing_ && ui_builder_frame_ &&
+            ui_builder_frame_->IsShownOnScreen()) {
+          CaptureWindowGeometry(*ui_builder_frame_,
+                                scene_.Settings().ui_builder_window);
+        }
+        evt.Skip();
       });
     }
     ui_builder_frame_->Show();
     ui_builder_frame_->Raise();
   } else {
     if (ui_builder_frame_) {
+      CaptureWindowGeometry(*ui_builder_frame_,
+                            scene_.Settings().ui_builder_window);
       ui_builder_frame_->ClearOnClosed();
       ui_builder_frame_->Destroy();
       ui_builder_frame_ = nullptr;
     }
+    scene_.Settings().popout_ui_builder = false;
     if (scene_.Settings().show_ui_builder) {
       DockPane("ui_builder");
-    } else {
-      TogglePane("ui_builder", false);
+      return;
+    }
+    if (auto& p = aui_.GetPane("ui_builder"); p.IsOk()) {
+      p.Show(false);
+      aui_.Update();
     }
   }
+  PersistWindowStates();
   SyncWindowMenuChecks();
 }
 
 void EditorFrame::ShowInputActionsPopout(bool show) {
   if (show) {
     scene_.Settings().show_input_actions = true;
-    scene_.Settings().Save();
-    TogglePane("input_actions", false);
+    scene_.Settings().popout_input_actions = true;
+    if (auto& p = aui_.GetPane("input_actions"); p.IsOk()) {
+      p.Show(false);
+      aui_.Update();
+    }
     if (!input_actions_frame_) {
       input_actions_frame_ = new InputActionsFrame(this, scene_, [this]() {
+        if (input_actions_frame_) {
+          CaptureWindowGeometry(*input_actions_frame_,
+                                scene_.Settings().input_actions_window);
+        }
         input_actions_frame_ = nullptr;
         if (!closing_) {
           DockPane("input_actions");
         }
+      });
+      RestoreWindowGeometry(*input_actions_frame_,
+                            scene_.Settings().input_actions_window,
+                            wxSize(980, 620));
+      input_actions_frame_->Bind(wxEVT_MOVE, [this](wxMoveEvent& evt) {
+        if (!closing_ && input_actions_frame_ &&
+            input_actions_frame_->IsShownOnScreen()) {
+          CaptureWindowGeometry(*input_actions_frame_,
+                                scene_.Settings().input_actions_window);
+        }
+        evt.Skip();
+      });
+      input_actions_frame_->Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
+        if (!closing_ && input_actions_frame_ &&
+            input_actions_frame_->IsShownOnScreen()) {
+          CaptureWindowGeometry(*input_actions_frame_,
+                                scene_.Settings().input_actions_window);
+        }
+        evt.Skip();
       });
     }
     input_actions_frame_->Show();
     input_actions_frame_->Raise();
   } else {
     if (input_actions_frame_) {
+      CaptureWindowGeometry(*input_actions_frame_,
+                            scene_.Settings().input_actions_window);
       input_actions_frame_->ClearOnClosed();
       input_actions_frame_->Destroy();
       input_actions_frame_ = nullptr;
     }
+    scene_.Settings().popout_input_actions = false;
     if (scene_.Settings().show_input_actions) {
       DockPane("input_actions");
-    } else {
-      TogglePane("input_actions", false);
+      return;
+    }
+    if (auto& p = aui_.GetPane("input_actions"); p.IsOk()) {
+      p.Show(false);
+      aui_.Update();
     }
   }
+  PersistWindowStates();
   SyncWindowMenuChecks();
 }
 
@@ -1068,12 +1219,48 @@ bool EditorFrame::ConfirmDiscardOrSave(const wxString& action_prompt) {
   return true;
 }
 
+void EditorFrame::CaptureWindowStates() {
+  auto& s = scene_.Settings();
+  CaptureWindowGeometry(*this, s.editor_window);
+  if (camera_preview_frame_) {
+    CaptureWindowGeometry(*camera_preview_frame_, s.camera_preview_window);
+  }
+  if (ui_builder_frame_) {
+    CaptureWindowGeometry(*ui_builder_frame_, s.ui_builder_window);
+  }
+  if (input_actions_frame_) {
+    CaptureWindowGeometry(*input_actions_frame_, s.input_actions_window);
+  }
+  auto pane_shown = [&](const char* name) {
+    auto& p = aui_.GetPane(name);
+    return p.IsOk() && p.IsShown();
+  };
+  s.show_hierarchy = pane_shown("hierarchy");
+  s.show_scene = pane_shown("scene");
+  s.show_inspector = pane_shown("inspector");
+  s.show_project = pane_shown("project");
+  s.show_console = pane_shown("console");
+  s.show_lore = pane_shown("lore");
+  s.popout_camera_preview = camera_preview_frame_ != nullptr;
+  s.popout_ui_builder = ui_builder_frame_ != nullptr;
+  s.popout_input_actions = input_actions_frame_ != nullptr;
+  s.show_ui_builder = pane_shown("ui_builder") || s.popout_ui_builder;
+  s.show_input_actions = pane_shown("input_actions") || s.popout_input_actions;
+  s.aui_perspective = aui_.SavePerspective().ToStdString();
+}
+
+void EditorFrame::PersistWindowStates() {
+  CaptureWindowStates();
+  scene_.Settings().Save();
+}
+
 void EditorFrame::SaveLayoutPerspective() {
+  PersistWindowStates();
   std::error_code ec;
   fs::create_directories(EditorSettings::ConfigDir(), ec);
   std::ofstream out(LayoutFilePath(), std::ios::trunc);
   if (out.is_open()) {
-    out << aui_.SavePerspective().ToStdString();
+    out << scene_.Settings().aui_perspective;
   }
 }
 
@@ -1082,18 +1269,12 @@ void EditorFrame::OnAuiPaneClose(wxAuiManagerEvent& evt) {
   if (!pane) return;
   // Reset floating state so reopening a closed pane returns it docked.
   pane->Dock();
-  const wxString& name = pane->name;
-  if (name == "lore") {
-    scene_.Settings().show_lore = false;
-    scene_.Settings().Save();
-  } else if (name == "ui_builder") {
-    scene_.Settings().show_ui_builder = false;
-    scene_.Settings().Save();
-  } else if (name == "input_actions") {
-    scene_.Settings().show_input_actions = false;
-    scene_.Settings().Save();
-  }
-  CallAfter([this]() { SyncWindowMenuChecks(); });
+  pane->Show(false);
+  CallAfter([this]() {
+    if (closing_) return;
+    PersistWindowStates();
+    SyncWindowMenuChecks();
+  });
 }
 
 void EditorFrame::OnAuiPaneButton(wxAuiManagerEvent& evt) {
@@ -1109,6 +1290,7 @@ void EditorFrame::OnAuiPaneButton(wxAuiManagerEvent& evt) {
       pane->Float();
     }
     aui_.Update();
+    PersistWindowStates();
     SyncWindowMenuChecks();
     return;
   }
@@ -1198,7 +1380,6 @@ void EditorFrame::OnClose(wxCloseEvent& evt) {
   }
   closing_ = true;
   SaveLayoutPerspective();
-  scene_.Settings().Save();
   DestroyChildFrames();
   if (on_exit_app_) on_exit_app_();
   evt.Skip();

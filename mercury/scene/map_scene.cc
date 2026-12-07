@@ -531,6 +531,7 @@ void MapScene::ApplyEnvironment() {
     auto light = object_manager_->GetProperty<DirectionalLight>(entity);
     if (!light || !IsActiveInHierarchy(entity)) continue;
     auto transform = object_manager_->GetProperty<Transform>(entity);
+    if (!transform) continue;
     lighting_.direction =
         glm::normalize(transform->GetRotationQuat() * glm::vec3(0, 0, -1));
     lighting_.color = glm::vec3(light->color) * light->intensity;
@@ -1481,7 +1482,10 @@ std::vector<RenderCamera> MapScene::GetRenderCameras(float width,
     auto settings = object_manager_->GetProperty<CameraComponent>(entity);
     if (!settings || !settings->enabled || !IsActiveInHierarchy(entity))
       continue;
-    if (!object_manager_->GetProperty<Camera>(entity)) continue;
+    if (!object_manager_->GetProperty<Camera>(entity) ||
+        !object_manager_->GetProperty<Transform>(entity)) {
+      continue;
+    }
     if (settings->target_texture.IsSet()) {
       textures.push_back({entity, settings});
     } else if (settings->overlay) {
@@ -1729,11 +1733,19 @@ void MapScene::RefreshActive(kEntityId entity, bool parent_active) {
     }
     if (mode_ == Mode::kPlay) {
       physics_engine_->SetBodyEnabled(entity, now);
-      for (Behaviour* behaviour : GetBehaviours(entity)) {
-        OnBehaviourEnabledChanged(*behaviour);
+      const std::vector<Behaviour*> behaviours = GetBehaviours(entity);
+      for (Behaviour* behaviour : behaviours) {
+        if (!GetRegistry().valid(entity)) break;
+        const auto current = GetBehaviours(entity);
+        if (std::find(current.begin(), current.end(), behaviour) !=
+            current.end()) {
+          OnBehaviourEnabledChanged(*behaviour);
+        }
       }
     }
   }
+  info = object_manager_->GetProperty<NodeInfo>(entity);
+  if (!info) return;
   // Copy: OnEnable/OnDisable may change the hierarchy.
   const std::vector<kEntityId> children = info->children;
   for (kEntityId child : children) RefreshActive(child, now);
@@ -2302,7 +2314,7 @@ bool MapScene::GetModelTriangles(std::string_view res_path,
   // The whole model (node "") includes the root's transform only when the
   // root is not the object's own (native convention).
   model->CollectTriangles(index, node.empty(), vertices, indices);
-  if (node.empty() && !model->RootOnObject()) {
+  if (node.empty() && !model->RootOnObject() && !model->BindGlobals().empty()) {
     const glm::mat4 root = model->BindGlobals()[0];
     for (auto& v : vertices) v = glm::vec3(root * glm::vec4(v, 1.0f));
   }
@@ -2382,6 +2394,12 @@ void MapScene::BuildTextMesh(kEntityId entity) {
   if (auto it = text_atlases_.find(key); it != text_atlases_.end()) {
     image = it->second;
   } else {
+    // Evict older atlas versions for this same font atlas id so text growth
+    // does not leak prior snapshots indefinitely.
+    std::erase_if(text_atlases_, [&](const auto& entry) {
+      return entry.first.first == atlas.id &&
+             entry.first.second != atlas.version;
+    });
     image =
         ImageData::FromPixels(atlas.width, atlas.height, atlas.rgba, font_path);
     image->srgb = false;

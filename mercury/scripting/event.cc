@@ -72,7 +72,8 @@ bool MethodReflector::Invoke(std::string_view name,
 
 void Event::Invoke() const {
   if (scene_) {
-    for (const auto& call : calls) {
+    const auto calls_snapshot = calls;
+    for (const auto& call : calls_snapshot) {
       GameObject target = scene_->Find(call.target.path);
       if (!target) {
         PDebug::warn("Event: no node at \"{}\" for {}.{}", call.target.path,
@@ -85,7 +86,9 @@ void Event::Invoke() const {
         continue;
       }
       bool called = false;
-      for (Behaviour* behaviour : scene_->GetBehaviours(target.GetEntity())) {
+      const std::vector<Behaviour*> behaviours =
+          scene_->GetBehaviours(target.GetEntity());
+      for (Behaviour* behaviour : behaviours) {
         if (behaviour->GetTypeName() != call.component) continue;
         MethodReflector methods;
         behaviour->ReflectMethods(methods);
@@ -100,7 +103,12 @@ void Event::Invoke() const {
   }
   // Copy: a listener may add or remove listeners.
   const auto listeners = listeners_;
-  for (const auto& listener : listeners) listener.fn();
+  for (const auto& listener : listeners) {
+    const bool still_registered = std::any_of(
+        listeners_.begin(), listeners_.end(),
+        [&](const Listener& current) { return current.id == listener.id; });
+    if (still_registered) listener.fn();
+  }
 }
 
 Event::ListenerId Event::AddListener(std::function<void()> listener) {

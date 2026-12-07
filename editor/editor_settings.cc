@@ -83,9 +83,42 @@ void EditorSettings::Load() {
     rpc_allow_edits = editor->properties.GetBool("rpc_allow_edits", true);
   }
   if (auto windows = document.Find("windows")) {
+    show_hierarchy = windows->properties.GetBool("hierarchy", true);
+    show_scene = windows->properties.GetBool("scene", true);
+    show_inspector = windows->properties.GetBool("inspector", true);
+    show_project = windows->properties.GetBool("project", true);
+    show_console = windows->properties.GetBool("console", true);
+    show_lore = windows->properties.GetBool("lore", true);
     show_ui_builder = windows->properties.GetBool("ui_builder", false);
     show_input_actions = windows->properties.GetBool("input_actions", false);
-    show_lore = windows->properties.GetBool("lore", true);
+    popout_camera_preview =
+        windows->properties.GetBool("popout_camera_preview", false);
+    popout_ui_builder = windows->properties.GetBool("popout_ui_builder", false);
+    popout_input_actions =
+        windows->properties.GetBool("popout_input_actions", false);
+    aui_perspective = windows->properties.GetString("aui_perspective");
+  }
+  auto target_geometry = [&](std::string_view id) -> WindowGeometry* {
+    if (id == "editor") return &editor_window;
+    if (id == "launcher") return &launcher_window;
+    if (id == "camera_preview") return &camera_preview_window;
+    if (id == "ui_builder") return &ui_builder_window;
+    if (id == "input_actions") return &input_actions_window;
+    return nullptr;
+  };
+  for (const auto* sec : document.FindAll("window_geometry")) {
+    const std::string id = sec->attributes.GetString("id");
+    WindowGeometry* geom = target_geometry(id);
+    if (!geom) continue;
+    const int width = static_cast<int>(sec->properties.GetInt("width", 0));
+    const int height = static_cast<int>(sec->properties.GetInt("height", 0));
+    if (width <= 0 || height <= 0) continue;
+    geom->has_geometry = true;
+    geom->x = static_cast<int>(sec->properties.GetInt("x", 0));
+    geom->y = static_cast<int>(sec->properties.GetInt("y", 0));
+    geom->width = width;
+    geom->height = height;
+    geom->maximized = sec->properties.GetBool("maximized", false);
   }
   if (auto lore = document.Find("lore")) {
     lore_executable = lore->properties.GetString("executable");
@@ -144,9 +177,33 @@ bool EditorSettings::Save() const {
   trust.Set("trusted", trusted);
   trust.Set("distrusted", distrusted);
   auto& windows = document.Add("windows").properties;
+  windows.Set("hierarchy", show_hierarchy);
+  windows.Set("scene", show_scene);
+  windows.Set("inspector", show_inspector);
+  windows.Set("project", show_project);
+  windows.Set("console", show_console);
+  windows.Set("lore", show_lore);
   windows.Set("ui_builder", show_ui_builder);
   windows.Set("input_actions", show_input_actions);
-  windows.Set("lore", show_lore);
+  windows.Set("popout_camera_preview", popout_camera_preview);
+  windows.Set("popout_ui_builder", popout_ui_builder);
+  windows.Set("popout_input_actions", popout_input_actions);
+  windows.Set("aui_perspective", aui_perspective);
+  auto write_geometry = [&](const char* id, const WindowGeometry& geom) {
+    if (!geom.has_geometry || geom.width <= 0 || geom.height <= 0) return;
+    auto& sec = document.Add("window_geometry");
+    sec.attributes.Set("id", std::string(id));
+    sec.properties.Set("x", static_cast<int64_t>(geom.x));
+    sec.properties.Set("y", static_cast<int64_t>(geom.y));
+    sec.properties.Set("width", static_cast<int64_t>(geom.width));
+    sec.properties.Set("height", static_cast<int64_t>(geom.height));
+    sec.properties.Set("maximized", geom.maximized);
+  };
+  write_geometry("editor", editor_window);
+  write_geometry("launcher", launcher_window);
+  write_geometry("camera_preview", camera_preview_window);
+  write_geometry("ui_builder", ui_builder_window);
+  write_geometry("input_actions", input_actions_window);
   auto& lore = document.Add("lore").properties;
   lore.Set("executable", lore_executable);
   lore.Set("server", lore_server);

@@ -53,7 +53,7 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
     cb->SetValue(initial);
     cb->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
       filter_dirty_ = true;
-      RebuildList(false);
+      RebuildList();
     });
     bar_sizer->Add(cb, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     return cb;
@@ -69,7 +69,7 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
   search_->SetHint("Filter console...");
   search_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
     filter_dirty_ = true;
-    RebuildList(false);
+    RebuildList();
   });
   bar_sizer->Add(search_, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 4);
 
@@ -93,7 +93,7 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
   clear_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     scene_.ConsoleRef().Clear();
     last_version_ = 0;
-    RebuildList(false);
+    RebuildList();
   });
 
   list_->Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
@@ -131,7 +131,7 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
     evt.Skip();
   });
 
-  RebuildList(true);
+  RebuildList();
 }
 
 void ConsolePanel::UpdateTextScale() {
@@ -151,7 +151,7 @@ void ConsolePanel::UpdateTextScale() {
 void ConsolePanel::ApplySettings() {
   if (scene_.Settings().console_text_scale == last_text_scale_) return;
   UpdateTextScale();
-  RebuildList(false);
+  RebuildList();
   list_->InvalidateBestSize();
   list_->Refresh();
   Layout();
@@ -163,11 +163,11 @@ void ConsolePanel::SyncFromController() {
   }
   const size_t version = scene_.ConsoleRef().GetVersion();
   if (version != last_version_ || filter_dirty_) {
-    RebuildList(version != last_version_);
+    RebuildList();
   }
 }
 
-void ConsolePanel::RebuildList(bool force_scroll) {
+void ConsolePanel::RebuildList() {
   const size_t version = scene_.ConsoleRef().GetVersion();
   const long count_before = list_->GetItemCount();
   const long top_before = count_before > 0 ? list_->GetTopItem() : 0;
@@ -217,8 +217,7 @@ void ConsolePanel::RebuildList(bool force_scroll) {
           row, dark_theme ? wxColour(245, 115, 115) : wxColour(185, 35, 35));
     }
   }
-  if (!visible_lines_.empty() && (force_scroll || was_at_bottom) &&
-      was_at_bottom) {
+  if (!visible_lines_.empty() && was_at_bottom) {
     list_->EnsureVisible(static_cast<long>(visible_lines_.size() - 1));
   }
   list_->Thaw();

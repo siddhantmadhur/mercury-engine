@@ -152,6 +152,7 @@ class FilamentApplication : public Application {
 
   fil::FilamentRenderer scene_renderer_;
   fil::FilamentUiRenderer ui_renderer_;
+  fil::FilamentUiRenderer ui_preview_renderer_;
 
   // The editor's offscreen outputs.
   bool scene_texture_enabled_ = false;

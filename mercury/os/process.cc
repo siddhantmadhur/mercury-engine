@@ -268,6 +268,18 @@ void Process::Reap(bool block) {
   exit_code_ = static_cast<int>(code);
   running_.store(false);
   if (reader_.joinable()) reader_.join();
+  if (write_pipe_) {
+    CloseHandle(write_pipe_);
+    write_pipe_ = nullptr;
+  }
+  if (read_pipe_) {
+    CloseHandle(read_pipe_);
+    read_pipe_ = nullptr;
+  }
+  if (process_) {
+    CloseHandle(process_);
+    process_ = nullptr;
+  }
 }
 
 bool Process::IsRunning() {
@@ -343,6 +355,16 @@ bool Process::Start(const std::vector<std::string>& args,
     defined(__APPLE__)
   if (!working_dir.empty()) {
     posix_spawn_file_actions_addchdir_np(&actions, working_dir.c_str());
+  }
+#else
+  if (!working_dir.empty()) {
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[0]);
+    close(fds[1]);
+    close(input_fds[0]);
+    close(input_fds[1]);
+    if (error) *error = "working_dir is not supported on this platform";
+    return false;
   }
 #endif
 
@@ -448,6 +470,10 @@ void Process::Reap(bool block) {
     close(read_fd_);
     read_fd_ = -1;
   }
+  if (write_fd_ >= 0) {
+    close(write_fd_);
+    write_fd_ = -1;
+  }
 }
 
 bool Process::IsRunning() {
@@ -501,10 +527,13 @@ bool LaunchDetached(const std::vector<std::string>& args, std::string* error) {
 }
 
 bool OpenWithDefaultApp(const std::filesystem::path& path) {
+  std::error_code ec;
+  const std::filesystem::path abs_path = std::filesystem::absolute(path, ec);
+  const std::string target = ec ? path.string() : abs_path.string();
 #if defined(__APPLE__)
-  return LaunchDetached({"open", path.string()});
+  return LaunchDetached({"open", target});
 #else
-  return LaunchDetached({"xdg-open", path.string()});
+  return LaunchDetached({"xdg-open", target});
 #endif
 }
 
@@ -526,7 +555,14 @@ bool IsOnPath(const std::string& program) {
     auto end = rest.find(separator);
     fs::path dir(rest.substr(0, end));
     std::error_code ec;
-    if (!dir.empty() && fs::exists(dir / (program + suffix), ec)) return true;
+    const fs::path candidate = dir / (program + suffix);
+    if (!dir.empty() && fs::is_regular_file(candidate, ec)) {
+#if defined(_WIN32)
+      return true;
+#else
+      if (::access(candidate.c_str(), X_OK) == 0) return true;
+#endif
+    }
     if (end == std::string_view::npos) break;
     rest.remove_prefix(end + 1);
   }

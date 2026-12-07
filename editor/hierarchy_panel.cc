@@ -348,12 +348,15 @@ void HierarchyPanel::ShowContextMenu(const wxPoint& screen_pos, MapNode* node) {
       rename_item->GetId());
 
   if (!node->IsRoot()) {
+    const uint64_t node_uid = node->uid;
     wxMenuItem* dup_item = menu.Append(wxID_ANY, "Duplicate\tCtrl+D");
     menu.Bind(
         wxEVT_MENU,
-        [this, node](wxCommandEvent&) {
-          scene_.Select(node);
-          scene_.DuplicateSelected();
+        [this, node_uid](wxCommandEvent&) {
+          if (MapNode* target = scene_.GetMap().FindByUid(node_uid)) {
+            scene_.Select(target);
+            scene_.DuplicateSelected();
+          }
         },
         dup_item->GetId());
 
@@ -362,8 +365,11 @@ void HierarchyPanel::ShowContextMenu(const wxPoint& screen_pos, MapNode* node) {
     up_item->Enable(index > 0);
     menu.Bind(
         wxEVT_MENU,
-        [this, node, index](wxCommandEvent&) {
-          scene_.ReparentNode(node, node->parent, index - 1);
+        [this, node_uid](wxCommandEvent&) {
+          MapNode* target = scene_.GetMap().FindByUid(node_uid);
+          if (!target || !target->parent) return;
+          const int cur = target->IndexInParent();
+          if (cur > 0) scene_.ReparentNode(target, target->parent, cur - 1);
         },
         up_item->GetId());
 
@@ -373,8 +379,14 @@ void HierarchyPanel::ShowContextMenu(const wxPoint& screen_pos, MapNode* node) {
                           static_cast<int>(node->parent->children.size()));
     menu.Bind(
         wxEVT_MENU,
-        [this, node, index](wxCommandEvent&) {
-          scene_.ReparentNode(node, node->parent, index + 2);
+        [this, node_uid](wxCommandEvent&) {
+          MapNode* target = scene_.GetMap().FindByUid(node_uid);
+          if (!target || !target->parent) return;
+          const int cur = target->IndexInParent();
+          if (cur >= 0 &&
+              cur + 1 < static_cast<int>(target->parent->children.size())) {
+            scene_.ReparentNode(target, target->parent, cur + 2);
+          }
         },
         down_item->GetId());
 
@@ -382,9 +394,11 @@ void HierarchyPanel::ShowContextMenu(const wxPoint& screen_pos, MapNode* node) {
     wxMenuItem* del_item = menu.Append(wxID_ANY, "Delete\tDel");
     menu.Bind(
         wxEVT_MENU,
-        [this, node](wxCommandEvent&) {
-          scene_.Select(node);
-          scene_.DeleteSelected();
+        [this, node_uid](wxCommandEvent&) {
+          if (MapNode* target = scene_.GetMap().FindByUid(node_uid)) {
+            scene_.Select(target);
+            scene_.DeleteSelected();
+          }
         },
         del_item->GetId());
   }

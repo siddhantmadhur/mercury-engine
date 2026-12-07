@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use File::Find;
+use File::Temp qw(tempfile);
 
 my $search_dir = $ARGV[0] // '.';
 
@@ -35,7 +36,8 @@ sub process_file {
     return 1;
   }
 
-  # skip directories and files that aren't source code
+  # skip symlinks, directories, and files that aren't source code
+  return if -l $_;
   return unless -f $_;
   return unless /\.(?:c|cc|h|rs|as|py|js|ts)\z/i;
 
@@ -55,13 +57,24 @@ sub process_file {
     return;
   }
 
-  open(my $out, '>', $file) or do {
-    warn "Could not open '$File::Find::name' for writing: $!\n";
-    return;
+  my @st = stat($file);
+  my $orig_mode = @st ? ($st[2] & 07777) : undef;
+
+  my ($out, $tmp_path) = eval {
+    tempfile("$file.tmp.XXXXXX", DIR => '.', UNLINK => 0);
   };
+  if (!$out) {
+    warn "Could not open temp file for '$File::Find::name': " . ($@ || $!) . "\n";
+    return;
+  }
 
   print $out $target_header, $content;
-  close($out);
+  if (!close($out) || (defined($orig_mode) && !chmod($orig_mode, $tmp_path)) ||
+      !rename($tmp_path, $file)) {
+    unlink($tmp_path);
+    warn "Could not update '$File::Find::name': $!\n";
+    return;
+  }
 
   print "Updated: $File::Find::name...\n";
 }

@@ -24,6 +24,8 @@ class Texture2D {
  public:
   Texture2D();  // Creates a blank white texture
   Texture2D(const std::string& file_path, int depth = 4);
+  Texture2D(const Texture2D&) = delete;
+  Texture2D& operator=(const Texture2D&) = delete;
 
   ~Texture2D();
 

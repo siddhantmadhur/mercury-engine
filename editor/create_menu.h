@@ -30,13 +30,18 @@ inline void PopulateCreateNodeMenu(
     const std::function<void(MapNode*)>& on_created = nullptr,
     wxEvtHandler* handler = nullptr) {
   wxEvtHandler* sink = handler ? handler : static_cast<wxEvtHandler*>(menu);
+  const bool has_parent = parent != nullptr;
+  const uint64_t parent_uid = parent ? parent->uid : 0;
   auto add_preset = [&](wxMenu* target, const char* label,
                         EditorScene::Preset preset) {
     wxMenuItem* item = target->Append(wxID_ANY, label);
     sink->Bind(
         wxEVT_MENU,
-        [&scene, parent, preset, on_created](wxCommandEvent&) {
-          MapNode* created = scene.CreatePreset(parent, preset);
+        [&scene, has_parent, parent_uid, preset, on_created](wxCommandEvent&) {
+          MapNode* resolved_parent =
+              has_parent ? scene.GetMap().FindByUid(parent_uid) : nullptr;
+          if (has_parent && !resolved_parent) return;
+          MapNode* created = scene.CreatePreset(resolved_parent, preset);
           if (created && on_created) on_created(created);
         },
         item->GetId());

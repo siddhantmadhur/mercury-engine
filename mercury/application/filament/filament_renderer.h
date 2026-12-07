@@ -177,6 +177,12 @@ class FilamentRenderer {
       garbage_indirect_lights_;
   std::vector<std::pair<uint64_t, filament::Skybox*>> garbage_skyboxes_;
   std::vector<std::pair<uint64_t, filament::Texture*>> garbage_textures_;
+  std::vector<std::pair<uint64_t, filament::MaterialInstance*>>
+      garbage_materials_;
+  std::vector<std::pair<uint64_t, filament::VertexBuffer*>>
+      garbage_vertex_buffers_;
+  std::vector<std::pair<uint64_t, filament::IndexBuffer*>>
+      garbage_index_buffers_;
   // What the current lights were built from, to notice changes.
   glm::vec3 sun_direction_ = glm::vec3(0.0f);
   glm::vec3 sun_color_ = glm::vec3(0.0f);

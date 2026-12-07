@@ -30,9 +30,27 @@
  *
  *   [[windows]]
  *   [windows.props]
- *   ui_builder = true
- *   input_actions = false
+ *   hierarchy = true
+ *   scene = true
+ *   inspector = true
+ *   project = true
+ *   console = true
  *   lore = true
+ *   ui_builder = false
+ *   input_actions = false
+ *   popout_camera_preview = false
+ *   popout_ui_builder = false
+ *   popout_input_actions = false
+ *   aui_perspective = "..."
+ *
+ *   [[window_geometry]]
+ *   id = "editor"
+ *   [window_geometry.props]
+ *   x = 100
+ *   y = 80
+ *   width = 1560
+ *   height = 920
+ *   maximized = false
  *
  *   [[lore]]
  *   [lore.props]
@@ -49,6 +67,15 @@
 #include "templates.h"
 
 namespace Mercury {
+
+struct WindowGeometry {
+  bool has_geometry = false;
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+  bool maximized = false;
+};
 
 struct EditorSettings {
   // Command used to open scripts. {file} and {project} are replaced with
@@ -71,12 +98,27 @@ struct EditorSettings {
   // in MiB. 0 keeps the whole pack in one archive.
   int pack_size_mb = 256;
   std::vector<std::string> recent_projects;
-  // Window > UI Builder.
-  bool show_ui_builder = false;
-  // Window > Input Actions.
-  bool show_input_actions = false;
-  // Window > Lore.
+  // Docked panel open/closed state (Window menu).
+  bool show_hierarchy = true;
+  bool show_scene = true;
+  bool show_inspector = true;
+  bool show_project = true;
+  bool show_console = true;
   bool show_lore = true;
+  bool show_ui_builder = false;
+  bool show_input_actions = false;
+  // Detached popout window open/closed state.
+  bool popout_camera_preview = false;
+  bool popout_ui_builder = false;
+  bool popout_input_actions = false;
+  // Docked wxAuiManager layout perspective string.
+  std::string aui_perspective;
+  // Top-level window positions, sizes, and maximized states.
+  WindowGeometry editor_window;
+  WindowGeometry launcher_window;
+  WindowGeometry camera_preview_window;
+  WindowGeometry ui_builder_window;
+  WindowGeometry input_actions_window;
   // The Lore command line tool; empty means "lore" from PATH.
   std::string lore_executable;
   // Server new Lore repositories are created on.

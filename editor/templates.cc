@@ -295,8 +295,11 @@ std::string NewMapText(const std::string& root_name, bool is_3d) {
 
 fs::path CreateProject(const fs::path& parent, const std::string& name,
                        bool is_3d, std::string* error) {
-  if (name.empty()) {
-    if (error) *error = "the project needs a name";
+  if (name.empty() || name == "." || name == ".." ||
+      name.find('/') != std::string::npos ||
+      name.find('\\') != std::string::npos ||
+      name.find('\0') != std::string::npos) {
+    if (error) *error = "the project needs a valid folder name";
     return {};
   }
   const fs::path root = parent / name;

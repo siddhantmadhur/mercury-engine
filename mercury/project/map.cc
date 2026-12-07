@@ -280,6 +280,7 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
   // expands exponentially. Bound the work a single map can ask for.
   constexpr size_t kMaxExpandedNodes = 100000;
   constexpr int kMaxPrefabNesting = 32;
+  constexpr int kMaxNodeDepth = 128;
   size_t expanded_nodes = 0;
 
   auto resolve_ext = [&](mtext::PropertyList& properties) -> std::string {
@@ -376,6 +377,10 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
     }
     if (!section.attributes.Has("parent")) {
       if (root) return fail(section.line, "only one node may omit parent");
+      if (expanded_nodes >= kMaxExpandedNodes) {
+        return fail(section.line, "map has too many nodes");
+      }
+      expanded_nodes++;
       root = std::make_unique<MapNode>();
       root->name = name;
       if (!instance.empty() && !expand_prefab(*root, instance, section.line)) {
@@ -400,6 +405,11 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
                               "(parents must come before children)",
                               parent_path, name));
     }
+    int depth = 0;
+    for (const MapNode* p = parent; p; p = p->parent) depth++;
+    if (depth >= kMaxNodeDepth) {
+      return fail(section.line, "node hierarchy is too deep");
+    }
     MapNode* existing = nullptr;
     for (const auto& sibling : parent->children) {
       if (sibling->name == name) existing = sibling.get();
@@ -413,6 +423,10 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
       return fail(section.line,
                   std::format("duplicate node name \"{}\"", name));
     }
+    if (expanded_nodes >= kMaxExpandedNodes) {
+      return fail(section.line, "map has too many nodes");
+    }
+    expanded_nodes++;
     auto node = std::make_unique<MapNode>();
     node->name = name;
     node->parent = parent;
@@ -628,10 +642,7 @@ std::string Map::SaveToString(const ResourceTypeFn& resource_type) const {
 
 bool Map::Save(const std::filesystem::path& path,
                const ResourceTypeFn& resource_type) const {
-  mtext::Document document;
-  // Round-trip through the parser so SaveFile's atomic write is reused.
-  if (!mtext::Parse(SaveToString(resource_type), document)) return false;
-  return mtext::SaveFile(path, document);
+  return os::WriteFileAtomic(path, SaveToString(resource_type));
 }
 
 MapNode* Map::FindNode(std::string_view path) {
@@ -804,8 +815,7 @@ void Map::RewriteNodePaths(const std::string& old_prefix,
 }
 
 std::unique_ptr<MapNode> Map::CloneTree(const MapNode& node, MapNode* parent) {
-  Map scratch;
-  return scratch.CloneNode(node, parent);
+  return CloneNode(node, parent);
 }
 
 void Map::RebaseNodePaths(MapNode& node, const std::string& instance_path) {

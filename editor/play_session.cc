@@ -61,6 +61,7 @@ void PlaySession::Begin(const Project& project, bool run) {
   built_this_session_ = false;
   last_build_succeeded_ = false;
   run_after_build_ = run;
+  status_path_.clear();
   if (native_) {
     // Building the project's CMake tree runs project code at configure time.
     // The UI asks for trust first; this gate makes a caller that skipped the
@@ -89,6 +90,7 @@ void PlaySession::Begin(const Project& project, bool run) {
     console_.Warn("Removed a symlink at " + schema_path_.string());
   }
 
+  status_path_.clear();
   if (native_) {
     const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
     if (sdk_cmake.empty()) {
@@ -182,6 +184,7 @@ bool PlaySession::DumpSchema() {
     return false;
   }
   std::vector<std::string> args;
+  status_path_.clear();
   if (native_) {
     args = {cmake_build::ProjectExecutable(build_dir_, build_target_).string(),
             project_file_.string(), "--dump-schema", schema_path_.string()};
@@ -220,6 +223,7 @@ bool PlaySession::StartGame() {
     return false;
   }
   std::vector<std::string> args;
+  status_path_.clear();
   if (native_) {
     args = {cmake_build::ProjectExecutable(build_dir_, build_target_).string(),
             project_file_.string()};
@@ -234,15 +238,23 @@ bool PlaySession::StartGame() {
   // Lets the RPC play_input tool write commands to the game's stdin.
   environment.emplace_back("MERCURY_INPUT_STDIN=1");
   // The game's liveness snapshot for play_status.
-  if (status_path_.empty()) {
-    const fs::path tmp = project_root_ / ".mercury" / "tmp";
-    std::error_code ec;
-    fs::create_directories(tmp, ec);
-    status_path_ = tmp / "play_status.json";
+  std::string cache_err;
+  const fs::path cache = os::EnsureProjectCacheDir(project_root_, &cache_err);
+  const fs::path tmp =
+      cache.empty() ? fs::path()
+                    : os::EnsureProjectCacheSubdir(cache, "tmp", &cache_err);
+  if (tmp.empty()) {
+    console_.Error("Play status: " + cache_err);
+    return false;
   }
+  status_path_ = tmp / "play_status.json";
   {
     std::error_code ec;
-    fs::remove(status_path_, ec);
+    const fs::file_status st = fs::symlink_status(status_path_, ec);
+    if (st.type() != fs::file_type::not_found &&
+        (fs::is_symlink(st) || fs::is_regular_file(st))) {
+      fs::remove(status_path_, ec);
+    }
   }
   environment.emplace_back("MERCURY_STATUS_FILE=" + status_path_.string());
 #if defined(__APPLE__)

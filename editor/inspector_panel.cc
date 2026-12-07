@@ -199,10 +199,13 @@ void InspectorPanel::BuildAssetInspector(const std::string& res_path) {
 
   auto save_asset = [this, asset]() { scene_.SaveAsset(*asset); };
 
+  auto get_asset_props = [asset]() -> mtext::PropertyList* {
+    return &asset->properties;
+  };
   if (info) {
     for (const auto& field : info->fields) {
       AddFieldRow(
-          scroll_, content_sizer_, field, asset->properties, nullptr,
+          scroll_, content_sizer_, field, get_asset_props, nullptr,
           [save_asset](bool) { save_asset(); }, asset->type);
     }
   } else {
@@ -388,13 +391,24 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
       last_map_rev_ = scene_.MapRevision();
     };
 
+    auto get_comp_props = [this, node_uid, i,
+                           comp_type =
+                               component.type]() -> mtext::PropertyList* {
+      MapNode* target = scene_.GetMap().FindByUid(node_uid);
+      if (!target || i >= target->components.size() ||
+          target->components[i].type != comp_type) {
+        return nullptr;
+      }
+      return &target->components[i].properties;
+    };
+
     wxButton* uidoc_btn = nullptr;
     if (info) {
       for (const auto& field : info->fields) {
         if (component.type == "Rigidbody") {
           if (field.name == "lock_translation_x") {
             AddLockGroupRow(body, bs, "Lock Transform", "lock_translation",
-                            component.properties, on_comp_changed);
+                            get_comp_props, on_comp_changed);
             continue;
           }
           if (field.name == "lock_translation_y" ||
@@ -403,7 +417,7 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
           }
           if (field.name == "lock_rotation_x") {
             AddLockGroupRow(body, bs, "Lock Rotation", "lock_rotation",
-                            component.properties, on_comp_changed);
+                            get_comp_props, on_comp_changed);
             continue;
           }
           if (field.name == "lock_rotation_y" ||
@@ -412,7 +426,7 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
           }
         }
         bool uidoc_src_changed = false;
-        AddFieldRow(body, bs, field, component.properties, &uidoc_src_changed,
+        AddFieldRow(body, bs, field, get_comp_props, &uidoc_src_changed,
                     on_comp_changed, component.type);
       }
     }
@@ -506,10 +520,12 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
 
 void InspectorPanel::AddFieldRow(
     wxWindow* parent, wxBoxSizer* parent_sizer, const FieldInfo& field,
-    mtext::PropertyList& props, bool* /*is_uidoc*/,
+    PropsAccessor get_props, bool* /*is_uidoc*/,
     std::function<void(bool coalesced)> on_prop_changed,
     const std::string& comp_type) {
-  const mtext::Variant* stored = props.Get(field.name);
+  mtext::PropertyList* init_props = get_props();
+  if (!init_props) return;
+  const mtext::Variant* stored = init_props->Get(field.name);
   mtext::Variant value = stored ? *stored : field.default_value;
   const bool overridden = stored && !(*stored == field.default_value);
 
@@ -523,13 +539,17 @@ void InspectorPanel::AddFieldRow(
     label->SetToolTip(wxString::FromUTF8(field.tooltip));
   }
   label->Bind(wxEVT_RIGHT_DOWN,
-              [this, label, &props, field, on_prop_changed](wxMouseEvent&) {
+              [this, label, get_props, field, on_prop_changed](wxMouseEvent&) {
+                mtext::PropertyList* props = get_props();
+                if (!props) return;
                 wxMenu menu;
                 constexpr int kIdReset = 1;
-                const bool has_stored = props.Get(field.name) != nullptr;
+                const bool has_stored = props->Get(field.name) != nullptr;
                 menu.Append(kIdReset, "Reset to Default")->Enable(has_stored);
                 menu.Bind(wxEVT_MENU, [&](wxCommandEvent&) {
-                  props.Remove(field.name);
+                  mtext::PropertyList* p = get_props();
+                  if (!p) return;
+                  p->Remove(field.name);
                   on_prop_changed(false);
                   ScheduleRebuild();
                 });
@@ -540,14 +560,16 @@ void InspectorPanel::AddFieldRow(
   // cleanly.
   row->Add(label, 0, wxALIGN_TOP | wxTOP | wxRIGHT, 3);
 
-  auto write_fn = [this, label, parent, &props, field, on_prop_changed,
+  auto write_fn = [this, label, parent, get_props, field, on_prop_changed,
                    comp_type](const mtext::Variant& new_val, bool coalesced) {
+    mtext::PropertyList* props = get_props();
+    if (!props) return;
     if (new_val == field.default_value) {
-      props.Remove(field.name);
+      props->Remove(field.name);
     } else {
-      props.Set(field.name, new_val);
+      props->Set(field.name, new_val);
     }
-    const mtext::Variant* cur = props.Get(field.name);
+    const mtext::Variant* cur = props->Get(field.name);
     const bool now_over = cur && !(*cur == field.default_value);
     label->SetFont(now_over ? parent->GetFont().Bold() : parent->GetFont());
     label->Refresh();
@@ -1093,8 +1115,11 @@ wxPanel* InspectorPanel::CreateEventCallsEditor(wxWindow* parent,
 
 void InspectorPanel::AddLockGroupRow(
     wxWindow* parent, wxBoxSizer* parent_sizer, const char* label_text,
-    const std::string& prefix, mtext::PropertyList& props,
+    const std::string& prefix, PropsAccessor get_props,
     std::function<void(bool coalesced)> on_prop_changed) {
+  mtext::PropertyList* init_props = get_props();
+  if (!init_props) return;
+  const mtext::PropertyList& init_ref = *init_props;
   const std::string key_x = prefix + "_x";
   const std::string key_y = prefix + "_y";
   const std::string key_z = prefix + "_z";
@@ -1102,22 +1127,22 @@ void InspectorPanel::AddLockGroupRow(
   bool x = false;
   bool y = false;
   bool z = false;
-  if (!props.Get(key_x) && !props.Get(key_y) && !props.Get(key_z)) {
-    if (const auto* val = props.Get("lock_transform_x"))
+  if (!init_ref.Get(key_x) && !init_ref.Get(key_y) && !init_ref.Get(key_z)) {
+    if (const auto* val = init_ref.Get("lock_transform_x"))
       x = val->ToBool().value_or(false);
-    if (const auto* val = props.Get("lock_transform_y"))
+    if (const auto* val = init_ref.Get("lock_transform_y"))
       y = val->ToBool().value_or(false);
-    if (const auto* val = props.Get("lock_transform_z"))
+    if (const auto* val = init_ref.Get("lock_transform_z"))
       z = val->ToBool().value_or(false);
-    if (const auto* val = props.Get("lock_position_x"))
+    if (const auto* val = init_ref.Get("lock_position_x"))
       x = val->ToBool().value_or(false);
-    if (const auto* val = props.Get("lock_position_y"))
+    if (const auto* val = init_ref.Get("lock_position_y"))
       y = val->ToBool().value_or(false);
-    if (const auto* val = props.Get("lock_position_z"))
+    if (const auto* val = init_ref.Get("lock_position_z"))
       z = val->ToBool().value_or(false);
 
     if (!x && !y && !z) {
-      if (const auto* dofs = props.Get("allowed_dofs")) {
+      if (const auto* dofs = init_ref.Get("allowed_dofs")) {
         std::string mode = dofs->ToString().value_or("");
         if (prefix == "lock_translation") {
           if (mode == "translation_x")
@@ -1137,9 +1162,9 @@ void InspectorPanel::AddLockGroupRow(
       }
     }
   }
-  if (const auto* val = props.Get(key_x)) x = val->ToBool().value_or(false);
-  if (const auto* val = props.Get(key_y)) y = val->ToBool().value_or(false);
-  if (const auto* val = props.Get(key_z)) z = val->ToBool().value_or(false);
+  if (const auto* val = init_ref.Get(key_x)) x = val->ToBool().value_or(false);
+  if (const auto* val = init_ref.Get(key_y)) y = val->ToBool().value_or(false);
+  if (const auto* val = init_ref.Get(key_z)) z = val->ToBool().value_or(false);
 
   auto* row = new wxBoxSizer(wxHORIZONTAL);
   auto* label =
@@ -1169,18 +1194,20 @@ void InspectorPanel::AddLockGroupRow(
   };
   update_label();
 
-  auto sync = [this, &props, key_x, key_y, key_z, cb_x, cb_y, cb_z,
-               update_label, on_prop_changed]() {
+  auto sync = [get_props, key_x, key_y, key_z, cb_x, cb_y, cb_z, update_label,
+               on_prop_changed]() {
+    mtext::PropertyList* props = get_props();
+    if (!props) return;
     auto apply_one = [&](const std::string& key, bool v) {
       if (v)
-        props.Set(key, true);
+        props->Set(key, true);
       else
-        props.Remove(key);
+        props->Remove(key);
     };
     apply_one(key_x, cb_x->GetValue());
     apply_one(key_y, cb_y->GetValue());
     apply_one(key_z, cb_z->GetValue());
-    props.Remove("allowed_dofs");
+    props->Remove("allowed_dofs");
     update_label();
     on_prop_changed(false);
   };
@@ -1189,18 +1216,21 @@ void InspectorPanel::AddLockGroupRow(
   cb_y->Bind(wxEVT_CHECKBOX, [sync](wxCommandEvent&) { sync(); });
   cb_z->Bind(wxEVT_CHECKBOX, [sync](wxCommandEvent&) { sync(); });
 
-  label->Bind(wxEVT_RIGHT_DOWN, [this, label, &props, key_x, key_y, key_z, cb_x,
+  label->Bind(wxEVT_RIGHT_DOWN, [label, get_props, key_x, key_y, key_z, cb_x,
                                  cb_y, cb_z, update_label,
                                  on_prop_changed](wxMouseEvent&) {
+    if (!get_props()) return;
     wxMenu menu;
     constexpr int kIdReset = 1;
     const bool any = cb_x->GetValue() || cb_y->GetValue() || cb_z->GetValue();
     menu.Append(kIdReset, "Reset to Default")->Enable(any);
     menu.Bind(wxEVT_MENU, [&](wxCommandEvent&) {
-      props.Remove(key_x);
-      props.Remove(key_y);
-      props.Remove(key_z);
-      props.Remove("allowed_dofs");
+      mtext::PropertyList* props = get_props();
+      if (!props) return;
+      props->Remove(key_x);
+      props->Remove(key_y);
+      props->Remove(key_z);
+      props->Remove("allowed_dofs");
       cb_x->SetValue(false);
       cb_y->SetValue(false);
       cb_z->SetValue(false);

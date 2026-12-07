@@ -18,8 +18,9 @@ namespace Mercury {
 #if defined(__EMSCRIPTEN__)
 extern "C" {
 
+// clang-format off
 EM_JS(char*, MercuryStorageResolvePreMountedDirJs, (), {
-  var dir = (typeof Module != = "undefined" && Module._mercuryDefaultUserDir)
+  var dir = (typeof Module !== "undefined" && Module._mercuryDefaultUserDir)
                 ? String(Module._mercuryDefaultUserDir)
                 : "";
   if (!dir) return 0;
@@ -86,8 +87,8 @@ EM_JS(void, MercuryStorageEnsureIdbfsMountedJs, (const char* mount_point), {
   state.runPersistSync = runPersistSync;
 
   try {
-    var idbfs = (typeof IDBFS != = "undefined") ? IDBFS : Module.IDBFS;
-    if (idbfs&& typeof indexedDB != = "undefined") {
+    var idbfs = (typeof IDBFS !== "undefined") ? IDBFS : Module.IDBFS;
+    if (idbfs && typeof indexedDB !== "undefined") {
       FS.mount(idbfs, {}, mountPoint);
       state.persistent = true;
       state.syncing = true;
@@ -111,26 +112,26 @@ EM_JS(void, MercuryStorageEnsureIdbfsMountedJs, (const char* mount_point), {
     state.lastError = String(e);
   }
 
-  if (state.persistent&& typeof navigator !=
-      = "undefined" && navigator.storage&& typeof navigator.storage.persist ==
-      = "function") {
+  if (state.persistent && typeof navigator !== "undefined" &&
+      navigator.storage && typeof navigator.storage.persist === "function") {
     navigator.storage.persist().catch(function(){});
   }
 
-  if (!state.listenersAttached&& typeof window != = "undefined") {
+  if (!state.listenersAttached && typeof window !== "undefined") {
     state.listenersAttached = true;
     var flushIfDirty = function() {
       if (state.dirty) runPersistSync();
     };
     window.addEventListener("pagehide", flushIfDirty);
-    if (typeof document != = "undefined") {
+    if (typeof document !== "undefined") {
       document.addEventListener(
           "visibilitychange", function() {
-            if (document.visibilityState == = "hidden") flushIfDirty();
+            if (document.visibilityState === "hidden") flushIfDirty();
           });
     }
   }
 });
+// clang-format on
 
 EM_JS(int, MercuryStorageIsIdbfsReadyJs, (const char* mount_point), {
   var mountPoint = UTF8ToString(mount_point);

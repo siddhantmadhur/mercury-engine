@@ -90,7 +90,9 @@ fn quote(text: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
+                for b in c.encode_utf8(&mut [0; 4]).as_bytes() {
+                    let _ = write!(out, "\\{:03o}", b);
+                }
             }
             c => out.push(c),
         }
@@ -114,6 +116,12 @@ fn generate_input_actions_cpp(
     for map_cxx in desc.GetMaps() {
         let map = map_cxx.to_string_lossy();
         let id = input_action_identifier(&map);
+        if id == type_name {
+            errors.push(format!(
+                "map \"{map}\" collides with class name {type_name}"
+            ));
+            continue;
+        }
         if let Some(existing) = map_names.get(&id) {
             errors.push(format!("maps \"{existing}\" and \"{map}\" are both {id}"));
             continue;
@@ -140,6 +148,10 @@ fn generate_input_actions_cpp(
             let action_map = action.GetMap().to_string_lossy();
             let action_name = action.GetName().to_string_lossy();
             let id = input_action_identifier(&action_name);
+            if id == "Enable" || id == "Disable" {
+                errors.push(format!("action \"{action_name}\" in \"{action_map}\" collides with generated {id}() method"));
+                continue;
+            }
             if !action_ids.insert(id.clone()) {
                 errors.push(format!("two actions in \"{action_map}\" are both {id}"));
                 continue;
@@ -205,9 +217,16 @@ fn generate_input_actions_cpp(
     if unique_actions.is_empty() {
         let _ = writeln!(s, "  explicit {type_name}(Mercury::InputActionAsset&) {{}}");
     } else {
-        let _ = write!(s, "  explicit {type_name}(Mercury::InputActionAsset& asset)");
+        let _ = write!(
+            s,
+            "  explicit {type_name}(Mercury::InputActionAsset& asset)"
+        );
         for (idx, (map_id, entries)) in unique_actions.iter().enumerate() {
-            s.push_str(if idx == 0 { "\n      : " } else { ",\n        " });
+            s.push_str(if idx == 0 {
+                "\n      : "
+            } else {
+                ",\n        "
+            });
             let _ = write!(s, "{map_id}{{");
             for (action_idx, (_, full_name)) in entries.iter().enumerate() {
                 if action_idx > 0 {

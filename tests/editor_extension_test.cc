@@ -221,3 +221,33 @@ TEST(EditorExtensionLoader, ReloadingLoadsAFreshImageOfTheSameModule) {
   loader.UnloadAll();
   EXPECT_EQ(loader.GetLoadedCount(), 0u);
 }
+
+TEST(EditorSceneSecurity,
+     CreateFolderRejectsTraversalAndSaveNewMapAsPreservesMap) {
+  EditorScene scene;
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("editor_scene_sec_" + std::to_string(std::random_device{}()));
+  const auto project_dir = dir / "proj";
+  std::filesystem::create_directories(project_dir / "maps");
+  auto project = Project::Create(project_dir / "t.mproj", "t");
+  ASSERT_NE(project, nullptr);
+  ASSERT_TRUE(project->Save());
+  ASSERT_TRUE(scene.OpenProject(project_dir / "t.mproj"));
+
+  EXPECT_FALSE(scene.CreateFolder(project_dir, "../escape"));
+  EXPECT_FALSE(scene.CreateFolder(project_dir, "a/b"));
+  EXPECT_FALSE(std::filesystem::exists(dir / "escape"));
+
+  scene.NewMap("res://maps/first.mmap");
+  MapNode* created = scene.CreateNode(nullptr, "Hero");
+  ASSERT_NE(created, nullptr);
+  ASSERT_TRUE(scene.SaveNewMapAs("res://maps/copy.mmap"));
+
+  Map reloaded;
+  std::string error;
+  ASSERT_TRUE(reloaded.Load(project_dir / "maps" / "copy.mmap", &error))
+      << error;
+  EXPECT_NE(reloaded.FindNode("Hero"), nullptr);
+  std::filesystem::remove_all(dir);
+}

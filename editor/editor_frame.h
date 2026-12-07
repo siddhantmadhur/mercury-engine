@@ -98,6 +98,8 @@ class EditorFrame : public wxFrame {
   void SetupMenuBindings();
   void RefreshToolbarAndStatus();
   void SyncWindowMenuChecks();
+  void CaptureWindowStates();
+  void PersistWindowStates();
 #if defined(__APPLE__)
   void SetMetalHudEnabled(bool enabled);
   void SyncMetalHudControls();

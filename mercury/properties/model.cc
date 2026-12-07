@@ -198,10 +198,13 @@ namespace {
 template <typename T, typename Lerp>
 T SampleKeys(const std::vector<float>& times, const std::vector<T>& values,
              float t, Lerp lerp) {
-  if (values.size() == 1 || t <= times.front()) return values.front();
-  if (t >= times.back()) return values.back();
-  auto it = std::upper_bound(times.begin(), times.end(), t);
-  const size_t next = static_cast<size_t>(it - times.begin());
+  const size_t n = std::min(times.size(), values.size());
+  if (n == 0) return T{};
+  if (n == 1 || !std::isfinite(t) || t <= times.front()) return values.front();
+  if (t >= times[n - 1]) return values[n - 1];
+  auto it = std::upper_bound(times.begin(), times.begin() + n, t);
+  const size_t next =
+      std::clamp<size_t>(static_cast<size_t>(it - times.begin()), 1, n - 1);
   const size_t prev = next - 1;
   const float span = times[next] - times[prev];
   const float f = span > 0.0f ? (t - times[prev]) / span : 0.0f;

@@ -7,6 +7,7 @@
 #include <wx/app.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -75,9 +76,13 @@ void CompleteReplyRaw(std::uint64_t reply_id, bool ok,
       c_images.size());
 }
 
+std::string SafeDumpJson(const nlohmann::json& value) {
+  return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 void CompleteError(std::uint64_t reply_id, std::string_view message) {
   nlohmann::json error{{"error", message}};
-  CompleteReplyRaw(reply_id, false, error.dump(), {});
+  CompleteReplyRaw(reply_id, false, SafeDumpJson(error), {});
 }
 
 // ---------------------------------------------------------------------------
@@ -85,71 +90,117 @@ void CompleteError(std::uint64_t reply_id, std::string_view message) {
 //
 // InvokeCallback runs on a Go goroutine. It copies all arguments out, then
 // queues the work onto the UI thread via DispatcherSlot() or
-// wxTheApp->CallAfter, guarded by the alive token.
+// wxTheApp->CallAfter, guarded by the alive and session_alive tokens.
 // ---------------------------------------------------------------------------
 
 class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
  public:
-  ToolHostState(EditorScene& scene, std::shared_ptr<bool> alive,
+  ToolHostState(EditorScene& scene, std::shared_ptr<std::atomic<bool>> alive,
+                std::shared_ptr<std::atomic<bool>> session_alive,
                 std::shared_ptr<CallTracker> tracker)
-      : scene_(scene), alive_(std::move(alive)), tracker_(std::move(tracker)) {}
+      : scene_(scene),
+        alive_(std::move(alive)),
+        session_alive_(std::move(session_alive)),
+        tracker_(std::move(tracker)) {}
 
   void HandleInvoke(std::uint64_t reply_id, std::string name,
                     std::string args) const {
-    auto self = shared_from_this();
-    const auto run = [self, reply_id, name = std::move(name),
-                      args = std::move(args)]() {
-      if (!*self->alive_) {
-        CompleteError(reply_id, "editor shutting down");
-        return;
+    auto completed = std::make_shared<std::atomic<bool>>(false);
+    auto finish_raw = [completed, reply_id](bool ok,
+                                            const std::string& result_json,
+                                            const std::vector<Png>& images) {
+      if (!completed->exchange(true)) {
+        CompleteReplyRaw(reply_id, ok, result_json, images);
       }
-      nlohmann::json parsed;
-      if (!ParseJson(args, parsed) ||
-          (!parsed.is_null() && !parsed.is_object())) {
-        CompleteError(reply_id, "the tool arguments are not a JSON object");
-        return;
-      }
-      ToolDone done =
-          self->tracker_->Track([self, reply_id](ToolResult result) {
-            if (!*self->alive_) {
-              CompleteError(reply_id, "editor shutting down");
-              return;
-            }
-            CompleteReplyRaw(reply_id, result.ok, result.result.dump(),
-                             result.images);
-          });
-      ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
-                                           std::move(done));
+    };
+    auto finish_error = [finish_raw](std::string_view message) {
+      nlohmann::json error{{"error", message}};
+      finish_raw(false, SafeDumpJson(error), {});
     };
 
-    if (RpcHost::Dispatcher dispatcher = DispatcherSlot()) {
-      dispatcher(run);
-      return;
+    try {
+      auto self = shared_from_this();
+      const auto run = [self, finish_raw, finish_error, name = std::move(name),
+                        args = std::move(args)]() {
+        try {
+          if (!self->alive_->load()) {
+            finish_error("editor shutting down");
+            return;
+          }
+          if (!self->session_alive_->load()) {
+            finish_error("the RPC server stopped");
+            return;
+          }
+          nlohmann::json parsed;
+          if (!ParseJson(args, parsed) ||
+              (!parsed.is_null() && !parsed.is_object())) {
+            finish_error("the tool arguments are not a JSON object");
+            return;
+          }
+          ToolDone done = self->tracker_->Track(
+              [self, finish_raw, finish_error](ToolResult result) {
+                try {
+                  if (!self->alive_->load()) {
+                    finish_error("editor shutting down");
+                    return;
+                  }
+                  finish_raw(result.ok, SafeDumpJson(result.result),
+                             result.images);
+                } catch (...) {
+                  finish_error("internal error serializing tool result");
+                }
+              });
+          ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
+                                               std::move(done));
+        } catch (const std::exception& e) {
+          finish_error(std::string("internal tool error: ") + e.what());
+        } catch (...) {
+          finish_error("internal tool error");
+        }
+      };
+
+      if (RpcHost::Dispatcher dispatcher = DispatcherSlot()) {
+        dispatcher(run);
+        return;
+      }
+      if (wxTheApp) {
+        wxTheApp->CallAfter([run]() { run(); });
+        return;
+      }
+      finish_error("the editor is not available");
+    } catch (...) {
+      try {
+        finish_error("internal RPC dispatch error");
+      } catch (...) {
+      }
     }
-    if (wxTheApp) {
-      wxTheApp->CallAfter([run]() { run(); });
-      return;
-    }
-    CompleteError(reply_id, "the editor is not available");
   }
 
  private:
   EditorScene& scene_;
-  std::shared_ptr<bool> alive_;
+  std::shared_ptr<std::atomic<bool>> alive_;
+  std::shared_ptr<std::atomic<bool>> session_alive_;
   std::shared_ptr<CallTracker> tracker_;
 };
 
 extern "C" void InvokeCallback(void* user_data, std::uint64_t reply_id,
                                const char* tool, size_t tool_len,
                                const char* args_json, size_t args_len) {
-  auto* state_ptr = static_cast<std::shared_ptr<ToolHostState>*>(user_data);
-  if (!state_ptr || !*state_ptr) {
-    CompleteError(reply_id, "the editor is not available");
-    return;
+  try {
+    auto* state_ptr = static_cast<std::shared_ptr<ToolHostState>*>(user_data);
+    if (!state_ptr || !*state_ptr) {
+      CompleteError(reply_id, "the editor is not available");
+      return;
+    }
+    std::string name(tool ? tool : "", tool_len);
+    std::string args(args_json ? args_json : "", args_len);
+    (*state_ptr)->HandleInvoke(reply_id, std::move(name), std::move(args));
+  } catch (...) {
+    try {
+      CompleteError(reply_id, "internal RPC dispatch error");
+    } catch (...) {
+    }
   }
-  std::string name(tool ? tool : "", tool_len);
-  std::string args(args_json ? args_json : "", args_len);
-  (*state_ptr)->HandleInvoke(reply_id, std::move(name), std::move(args));
 }
 
 }  // namespace rpc
@@ -159,7 +210,9 @@ extern "C" void InvokeCallback(void* user_data, std::uint64_t reply_id,
 struct RpcHost::Impl {
   EditorScene& scene;
   Console& console;
-  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+  std::shared_ptr<std::atomic<bool>> alive =
+      std::make_shared<std::atomic<bool>>(true);
+  std::shared_ptr<std::atomic<bool>> session_alive;
   std::shared_ptr<rpc::CallTracker> tracker =
       std::make_shared<rpc::CallTracker>();
   std::unique_ptr<std::shared_ptr<rpc::ToolHostState>> host_holder;
@@ -240,8 +293,10 @@ struct RpcHost::Impl {
     const auto [proj_name, proj_root] = ProjectMetadata();
     const std::uint32_t pid = rpc::CurrentPid();
 
+    session_alive = std::make_shared<std::atomic<bool>>(true);
     host_holder = std::make_unique<std::shared_ptr<rpc::ToolHostState>>(
-        std::make_shared<rpc::ToolHostState>(scene, alive, tracker));
+        std::make_shared<rpc::ToolHostState>(scene, alive, session_alive,
+                                             tracker));
 
     char* err_msg = nullptr;
     handle = MercuryRpcStartServer(
@@ -296,8 +351,9 @@ struct RpcHost::Impl {
   }
 
   void Stop() {
-    if (tracker->FailAll(*alive ? "the RPC server stopped"
-                                : "editor shutting down") > 0) {
+    if (session_alive) session_alive->store(false);
+    if (tracker->FailAll(alive->load() ? "the RPC server stopped"
+                                       : "editor shutting down") > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (handle != 0) {
@@ -349,7 +405,7 @@ RpcHost::RpcHost(EditorScene& scene, Console& console)
     : impl_(std::make_unique<Impl>(Impl{scene, console})) {}
 
 RpcHost::~RpcHost() {
-  *impl_->alive = false;
+  impl_->alive->store(false);
   Stop();
 }
 

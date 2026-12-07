@@ -349,9 +349,37 @@ std::shared_ptr<Model> ModelCache::Read(const std::string& path,
         mesh.material >= static_cast<int>(model->materials_.size())) {
       return nullptr;
     }
+    for (const auto& bone : mesh.bones) {
+      if (bone.node < 0 || bone.node >= node_count) return nullptr;
+    }
     const size_t vertices = mesh.geometry->vertices.size();
+    const size_t index_count = mesh.geometry->indices.size();
     for (uint32_t index : mesh.geometry->indices) {
       if (index >= vertices) return nullptr;
+    }
+    for (const auto& cluster : mesh.geometry->clusters) {
+      if (cluster.first_index > index_count ||
+          cluster.index_count > index_count - cluster.first_index) {
+        return nullptr;
+      }
+    }
+  }
+  auto valid_times = [](const std::vector<float>& times, size_t values_size) {
+    if (times.size() != values_size) return false;
+    for (size_t i = 0; i < times.size(); ++i) {
+      if (!std::isfinite(times[i])) return false;
+      if (i > 0 && times[i] < times[i - 1]) return false;
+    }
+    return true;
+  };
+  for (const auto& clip : model->clips_) {
+    for (const auto& channel : clip.channels) {
+      if (channel.node < 0 || channel.node >= node_count) return nullptr;
+      if (!valid_times(channel.position_times, channel.positions.size()) ||
+          !valid_times(channel.rotation_times, channel.rotations.size()) ||
+          !valid_times(channel.scale_times, channel.scales.size())) {
+        return nullptr;
+      }
     }
   }
   const double read_seconds =

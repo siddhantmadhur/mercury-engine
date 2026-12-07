@@ -90,10 +90,12 @@ FilamentApplication::~FilamentApplication() {
     scene_camera_entity_ = {};
     scene_renderer_.SetFallbackSkybox(nullptr);
     scene_renderer_.SetRenderTextures({});
-    scene_renderer_.scene()->setSkybox(nullptr);
+    if (auto* scene = scene_renderer_.scene()) scene->setSkybox(nullptr);
     engine_->destroy(scene_sky_);
-    ui_renderer_.scene()->setSkybox(nullptr);
+    if (auto* scene = ui_renderer_.scene()) scene->setSkybox(nullptr);
+    if (auto* scene = ui_preview_renderer_.scene()) scene->setSkybox(nullptr);
     engine_->destroy(ui_preview_sky_);
+    ui_preview_renderer_.Shutdown(engine_);
     ui_renderer_.Shutdown(engine_);
     scene_renderer_.Shutdown(engine_);
     for (auto& [path, target] : render_texture_targets_) {
@@ -188,6 +190,10 @@ bool FilamentApplication::OnLoad() {
     PDebug::error("Filament: could not init the UI renderer");
     return false;
   }
+  if (!ui_preview_renderer_.Init(engine_)) {
+    PDebug::error("Filament: could not init the UI preview renderer");
+    return false;
+  }
 
   // The window's scene view.
   scene_camera_entity_ = utils::EntityManager::get().create();
@@ -209,10 +215,10 @@ bool FilamentApplication::OnLoad() {
   ui_view_->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
   ui_view_->setPostProcessingEnabled(false);
   ui_view_->setShadowingEnabled(false);
-  // The UI Builder canvas renders the same scene on its own, opaque, with
+  // The UI Builder canvas renders its own UI scene on its own, opaque, with
   // the canvas' background color behind it.
   ui_preview_sky_ = filament::Skybox::Builder().build(*engine_);
-  ui_renderer_.scene()->setSkybox(ui_preview_sky_);
+  ui_preview_renderer_.scene()->setSkybox(ui_preview_sky_);
 
   ReadCaptureSettings();
   return true;
@@ -516,8 +522,9 @@ void FilamentApplication::Render() {
   }
   frame_counter_++;
 
-  const uint32_t window_width = static_cast<uint32_t>(GetWidth());
-  const uint32_t window_height = static_cast<uint32_t>(GetHeight());
+  const uint32_t window_width = static_cast<uint32_t>(std::max(0, GetWidth()));
+  const uint32_t window_height =
+      static_cast<uint32_t>(std::max(0, GetHeight()));
   const uint32_t view_width = scene_texture_enabled_ && scene_target_.target
                                   ? scene_target_.width
                                   : window_width;
@@ -702,20 +709,18 @@ void FilamentApplication::Render() {
 
   // The editor's UI Builder canvas.
   if (ui_preview_data_ && ui_preview_target_.target) {
-    ui_renderer_.Prepare(engine_, *ui_preview_data_);
+    ui_preview_renderer_.Prepare(engine_, *ui_preview_data_);
     const glm::vec4 bg = glm::clamp(ui_preview_background_, 0.0f, 1.0f);
     ui_preview_sky_->setColor(
         ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), bg.a)));
-    ui_renderer_.scene()->setSkybox(ui_preview_sky_);
     renderer_->render(ui_preview_target_.view);
-    ui_renderer_.scene()->setSkybox(nullptr);
     ReadOffscreen(ui_preview_target_);
-    ui_renderer_.Prepare(engine_, game_ui ? *game_ui : UI::UIDrawData{});
   }
 
   // A capture of the window, for scripted tests.
   const bool capturing = !IsHeadless() && !capture_path_.empty() &&
-                         frame_counter_ >= capture_frame_ && !capture_ready_;
+                         frame_counter_ >= capture_frame_ && !capture_ready_ &&
+                         window_width > 0 && window_height > 0;
   if (capturing) {
     const size_t bytes = size_t{window_width} * window_height * 4;
     capture_pixels_.resize(bytes);
@@ -726,7 +731,7 @@ void FilamentApplication::Render() {
             filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
             [](void* buffer, size_t size, void* user) {
               auto* self = static_cast<FilamentApplication*>(user);
-              if (self) {
+              if (self && size <= self->capture_pixels_.size()) {
                 std::memcpy(self->capture_pixels_.data(), buffer, size);
                 self->capture_ready_ = true;
               }
@@ -922,7 +927,7 @@ void FilamentApplication::SetUIPreview(const UI::UIDrawData* draw_data,
   if (!draw_data) return;
   const uint32_t w = static_cast<uint32_t>(std::clamp(width, 1, 8192));
   const uint32_t h = static_cast<uint32_t>(std::clamp(height, 1, 8192));
-  EnsureOffscreen(ui_preview_target_, w, h, ui_renderer_.scene(), true);
+  EnsureOffscreen(ui_preview_target_, w, h, ui_preview_renderer_.scene(), true);
 }
 
 bool FilamentApplication::CopyUIPreviewPixels(int& width, int& height,
@@ -932,13 +937,16 @@ bool FilamentApplication::CopyUIPreviewPixels(int& width, int& height,
 }
 
 void FilamentApplication::RequestCapture(const std::string& file) {
-  // Like dumps, a relative capture path belongs to the project root, not to
-  // whatever directory the player was launched from.
+  // Like dumps, capture paths belong inside the project root when a project is
+  // loaded so an input script cannot write outside it.
   std::filesystem::path path(file);
-  if (path.is_relative()) {
-    if (auto* scene = dynamic_cast<MapScene*>(game_scene_.get())) {
-      if (const auto project = scene->GetProject()) {
-        path = project->GetRoot() / path;
+  if (auto* scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+    if (const auto project = scene->GetProject()) {
+      path = project->Resolve(file);
+      if (path.empty()) {
+        PDebug::error("Capture skipped: path {} escapes the project root",
+                      file);
+        return;
       }
     }
   }

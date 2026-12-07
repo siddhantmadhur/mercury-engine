@@ -169,7 +169,11 @@ bool WriteAll(FileHandle file, std::string_view data) {
   while (written < data.size()) {
     const ssize_t result =
         ::write(file, data.data() + written, data.size() - written);
-    if (result <= 0) return false;
+    if (result < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    if (result == 0) return false;
     written += static_cast<size_t>(result);
   }
   return true;

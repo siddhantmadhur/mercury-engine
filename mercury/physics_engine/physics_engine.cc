@@ -149,17 +149,27 @@ int& InstanceCount() {
 }
 }  // namespace
 
+PhysicsEngine::JoltGlobalsGuard::JoltGlobalsGuard() {
+  std::lock_guard lock(JoltGlobalsMutex());
+  if (InstanceCount()++ == 0) {
+    JPH::RegisterDefaultAllocator();
+    JPH::Factory::sInstance = new JPH::Factory();
+    JPH::RegisterTypes();
+  }
+}
+
+PhysicsEngine::JoltGlobalsGuard::~JoltGlobalsGuard() {
+  std::lock_guard lock(JoltGlobalsMutex());
+  if (--InstanceCount() == 0) {
+    JPH::UnregisterTypes();
+    delete JPH::Factory::sInstance;
+    JPH::Factory::sInstance = nullptr;
+  }
+}
+
 PhysicsEngine::PhysicsEngine(PObjectManager& object_manager)
     : object_manager_(object_manager) {
   PDebug::info("Created physics engine...");
-  {
-    std::lock_guard lock(JoltGlobalsMutex());
-    if (InstanceCount()++ == 0) {
-      JPH::RegisterDefaultAllocator();
-      JPH::Factory::sInstance = new JPH::Factory();
-      JPH::RegisterTypes();
-    }
-  }
   temp_allocator_ = new JPH::TempAllocatorImpl(10 * 1024 * 1024);  // 10MB
 
   // Jolt takes the number of worker threads, so a machine that reports zero
@@ -171,24 +181,17 @@ PhysicsEngine::PhysicsEngine(PObjectManager& object_manager)
 }
 PhysicsEngine::~PhysicsEngine() {
   PDebug::info("Deleting physics engine...");
-  if (job_system_thread_pool_) {
-    delete job_system_thread_pool_;
-  }
-  if (temp_allocator_) {
-    delete temp_allocator_;
-  }
+  characters_.clear();
   if (contact_listener_) {
     physics_system_.SetContactListener(nullptr);
     delete contact_listener_;
     contact_listener_ = nullptr;
   }
-  {
-    std::lock_guard lock(JoltGlobalsMutex());
-    if (--InstanceCount() == 0) {
-      JPH::UnregisterTypes();
-      delete JPH::Factory::sInstance;
-      JPH::Factory::sInstance = nullptr;
-    }
+  if (job_system_thread_pool_) {
+    delete job_system_thread_pool_;
+  }
+  if (temp_allocator_) {
+    delete temp_allocator_;
   }
 }
 
@@ -508,7 +511,8 @@ std::optional<RayCastResult> PhysicsEngine::RayCast(glm::vec3 origin,
   if (physics_system_.GetNarrowPhaseQuery().CastRay(ray, ray_hit)) {
     auto collision_point = ray.GetPointOnRay(ray_hit.mFraction);
     auto body_id = ray_hit.mBodyID;
-    auto entity_id = jolt_bodies_ref_[body_id];
+    const kEntityId entity_id = Get(body_id);
+    if (entity_id == entt::null) return std::nullopt;
     RayCastResult result = std::make_pair(
         entity_id, glm::vec3(collision_point.GetX(), collision_point.GetY(),
                              collision_point.GetZ()));
@@ -784,15 +788,26 @@ JPH::Ref<JPH::Shape> BuildSingleShape(const ColliderShape& shape) {
       break;
     }
     case ColliderShape::Kind::kMesh: {
+      if (shape.vertices.empty()) return nullptr;
       JPH::VertexList vertices;
       vertices.reserve(shape.vertices.size());
-      for (const auto& v : shape.vertices)
+      for (const auto& v : shape.vertices) {
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) {
+          return nullptr;
+        }
         vertices.push_back(JPH::Float3(v.x, v.y, v.z));
+      }
       JPH::IndexedTriangleList triangles;
       triangles.reserve(shape.indices.size() / 3);
+      const size_t vertex_count = vertices.size();
       for (size_t i = 0; i + 2 < shape.indices.size(); i += 3) {
-        triangles.push_back(JPH::IndexedTriangle(
-            shape.indices[i], shape.indices[i + 1], shape.indices[i + 2]));
+        const uint32_t i0 = shape.indices[i];
+        const uint32_t i1 = shape.indices[i + 1];
+        const uint32_t i2 = shape.indices[i + 2];
+        if (i0 >= vertex_count || i1 >= vertex_count || i2 >= vertex_count) {
+          return nullptr;
+        }
+        triangles.push_back(JPH::IndexedTriangle(i0, i1, i2));
       }
       if (triangles.empty()) return nullptr;
       JPH::MeshShapeSettings settings(std::move(vertices),
@@ -1241,22 +1256,32 @@ void PhysicsEngine::UpdateTriggers() {
   for (const auto& [entity, sensor_id] : sensor_bodies_)
     scan(entity, sensor_id);
 
+  // Snapshot transitions before invoking callbacks (which can call
+  // RemoveBodyNow and mutate trigger_pairs_).
+  std::vector<std::pair<kEntityId, kEntityId>> entered;
+  std::vector<std::pair<kEntityId, kEntityId>> exited;
+  std::vector<std::pair<kEntityId, kEntityId>> stayed;
   if (trigger_callback_) {
     for (const auto& pair : current) {
-      if (!trigger_pairs_.contains(pair)) {
-        trigger_callback_(TriggerEvent::kEnter, pair.first, pair.second);
-      }
+      if (!trigger_pairs_.contains(pair)) entered.push_back(pair);
+      stayed.push_back(pair);
     }
     for (const auto& pair : trigger_pairs_) {
-      if (!current.contains(pair)) {
-        trigger_callback_(TriggerEvent::kExit, pair.first, pair.second);
-      }
-    }
-    for (const auto& pair : current) {
-      trigger_callback_(TriggerEvent::kStay, pair.first, pair.second);
+      if (!current.contains(pair)) exited.push_back(pair);
     }
   }
   trigger_pairs_ = std::move(current);
+  if (trigger_callback_) {
+    for (const auto& pair : entered) {
+      trigger_callback_(TriggerEvent::kEnter, pair.first, pair.second);
+    }
+    for (const auto& pair : exited) {
+      trigger_callback_(TriggerEvent::kExit, pair.first, pair.second);
+    }
+    for (const auto& pair : stayed) {
+      trigger_callback_(TriggerEvent::kStay, pair.first, pair.second);
+    }
+  }
 }
 
 void PhysicsEngine::RecordContact(kEntityId a, kEntityId b, bool added) {
@@ -1316,22 +1341,30 @@ void PhysicsEngine::UpdateContacts() {
       }
     }
   }
+  std::vector<std::pair<kEntityId, kEntityId>> entered;
+  std::vector<std::pair<kEntityId, kEntityId>> exited;
+  std::vector<std::pair<kEntityId, kEntityId>> stayed;
   if (contact_callback_) {
     for (const auto& pair : current) {
-      if (!contact_pairs_.contains(pair)) {
-        contact_callback_(ContactEvent::kEnter, pair.first, pair.second);
-      }
+      if (!contact_pairs_.contains(pair)) entered.push_back(pair);
+      stayed.push_back(pair);
     }
     for (const auto& pair : contact_pairs_) {
-      if (!current.contains(pair)) {
-        contact_callback_(ContactEvent::kExit, pair.first, pair.second);
-      }
-    }
-    for (const auto& pair : current) {
-      contact_callback_(ContactEvent::kStay, pair.first, pair.second);
+      if (!current.contains(pair)) exited.push_back(pair);
     }
   }
   contact_pairs_ = std::move(current);
+  if (contact_callback_) {
+    for (const auto& pair : entered) {
+      contact_callback_(ContactEvent::kEnter, pair.first, pair.second);
+    }
+    for (const auto& pair : exited) {
+      contact_callback_(ContactEvent::kExit, pair.first, pair.second);
+    }
+    for (const auto& pair : stayed) {
+      contact_callback_(ContactEvent::kStay, pair.first, pair.second);
+    }
+  }
 }
 
 // -------------------------------------------------------------- Characters --

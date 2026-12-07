@@ -107,7 +107,11 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
       return i + 1 < argc ? argv[++i] : nullptr;
     };
     if (arg == "--map") {
-      if (auto value = next()) args.map_path = value;
+      if (auto value = next()) {
+        args.map_path = value;
+      } else {
+        args.option_error = "--map needs a res:// map path";
+      }
     } else if (arg == "--user-dir") {
       if (auto value = next()) {
         args.user_dir = os::UserPath(value).string();
@@ -115,7 +119,11 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
         args.option_error = "--user-dir needs a directory path";
       }
     } else if (arg == "--dump-schema") {
-      if (auto value = next()) args.schema_path = value;
+      if (auto value = next()) {
+        args.schema_path = value;
+      } else {
+        args.option_error = "--dump-schema needs a file path";
+      }
     } else if (arg == "--dump-engine-schema") {
       // A file name has to be a bare token that is not another option;
       // "-", nothing at all or a following --option all mean stdout. The
@@ -173,27 +181,29 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
 }
 
 int RunPlayer(int argc, char** argv, const char* default_project) {
+  const char* program =
+      (argc > 0 && argv && argv[0]) ? argv[0] : "mercury_player";
   // A game with an app hook owns the options the player does not know; the
   // hook sees them in OnPreInit.
   const bool has_app_hooks = !AppHookRegistry::Instance().Hooks().empty();
   const PlayerArgs parsed = ParsePlayerArgs(argc, argv, has_app_hooks);
   if (!parsed.unknown_option.empty()) {
     PDebug::error("Unknown option {}", parsed.unknown_option);
-    PrintUsage(argv[0]);
+    PrintUsage(program);
     return 2;
   }
   if (!parsed.option_error.empty()) {
     PDebug::error("{}", parsed.option_error);
-    PrintUsage(argv[0]);
+    PrintUsage(program);
     return 2;
   }
   if (parsed.json && !parsed.validate) {
     PDebug::error("--json only applies to --validate");
-    PrintUsage(argv[0]);
+    PrintUsage(program);
     return 2;
   }
   if (parsed.help) {
-    PrintUsage(argv[0]);
+    PrintUsage(program);
     return 0;
   }
 #if defined(__APPLE__)
@@ -233,7 +243,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   if (!project_given && !MountShippedPacks(project_path)) return 1;
   if (project_path.empty()) {
     PDebug::error("No project given");
-    PrintUsage(argv[0]);
+    PrintUsage(program);
     return 2;
   }
 
@@ -243,8 +253,6 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     PDebug::error("Could not open project: {}", error);
     return 1;
   }
-  const fs::path root = project->GetRoot();
-  (void)root;
 
   if (!schema_path.empty()) {
     if (!TypeRegistry::Instance().SaveSchema(schema_path)) {

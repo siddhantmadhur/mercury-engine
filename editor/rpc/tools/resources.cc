@@ -125,6 +125,45 @@ fs::path ExamplesDir() {
   return {};
 }
 
+bool IsValidUtf8Text(std::string_view text) {
+  const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
+  size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char c = bytes[i];
+    if (c == 0) return false;  // reject binary NUL bytes
+    if (c < 0x80) {
+      i++;
+      continue;
+    }
+    size_t len = 0;
+    uint32_t cp = 0;
+    if ((c & 0xE0) == 0xC0) {
+      len = 2;
+      cp = c & 0x1F;
+    } else if ((c & 0xF0) == 0xE0) {
+      len = 3;
+      cp = c & 0x0F;
+    } else if ((c & 0xF8) == 0xF0) {
+      len = 4;
+      cp = c & 0x07;
+    } else {
+      return false;
+    }
+    if (i + len > text.size()) return false;
+    for (size_t j = 1; j < len; ++j) {
+      if ((bytes[i + j] & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (bytes[i + j] & 0x3F);
+    }
+    if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) ||
+        (len == 4 && cp < 0x10000) || (cp >= 0xD800 && cp <= 0xDFFF) ||
+        cp > 0x10FFFF) {
+      return false;
+    }
+    i += len;
+  }
+  return true;
+}
+
 // Reads a file below `root`, refusing traversal and symlink escapes.
 bool ReadContained(const fs::path& root, std::string_view relative,
                    std::string* out) {
@@ -144,7 +183,9 @@ bool ReadContained(const fs::path& root, std::string_view relative,
   if (!in) return false;
   std::ostringstream text;
   text << in.rdbuf();
-  *out = text.str();
+  std::string content = text.str();
+  if (!IsValidUtf8Text(content)) return false;
+  *out = std::move(content);
   return true;
 }
 
@@ -204,9 +245,9 @@ bool IsIdentifier(std::string_view text) {
 
 bool IsKeyword(std::string_view word) {
   static const char* kKeywords[] = {
-      "if",     "for",      "while",         "switch",   "catch",   "return",
-      "sizeof", "alignof",  "decltype",      "sizeof",   "new",     "delete",
-      "throw",  "noexcept", "static_assert", "requires", "concept", "template"};
+      "if",       "for",           "while",    "switch",  "catch",   "return",
+      "sizeof",   "alignof",       "decltype", "new",     "delete",  "throw",
+      "noexcept", "static_assert", "requires", "concept", "template"};
   for (const char* keyword : kKeywords) {
     if (word == keyword) return true;
   }
@@ -578,14 +619,7 @@ ToolResult ReadResourceTool(EditorScene& scene, const nlohmann::json& args) {
       return Error("example not found: " + uri +
                    " (read mercury://examples for the bundled projects)");
     }
-    std::string mime = "text/plain";
-    if (decoded->ends_with(".json") || decoded->ends_with(".mproj") ||
-        decoded->ends_with(".mmap") || decoded->ends_with(".masset") ||
-        decoded->ends_with(".minput") || decoded->ends_with(".manim") ||
-        decoded->ends_with(".mimport")) {
-      mime = "text/plain";  // TOML is still text
-    }
-    return ToolResult{true, Content(uri, mime, std::move(text)), {}};
+    return ToolResult{true, Content(uri, "text/plain", std::move(text)), {}};
   } else if (uri.starts_with(kApiPrefix)) {
     const auto decoded =
         PercentDecode(std::string_view(uri).substr(kApiPrefix.size()));

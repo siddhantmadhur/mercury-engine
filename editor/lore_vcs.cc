@@ -478,7 +478,10 @@ void LoreVcs::Push() {
 
 void LoreVcs::Sync(const std::string& revision) {
   std::vector<std::string> args = {"sync"};
-  if (!revision.empty()) args.push_back(revision);
+  if (!revision.empty()) {
+    args.push_back("--");
+    args.push_back(revision);
+  }
   Run(std::move(args), [this](const Result&) { Refresh(); });
 }
 
@@ -522,7 +525,7 @@ void LoreVcs::ShowRevision(const Revision& revision) {
   state_revision_++;
   const int number = revision.number;
   Run(
-      {"revision", "info", "--delta", revision.signature},
+      {"revision", "info", "--delta", "--", revision.signature},
       [this, number](const Result& r) {
         if (selected_revision_ != number) return;
         revision_lines_ = r.ok() ? r.lines : std::vector<std::string>{r.error};

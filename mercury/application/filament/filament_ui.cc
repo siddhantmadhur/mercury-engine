@@ -104,6 +104,14 @@ void FilamentUiRenderer::Shutdown(filament::Engine* engine) {
     engine->destroy(garbage.material);
   }
   garbage_materials_.clear();
+  for (const GarbageVertexBuffer& garbage : garbage_vertex_buffers_) {
+    engine->destroy(garbage.buffer);
+  }
+  garbage_vertex_buffers_.clear();
+  for (const GarbageIndexBuffer& garbage : garbage_index_buffers_) {
+    engine->destroy(garbage.buffer);
+  }
+  garbage_index_buffers_.clear();
   if (vertices_) {
     engine->destroy(vertices_);
     vertices_ = nullptr;
@@ -205,7 +213,7 @@ filament::Texture* FilamentUiRenderer::SyncTexture(filament::Engine* engine,
                                .format(filament::Texture::InternalFormat::RGBA8)
                                .sampler(filament::Texture::Sampler::SAMPLER_2D)
                                .build(*engine);
-  if (!gpu) return nullptr;
+  if (!gpu) return white_;
   gpu->setImage(
       *engine, 0,
       filament::Texture::PixelBufferDescriptor(
@@ -243,6 +251,17 @@ void FilamentUiRenderer::Prepare(filament::Engine* engine,
     engine->destroy(garbage.material);
     return true;
   });
+  std::erase_if(garbage_vertex_buffers_,
+                [&](const GarbageVertexBuffer& garbage) {
+                  if (garbage.frame + 3 > frame_) return false;
+                  engine->destroy(garbage.buffer);
+                  return true;
+                });
+  std::erase_if(garbage_index_buffers_, [&](const GarbageIndexBuffer& garbage) {
+    if (garbage.frame + 3 > frame_) return false;
+    engine->destroy(garbage.buffer);
+    return true;
+  });
 
   if (data.commands.empty() || data.target_size.x <= 0 ||
       data.target_size.y <= 0) {
@@ -273,8 +292,8 @@ void FilamentUiRenderer::Prepare(filament::Engine* engine,
   const uint32_t index_count = static_cast<uint32_t>(data.indices.size());
   if (vertex_count > vertex_capacity_ || index_count > index_capacity_ ||
       !vertices_ || !indices_) {
-    if (vertices_) engine->destroy(vertices_);
-    if (indices_) engine->destroy(indices_);
+    if (vertices_) garbage_vertex_buffers_.push_back({frame_, vertices_});
+    if (indices_) garbage_index_buffers_.push_back({frame_, indices_});
     vertices_ = nullptr;
     indices_ = nullptr;
     vertex_capacity_ = std::max(vertex_count, vertex_capacity_ * 2);
@@ -347,6 +366,10 @@ void FilamentUiRenderer::Prepare(filament::Engine* engine,
     if (command.index_count == 0) continue;
     filament::MaterialInstance* instance = material_->createInstance();
     filament::Texture* texture = SyncTexture(engine, command.texture_id);
+    if (!texture) {
+      engine->destroy(instance);
+      continue;
+    }
     const filament::TextureSampler sampler(
         filament::TextureSampler::MinFilter::LINEAR,
         filament::TextureSampler::MagFilter::LINEAR,

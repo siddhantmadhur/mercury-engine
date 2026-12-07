@@ -510,11 +510,9 @@ void ValidateMapFile(ValidationReport& report, const Project& project,
     }
   }
   // Declared external resources: their target must exist.
-  std::map<std::string, std::string> ext_paths;  // id -> res path
   for (const auto& section : document.sections) {
     if (section.tag != "ext_resource") continue;
     const std::string path = section.attributes.GetString("path");
-    ext_paths[section.attributes.GetString("id")] = path;
     if (!path.empty()) {
       CheckResRef(report, project, res_path, section.line, path, all_files);
     }
@@ -661,7 +659,8 @@ void ValidateAnimatorFile(ValidationReport& report, const Project& project,
           CheckResRef(report, project, res_path, section.line, model_res,
                       all_files);
           const fs::path file = project.Resolve(model_res);
-          if (!file.empty() && fs::exists(file)) {
+          std::error_code file_ec;
+          if (!file.empty() && fs::exists(file, file_ec) && !file_ec) {
             const ModelImportSettings settings = ModelImportSettings::ForFile(
                 file.string(), ModelImportSettings{});
             std::string load_error;
@@ -917,7 +916,8 @@ ValidationReport ValidateProject(const Project& project) {
   // clobber entries the caller is using.
   if (!RegistryKnowsScripts(registry)) {
     const fs::path schema = root / kProjectCacheDir / "scripts.mschema";
-    if (fs::exists(schema)) {
+    std::error_code ec;
+    if (fs::exists(schema, ec) && !ec) {
       std::string error;
       if (!TypeRegistry::Instance().LoadSchema(schema, &error)) {
         AddDiagnostic(report, "warning", project.ToResPath(schema), 0,
@@ -1341,7 +1341,7 @@ bool InspectAsset(const Project& project, std::string_view res_path,
     return false;
   }
   std::error_code ec;
-  if (!fs::exists(file, ec) || ec) {
+  if (!os::IsPacked(file) && (!fs::is_regular_file(file, ec) || ec)) {
     if (error) *error = std::format("asset not found: {}", res_path);
     return false;
   }
@@ -1369,7 +1369,8 @@ bool InspectAsset(const Project& project, std::string_view res_path,
   out["path"] = res_path;
   out["type"] = type.empty() ? "Unknown" : type;
   if (!os::IsPacked(file)) {
-    out["bytes"] = fs::file_size(file, ec);
+    const uintmax_t bytes = fs::file_size(file, ec);
+    if (!ec) out["bytes"] = bytes;
   }
   if (json_out) *json_out = out.dump(2);
   return true;

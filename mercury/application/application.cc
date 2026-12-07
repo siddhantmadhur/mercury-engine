@@ -405,18 +405,18 @@ void Application::WritePendingDumps() {
     PDebug::error("Dump skipped: the active scene is not a map scene");
     return;
   }
+  const auto project = scene->GetProject();
   for (const PendingDump& dump : dumps) {
-    // A relative dump path is relative to the project root, not to the
-    // process's working directory (an input script may be run from anywhere).
-    fs::path file = dump.file;
-    if (file.is_relative()) {
-      const auto project = scene->GetProject();
-      if (!project) {
-        PDebug::error("Dump skipped: no project to resolve {} against",
-                      dump.file);
-        continue;
-      }
-      file = project->GetRoot() / file;
+    if (!project) {
+      PDebug::error("Dump skipped: no project to resolve {} against",
+                    dump.file);
+      continue;
+    }
+    const fs::path file = project->Resolve(dump.file);
+    if (file.empty()) {
+      PDebug::error("Dump skipped: path {} escapes the project root",
+                    dump.file);
+      continue;
     }
     std::string error;
     const std::string json =
@@ -555,7 +555,7 @@ void Application::HandleResize(GLFWwindow* window, int32_t width,
   PDebug::info("Resizing window: {}-{}", width, height);
   auto application =
       static_cast<Application*>(glfwGetWindowUserPointer(window));
-  application->OnResize(width, height);
+  if (application) application->OnResize(width, height);
 }
 void Application::HandleKeyCallback(GLFWwindow* window, int key, int scancode,
                                     int action, int mods) {

@@ -328,6 +328,21 @@ void FilamentRenderer::SweepGarbage(filament::Engine* engine, bool all) {
     engine->destroy(item.second);
     return true;
   });
+  std::erase_if(garbage_materials_, [&](const auto& item) {
+    if (!ready(item)) return false;
+    engine->destroy(item.second);
+    return true;
+  });
+  std::erase_if(garbage_vertex_buffers_, [&](const auto& item) {
+    if (!ready(item)) return false;
+    engine->destroy(item.second);
+    return true;
+  });
+  std::erase_if(garbage_index_buffers_, [&](const auto& item) {
+    if (!ready(item)) return false;
+    engine->destroy(item.second);
+    return true;
+  });
 }
 
 void FilamentRenderer::Shutdown(filament::Engine* engine) {
@@ -547,7 +562,7 @@ void FilamentRenderer::DestroyProxy(filament::Engine* engine,
     if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
     engine->destroy(draw.renderable);
     utils::EntityManager::get().destroy(draw.renderable);
-    engine->destroy(draw.material);
+    if (draw.material) garbage_materials_.emplace_back(frame_, draw.material);
   }
   proxies_.erase(it);
 }
@@ -834,10 +849,13 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     }
   }
 
-  // Entities that went away.
+  // Entities that went away or lost their RenderMesh/Transform.
   std::vector<entt::entity> gone;
   for (auto& [entity, record] : proxies_) {
-    if (!registry.valid(entity)) gone.push_back(entity);
+    if (!registry.valid(entity) ||
+        !registry.all_of<RenderMesh, Transform>(entity)) {
+      gone.push_back(entity);
+    }
   }
   for (entt::entity entity : gone) DestroyProxy(engine, entity);
 
@@ -946,8 +964,12 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     });
     std::erase_if(meshes_, [&](auto& entry) {
       if (!entry.second.source.expired()) return false;
-      engine->destroy(entry.second.vertices);
-      engine->destroy(entry.second.indices);
+      if (entry.second.vertices) {
+        garbage_vertex_buffers_.emplace_back(frame_, entry.second.vertices);
+      }
+      if (entry.second.indices) {
+        garbage_index_buffers_.emplace_back(frame_, entry.second.indices);
+      }
       return true;
     });
   }

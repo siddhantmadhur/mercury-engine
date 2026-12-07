@@ -60,7 +60,25 @@ LauncherFrame::LauncherFrame(EditorScene& scene,
   SetDropTarget(
       new ProjectDropTarget([this](const std::string& p) { TryOpenPath(p); }));
   RefreshRecentProjects();
-  CentreOnScreen();
+  RestoreWindowGeometry(*this, scene_.Settings().launcher_window,
+                        wxSize(860, 560));
+  Bind(wxEVT_MOVE, [this](wxMoveEvent& evt) {
+    if (IsShownOnScreen()) {
+      CaptureWindowGeometry(*this, scene_.Settings().launcher_window);
+    }
+    evt.Skip();
+  });
+  Bind(wxEVT_SIZE, [this](wxSizeEvent& evt) {
+    if (IsShownOnScreen()) {
+      CaptureWindowGeometry(*this, scene_.Settings().launcher_window);
+    }
+    evt.Skip();
+  });
+  Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& evt) {
+    CaptureWindowGeometry(*this, scene_.Settings().launcher_window);
+    scene_.Settings().Save();
+    evt.Skip();
+  });
 }
 
 void LauncherFrame::BuildLayout() {
@@ -336,6 +354,8 @@ void LauncherFrame::TryOpenPath(const std::string& path_str) {
   SetError("");
   const size_t before_err_check = scene_.ConsoleRef().GetVersion();
   if (scene_.OpenProjectOrDirectory(fs::path(path_str))) {
+    CaptureWindowGeometry(*this, scene_.Settings().launcher_window);
+    scene_.Settings().Save();
     if (on_project_opened_) {
       CallAfter([cb = on_project_opened_]() { cb(); });
     }

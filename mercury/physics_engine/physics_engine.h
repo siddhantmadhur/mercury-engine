@@ -503,6 +503,14 @@ class PhysicsEngine {
    */
   std::optional<RayCastResult> RayCast(glm::vec3 origin, glm::vec3 direction);
 
+ private:
+  // Must remain the first member so Jolt's global factory/types stay alive
+  // until all Jolt objects (characters_, physics_system_) are destroyed.
+  struct JoltGlobalsGuard {
+    JoltGlobalsGuard();
+    ~JoltGlobalsGuard();
+  } jolt_globals_;
+
  protected:
   std::map<kEntityId, CollisionCallbackLambda> on_collision_persisted_ = {};
   std::map<kEntityId, CollisionCallbackLambda> on_collision_enter_ = {};

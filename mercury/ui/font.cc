@@ -60,9 +60,11 @@ bool ValidSfnt(const std::vector<uint8_t>& data, size_t base) {
   if (directory_end > size) return false;
 
   uint64_t glyf_offset = 0, glyf_length = 0, loca_offset = 0, loca_length = 0;
-  uint64_t head_offset = 0;
+  uint64_t head_offset = 0, head_length = 0;
+  uint64_t hhea_offset = 0, hhea_length = 0, hmtx_length = 0;
+  uint64_t maxp_offset = 0, maxp_length = 0;
   bool has_cmap = false, has_head = false, has_hhea = false, has_hmtx = false,
-       has_glyf = false, has_loca = false, has_cff = false;
+       has_maxp = false, has_glyf = false, has_loca = false, has_cff = false;
   for (uint16_t i = 0; i < table_count; i++) {
     const size_t record = base + 12 + static_cast<size_t>(i) * 16;
     const uint32_t tag = BeU32(data, record);
@@ -76,12 +78,21 @@ bool ValidSfnt(const std::vector<uint8_t>& data, size_t base) {
       case 0x68656164u:  // head
         has_head = true;
         head_offset = offset;
+        head_length = length;
         break;
       case 0x68686561u:  // hhea
         has_hhea = true;
+        hhea_offset = offset;
+        hhea_length = length;
         break;
       case 0x686D7478u:  // hmtx
         has_hmtx = true;
+        hmtx_length = length;
+        break;
+      case 0x6D617870u:  // maxp
+        has_maxp = true;
+        maxp_offset = offset;
+        maxp_length = length;
         break;
       case 0x676C7966u:  // glyf
         has_glyf = true;
@@ -101,7 +112,12 @@ bool ValidSfnt(const std::vector<uint8_t>& data, size_t base) {
         break;
     }
   }
-  if (!has_cmap || !has_head || !has_hhea || !has_hmtx) return false;
+  if (!has_cmap || !has_head || !has_hhea || !has_hmtx || !has_maxp)
+    return false;
+  if (head_length < 54 || hhea_length < 36 || maxp_length < 6) return false;
+  const uint16_t num_glyphs = BeU16(data, maxp_offset + 4);
+  const uint16_t num_hmetrics = BeU16(data, hhea_offset + 34);
+  if (static_cast<uint64_t>(num_hmetrics) * 4 > hmtx_length) return false;
   if (has_cff) return true;
   if (!has_glyf || !has_loca) return false;
 
@@ -110,7 +126,10 @@ bool ValidSfnt(const std::vector<uint8_t>& data, size_t base) {
   if (head_offset + 54 > size) return false;
   const uint16_t long_offsets = BeU16(data, head_offset + 50) != 0;
   const size_t entry_size = long_offsets ? 4 : 2;
-  if (loca_length < entry_size || loca_length % entry_size != 0) return false;
+  if (loca_length < (static_cast<uint64_t>(num_glyphs) + 1) * entry_size ||
+      loca_length % entry_size != 0) {
+    return false;
+  }
   const size_t entries = loca_length / entry_size;
   for (size_t i = 0; i < entries; i++) {
     const uint64_t at = loca_offset + i * entry_size;
