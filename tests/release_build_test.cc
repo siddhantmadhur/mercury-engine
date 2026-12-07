@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 
+#include "cmake_build.h"
 #include "console.h"
 #include "editor_settings.h"
 #include "os/process.h"
@@ -359,6 +360,32 @@ TEST(ReleaseBuildTest,
 
   EXPECT_FALSE(release.IsBusy());
   EXPECT_FALSE(fs::exists(outside));
+
+  fs::remove_all(dir);
+}
+
+TEST(ReleaseBuildTest, BuildAugmentedToolPathPreservesOrderAndDeduplicates) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_path_test_" + std::to_string(std::random_device{}()));
+  const fs::path bin_a = dir / "bin_a";
+  const fs::path bin_b = dir / "bin_b";
+  const fs::path missing = dir / "does_not_exist";
+  fs::create_directories(bin_a);
+  fs::create_directories(bin_b);
+
+#ifdef _WIN32
+  const std::string sep = ";";
+#else
+  const std::string sep = ":";
+#endif
+  const std::string initial =
+      bin_a.string() + sep + "/usr/bin" + sep + bin_a.string();
+  const std::string augmented =
+      cmake_build::BuildAugmentedToolPath(initial, {bin_a, missing, bin_b});
+
+  EXPECT_EQ(augmented,
+            bin_a.string() + sep + "/usr/bin" + sep + bin_b.string());
 
   fs::remove_all(dir);
 }

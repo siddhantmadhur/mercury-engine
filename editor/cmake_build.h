@@ -18,9 +18,11 @@
 #ifndef MERCURY_EDITOR_CMAKE_BUILD_H
 #define MERCURY_EDITOR_CMAKE_BUILD_H
 
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "os/filesystem.h"
@@ -187,6 +189,82 @@ inline void ReleaseProjectBuild(const std::filesystem::path& root) {
 }
 
 inline bool IsProjectBuildBusy() { return !ActiveProjectBuild().empty(); }
+
+// Preserves existing PATH entries in order (deduplicated) and appends any
+// existing directories from `extra_dirs` not already present.
+inline std::string BuildAugmentedToolPath(
+    std::string_view current_path,
+    const std::vector<std::filesystem::path>& extra_dirs) {
+#ifdef _WIN32
+  constexpr char kSep = ';';
+#else
+  constexpr char kSep = ':';
+#endif
+  std::vector<std::string> entries;
+  auto add_unique = [&](std::string_view item) {
+    if (item.empty()) return;
+    for (const std::string& existing : entries) {
+      if (existing == item) return;
+    }
+    entries.emplace_back(item);
+  };
+
+  size_t pos = 0;
+  while (pos <= current_path.size()) {
+    const size_t next = current_path.find(kSep, pos);
+    const std::string_view token = (next == std::string_view::npos)
+                                       ? current_path.substr(pos)
+                                       : current_path.substr(pos, next - pos);
+    add_unique(token);
+    if (next == std::string_view::npos) break;
+    pos = next + 1;
+  }
+
+  std::error_code ec;
+  for (const std::filesystem::path& dir : extra_dirs) {
+    if (dir.empty()) continue;
+    if (std::filesystem::is_directory(dir, ec) && !ec) {
+      add_unique(dir.string());
+    }
+  }
+
+  std::string out;
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (i > 0) out.push_back(kSep);
+    out += entries[i];
+  }
+  return out;
+}
+
+// Apps launched from Finder / LaunchServices on macOS start with a minimal PATH
+// (/usr/bin:/bin:/usr/sbin:/sbin), so cmake, ninja, ccache, cargo, cxxbridge,
+// and go would not be found by Play or Build Game unless common tool
+// directories are appended.
+inline void EnsureMacOSGuiToolPath() {
+#if defined(__APPLE__)
+  std::vector<std::filesystem::path> extra;
+  if (const char* home_env = std::getenv("HOME"); home_env && *home_env) {
+    const std::filesystem::path home(home_env);
+    extra.push_back(home / ".local" / "bin");
+    extra.push_back(home / ".cargo" / "bin");
+  }
+  extra.emplace_back("/opt/homebrew/bin");
+  extra.emplace_back("/opt/homebrew/sbin");
+  extra.emplace_back("/usr/local/bin");
+  extra.emplace_back("/usr/local/go/bin");
+  extra.emplace_back("/Applications/CMake.app/Contents/bin");
+  if (const char* vulkan_sdk = std::getenv("VULKAN_SDK");
+      vulkan_sdk && *vulkan_sdk) {
+    extra.push_back(std::filesystem::path(vulkan_sdk) / "bin");
+  }
+  const char* raw_path = std::getenv("PATH");
+  const std::string updated =
+      BuildAugmentedToolPath(raw_path ? raw_path : "", extra);
+  if (!updated.empty()) {
+    ::setenv("PATH", updated.c_str(), 1);
+  }
+#endif
+}
 
 }  // namespace Mercury::cmake_build
 

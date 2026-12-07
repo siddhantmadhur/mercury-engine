@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <string>
 
+#include "cmake_build.h"
 #include "dialogs.h"
 #include "editor_icons.h"
 #include "extension_loader.h"
@@ -104,6 +105,7 @@ MercuryEditorApp::MercuryEditorApp() = default;
 MercuryEditorApp::~MercuryEditorApp() = default;
 
 bool MercuryEditorApp::OnInit() {
+  Mercury::cmake_build::EnsureMacOSGuiToolPath();
   wxInitAllImageHandlers();
   SetAppName("Mercury Editor");
   SetAppDisplayName("Mercury Editor");
