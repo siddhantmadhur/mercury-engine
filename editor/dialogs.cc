@@ -391,6 +391,27 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
                                    wxDefaultSize, pack_choices);
   pack_choice->SetSelection(pack_sel);
 
+  auto* comp_lbl = new wxStaticText(&dlg, wxID_ANY, "Compression:");
+  wxArrayString comp_choices;
+  int comp_sel = 2;  // Balanced
+  for (size_t i = 0; i < EditorScene::kNumPackCompressions; ++i) {
+    comp_choices.Add(EditorScene::kPackCompressions[i].label);
+    if (EditorScene::kPackCompressions[i].id ==
+        scene.Settings().pack_compression) {
+      comp_sel = static_cast<int>(i);
+    }
+  }
+  auto* comp_choice = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition,
+                                   wxDefaultSize, comp_choices);
+  comp_choice->SetSelection(comp_sel);
+
+  auto* referenced_check = new wxCheckBox(
+      &dlg, wxID_ANY, "Pack only referenced assets (recommended)");
+  referenced_check->SetValue(!scene.Settings().pack_all_files);
+  referenced_check->SetToolTip(
+      "Walk maps, prefabs, UI, models, and C++ res:// literals starting from "
+      "the .mproj instead of packing unused files in the project folder.");
+
   auto* archive_check = new wxCheckBox(
       &dlg, wxID_ANY, "Create distributable archive (.zip / .tar.gz)");
   archive_check->SetValue(true);
@@ -401,6 +422,10 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
   grid->Add(out_row, 1, wxEXPAND);
   grid->Add(pack_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(pack_choice, 1, wxEXPAND);
+  grid->Add(comp_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  grid->Add(comp_choice, 1, wxEXPAND);
+  grid->AddSpacer(0);
+  grid->Add(referenced_check, 0, wxALIGN_CENTER_VERTICAL);
   grid->AddSpacer(0);
   grid->Add(archive_check, 0, wxALIGN_CENTER_VERTICAL);
   root->Add(grid, 0, wxEXPAND | wxALL, 14);
@@ -648,11 +673,22 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
   dlg.CenterOnParent();
   if (dlg.ShowModal() != wxID_OK) return false;
 
+  bool settings_dirty = false;
   const int idx = pack_choice->GetSelection();
   if (idx >= 0 && static_cast<size_t>(idx) < EditorScene::kNumPackSizes) {
     scene.Settings().pack_size_mb = EditorScene::kPackSizes[idx].megabytes;
-    scene.Settings().Save();
+    settings_dirty = true;
   }
+  const int comp_idx = comp_choice->GetSelection();
+  if (comp_idx >= 0 &&
+      static_cast<size_t>(comp_idx) < EditorScene::kNumPackCompressions) {
+    scene.Settings().pack_compression =
+        EditorScene::kPackCompressions[comp_idx].id;
+    settings_dirty = true;
+  }
+  scene.Settings().pack_all_files = !referenced_check->GetValue();
+  settings_dirty = true;
+  if (settings_dirty) scene.Settings().Save();
   project->SetPackageTitle(title_ctrl->GetValue().ToStdString());
   project->SetPackagePublisher(publisher_ctrl->GetValue().ToStdString());
   project->SetPackageVersion(version_ctrl->GetValue().ToStdString());
@@ -680,6 +716,9 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
 
   ReleaseBuild::Options opts;
   opts.target = index_to_target(target_choice->GetSelection());
+  opts.compression =
+      EditorScene::PackCompressionFromName(scene.Settings().pack_compression);
+  opts.pack_all_files = scene.Settings().pack_all_files;
   opts.create_archive = archive_check->GetValue();
   opts.max_archive_bytes = static_cast<uint64_t>(scene.Settings().pack_size_mb)
                            << 20;

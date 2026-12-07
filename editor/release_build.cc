@@ -19,6 +19,7 @@
 #include "mercury/rpc/libmercury_rpc.h"
 #include "os/filesystem.h"
 #include "pack/mpack.h"
+#include "pack_dependencies.h"
 #include "play_session.h"
 #include "project_scaffold.h"
 
@@ -841,6 +842,8 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
 ReleaseBuild::Config ReleaseBuild::MakeConfig() const {
   Config config;
   config.target = options_.target;
+  config.compression = options_.compression;
+  config.pack_all_files = options_.pack_all_files;
   config.create_archive = options_.create_archive;
   config.metadata = options_.metadata;
   config.project_file = project_file_.string();
@@ -963,6 +966,7 @@ bool ReleaseBuild::StartBuild() {
   if (is_web) {
     if (native) {
       if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
+        cmake_build::CleanIncompleteConfigure(build_dir_);
         configuring_ = true;
         args = cmake_build::WebConfigureArguments(project_root_, build_dir_,
                                                   cmake_build::WebSdkCmakeDir(),
@@ -974,6 +978,7 @@ bool ReleaseBuild::StartBuild() {
     } else {
       const fs::path web_build = WebEnginePlayerBuildDir(config_->source_dir);
       if (cmake_build::NeedsConfigure(config_->source_dir, web_build)) {
+        cmake_build::CleanIncompleteConfigure(web_build);
         configuring_ = true;
         args = {"cmake",
                 "--preset",
@@ -988,6 +993,7 @@ bool ReleaseBuild::StartBuild() {
     }
   } else if (native) {
     if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
+      cmake_build::CleanIncompleteConfigure(build_dir_);
       configuring_ = true;
       args = cmake_build::ConfigureArguments(
           project_root_, build_dir_, cmake_build::SdkCmakeDir(), "Release");
@@ -1009,17 +1015,22 @@ void ReleaseBuild::StartPacking() {
   console_.Add(Console::Level::kInfo, Console::Source::kBuild,
                "Packing assets into .mpack files...");
   state_ = State::kPacking;
+  pack_progress_ = std::make_shared<PackProgress>();
   packing_ = std::async(std::launch::async, &ReleaseBuild::Pack, *config_,
-                        project_root_, output_dir_, max_archive_bytes_);
+                        project_root_, output_dir_, max_archive_bytes_,
+                        pack_progress_);
 }
 
-ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
-                                            fs::path output_dir,
-                                            uint64_t max_archive_bytes) {
+ReleaseBuild::PackResult ReleaseBuild::Pack(
+    Config config, fs::path root, fs::path output_dir,
+    uint64_t max_archive_bytes, std::shared_ptr<PackProgress> progress) {
   PackResult result;
   auto fail = [&](std::string message) {
     result.error = std::move(message);
     return result;
+  };
+  auto is_cancelled = [&]() {
+    return progress && progress->cancel.load(std::memory_order_relaxed);
   };
   // Check containment BEFORE creating any directories so a misdirected or
   // symlinked output_dir cannot create folders outside the project.
@@ -1070,35 +1081,74 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
     }
   }
 
-  // game.mpack: everything in the project but code, caches and builds.
+  // game.mpack: referenced project assets (or all non-source files when
+  // pack_all_files is enabled).
   mpack::Writer game;
   uintmax_t game_bytes = 0;
-  auto it = fs::recursive_directory_iterator(
-      root, fs::directory_options::skip_permission_denied, ec);
-  if (ec) return fail("could not read " + root.string() + ": " + ec.message());
-  for (; it != fs::recursive_directory_iterator(); it.increment(ec)) {
-    if (ec)
+  if (config.pack_all_files) {
+    auto it = fs::recursive_directory_iterator(
+        root, fs::directory_options::skip_permission_denied, ec);
+    if (ec) {
       return fail("could not read " + root.string() + ": " + ec.message());
-    const fs::path& path = it->path();
-    const std::string name = path.filename().string();
-    const bool is_dir = it->is_directory(ec);
-    const bool skip = name.starts_with('.') ||
-                      (it.depth() == 0 && IsSkippedAtRoot(name)) ||
-                      (is_dir && fs::weakly_canonical(path, ec) == output);
-    if (skip) {
-      if (is_dir) it.disable_recursion_pending();
-      continue;
     }
-    // A symlink can point anywhere (an SSH key, say); only files that really
-    // live in the project go into an archive that gets shipped.
-    if (it->is_symlink(ec) || ec) {
-      result.log.push_back("Skipped symlink (not packed): " +
-                           path.lexically_relative(root).generic_string());
-      continue;
+    for (; it != fs::recursive_directory_iterator(); it.increment(ec)) {
+      if (is_cancelled()) return fail("Build Game cancelled");
+      if (ec) {
+        return fail("could not read " + root.string() + ": " + ec.message());
+      }
+      const fs::path& path = it->path();
+      const std::string name = path.filename().string();
+      const bool is_dir = it->is_directory(ec);
+      const bool skip = name.starts_with('.') ||
+                        (it.depth() == 0 && IsSkippedAtRoot(name)) ||
+                        (is_dir && fs::weakly_canonical(path, ec) == output);
+      if (skip) {
+        if (is_dir) it.disable_recursion_pending();
+        continue;
+      }
+      // A symlink can point anywhere (an SSH key, say); only files that really
+      // live in the project go into an archive that gets shipped.
+      if (it->is_symlink(ec) || ec) {
+        result.log.push_back("Skipped symlink (not packed): " +
+                             path.lexically_relative(root).generic_string());
+        continue;
+      }
+      if (!it->is_regular_file(ec) || IsSourceFile(path)) continue;
+      game.Add(path.lexically_relative(root).generic_string(), path);
+      game_bytes += it->file_size(ec);
     }
-    if (!it->is_regular_file(ec) || IsSourceFile(path)) continue;
-    game.Add(path.lexically_relative(root).generic_string(), path);
-    game_bytes += it->file_size(ec);
+  } else {
+    const std::atomic<bool>* dep_cancel =
+        progress ? &progress->cancel : nullptr;
+    const PackDependencyResult deps = CollectReferencedProjectFiles(
+        root, config.project_file, config.metadata.icon_path, dep_cancel);
+    if (deps.cancelled || is_cancelled()) {
+      if (config.target == Target::kMacOS) fs::remove_all(pack_dest, ec);
+      return fail("Build Game cancelled");
+    }
+    constexpr size_t kMaxWarnings = 20;
+    for (size_t i = 0; i < deps.warnings.size(); i++) {
+      if (i < kMaxWarnings) {
+        result.log.push_back("WARNING: " + deps.warnings[i]);
+      } else if (i == kMaxWarnings) {
+        result.log.push_back(
+            std::format("WARNING: ... and {} more missing asset warnings",
+                        deps.warnings.size() - kMaxWarnings));
+        break;
+      }
+    }
+    for (const fs::path& rel : deps.files) {
+      const fs::path full = root / rel;
+      std::error_code sz_ec;
+      const uintmax_t sz = fs::file_size(full, sz_ec);
+      if (sz_ec) continue;
+      game.Add(rel.generic_string(), full);
+      game_bytes += sz;
+    }
+    if (progress) {
+      progress->Log(std::format("Collected {} referenced files ({})",
+                                game.GetEntryCount(), FormatBytes(game_bytes)));
+    }
   }
   // engine.mpack: the default UI theme and fonts, and compiled materials.
   mpack::Writer engine;
@@ -1131,12 +1181,40 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
   }
 
   std::string error;
+  const std::atomic<bool>* cancel_flag = progress ? &progress->cancel : nullptr;
   for (auto [writer, base, bytes] :
        {std::tuple{&game, mpack::kGamePackName, game_bytes},
         std::tuple{&engine, mpack::kEnginePackName, engine_bytes}}) {
-    if (!writer->Write(pack_dest, base, max_archive_bytes, &error)) {
+    if (is_cancelled()) {
       if (config.target == Target::kMacOS) fs::remove_all(pack_dest, ec);
-      return fail(error);
+      return fail("Build Game cancelled");
+    }
+    if (progress) {
+      progress->Log(std::format("Packing {}{}: {} files ({})...", base,
+                                mpack::kExtension, writer->GetEntryCount(),
+                                FormatBytes(bytes)));
+    }
+    auto last_report = std::chrono::steady_clock::now();
+    mpack::ProgressCallback on_progress;
+    if (progress) {
+      on_progress = [&](const mpack::WriteProgress& p) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_report < std::chrono::milliseconds(1500)) return;
+        last_report = now;
+        progress->Log(std::format("Packing {}{}: {}/{} files ({} / {})...",
+                                  base, mpack::kExtension, p.done_files,
+                                  p.total_files, FormatBytes(p.done_bytes),
+                                  FormatBytes(p.total_bytes)));
+      };
+    }
+    mpack::WriteOptions write_opts;
+    write_opts.max_archive_bytes = max_archive_bytes;
+    write_opts.compression = config.compression;
+    write_opts.cancel = cancel_flag;
+    write_opts.progress = on_progress;
+    if (!writer->Write(pack_dest, base, write_opts, &error)) {
+      if (config.target == Target::kMacOS) fs::remove_all(pack_dest, ec);
+      return fail(is_cancelled() ? "Build Game cancelled" : error);
     }
     const auto [packed, archives] = ArchiveSizes(pack_dest, base);
     result.log.push_back(std::format(
@@ -1344,6 +1422,9 @@ void ReleaseBuild::Finish(const std::string& message, bool error) {
 
 void ReleaseBuild::Cancel() {
   if (state_ == State::kPacking) {
+    if (pack_progress_) {
+      pack_progress_->cancel.store(true, std::memory_order_relaxed);
+    }
     if (!cancelled_) {
       console_.Warn("Build Game cancelled; waiting for packing to stop");
     }
@@ -1368,11 +1449,22 @@ void ReleaseBuild::Cancel() {
 
 void ReleaseBuild::Update() {
   if (state_ == State::kPacking) {
+    if (pack_progress_) {
+      for (auto& line : pack_progress_->TakeLines()) {
+        console_.Add(Console::Level::kInfo, Console::Source::kBuild, line);
+      }
+    }
     if (packing_.wait_for(std::chrono::seconds(0)) !=
         std::future_status::ready) {
       return;
     }
     PackResult result = packing_.get();
+    if (pack_progress_) {
+      for (auto& line : pack_progress_->TakeLines()) {
+        console_.Add(Console::Level::kInfo, Console::Source::kBuild, line);
+      }
+      pack_progress_.reset();
+    }
     if (cancelled_) {
       state_ = State::kIdle;
       return;

@@ -169,11 +169,11 @@ func TestCLIEditorControlRoundTrip(t *testing.T) {
 	}
 
 	// Package invokes package_project via gRPC and supports --json.
-	out, _, err = runCLI(t, instDir, "editor", "package", "--target", "web", "--output", "Builds/web", "--zip")
+	out, _, err = runCLI(t, instDir, "editor", "package", "--target", "web", "--output", "Builds/web", "--compression", "fast", "--pack-all-files", "--zip")
 	if err != nil || !strings.Contains(out, "Packaged web build") {
 		t.Fatalf("editor package web: out=%q err=%v", out, err)
 	}
-	if host.lastTool != "package_project" || !strings.Contains(host.lastArgs, `"target":"web"`) || !strings.Contains(host.lastArgs, `"zip":true`) {
+	if host.lastTool != "package_project" || !strings.Contains(host.lastArgs, `"target":"web"`) || !strings.Contains(host.lastArgs, `"compression":"fast"`) || !strings.Contains(host.lastArgs, `"pack_all_files":true`) || !strings.Contains(host.lastArgs, `"zip":true`) {
 		t.Fatalf("unexpected package_project call: tool=%s args=%s", host.lastTool, host.lastArgs)
 	}
 	out, _, err = runCLI(t, instDir, "editor", "package", "--target", "web", "--json")
@@ -205,6 +205,10 @@ func TestCLIEditorLaunchAndTypos(t *testing.T) {
 	out, _, err = runCLI(t, dir, "editor", "open", "--editor-bin", mockBin)
 	if err != nil || !strings.Contains(out, "MOCK_ARGS:") {
 		t.Fatalf("editor open failed: out=%q err=%v", out, err)
+	}
+
+	if _, _, err := runCLI(t, dir, "editor", "examples"); err == nil {
+		t.Fatal("expected error for removed `mercury editor examples` command")
 	}
 
 	if _, _, err := runCLI(t, dir, "editor", "nosuchcmd"); err == nil {

@@ -274,6 +274,24 @@ void PackageProjectTool(EditorScene& scene, const json& args, ToolDone done) {
   ReleaseBuild::Options opts;
   opts.target = target;
   opts.max_archive_bytes = static_cast<uint64_t>(pack_size_mb) << 20;
+  std::string compression = scene.Settings().pack_compression;
+  if (!OptionalString(args, "compression", &compression, &err)) {
+    done(Error(err));
+    return;
+  }
+  if (compression != "none" && compression != "fast" &&
+      compression != "balanced" && compression != "max") {
+    done(
+        Error("\"compression\" must be \"none\", \"fast\", \"balanced\", or "
+              "\"max\""));
+    return;
+  }
+  opts.compression = EditorScene::PackCompressionFromName(compression);
+  opts.pack_all_files = scene.Settings().pack_all_files;
+  if (!OptionalBool(args, "pack_all_files", &opts.pack_all_files, &err)) {
+    done(Error(err));
+    return;
+  }
   if (!OptionalBool(args, "zip", &opts.create_archive, &err)) {
     done(Error(err));
     return;

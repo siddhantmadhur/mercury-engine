@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,7 @@
 #include "console.h"
 #include "editor_settings.h"
 #include "os/process.h"
+#include "pack_dependencies.h"
 #include "project/map.h"
 #include "project/project.h"
 
@@ -384,8 +386,107 @@ TEST(ReleaseBuildTest, BuildAugmentedToolPathPreservesOrderAndDeduplicates) {
   const std::string augmented =
       cmake_build::BuildAugmentedToolPath(initial, {bin_a, missing, bin_b});
 
+#ifdef _WIN32
   EXPECT_EQ(augmented,
             bin_a.string() + sep + "/usr/bin" + sep + bin_b.string());
+#else
+  EXPECT_EQ(augmented,
+            bin_a.string() + sep + bin_b.string() + sep + "/usr/bin");
+  EXPECT_EQ(
+      cmake_build::BuildAugmentedToolPath("/usr/bin:/bin:/usr/sbin:/sbin",
+                                          {bin_a, missing, bin_b}),
+      bin_a.string() + sep + bin_b.string() + ":/usr/bin:/bin:/usr/sbin:/sbin");
+#endif
+
+  fs::remove_all(dir);
+}
+
+TEST(ReleaseBuildTest,
+     NeedsConfigureDetectsIncompleteBuildAndCleansStaleCache) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_cfg_test_" + std::to_string(std::random_device{}()));
+  const fs::path src = dir / "src";
+  const fs::path build = dir / "build";
+  fs::create_directories(src);
+  fs::create_directories(build / "CMakeFiles");
+  {
+    std::ofstream(src / "CMakeLists.txt")
+        << "cmake_minimum_required(VERSION 3.20)\n";
+    std::ofstream(build / "CMakeCache.txt") << "# partial\n";
+    std::ofstream(build / "CMakeFiles" / "stale.txt") << "x";
+  }
+
+  // A partial CMakeCache.txt without build.ninja still needs configuring and
+  // is cleaned before retrying.
+  EXPECT_TRUE(cmake_build::NeedsConfigure(src, build));
+  cmake_build::CleanIncompleteConfigure(build);
+  EXPECT_FALSE(fs::exists(build / "CMakeCache.txt"));
+  EXPECT_FALSE(fs::exists(build / "CMakeFiles"));
+
+  // Once both CMakeCache.txt and build.ninja exist (newer than CMakeLists.txt),
+  // configure is skipped and CleanIncompleteConfigure leaves them alone.
+  fs::create_directories(build / "CMakeFiles");
+  {
+    std::ofstream(build / "CMakeCache.txt") << "# complete\n";
+    std::ofstream(build / "build.ninja") << "# ninja\n";
+  }
+  const auto src_time = fs::last_write_time(src / "CMakeLists.txt");
+  fs::last_write_time(build / "CMakeCache.txt",
+                      src_time + std::chrono::seconds(5));
+  EXPECT_FALSE(cmake_build::NeedsConfigure(src, build));
+  cmake_build::CleanIncompleteConfigure(build);
+  EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
+  EXPECT_TRUE(fs::exists(build / "CMakeFiles"));
+
+  // Editing CMakeLists.txt newer than a complete cache triggers reconfigure,
+  // while CleanIncompleteConfigure preserves the valid cache because
+  // build.ninja exists.
+  fs::last_write_time(src / "CMakeLists.txt",
+                      src_time + std::chrono::seconds(10));
+  EXPECT_TRUE(cmake_build::NeedsConfigure(src, build));
+  cmake_build::CleanIncompleteConfigure(build);
+  EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
+
+  fs::remove_all(dir);
+}
+
+TEST(ReleaseBuildTest, PackagedBundleSdkPathsIncludeGlfwAndRejectDevCheckout) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_bundle_sdk_" + std::to_string(std::random_device{}()));
+  const fs::path app = dir / "Mercury.app";
+  const fs::path exe = app / "Contents" / "MacOS";
+  const fs::path resources = app / "Contents" / "Resources";
+  const fs::path sdk = resources / "sdk";
+  const fs::path sdk_web = resources / "sdk-web";
+  fs::create_directories(exe);
+  fs::create_directories(sdk / "include" / "mercury");
+  fs::create_directories(sdk / "include" / "editor");
+  fs::create_directories(sdk / "include-glfw" / "GLFW");
+  fs::create_directories(sdk / "cmake");
+  fs::create_directories(sdk / "lib");
+  fs::create_directories(sdk_web / "cmake");
+  fs::create_directories(sdk_web / "lib");
+  {
+    std::ofstream(sdk / "cmake" / "MercuryConfig.cmake") << "# native sdk\n";
+    std::ofstream(sdk_web / "cmake" / "MercuryConfig.cmake") << "# web sdk\n";
+  }
+
+  const os::EngineSdkPaths paths =
+      os::MakeEngineSdkPaths(exe, resources, "", "");
+  EXPECT_FALSE(paths.development);
+  EXPECT_TRUE(paths.build_dir.empty());
+  EXPECT_EQ(paths.root, sdk);
+  EXPECT_EQ(paths.cmake_dir, sdk / "cmake");
+  auto has_dir = [&](const fs::path& needle) {
+    return std::find(paths.include_dirs.begin(), paths.include_dirs.end(),
+                     needle) != paths.include_dirs.end();
+  };
+  EXPECT_TRUE(has_dir(sdk / "include"));
+  EXPECT_TRUE(has_dir(sdk / "include" / "mercury"));
+  EXPECT_TRUE(has_dir(sdk / "include" / "editor"));
+  EXPECT_TRUE(has_dir(sdk / "include-glfw"));
 
   fs::remove_all(dir);
 }
@@ -405,6 +506,126 @@ TEST(ReleaseBuildTest, ShouldBuildBeforePackingHonorsNativeInsideBundle) {
   // falls back to LocateExecutable.
   EXPECT_TRUE(ReleaseBuild::ShouldBuildBeforePacking(true, false, false));
   EXPECT_FALSE(ReleaseBuild::ShouldBuildBeforePacking(false, false, false));
+}
+
+TEST(ReleaseBuildTest,
+     CollectReferencedProjectFilesWalksAssetGraphAndSkipsUnused) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_deps_test_" + std::to_string(std::random_device{}()));
+  const fs::path root = dir / "project";
+  for (const fs::path& sub : {
+           root / "maps",
+           root / "prefabs",
+           root / "assets" / "models" / "Textures",
+           root / "assets" / "ui",
+           root / "ui",
+           root / "src",
+           root / "private:",
+       }) {
+    fs::create_directories(sub);
+  }
+  auto write = [](const fs::path& p, const std::string& content) {
+    fs::create_directories(p.parent_path());
+    std::ofstream out(p, std::ios::binary);
+    out << content;
+  };
+
+  const fs::path mproj = root / "game.mproj";
+  write(mproj,
+        "[project]\nformat = 2\n[project.props]\nmain_map = "
+        "\"res://maps/main.mmap\"\nname = \"Deps\"\n");
+  write(root / "maps" / "main.mmap",
+        "[mmap]\nformat = 2\n"
+        "[[ext_resource]]\nid = \"1\"\n[ext_resource.props]\n"
+        "path = \"res://ui/hud.uxml\"\n"
+        "[[node]]\nname = \"E\"\n[node.props]\n"
+        "instance = \"res://prefabs/enemy.mprefab\"\n"
+        "missing = { res = \"res://assets/missing_ref.masset\" }\n");
+  write(root / "prefabs" / "enemy.mprefab",
+        "[mprefab]\nformat = 2\n[[ext_resource]]\nid = \"1\"\n"
+        "[ext_resource.props]\npath = \"res://assets/mat.masset\"\n");
+  write(root / "assets" / "mat.masset",
+        "[masset]\nformat = 2\n[[asset]]\ntype = \"Mesh\"\n[asset.props]\n"
+        "model = { res = \"res://assets/models/house.obj\" }\n"
+        "crate = { res = \"res://assets/models/crate.gltf\" }\n");
+
+  write(root / "ui" / "hud.uxml",
+        "<ui:UXML xmlns:ui=\"Mercury.UI\">\n"
+        "  <Style src=\"base.uss\" />\n"
+        "  <ui:VisualElement style=\"background-image: "
+        "url('../assets/ui/inline.png');\" />\n"
+        "</ui:UXML>\n");
+  write(root / "ui" / "base.uss",
+        "@import url(\"cycle.uss\");\n"
+        ".btn { background-image: url(\"res://assets/ui/bg.png\"); }\n");
+  write(root / "ui" / "cycle.uss", "@import url(\"base.uss\");\n");
+  write(root / "assets" / "ui" / "inline.png", "png");
+  write(root / "assets" / "ui" / "bg.png", "png");
+
+  write(root / "assets" / "models" / "house.obj",
+        "mtllib house.mtl\nv 0 0 0\n");
+  write(root / "assets" / "models" / "house.mtl",
+        "newmtl wall\nmap_Bump -bm 1.0 textures\\brick.png\n");
+  write(root / "assets" / "models" / "Textures" / "Brick.PNG", "png");
+
+  write(
+      root / "assets" / "models" / "crate.gltf",
+      R"({"buffers":[{"uri":"crate.bin"}],"images":[{"uri":"crate%20albedo.png"}]})");
+  write(root / "assets" / "models" / "crate.bin", "bin");
+  write(root / "assets" / "models" / "crate albedo.png", "png");
+
+  write(root / "src" / "menu.cc",
+        "const char* next = \"res://maps/level2.mmap\";\n");
+  write(root / "maps" / "level2.mmap", "[mmap]\nformat = 2\n");
+
+  // Unreferenced files that must NOT be packed.
+  write(root / "private:" / "San_Miguel.zip", "bigzip");
+  write(root / "assets" / "unused.png", "unused");
+  write(root / "maps" / "unused.mmap", "[mmap]\nformat = 2\n");
+
+  const PackDependencyResult deps = CollectReferencedProjectFiles(root, mproj);
+  EXPECT_FALSE(deps.cancelled);
+  ASSERT_FALSE(deps.warnings.empty());
+  EXPECT_NE(deps.warnings.front().find("missing_ref.masset"),
+            std::string::npos);
+
+  auto has_rel = [&](const std::string& target) {
+    for (const fs::path& p : deps.files) {
+      if (p.generic_string() == target) return true;
+    }
+    return false;
+  };
+  for (const char* expected : {
+           "game.mproj",
+           "maps/main.mmap",
+           "maps/level2.mmap",
+           "prefabs/enemy.mprefab",
+           "assets/mat.masset",
+           "ui/hud.uxml",
+           "ui/base.uss",
+           "ui/cycle.uss",
+           "assets/ui/inline.png",
+           "assets/ui/bg.png",
+           "assets/models/house.obj",
+           "assets/models/house.mtl",
+           "assets/models/Textures/Brick.PNG",
+           "assets/models/crate.gltf",
+           "assets/models/crate.bin",
+           "assets/models/crate albedo.png",
+       }) {
+    EXPECT_TRUE(has_rel(expected)) << "missing reachable file: " << expected;
+  }
+  for (const char* unexpected : {
+           "private:/San_Miguel.zip",
+           "assets/unused.png",
+           "maps/unused.mmap",
+           "src/menu.cc",
+       }) {
+    EXPECT_FALSE(has_rel(unexpected)) << "unexpected file: " << unexpected;
+  }
+
+  fs::remove_all(dir);
 }
 
 }  // namespace

@@ -19,6 +19,8 @@
  *   console_text_scale = 100
  *   show_metal_hud = false
  *   pack_size_mb = 256
+ *   pack_compression = "balanced"
+ *   pack_all_files = false
  *   rpc_enabled = true
  *   rpc_port = 49152
  *   rpc_ephemeral = true
@@ -97,6 +99,11 @@ struct EditorSettings {
   // Build Game: size at which game.mpack rolls over into the next archive,
   // in MiB. 0 keeps the whole pack in one archive.
   int pack_size_mb = 256;
+  // Build Game: zstd compression preset ("none", "fast", "balanced", "max").
+  std::string pack_compression = "balanced";
+  // Build Game: when false (default), pack only assets reachable from .mproj
+  // and C++ literals; when true, pack every non-source file in the project.
+  bool pack_all_files = false;
   std::vector<std::string> recent_projects;
   // Docked panel open/closed state (Window menu).
   bool show_hierarchy = true;

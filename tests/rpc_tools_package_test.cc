@@ -43,6 +43,13 @@ TEST(RpcToolsPackageTest, RejectsUnknownTargetAndEscapingOutput) {
   const ToolResult bad_output =
       fixture.CallTool("package_project", {{"output", "../outside_dir"}});
   EXPECT_FALSE(bad_output.ok) << bad_output.result.dump();
+
+  const ToolResult bad_compression =
+      fixture.CallTool("package_project", {{"compression", "ultra"}});
+  EXPECT_FALSE(bad_compression.ok) << bad_compression.result.dump();
+  EXPECT_NE(
+      bad_compression.result["error"].get<std::string>().find("compression"),
+      std::string::npos);
 }
 
 }  // namespace

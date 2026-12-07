@@ -33,9 +33,11 @@
 #ifndef MERCURY_EDITOR_RELEASE_BUILD_H
 #define MERCURY_EDITOR_RELEASE_BUILD_H
 
+#include <atomic>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -44,6 +46,7 @@
 #include "console.h"
 #include "editor_settings.h"
 #include "os/process.h"
+#include "pack/mpack.h"
 #include "project/project.h"
 
 namespace Mercury {
@@ -73,6 +76,8 @@ class ReleaseBuild {
   struct Options {
     Target target = DefaultHostTarget();
     uint64_t max_archive_bytes = 0;
+    mpack::CompressionLevel compression = mpack::CompressionLevel::kBalanced;
+    bool pack_all_files = false;
     bool create_archive = false;
     PackageMetadata metadata;
     MacOSOptions macos;
@@ -148,6 +153,8 @@ class ReleaseBuild {
  private:
   struct Config {
     Target target = DefaultHostTarget();
+    mpack::CompressionLevel compression = mpack::CompressionLevel::kBalanced;
+    bool pack_all_files = false;
     bool create_archive = false;
     PackageMetadata metadata;
     std::string project_file;
@@ -170,6 +177,23 @@ class ReleaseBuild {
     std::vector<std::string> log;
     std::string error;
   };
+  struct PackProgress {
+    std::mutex mutex;
+    std::vector<std::string> lines;
+    std::atomic<bool> cancel{false};
+
+    void Log(std::string line) {
+      std::lock_guard lock(mutex);
+      lines.push_back(std::move(line));
+    }
+
+    std::vector<std::string> TakeLines() {
+      std::lock_guard lock(mutex);
+      std::vector<std::string> out;
+      out.swap(lines);
+      return out;
+    }
+  };
 
   // Where the Release player will be, from the engine checkout this editor was
   // built from.
@@ -180,7 +204,8 @@ class ReleaseBuild {
   void StartPacking();
   static PackResult Pack(Config config, std::filesystem::path project_root,
                          std::filesystem::path output_dir,
-                         uint64_t max_archive_bytes);
+                         uint64_t max_archive_bytes,
+                         std::shared_ptr<PackProgress> progress = {});
   bool Launch(const std::vector<std::string>& args);
   void Finish(const std::string& message, bool error);
 
@@ -188,6 +213,7 @@ class ReleaseBuild {
   const EditorSettings& settings_;
   std::unique_ptr<os::Process> process_;
   std::future<PackResult> packing_;
+  std::shared_ptr<PackProgress> pack_progress_;
   State state_ = State::kIdle;
   bool cancelled_ = false;
   // The native project build starts with a configure step when its cache is

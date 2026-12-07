@@ -837,6 +837,8 @@ func buildAll() []ToolSpec {
 				"description":    map[string]any{"type": "string", "description": "Package description override."},
 				"icon":           map[string]any{"type": "string", "description": "Path or res:// path to .icns or .png icon."},
 				"pack_size_mb":   map[string]any{"type": "integer", "minimum": 0, "description": "Split .mpack archives past N MiB (0 keeps one file)."},
+				"compression":    map[string]any{"type": "string", "enum": []string{"none", "fast", "balanced", "max"}, "description": ".mpack zstd compression preset: none (fastest), fast (level 1), balanced (level 3), max (level 19)."},
+				"pack_all_files": map[string]any{"type": "boolean", "description": "Pack every non-source file in the project instead of only reachable referenced assets."},
 				"min_macos":      map[string]any{"type": "string", "description": "LSMinimumSystemVersion for macOS (default: 26.0)."},
 				"identity":       map[string]any{"type": "string", "description": "macOS codesign identity (default: '-')."},
 				"no_sign":        map[string]any{"type": "boolean", "description": "Skip macOS codesigning."},

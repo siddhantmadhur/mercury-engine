@@ -104,6 +104,15 @@ class EditorScene : public MapScene {
   static constexpr size_t kNumPackSizes = 6;
   static const PackSizeOption kPackSizes[kNumPackSizes];
 
+  struct PackCompressionOption {
+    const char* id;
+    const char* label;
+    mpack::CompressionLevel level;
+  };
+  static constexpr size_t kNumPackCompressions = 4;
+  static const PackCompressionOption kPackCompressions[kNumPackCompressions];
+  static mpack::CompressionLevel PackCompressionFromName(std::string_view name);
+
   struct CameraPreviewInfo {
     kEntityId entity = entt::null;
     int width = 0;

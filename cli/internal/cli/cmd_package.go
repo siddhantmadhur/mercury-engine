@@ -38,6 +38,8 @@ func newPackageCmd(app *App) *cobra.Command {
 		noSign       bool
 		packsDir     string
 		packSizeMB   int
+		compression  string
+		packAllFiles bool
 		skipBuild    bool
 		buildDir     string
 		noEngineLibs bool
@@ -144,6 +146,18 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 				}
 				args["pack_size_mb"] = packSizeMB
 			}
+			if cmd.Flags().Changed("compression") {
+				c := strings.ToLower(strings.TrimSpace(compression))
+				switch c {
+				case "none", "fast", "balanced", "max":
+				default:
+					return fmt.Errorf("--compression must be none, fast, balanced, or max (got %q)", compression)
+				}
+				args["compression"] = c
+			}
+			if cmd.Flags().Changed("pack-all-files") {
+				args["pack_all_files"] = packAllFiles
+			}
 			if zipOut {
 				args["zip"] = true
 			}
@@ -205,6 +219,8 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 	f.BoolVar(&noSign, "no-sign", false, "Do not codesign macOS .app bundles")
 	f.StringVar(&packsDir, "packs", "", "macOS only: reuse an existing Build Game folder of .mpack/.mindex files")
 	f.IntVar(&packSizeMB, "pack-size-mb", 256, "Split game.mpack past N MiB; 0 keeps one archive")
+	f.StringVar(&compression, "compression", "balanced", ".mpack compression preset: none, fast, balanced, or max")
+	f.BoolVar(&packAllFiles, "pack-all-files", false, "Pack every non-source file in the project instead of only referenced assets")
 	f.BoolVar(&skipBuild, "skip-build", false, "Reuse binaries already in --build-dir (--target editor or --packs)")
 	f.StringVar(&buildDir, "build-dir", "", "CMake build directory for --target editor or --packs (default: build/release)")
 	f.BoolVar(&noEngineLibs, "no-engine-libs", false, "Editor only: omit static SDK libraries from the .app bundle")

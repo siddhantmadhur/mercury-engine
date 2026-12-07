@@ -76,6 +76,15 @@ void EditorSettings::Load() {
 #endif
     pack_size_mb = static_cast<int>(
         std::max<int64_t>(0, editor->properties.GetInt("pack_size_mb", 256)));
+    const std::string comp =
+        editor->properties.GetString("pack_compression", "balanced");
+    if (comp == "none" || comp == "fast" || comp == "balanced" ||
+        comp == "max") {
+      pack_compression = comp;
+    } else {
+      pack_compression = "balanced";
+    }
+    pack_all_files = editor->properties.GetBool("pack_all_files", false);
     rpc_enabled = editor->properties.GetBool("rpc_enabled", true);
     rpc_port = static_cast<int>(std::clamp<int64_t>(
         editor->properties.GetInt("rpc_port", 49152), 0, 65535));
@@ -160,6 +169,8 @@ bool EditorSettings::Save() const {
   editor.Set("show_metal_hud", show_metal_hud);
 #endif
   editor.Set("pack_size_mb", static_cast<int64_t>(pack_size_mb));
+  editor.Set("pack_compression", pack_compression);
+  editor.Set("pack_all_files", pack_all_files);
   editor.Set("rpc_enabled", rpc_enabled);
   editor.Set("rpc_port", static_cast<int64_t>(rpc_port));
   editor.Set("rpc_ephemeral", rpc_ephemeral);

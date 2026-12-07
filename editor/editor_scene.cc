@@ -29,6 +29,25 @@ const EditorScene::PackSizeOption EditorScene::kPackSizes[kNumPackSizes] = {
     {"512 MB", 512},    {"1 GB", 1024},  {"2 GB", 2048},
 };
 
+const EditorScene::PackCompressionOption
+    EditorScene::kPackCompressions[kNumPackCompressions] = {
+        {"none", "None (Fastest, Uncompressed)",
+         mpack::CompressionLevel::kNone},
+        {"fast", "Fast (zstd level 1)", mpack::CompressionLevel::kFast},
+        {"balanced", "Balanced (zstd level 3)",
+         mpack::CompressionLevel::kBalanced},
+        {"max", "Smallest (zstd level 19, slow)",
+         mpack::CompressionLevel::kMax},
+};
+
+mpack::CompressionLevel EditorScene::PackCompressionFromName(
+    std::string_view name) {
+  for (const auto& opt : kPackCompressions) {
+    if (name == opt.id) return opt.level;
+  }
+  return mpack::CompressionLevel::kBalanced;
+}
+
 EditorScene::EditorScene(fs::path initial_project, std::string initial_map)
     : MapScene(nullptr, Mode::kEdit),
       initial_project_(std::move(initial_project)),
@@ -987,6 +1006,8 @@ bool EditorScene::DeleteProjectPath(const fs::path& target) {
 
 bool EditorScene::BuildGame(const std::string& output_str) {
   ReleaseBuild::Options options;
+  options.compression = PackCompressionFromName(settings_.pack_compression);
+  options.pack_all_files = settings_.pack_all_files;
   if (auto project = GetProject()) {
     options.metadata = ReleaseBuild::ResolveMetadata(*project);
   }

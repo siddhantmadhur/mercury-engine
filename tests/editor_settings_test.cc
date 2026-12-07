@@ -90,6 +90,8 @@ TEST(EditorSettingsTest, PersistsWindowsLayoutGeometriesAndRpcConfig) {
   saved.external_editor = "code {project} {file}";
   saved.console_text_scale = 140;
   saved.pack_size_mb = 512;
+  saved.pack_compression = "fast";
+  saved.pack_all_files = true;
   saved.rpc_enabled = false;
   saved.rpc_port = 51234;
   saved.rpc_ephemeral = false;
@@ -128,6 +130,8 @@ TEST(EditorSettingsTest, PersistsWindowsLayoutGeometriesAndRpcConfig) {
   EXPECT_EQ(loaded.external_editor, "code {project} {file}");
   EXPECT_EQ(loaded.console_text_scale, 140);
   EXPECT_EQ(loaded.pack_size_mb, 512);
+  EXPECT_EQ(loaded.pack_compression, "fast");
+  EXPECT_TRUE(loaded.pack_all_files);
   EXPECT_FALSE(loaded.rpc_enabled);
   EXPECT_EQ(loaded.rpc_port, 51234);
   EXPECT_FALSE(loaded.rpc_ephemeral);
