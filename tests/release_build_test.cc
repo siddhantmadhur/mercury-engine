@@ -390,5 +390,22 @@ TEST(ReleaseBuildTest, BuildAugmentedToolPathPreservesOrderAndDeduplicates) {
   fs::remove_all(dir);
 }
 
+TEST(ReleaseBuildTest, ShouldBuildBeforePackingHonorsNativeInsideBundle) {
+  // Packaged editor (.app): native C++ projects must still build their own
+  // executable, while non-native projects reuse the bundled player.
+  EXPECT_TRUE(ReleaseBuild::ShouldBuildBeforePacking(true, true, false));
+  EXPECT_FALSE(ReleaseBuild::ShouldBuildBeforePacking(false, true, false));
+  EXPECT_FALSE(ReleaseBuild::ShouldBuildBeforePacking(false, true, true));
+
+  // Development editor with checkout: builds both native and non-native.
+  EXPECT_TRUE(ReleaseBuild::ShouldBuildBeforePacking(true, false, true));
+  EXPECT_TRUE(ReleaseBuild::ShouldBuildBeforePacking(false, false, true));
+
+  // Unbundled editor without checkout: native builds if possible, non-native
+  // falls back to LocateExecutable.
+  EXPECT_TRUE(ReleaseBuild::ShouldBuildBeforePacking(true, false, false));
+  EXPECT_FALSE(ReleaseBuild::ShouldBuildBeforePacking(false, false, false));
+}
+
 }  // namespace
 }  // namespace Mercury

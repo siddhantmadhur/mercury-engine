@@ -111,6 +111,8 @@ class ReleaseBuild {
 
   static PackageMetadata ResolveMetadata(const Project& project,
                                          const PackageMetadata& overrides = {});
+  static bool ShouldBuildBeforePacking(bool native, bool from_bundle,
+                                       bool has_checkout);
   static std::string Slugify(std::string_view text);
   static std::string SanitizeBundleName(std::string_view text);
 

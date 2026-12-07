@@ -420,6 +420,11 @@ std::string ReleaseBuild::Slugify(std::string_view text) {
   return out.empty() ? "game" : out;
 }
 
+bool ReleaseBuild::ShouldBuildBeforePacking(bool native, bool from_bundle,
+                                            bool has_checkout) {
+  return native || (!from_bundle && has_checkout);
+}
+
 std::string ReleaseBuild::SanitizeBundleName(std::string_view text) {
   std::string clean;
   for (unsigned char c : text) {
@@ -806,10 +811,10 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
   }
 
   // A development editor builds a fresh Release executable with CMake. A
-  // released editor (running from its .app) always uses the player and engine
-  // resources bundled with it, so packaging a game needs no compiler or
-  // third-party rebuild and behaves the same on every machine.
-  if (!from_bundle && (has_checkout || config_->native)) {
+  // released editor (running from its .app) always compiles native C++ game
+  // targets against the bundled SDK, while engine-only projects reuse the
+  // Release player bundled with the editor.
+  if (ShouldBuildBeforePacking(config_->native, from_bundle, has_checkout)) {
     StartBuild();
     return;
   }
@@ -820,9 +825,11 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
       return;
     }
     Finish(
-        "mercury_player was not found next to the editor, and there is no "
-        "engine checkout to build it from. Install the complete editor "
-        "release.",
+        config_->native
+            ? "The Release build did not produce the C++ game executable."
+            : "mercury_player was not found next to the editor, and there is "
+              "no engine checkout to build it from. Install the complete "
+              "editor release.",
         true);
     return;
   }

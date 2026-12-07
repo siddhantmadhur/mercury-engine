@@ -134,3 +134,19 @@ func TestOtoolParsingAndVersionCmp(t *testing.T) {
 		t.Fatal("VersionCmp failed")
 	}
 }
+
+func TestMatchBundledRuntimeDylib(t *testing.T) {
+	bundled := map[string]string{
+		"libMoltenVK.dylib":       "/fw/libMoltenVK.dylib",
+		"libvulkan.1.4.363.dylib": "/fw/libvulkan.1.4.363.dylib",
+	}
+	if got := matchBundledRuntimeDylib("@rpath/libMoltenVK.dylib", bundled); got != "libMoltenVK.dylib" {
+		t.Fatalf("exact match got %q", got)
+	}
+	if got := matchBundledRuntimeDylib("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib", bundled); got != "libvulkan.1.4.363.dylib" {
+		t.Fatalf("versioned match got %q", got)
+	}
+	if got := matchBundledRuntimeDylib("/opt/homebrew/lib/libfoo.1.dylib", bundled); got != "" {
+		t.Fatalf("expected empty non-match, got %q", got)
+	}
+}

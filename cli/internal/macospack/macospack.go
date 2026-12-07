@@ -1104,6 +1104,27 @@ func (p *packager) bundleSDK() error {
 	return nil
 }
 
+func matchBundledRuntimeDylib(dep string, bundledByName map[string]string) string {
+	base := filepath.Base(dep)
+	if _, ok := bundledByName[base]; ok {
+		return base
+	}
+	if strings.HasSuffix(base, ".dylib") {
+		prefix := strings.TrimSuffix(base, ".dylib") + "."
+		var matches []string
+		for name := range bundledByName {
+			if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".dylib") {
+				matches = append(matches, name)
+			}
+		}
+		if len(matches) > 0 {
+			sort.Strings(matches)
+			return matches[0]
+		}
+	}
+	return ""
+}
+
 func (p *packager) copyBundledRuntime() error {
 	rt := p.opts.Runtime
 	listBytes, err := os.ReadFile(rt.LibraryList)
@@ -1136,10 +1157,11 @@ func (p *packager) copyBundledRuntime() error {
 
 	if rt.ICDManifest != "" {
 		if raw, err := os.ReadFile(rt.ICDManifest); err == nil {
-			orig, rewritten, rErr := RewriteMoltenVKManifest(raw, strings.ReplaceAll("../../", "../../", "../../../Frameworks/"))
+			orig, _, rErr := RewriteMoltenVKManifest(raw, "../../../Frameworks/libMoltenVK.dylib")
 			if rErr == nil {
 				targetLib := filepath.Base(orig)
 				destICD := filepath.Join(p.resDir, "vulkan", "icd.d", "MoltenVK_icd.json")
+				var rewritten []byte
 				if strings.HasPrefix(orig, "../../") {
 					_, rewritten, rErr = RewriteMoltenVKManifest(raw, strings.Replace(orig, "../../", "../../../Frameworks/", 1))
 				} else {
@@ -1157,7 +1179,59 @@ func (p *packager) copyBundledRuntime() error {
 			}
 		}
 	}
-	return nil
+
+	// Newly compiled native C++ games may link system/Homebrew paths (e.g.
+	// /opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib) instead of @rpath;
+	// rewrite matching dependencies to the bundled Frameworks copy and bundle
+	// any additional non-system dylibs.
+	deps, err := p.otoolDependencies(p.exePath)
+	if err != nil {
+		return err
+	}
+	for _, dep := range deps {
+		if IsSystemLibrary(dep) || strings.HasPrefix(dep, "@executable_path") {
+			continue
+		}
+		if strings.HasPrefix(dep, "@rpath/") {
+			name := strings.TrimPrefix(dep, "@rpath/")
+			if _, ok := p.bundledByName[name]; ok {
+				continue
+			}
+		}
+		targetName := matchBundledRuntimeDylib(dep, p.bundledByName)
+		var resolved string
+		if targetName == "" {
+			resolved = p.resolveDependency(dep, p.exePath)
+			if resolved != "" {
+				targetName = matchBundledRuntimeDylib(resolved, p.bundledByName)
+			}
+		}
+		if targetName != "" {
+			if dep != "@rpath/"+targetName {
+				if err := p.runCmd("install_name_tool", "-change", dep, "@rpath/"+targetName, p.exePath); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if resolved == "" {
+			return fmt.Errorf("cannot find %s needed by %s; install it (see `mercury setup`)", dep, filepath.Base(p.exePath))
+		}
+		dest, err := p.copyDependency(resolved)
+		if err != nil {
+			return err
+		}
+		base := filepath.Base(dest)
+		if dep != "@rpath/"+base {
+			if err := p.runCmd("install_name_tool", "-change", dep, "@rpath/"+base, p.exePath); err != nil {
+				return err
+			}
+		}
+	}
+	if err := p.addRpath(p.exePath, "@executable_path/../Frameworks"); err != nil {
+		return err
+	}
+	return p.processPendingDependencies()
 }
 
 func findMoltenVKICD() string {
@@ -1396,6 +1470,14 @@ func (p *packager) bundleDependencies() error {
 		}
 	}
 
+	if err := p.processPendingDependencies(); err != nil {
+		return err
+	}
+	p.log("  %d direct dependencies, %d libraries in Contents/Frameworks", found, len(p.bundledByName))
+	return nil
+}
+
+func (p *packager) processPendingDependencies() error {
 	for len(p.toProcess) > 0 {
 		file := p.toProcess[0]
 		p.toProcess = p.toProcess[1:]
@@ -1435,7 +1517,6 @@ func (p *packager) bundleDependencies() error {
 			}
 		}
 	}
-	p.log("  %d direct dependencies, %d libraries in Contents/Frameworks", found, len(p.bundledByName))
 	return nil
 }
 
