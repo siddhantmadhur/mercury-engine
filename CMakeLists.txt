@@ -248,6 +248,7 @@ if (APPLE AND NOT EMSCRIPTEN AND Vulkan_LIBRARY)
 endif ()
 
 include(cmake/Rust.cmake)
+include(cmake/Go.cmake)
 
 # Link steps need Filament's archives; make a targeted build
 # (`--target mercury_player`) build them even when mercury_materials is not in
@@ -361,69 +362,67 @@ if (MERCURY_BUILD_EDITOR)
     add_library(mercury_editor_lib STATIC ${MERCURY_EDITOR_SOURCES})
     target_include_directories(mercury_editor_lib PUBLIC
             "${CMAKE_CURRENT_SOURCE_DIR}/editor")
-    target_link_libraries(mercury_editor_lib PUBLIC mercury mercury_wx mercury_rust_editor)
-    add_dependencies(mercury_editor_lib mercury_rust_editor_build)
+    target_link_libraries(mercury_editor_lib PUBLIC mercury mercury_wx mercury_rust)
+    add_dependencies(mercury_editor_lib mercury_rust_build mercury_rpc_go_build)
     # lore_vcs.cc parses .lore/config.toml with toml++; the library is internal
     # (not installed), so the PRIVATE link keeps toml++ out of the SDK surface.
     target_link_libraries(mercury_editor_lib PRIVATE mercury_tomlplusplus)
-    # The MCP transport bridge's generated C++ side; its Rust counterpart is
-    # in the editor Rust archive (mercury_rust_editor).
-    target_sources(mercury_editor_lib PRIVATE ${MERCURY_MCP_BRIDGE_SOURCES})
-    # The MCP host: tool registry, settings plumbing and the .mcp.json writer.
-    file(GLOB MERCURY_MCP_HOST_SOURCES CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/mcp/*.cc")
-    target_sources(mercury_editor_lib PRIVATE ${MERCURY_MCP_HOST_SOURCES})
+    # The RPC host: Go gRPC c-archive, tool registry, settings plumbing, and
+    # per-process instance descriptor management.
+    target_link_libraries(mercury_editor_lib PRIVATE mercury_rpc_go)
+    file(GLOB MERCURY_RPC_HOST_SOURCES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/*.cc")
+    target_sources(mercury_editor_lib PRIVATE ${MERCURY_RPC_HOST_SOURCES})
     # Tool handlers pass nlohmann::json values around; the library is internal
     # to the editor (not installed as a link dependency), like toml++ above.
     target_link_libraries(mercury_editor_lib PRIVATE nlohmann_json::nlohmann_json)
 
-    # The MCP tool groups (editor/mcp/tools/<group>.cc). Each file registers its
-    # tools with a static initializer (MERCURY_MCP_TOOL), which a static
+    # The RPC tool groups (editor/rpc/tools/<group>.cc). Each file registers its
+    # tools with a static initializer (MERCURY_RPC_TOOL), which a static
     # archive drops when nothing references the file. So these are an OBJECT
     # library whose objects are linked straight into the editor and into every
-    # editor-linked executable (mercury_link_mcp_tools), never through an
+    # editor-linked executable (mercury_link_rpc_tools), never through an
     # archive; the glob means a new tool file needs no CMake or registration
     # edit. Same include dirs and definitions as mercury_editor_lib, nlohmann
     # PRIVATE (the tool headers are not installed in the SDK).
-    file(GLOB MERCURY_MCP_TOOL_SOURCES CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/mcp/tools/*.cc")
-    add_library(mercury_mcp_tools OBJECT ${MERCURY_MCP_TOOL_SOURCES})
-    target_include_directories(mercury_mcp_tools PRIVATE
+    file(GLOB MERCURY_RPC_TOOL_SOURCES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/tools/*.cc")
+    add_library(mercury_rpc_tools OBJECT ${MERCURY_RPC_TOOL_SOURCES})
+    target_include_directories(mercury_rpc_tools PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/editor")
-    target_link_libraries(mercury_mcp_tools PRIVATE
+    target_link_libraries(mercury_rpc_tools PRIVATE
             mercury mercury_wx nlohmann_json::nlohmann_json)
 
-    # The agent guide templates (editor/mcp/guides/*.md) are embedded into a
+    # The agent guide templates (editor/rpc/guides/*.md) are embedded into a
     # generated source at build time, so there is no run-time file lookup. The
     # command re-runs when a template or the script changes.
-    file(GLOB MERCURY_MCP_GUIDE_TEMPLATES CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/mcp/guides/*.md")
-    set(MERCURY_MCP_GUIDES_CC
-            "${CMAKE_CURRENT_BINARY_DIR}/generated/mcp_guide_templates.cc")
+    file(GLOB MERCURY_RPC_GUIDE_TEMPLATES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/guides/*.md")
+    set(MERCURY_RPC_GUIDES_CC
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/rpc_guide_templates.cc")
     add_custom_command(
-            OUTPUT "${MERCURY_MCP_GUIDES_CC}"
+            OUTPUT "${MERCURY_RPC_GUIDES_CC}"
             COMMAND "${CMAKE_COMMAND}"
-                    "-DGUIDES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/editor/mcp/guides"
-                    "-DOUTPUT=${MERCURY_MCP_GUIDES_CC}"
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedMcpGuides.cmake"
-            DEPENDS ${MERCURY_MCP_GUIDE_TEMPLATES}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedMcpGuides.cmake"
-            COMMENT "Embedding the MCP guide templates"
+                    "-DGUIDES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/guides"
+                    "-DOUTPUT=${MERCURY_RPC_GUIDES_CC}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRpcGuides.cmake"
+            DEPENDS ${MERCURY_RPC_GUIDE_TEMPLATES}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRpcGuides.cmake"
+            COMMENT "Embedding the RPC guide templates"
             VERBATIM)
-    target_sources(mercury_mcp_tools PRIVATE "${MERCURY_MCP_GUIDES_CC}")
+    target_sources(mercury_rpc_tools PRIVATE "${MERCURY_RPC_GUIDES_CC}")
 
-    # mercury_link_mcp_tools(<target>): add the tool objects to an executable
+    # mercury_link_rpc_tools(<target>): add the tool objects to an executable
     # that links mercury_editor_lib. List them before the archives so the
     # symbols they use from mercury_editor_lib are still pulled in.
-    function(mercury_link_mcp_tools TARGET)
-        target_sources(${TARGET} PRIVATE $<TARGET_OBJECTS:mercury_mcp_tools>)
+    function(mercury_link_rpc_tools TARGET)
+        target_sources(${TARGET} PRIVATE $<TARGET_OBJECTS:mercury_rpc_tools>)
     endfunction()
 
     add_executable(mercury_editor editor/main.cc)
     target_link_libraries(mercury_editor PRIVATE mercury_editor_lib)
-    mercury_link_mcp_tools(mercury_editor)
-    # The editor is the only binary with the MCP transport (tokio + rmcp).
-    mercury_link_rust(mercury_editor EDITOR)
+    mercury_link_rpc_tools(mercury_editor)
+    mercury_link_rust(mercury_editor)
     # Editor systems are modules loaded at run time; their engine, editor and
     # wx symbols resolve against this executable, so it exports them. Forcing
     # the archives in also exports symbols the editor itself does not call.
@@ -475,8 +474,7 @@ if (MERCURY_BUILD_TESTS)
 
     # mercury_add_test(<target> [EDITOR] <sources...>)
     #
-    # EDITOR marks tests that link mercury_editor_lib and therefore need the
-    # editor Rust archive (with the MCP transport) instead of the plain one.
+    # EDITOR marks tests that link mercury_editor_lib and its RPC tool handlers.
     function(mercury_add_test TARGET)
         cmake_parse_arguments(TEST "EDITOR" "" "" ${ARGN})
         add_executable(${TARGET} ${TEST_UNPARSED_ARGUMENTS})
@@ -489,8 +487,8 @@ if (MERCURY_BUILD_TESTS)
         gtest_discover_tests(${TARGET} DISCOVERY_MODE PRE_TEST)
         if (TEST_EDITOR)
             target_link_libraries(${TARGET} PRIVATE mercury_editor_lib)
-            mercury_link_mcp_tools(${TARGET})
-            mercury_link_rust(${TARGET} EDITOR)
+            mercury_link_rpc_tools(${TARGET})
+            mercury_link_rust(${TARGET})
         else ()
             target_link_libraries(${TARGET} PRIVATE mercury)
             mercury_link_rust(${TARGET})
@@ -555,7 +553,7 @@ if (MERCURY_BUILD_TESTS)
             tests/filament_smoke_test.cc
             tests/test_paths.h)
 
-    # An example running headlessly, the way the MCP server drives games:
+    # An example running headlessly, the way the RPC tools drive games:
     # load the project, step 30 frames and exit 0 (--headless --frames).
     add_test(NAME mercury_player_headless_frames
             COMMAND roll_a_ball
@@ -565,8 +563,8 @@ if (MERCURY_BUILD_TESTS)
     if (MERCURY_BUILD_EDITOR)
         add_executable(editor_smoke tests/editor_smoke.cc)
         target_link_libraries(editor_smoke PRIVATE mercury_editor_lib)
-        mercury_link_mcp_tools(editor_smoke)
-        mercury_link_rust(editor_smoke EDITOR)
+        mercury_link_rpc_tools(editor_smoke)
+        mercury_link_rust(editor_smoke)
         set_target_properties(editor_smoke PROPERTIES EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} editor_smoke)
 
@@ -583,8 +581,8 @@ if (MERCURY_BUILD_TESTS)
                 EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
                 editor_extension_unload_smoke)
-        mercury_link_mcp_tools(editor_extension_unload_smoke)
-        mercury_link_rust(editor_extension_unload_smoke EDITOR)
+        mercury_link_rpc_tools(editor_extension_unload_smoke)
+        mercury_link_rust(editor_extension_unload_smoke)
 
         # The New Script dialog is modal; this smoke drives it with CallAfter
         # and creates all four kinds through EditorScene.
@@ -592,8 +590,8 @@ if (MERCURY_BUILD_TESTS)
                 tests/new_script_dialog_smoke.cc)
         target_link_libraries(new_script_dialog_smoke
                 PRIVATE mercury_editor_lib)
-        mercury_link_mcp_tools(new_script_dialog_smoke)
-        mercury_link_rust(new_script_dialog_smoke EDITOR)
+        mercury_link_rpc_tools(new_script_dialog_smoke)
+        mercury_link_rust(new_script_dialog_smoke)
         set_target_properties(new_script_dialog_smoke PROPERTIES
                 EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
@@ -606,32 +604,32 @@ if (MERCURY_BUILD_TESTS)
                 tests/trust_systems_dialog_smoke.cc)
         target_link_libraries(trust_systems_dialog_smoke
                 PRIVATE mercury_editor_lib)
-        mercury_link_mcp_tools(trust_systems_dialog_smoke)
-        mercury_link_rust(trust_systems_dialog_smoke EDITOR)
+        mercury_link_rpc_tools(trust_systems_dialog_smoke)
+        mercury_link_rust(trust_systems_dialog_smoke)
         set_target_properties(trust_systems_dialog_smoke PROPERTIES
                 EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
                 trust_systems_dialog_smoke)
 
-        # The preferences dialog is modal; this smoke flips to its MCP tab,
-        # applies and cancels through EditorScene's MCP host.
-        add_executable(mcp_prefs_dialog_smoke
-                tests/mcp_prefs_dialog_smoke.cc)
-        target_link_libraries(mcp_prefs_dialog_smoke
+        # The preferences dialog is modal; this smoke flips to its CLI / gRPC
+        # tab, applies and cancels through EditorScene's RPC host.
+        add_executable(rpc_prefs_dialog_smoke
+                tests/rpc_prefs_dialog_smoke.cc)
+        target_link_libraries(rpc_prefs_dialog_smoke
                 PRIVATE mercury_editor_lib)
-        mercury_link_mcp_tools(mcp_prefs_dialog_smoke)
-        mercury_link_rust(mcp_prefs_dialog_smoke EDITOR)
-        set_target_properties(mcp_prefs_dialog_smoke PROPERTIES
+        mercury_link_rpc_tools(rpc_prefs_dialog_smoke)
+        mercury_link_rust(rpc_prefs_dialog_smoke)
+        set_target_properties(rpc_prefs_dialog_smoke PROPERTIES
                 EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                mcp_prefs_dialog_smoke)
+                rpc_prefs_dialog_smoke)
 
         add_executable(about_dialog_smoke
                 tests/about_dialog_smoke.cc)
         target_link_libraries(about_dialog_smoke
                 PRIVATE mercury_editor_lib)
-        mercury_link_mcp_tools(about_dialog_smoke)
-        mercury_link_rust(about_dialog_smoke EDITOR)
+        mercury_link_rpc_tools(about_dialog_smoke)
+        mercury_link_rust(about_dialog_smoke)
         set_target_properties(about_dialog_smoke PROPERTIES
                 EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
@@ -653,24 +651,27 @@ if (MERCURY_BUILD_TESTS)
         mercury_add_test(project_trust_test EDITOR
                 tests/project_trust_test.cc)
 
-        # The MCP host: registry dispatch, mode re-check, .mcp.json handling,
-        # and the disabled-means-no-socket rule.
-        mercury_add_test(mcp_host_test EDITOR
-                tests/mcp_host_test.cc)
+        # The RPC host: registry dispatch, mode re-check, instance descriptor
+        # management, disabled-means-no-socket rule, and CLI end-to-end checks.
+        mercury_add_test(rpc_host_test EDITOR
+                tests/rpc_host_test.cc)
         # The test includes <nlohmann/json.hpp> directly; mercury_editor_lib
         # links it PRIVATE, so the usage requirement does not propagate.
-        target_link_libraries(mcp_host_test PRIVATE nlohmann_json::nlohmann_json)
+        target_link_libraries(rpc_host_test PRIVATE nlohmann_json::nlohmann_json)
+        target_compile_definitions(rpc_host_test PRIVATE
+                MERCURY_CLI_PATH="${MERCURY_CLI_EXECUTABLE}")
+        add_dependencies(rpc_host_test mercury_cli)
 
-        # The MCP tool groups' tests: every tests/mcp_tools_*_test.cc joins one
+        # The RPC tool groups' tests: every tests/rpc_tools_*_test.cc joins one
         # executable, so a new tool group needs no CMake edit. The glob is
         # re-run on every build (CONFIGURE_DEPENDS); with no matching file no
         # target is made (gtest discovery of an empty executable would fail).
-        file(GLOB MCP_TOOLS_TESTS CONFIGURE_DEPENDS
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp_tools_*_test.cc")
-        if (MCP_TOOLS_TESTS)
-            mercury_add_test(mcp_tools_test EDITOR ${MCP_TOOLS_TESTS}
-                    tests/mcp_tools_fixture.h)
-            target_link_libraries(mcp_tools_test PRIVATE
+        file(GLOB RPC_TOOLS_TESTS CONFIGURE_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/rpc_tools_*_test.cc")
+        if (RPC_TOOLS_TESTS)
+            mercury_add_test(rpc_tools_test EDITOR ${RPC_TOOLS_TESTS}
+                    tests/rpc_tools_fixture.h)
+            target_link_libraries(rpc_tools_test PRIVATE
                     nlohmann_json::nlohmann_json)
         endif ()
 
@@ -717,16 +718,12 @@ if (MERCURY_BUILD_TESTS)
     # The headless player CTest runs the whole mercury_player executable.
     add_dependencies(check mercury_player)
 
-    # The mercury_mcp crate's Rust unit tests (transport start/stop, reply
-    # plumbing). Same env handling as the CMake-driven cargo builds: a
-    # dedicated target dir and no MACOSX_DEPLOYMENT_TARGET, which would break
-    # proc-macro compilation (see cmake/Rust.cmake).
-    add_test(NAME mercury_mcp_cargo_test
-            COMMAND "${CMAKE_COMMAND}" -E env
-                    "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/cargo-test"
-                    "--unset=MACOSX_DEPLOYMENT_TARGET"
-                    "${CARGO_EXECUTABLE}" test -p mercury_mcp --locked
-                    --manifest-path "${MERCURY_ENGINE_SOURCE_DIR}/Cargo.toml")
+    # Run the Go unit & gRPC server tests inside cli/.
+    if (NOT EMSCRIPTEN)
+        add_test(NAME mercury_go_test
+                COMMAND "${GO_EXECUTABLE}" test -v ./...
+                WORKING_DIRECTORY "${MERCURY_ENGINE_SOURCE_DIR}/cli")
+    endif ()
 endif ()
 
 # --------------------------------------------------------------------------
@@ -738,7 +735,7 @@ endif ()
 # the same tree into <app>/Contents/Resources/sdk.
 # --------------------------------------------------------------------------
 
-# Example projects, read through mercury://examples (the MCP resources).
+# Example projects, read through mercury://examples (the RPC resources).
 # They live inside the SDK so an agent without a source checkout can read
 # them, and double as the fixtures the packaged editor tests use.
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples/"
@@ -754,14 +751,12 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/editor/"
         DESTINATION sdk/include/editor
         COMPONENT sdk
         FILES_MATCHING PATTERN "*.h"
-        # The MCP registry's headers pass nlohmann::json values around and
-        # tool_host.h is cxx-bridge-only; the SDK installs mcp/mcp_host.h,
-        # which stays plain C++ (the pimpl keeps the Rust side in mcp_host.cc).
-        PATTERN "mcp/tool_registry.h" EXCLUDE
-        PATTERN "mcp/json_util.h" EXCLUDE
-        PATTERN "mcp/tool_host.h" EXCLUDE
-        # The tool groups' headers (scene_json.h includes nlohmann/json).
-        PATTERN "mcp/tools" EXCLUDE)
+        # The RPC registry's headers pass nlohmann::json values around; the
+        # SDK installs rpc/rpc_host.h, which stays plain C++ (the pimpl keeps
+        # the Go c-archive bridge in rpc_host.cc).
+        PATTERN "rpc/tool_registry.h" EXCLUDE
+        PATTERN "rpc/json_util.h" EXCLUDE
+        PATTERN "rpc/tools" EXCLUDE)
 # wxWidgets headers, so editor systems build without a wx development install.
 # (The module still resolves wx symbols against the running editor.)
 # wxWidgets_INCLUDE_DIRS only has the setup.h directory on macOS; the headers
@@ -789,9 +784,8 @@ install(DIRECTORY "${MERCURY_GENERATED_DIR}/"
         DESTINATION sdk/include
         COMPONENT sdk
         FILES_MATCHING PATTERN "*.h"
-        # The cxx bridge for the MCP transport is internal: it pulls in
-        # mcp/tool_host.h, which the SDK does not install.
-        PATTERN "mercury/mcp/bridge.rs.h" EXCLUDE)
+        # The Go c-archive header for the RPC server is internal to the editor.
+        PATTERN "mercury/rpc/libmercury_rpc.h" EXCLUDE)
 if (MERCURY_CXX_INCLUDE_DIR)
     install(FILES "${MERCURY_CXX_INCLUDE_DIR}/cxx.h"
             DESTINATION sdk/include COMPONENT sdk)
@@ -829,13 +823,13 @@ foreach (INCLUDE_DIR
             DESTINATION sdk/include COMPONENT sdk)
 endforeach ()
 
-# Static archives. Filament builds in its own tree. The editor Rust archive
-# (with the MCP transport) is never installed: SDK games link the plain one.
+# Static archives. Filament builds in its own tree. The Go RPC archive
+# (editor-only) is never installed: SDK games link the plain engine archives.
 install(DIRECTORY "${CMAKE_BINARY_DIR}/lib/"
         DESTINATION sdk/lib COMPONENT sdk
         FILES_MATCHING PATTERN "*.a"
         PATTERN "libmercury_editor_lib.a" EXCLUDE
-        PATTERN "libmercury_rust_editor.a" EXCLUDE
+        PATTERN "libmercury_rpc.a" EXCLUDE
         PATTERN "libgtest.a" EXCLUDE
         PATTERN "libgtest_main.a" EXCLUDE
         PATTERN "libgmock.a" EXCLUDE

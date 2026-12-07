@@ -49,7 +49,7 @@ class PlaySession {
   bool IsBusy() const { return state_ != State::kIdle; }
   bool IsRunning() const { return state_ == State::kRunning; }
 
-  // Sends one live input command line to the running game (MCP play_input).
+  // Sends one live input command line to the running game (RPC play_input).
   // The game must have been launched with MERCURY_INPUT_STDIN=1, which
   // StartGame does. False when no game is running or the write fails.
   bool WriteInput(const std::string& line) {

@@ -271,12 +271,12 @@ log_line("  build   : $build_dir");
 
 unless ($skip_build || $opt{executable}) {
     my $cmake = which('cmake');
-    fail("CMake was not found; install it with ./scripts/setup_project.pl")
+    fail("CMake was not found; install it with `mercury setup`")
         unless $cmake;
-    # The editor bundle also carries the player, so Play and Build Game work
-    # on a machine that has no engine checkout or compiler.
+    # The editor bundle also carries the player and mercury CLI, so Play,
+    # Build Game, and CLI automation work without an engine checkout.
     my @targets = ($opt{target} eq 'editor'
-        ? ('mercury_editor', 'mercury_player')
+        ? ('mercury_editor', 'mercury_player', 'mercury_cli')
         : ('mercury_player'));
     log_line("Building " . join(' ', @targets) . " (Release)");
     # The deployment target must match LSMinimumSystemVersion below. CMake
@@ -300,11 +300,16 @@ my $real_exe = abs_path($source_exe);
 fail("the build did not produce $source_exe") unless defined $real_exe && -f $real_exe;
 
 my $real_player;
+my $real_cli;
 if ($opt{target} eq 'editor') {
     my $source_player = File::Spec->catfile($build_bin, 'mercury_player');
     $real_player = abs_path($source_player);
     fail("the build did not produce $source_player")
         unless defined $real_player && -f $real_player;
+    my $source_cli = File::Spec->catfile($build_bin, 'mercury');
+    $real_cli = abs_path($source_cli);
+    fail("the build did not produce $source_cli")
+        unless defined $real_cli && -f $real_cli;
 }
 
 # --------------------------------------------------------------------------
@@ -328,10 +333,14 @@ if ($opt{target} eq 'player' && which('strip')) {
 # The editor runs games and packages them through mercury_player, so a released
 # editor has to carry it (PlaySession looks next to the editor).
 my $player;
+my $cli_bin;
 if ($opt{target} eq 'editor') {
     $player = File::Spec->catfile($macos, 'mercury_player');
     copy($real_player, $player) or fail("cannot copy $real_player: $!");
     chmod 0755, $player or fail("cannot chmod $player: $!");
+    $cli_bin = File::Spec->catfile($macos, 'mercury');
+    copy($real_cli, $cli_bin) or fail("cannot copy $real_cli: $!");
+    chmod 0755, $cli_bin or fail("cannot chmod $cli_bin: $!");
 }
 
 my $icon_file;
@@ -884,7 +893,7 @@ sub bundle_engine_resources {
 # rules (see the top-level CMakeLists.txt).
 sub bundle_sdk {
     my $cmake = which('cmake');
-    fail("CMake was not found; install it with ./scripts/setup_project.pl")
+    fail("CMake was not found; install it with `mercury setup`")
         unless $cmake;
 
     # A Debug build carries debug symbols in every archive; the SDK is meant
@@ -1105,7 +1114,7 @@ sub bundle_dependencies {
             my $resolved = resolve_dependency($dep, $binary);
             if (!defined $resolved) {
                 fail("cannot find $dep needed by " . basename($binary)
-                    . "; install it (see ./scripts/setup_project.pl)");
+                    . "; install it (see `mercury setup`)");
             }
             my $dest = copy_dependency($resolved);
             my $base = basename($dest);
@@ -1202,6 +1211,7 @@ sub sign_bundle {
         sign_file($path, $identity, $hardened);
     }
     sign_file($player, $identity, $hardened) if defined $player;
+    sign_file($cli_bin, $identity, $hardened) if defined $cli_bin;
     sign_file($exe, $identity, $hardened);
     sign_file($app_dir, $identity, $hardened);
 }
@@ -1275,6 +1285,8 @@ sub verify_bundle {
         # player and the engine's loose resources.
         fail("missing Contents/MacOS/mercury_player")
             unless defined $player && -f $player;
+        fail("missing Contents/MacOS/mercury")
+            unless defined $cli_bin && -f $cli_bin;
         for my $required (qw(ui materials)) {
             my $dir = File::Spec->catdir($res, $required);
             fail("missing Contents/Resources/$required") unless -d $dir;

@@ -1,0 +1,376 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "rpc/rpc_host.h"
+
+#include <wx/app.h>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <format>
+#include <random>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <nlohmann/json.hpp>
+
+#include "console.h"
+#include "editor_scene.h"
+#include "editor_settings.h"
+#include "mercury/rpc/libmercury_rpc.h"
+#include "project/project.h"
+#include "rpc/json_util.h"
+#include "rpc/tool_registry.h"
+#include "version.h"
+
+namespace Mercury {
+
+namespace rpc {
+
+RpcHost::Dispatcher& DispatcherSlot() {
+  static RpcHost::Dispatcher dispatcher;
+  return dispatcher;
+}
+
+std::uint32_t CurrentPid() {
+#if defined(_WIN32)
+  return static_cast<std::uint32_t>(_getpid());
+#else
+  return static_cast<std::uint32_t>(::getpid());
+#endif
+}
+
+std::string IsoNowUtc() {
+  const auto now = std::chrono::system_clock::now();
+  const auto secs = std::chrono::floor<std::chrono::seconds>(now);
+  return std::format("{:%Y-%m-%dT%H:%M:%SZ}", secs);
+}
+
+void CompleteReplyRaw(std::uint64_t reply_id, bool ok,
+                      const std::string& result_json,
+                      const std::vector<Png>& images) {
+  std::vector<MercuryRpcImage> c_images;
+  c_images.reserve(images.size());
+  for (const auto& img : images) {
+    c_images.push_back(MercuryRpcImage{
+        img.data.empty() ? nullptr : img.data.data(),
+        img.data.size(),
+        img.label.c_str(),
+    });
+  }
+  MercuryRpcCompleteReply(
+      reply_id, ok ? 1 : 0,
+      result_json.empty() ? nullptr : const_cast<char*>(result_json.data()),
+      result_json.size(), c_images.empty() ? nullptr : c_images.data(),
+      c_images.size());
+}
+
+void CompleteError(std::uint64_t reply_id, std::string_view message) {
+  nlohmann::json error{{"error", message}};
+  CompleteReplyRaw(reply_id, false, error.dump(), {});
+}
+
+// ---------------------------------------------------------------------------
+// The C++ tool host the Go gRPC server calls into.
+//
+// InvokeCallback runs on a Go goroutine. It copies all arguments out, then
+// queues the work onto the UI thread via DispatcherSlot() or
+// wxTheApp->CallAfter, guarded by the alive token.
+// ---------------------------------------------------------------------------
+
+class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
+ public:
+  ToolHostState(EditorScene& scene, std::shared_ptr<bool> alive,
+                std::shared_ptr<CallTracker> tracker)
+      : scene_(scene), alive_(std::move(alive)), tracker_(std::move(tracker)) {}
+
+  void HandleInvoke(std::uint64_t reply_id, std::string name,
+                    std::string args) const {
+    auto self = shared_from_this();
+    const auto run = [self, reply_id, name = std::move(name),
+                      args = std::move(args)]() {
+      if (!*self->alive_) {
+        CompleteError(reply_id, "editor shutting down");
+        return;
+      }
+      nlohmann::json parsed;
+      if (!ParseJson(args, parsed) ||
+          (!parsed.is_null() && !parsed.is_object())) {
+        CompleteError(reply_id, "the tool arguments are not a JSON object");
+        return;
+      }
+      ToolDone done =
+          self->tracker_->Track([self, reply_id](ToolResult result) {
+            if (!*self->alive_) {
+              CompleteError(reply_id, "editor shutting down");
+              return;
+            }
+            CompleteReplyRaw(reply_id, result.ok, result.result.dump(),
+                             result.images);
+          });
+      ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
+                                           std::move(done));
+    };
+
+    if (RpcHost::Dispatcher dispatcher = DispatcherSlot()) {
+      dispatcher(run);
+      return;
+    }
+    if (wxTheApp) {
+      wxTheApp->CallAfter([run]() { run(); });
+      return;
+    }
+    CompleteError(reply_id, "the editor is not available");
+  }
+
+ private:
+  EditorScene& scene_;
+  std::shared_ptr<bool> alive_;
+  std::shared_ptr<CallTracker> tracker_;
+};
+
+extern "C" void InvokeCallback(void* user_data, std::uint64_t reply_id,
+                               const char* tool, size_t tool_len,
+                               const char* args_json, size_t args_len) {
+  auto* state_ptr = static_cast<std::shared_ptr<ToolHostState>*>(user_data);
+  if (!state_ptr || !*state_ptr) {
+    CompleteError(reply_id, "the editor is not available");
+    return;
+  }
+  std::string name(tool ? tool : "", tool_len);
+  std::string args(args_json ? args_json : "", args_len);
+  (*state_ptr)->HandleInvoke(reply_id, std::move(name), std::move(args));
+}
+
+}  // namespace rpc
+
+// ----------------------------------------------------------------- Impl ----
+
+struct RpcHost::Impl {
+  EditorScene& scene;
+  Console& console;
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+  std::shared_ptr<rpc::CallTracker> tracker =
+      std::make_shared<rpc::CallTracker>();
+  std::unique_ptr<std::shared_ptr<rpc::ToolHostState>> host_holder;
+
+  std::uint64_t handle = 0;
+  bool running = false;
+  std::string url;
+  std::string last_error;
+  std::uint16_t port = 0;
+  bool ephemeral = true;
+  bool allow_edits = true;
+  std::string token;
+  std::filesystem::path instance_file;
+
+  std::string NewToken() const {
+    std::array<std::uint8_t, 32> bytes{};
+    std::random_device device;
+    for (auto& byte : bytes) {
+      byte = static_cast<std::uint8_t>(device() & 0xff);
+    }
+    std::string out;
+    out.reserve(64);
+    for (const std::uint8_t byte : bytes) {
+      out += std::format("{:02x}", byte);
+    }
+    return out;
+  }
+
+  std::pair<std::string, std::string> ProjectMetadata() const {
+    if (auto project = scene.GetProject()) {
+      return {project->GetName(), project->GetRoot().string()};
+    }
+    return {{}, {}};
+  }
+
+  void ApplySettings() {
+    if (const char* disabled = std::getenv("MERCURY_RPC_DISABLE");
+        disabled && std::string_view(disabled) == "1") {
+      Stop();
+      return;
+    }
+
+    EditorSettings& settings = scene.Settings();
+    if (!settings.rpc_enabled) {
+      Stop();
+      return;
+    }
+
+    const bool restart =
+        !running || ephemeral != settings.rpc_ephemeral ||
+        allow_edits != settings.rpc_allow_edits ||
+        (!settings.rpc_ephemeral &&
+         port != static_cast<std::uint16_t>(settings.rpc_port));
+    if (!restart) {
+      RefreshMetadata();
+      return;
+    }
+    Stop();
+    Start(settings);
+  }
+
+  void RefreshMetadata() {
+    if (!running || handle == 0) return;
+    const auto [proj_name, proj_root] = ProjectMetadata();
+    const bool read_only = !scene.Settings().rpc_allow_edits;
+    MercuryRpcUpdateMetadata(handle, const_cast<char*>(proj_name.c_str()),
+                             const_cast<char*>(proj_root.c_str()),
+                             read_only ? 1 : 0);
+    WriteInstanceFile();
+  }
+
+  bool Start(const EditorSettings& settings) {
+    token = NewToken();
+    const std::uint16_t requested_port =
+        settings.rpc_ephemeral ? 0
+                               : static_cast<std::uint16_t>(settings.rpc_port);
+    const bool read_only = !settings.rpc_allow_edits;
+    const auto [proj_name, proj_root] = ProjectMetadata();
+    const std::uint32_t pid = rpc::CurrentPid();
+
+    host_holder = std::make_unique<std::shared_ptr<rpc::ToolHostState>>(
+        std::make_shared<rpc::ToolHostState>(scene, alive, tracker));
+
+    char* err_msg = nullptr;
+    handle = MercuryRpcStartServer(
+        requested_port, read_only ? 1 : 0, const_cast<char*>(token.c_str()),
+        const_cast<char*>(MERCURY_VERSION_STRING), pid,
+        const_cast<char*>(proj_name.c_str()),
+        const_cast<char*>(proj_root.c_str()), host_holder.get(),
+        &rpc::InvokeCallback, &err_msg);
+
+    if (handle == 0 && requested_port != 0) {
+      const std::string first_err = err_msg ? err_msg : "unknown error";
+      if (err_msg) {
+        MercuryRpcFreeString(err_msg);
+        err_msg = nullptr;
+      }
+      console.Warn(std::format(
+          "CLI / gRPC: port {} is busy ({}); using an ephemeral port instead",
+          requested_port, first_err));
+      handle = MercuryRpcStartServer(
+          0, read_only ? 1 : 0, const_cast<char*>(token.c_str()),
+          const_cast<char*>(MERCURY_VERSION_STRING), pid,
+          const_cast<char*>(proj_name.c_str()),
+          const_cast<char*>(proj_root.c_str()), host_holder.get(),
+          &rpc::InvokeCallback, &err_msg);
+    }
+
+    if (handle == 0) {
+      last_error = err_msg ? err_msg : "could not start gRPC server";
+      if (err_msg) MercuryRpcFreeString(err_msg);
+      host_holder.reset();
+      running = false;
+      url.clear();
+      token.clear();
+      console.Error("CLI / gRPC: could not start the server: " + last_error);
+      return false;
+    }
+
+    char* raw_url = MercuryRpcServerUrl(handle);
+    if (raw_url) {
+      url = raw_url;
+      MercuryRpcFreeString(raw_url);
+    }
+
+    running = true;
+    port = requested_port;
+    ephemeral = settings.rpc_ephemeral;
+    allow_edits = settings.rpc_allow_edits;
+    last_error.clear();
+    console.Info("CLI / gRPC server listening at " + url);
+    WriteInstanceFile();
+    return true;
+  }
+
+  void Stop() {
+    if (tracker->FailAll(*alive ? "the RPC server stopped"
+                                : "editor shutting down") > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (handle != 0) {
+      MercuryRpcStopServer(handle);
+      handle = 0;
+    }
+    host_holder.reset();
+    running = false;
+    url.clear();
+    token.clear();
+    RemoveInstanceFile();
+  }
+
+  void WriteInstanceFile() {
+    if (!running || url.empty() || token.empty()) return;
+    const std::uint32_t pid = rpc::CurrentPid();
+    const std::filesystem::path dir = EditorSettings::ConfigDir() / "instances";
+    const std::filesystem::path target = dir / (std::to_string(pid) + ".json");
+    const auto [proj_name, proj_root] = ProjectMetadata();
+
+    nlohmann::json doc{
+        {"pid", pid},
+        {"endpoint", url},
+        {"token", token},
+        {"project_name", proj_name},
+        {"project_root", proj_root},
+        {"editor_version", MERCURY_VERSION_STRING},
+        {"read_only", !scene.Settings().rpc_allow_edits},
+        {"started_at", rpc::IsoNowUtc()},
+    };
+
+    std::string error;
+    if (rpc::WritePrivateJsonFile(target, doc, &error)) {
+      instance_file = target;
+    } else {
+      console.Error("CLI / gRPC: could not write instance file: " + error);
+    }
+  }
+
+  void RemoveInstanceFile() {
+    if (instance_file.empty()) return;
+    std::error_code ec;
+    std::filesystem::remove(instance_file, ec);
+    instance_file.clear();
+  }
+};
+
+RpcHost::RpcHost(EditorScene& scene, Console& console)
+    : impl_(std::make_unique<Impl>(Impl{scene, console})) {}
+
+RpcHost::~RpcHost() {
+  *impl_->alive = false;
+  Stop();
+}
+
+std::string RpcHost::Url() const { return impl_->url; }
+
+bool RpcHost::Running() const { return impl_->running; }
+
+std::string RpcHost::LastError() const { return impl_->last_error; }
+
+std::filesystem::path RpcHost::InstanceFilePath() const {
+  return impl_->instance_file;
+}
+
+void RpcHost::SetDispatcherForTest(Dispatcher dispatcher) {
+  rpc::DispatcherSlot() = std::move(dispatcher);
+}
+
+void RpcHost::ApplySettings() { impl_->ApplySettings(); }
+
+void RpcHost::RefreshMetadata() { impl_->RefreshMetadata(); }
+
+void RpcHost::Stop() { impl_->Stop(); }
+
+}  // namespace Mercury

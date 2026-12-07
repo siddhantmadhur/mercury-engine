@@ -330,8 +330,6 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
                  ".mercury/\n"
                  ".clangd\n"
                  "compile_commands.json\n"
-                 "# MCP bearer token written by the editor\n"
-                 ".mcp.json\n"
                  "# Machine-specific SDK path\n"
                  "CMakeUserPresets.json\n",
                  error)) {

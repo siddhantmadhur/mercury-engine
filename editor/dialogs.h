@@ -60,8 +60,8 @@ bool ShowReleaseBuildDialog(
  */
 bool EnsureNativeProjectTrusted(wxWindow* parent, EditorScene& scene);
 
-// Preferences: General (external script editor & Lore VCS) and MCP (local
-// server for AI tools) tabs.
+// Preferences: General (external script editor & Lore VCS) and CLI / gRPC
+// (local server for the `mercury` CLI) tabs.
 bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene);
 
 // Trust prompt for a project whose system/ folder contains native editor

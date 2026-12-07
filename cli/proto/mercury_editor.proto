@@ -1,0 +1,120 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+syntax = "proto3";
+
+package mercury.rpc.v1;
+
+option go_package = "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1;rpcv1";
+
+service EditorService {
+  rpc Ping(PingRequest) returns (PingResponse);
+  rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfoResponse);
+  rpc ListTools(ListToolsRequest) returns (ListToolsResponse);
+  rpc InvokeTool(InvokeToolRequest) returns (InvokeToolResponse);
+  rpc ListResources(ListResourcesRequest) returns (ListResourcesResponse);
+  rpc ReadResource(ReadResourceRequest) returns (ReadResourceResponse);
+  rpc StreamConsole(StreamConsoleRequest) returns (stream ConsoleEntry);
+  rpc StreamPlayLogs(StreamPlayLogsRequest) returns (stream ConsoleEntry);
+}
+
+message PingRequest {}
+
+message PingResponse {
+  bool pong = 1;
+  string editor_version = 2;
+}
+
+message GetServerInfoRequest {}
+
+message ServerInfoResponse {
+  string version = 1;
+  string endpoint = 2;
+  bool read_only = 3;
+  uint32 tool_count = 4;
+  uint32 pid = 5;
+  string project_name = 6;
+  string project_root = 7;
+}
+
+message ToolInfo {
+  string name = 1;
+  string description = 2;
+  string mode = 3;
+  uint32 timeout_secs = 4;
+  string input_schema_json = 5;
+}
+
+message ListToolsRequest {}
+
+message ListToolsResponse {
+  repeated ToolInfo tools = 1;
+}
+
+message ImagePng {
+  bytes data = 1;
+  string label = 2;
+}
+
+message InvokeToolRequest {
+  string tool = 1;
+  string args_json = 2;
+}
+
+message InvokeToolResponse {
+  bool ok = 1;
+  string result_json = 2;
+  repeated ImagePng images = 3;
+}
+
+message ResourceInfo {
+  string uri = 1;
+  string name = 2;
+  string mime_type = 3;
+  string description = 4;
+}
+
+message ResourceTemplateInfo {
+  string uri_template = 1;
+  string name = 2;
+  string mime_type = 3;
+}
+
+message ListResourcesRequest {}
+
+message ListResourcesResponse {
+  repeated ResourceInfo resources = 1;
+  repeated ResourceTemplateInfo templates = 2;
+}
+
+message ReadResourceRequest {
+  string uri = 1;
+}
+
+message ResourceContent {
+  string uri = 1;
+  string mime_type = 2;
+  string text = 3;
+}
+
+message ReadResourceResponse {
+  repeated ResourceContent contents = 1;
+}
+
+message StreamConsoleRequest {
+  optional uint64 cursor = 1;
+  string min_level = 2;
+}
+
+message StreamPlayLogsRequest {
+  optional uint64 cursor = 1;
+  repeated string levels = 2;
+}
+
+message ConsoleEntry {
+  uint64 seq = 1;
+  string level = 2;
+  string source = 3;
+  string text = 4;
+}

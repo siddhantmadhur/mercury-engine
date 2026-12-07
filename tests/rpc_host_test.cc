@@ -1,0 +1,498 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Tests of the editor's RPC host: tool registry dispatch, mode enforcement,
+// EditorSettings rpc_* defaults & persistence, instance descriptor lifecycle
+// and permissions, async call completion/shutdown, and end-to-end execution of
+// the real `mercury` CLI binary against a live RpcHost gRPC server.
+
+#include "rpc/rpc_host.h"
+
+#include <gtest/gtest.h>
+
+#if !defined(_WIN32)
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "editor_scene.h"
+#include "editor_settings.h"
+#include "os/process.h"
+#include "project/project.h"
+#include "rpc/json_util.h"
+#include "rpc/tool_registry.h"
+#include "templates.h"
+
+namespace fs = std::filesystem;
+using namespace Mercury;
+using Mercury::rpc::ToolRegistry;
+using Mercury::rpc::ToolResult;
+
+namespace {
+
+fs::path TempDir(const char* name) {
+  const fs::path dir =
+      fs::temp_directory_path() /
+      (std::string(name) + "_" + std::to_string(std::random_device{}()));
+  fs::create_directories(dir);
+  return dir;
+}
+
+#if !defined(_WIN32)
+class ConfigHomeGuard {
+ public:
+  explicit ConfigHomeGuard(const fs::path& config_dir) : dir_(config_dir) {
+    const char* previous = std::getenv("XDG_CONFIG_HOME");
+    had_previous_ = previous != nullptr;
+    previous_ = previous ? previous : "";
+    setenv("XDG_CONFIG_HOME", dir_.string().c_str(), 1);
+  }
+  ~ConfigHomeGuard() {
+    if (had_previous_) {
+      setenv("XDG_CONFIG_HOME", previous_.c_str(), 1);
+    } else {
+      unsetenv("XDG_CONFIG_HOME");
+    }
+  }
+
+ private:
+  fs::path dir_;
+  bool had_previous_ = false;
+  std::string previous_;
+};
+
+struct TestScene {
+  explicit TestScene(const fs::path& config_dir) : guard(config_dir) {}
+
+  ConfigHomeGuard guard;
+  EditorScene scene;
+};
+
+class UiQueue {
+ public:
+  UiQueue() {
+    RpcHost::SetDispatcherForTest([this](std::function<void()> fn) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      queue_.push_back(std::move(fn));
+    });
+  }
+  ~UiQueue() { RpcHost::SetDispatcherForTest({}); }
+
+  void PumpOnce() {
+    std::vector<std::function<void()>> batch;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      batch.swap(queue_);
+    }
+    for (auto& fn : batch) fn();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::vector<std::function<void()>> queue_;
+};
+
+std::uint16_t FreePort() {
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return 0;
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    ::close(fd);
+    return 0;
+  }
+  socklen_t length = sizeof(address);
+  ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length);
+  const std::uint16_t port = ntohs(address.sin_port);
+  ::close(fd);
+  return port;
+}
+
+struct CliRunResult {
+  int exit_code = -1;
+  std::string output;
+};
+
+CliRunResult RunCliPumpingUi(const std::vector<std::string>& args,
+                             const fs::path& xdg_config_home, UiQueue& ui) {
+  os::Process proc;
+  std::string error;
+  std::vector<std::string> full_args;
+  full_args.push_back(MERCURY_CLI_PATH);
+  full_args.insert(full_args.end(), args.begin(), args.end());
+
+  const std::vector<std::string> env = {
+      "XDG_CONFIG_HOME=" + xdg_config_home.string(),
+  };
+  if (!proc.Start(full_args, {}, &error, env)) {
+    ADD_FAILURE() << "failed to start mercury CLI: " << error;
+    return {};
+  }
+
+  std::string combined;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+    ui.PumpOnce();
+    for (const std::string& line : proc.TakeOutput()) {
+      combined += line + "\n";
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  if (proc.IsRunning()) {
+    proc.Kill();
+    ADD_FAILURE() << "mercury CLI timed out";
+    return {-1, combined};
+  }
+  for (const std::string& line : proc.TakeOutput()) {
+    combined += line + "\n";
+  }
+  return {proc.GetExitCode().value_or(-1), combined};
+}
+
+class AsyncPingGuard {
+ public:
+  AsyncPingGuard() {
+    ToolRegistry::Instance().RegisterAsync(
+        "ping", rpc::ToolMode::kRead,
+        [this](EditorScene&, const nlohmann::json&, rpc::ToolDone done) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          done_ = std::move(done);
+          started_ = true;
+        });
+  }
+  ~AsyncPingGuard() {
+    ToolRegistry::Instance().Register(
+        "ping", rpc::ToolMode::kRead, [](EditorScene&, const nlohmann::json&) {
+          return ToolResult{
+              true,
+              nlohmann::json{{"pong", true}, {"editor_version", "restored"}},
+              {}};
+        });
+  }
+
+  bool Started() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return started_;
+  }
+
+  rpc::ToolDone TakeDone() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::move(done_);
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  bool started_ = false;
+  rpc::ToolDone done_;
+};
+#endif  // !_WIN32
+
+ToolResult WriteTool(EditorScene&, const nlohmann::json&) {
+  return ToolResult{true, nlohmann::json{{"did", true}}, {}};
+}
+
+ToolResult EchoTool(EditorScene& scene, const nlohmann::json& args) {
+  return ToolResult{true,
+                    nlohmann::json{{"echo", args.value("text", std::string())},
+                                   {"project", scene.GetProject() != nullptr}},
+                    {}};
+}
+
+}  // namespace
+
+MERCURY_RPC_TOOL("rpc_host_test_write", kWrite, &WriteTool);
+MERCURY_RPC_TOOL("rpc_host_test_echo", kRead, &EchoTool);
+
+TEST(RpcHostTest, RegistryDispatchAndModeCheck) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "uses XDG_CONFIG_HOME";
+#endif
+  TestScene test(TempDir("rpc_dispatch"));
+
+  auto echo = ToolRegistry::Instance().Invoke(test.scene, "rpc_host_test_echo",
+                                              nlohmann::json{{"text", "hi"}});
+  EXPECT_TRUE(echo.ok);
+  EXPECT_EQ(echo.result["echo"], "hi");
+  EXPECT_EQ(echo.result["project"], false);
+
+  auto unknown = ToolRegistry::Instance().Invoke(
+      test.scene, "definitely_not_a_tool", nlohmann::json::object());
+  EXPECT_FALSE(unknown.ok);
+  EXPECT_EQ(unknown.result["error"], "unknown tool definitely_not_a_tool");
+
+  test.scene.Settings().rpc_allow_edits = false;
+  auto denied = ToolRegistry::Instance().Invoke(
+      test.scene, "rpc_host_test_write", nlohmann::json::object());
+  EXPECT_FALSE(denied.ok);
+
+  test.scene.Settings().rpc_allow_edits = true;
+  auto allowed = ToolRegistry::Instance().Invoke(
+      test.scene, "rpc_host_test_write", nlohmann::json::object());
+  EXPECT_TRUE(allowed.ok);
+  EXPECT_EQ(allowed.result["did"], true);
+}
+
+TEST(RpcHostTest, BuiltinPingAndResourcesAnswer) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "uses XDG_CONFIG_HOME";
+#endif
+  TestScene test(TempDir("rpc_builtin"));
+
+  auto ping = ToolRegistry::Instance().Invoke(test.scene, "ping",
+                                              nlohmann::json::object());
+  EXPECT_TRUE(ping.ok);
+  EXPECT_EQ(ping.result["pong"], true);
+
+  auto list = ToolRegistry::Instance().Invoke(test.scene, "__resources/list",
+                                              nlohmann::json::object());
+  EXPECT_TRUE(list.ok);
+  EXPECT_TRUE(list.result["resources"].is_array());
+  EXPECT_TRUE(list.result["templates"].is_array());
+
+  auto read = ToolRegistry::Instance().Invoke(test.scene, "__resources/read",
+                                              nlohmann::json{{"uri", "bad"}});
+  EXPECT_FALSE(read.ok);
+}
+
+TEST(RpcHostTest, SettingsDefaultsAndPersistence) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "uses XDG_CONFIG_HOME";
+#endif
+  const fs::path config = TempDir("rpc_settings");
+  ConfigHomeGuard guard(config);
+  {
+    EditorSettings defaults;
+    EXPECT_TRUE(defaults.rpc_enabled);
+    EXPECT_EQ(defaults.rpc_port, 49152);
+    EXPECT_TRUE(defaults.rpc_ephemeral);
+    EXPECT_TRUE(defaults.rpc_allow_edits);
+
+    defaults.rpc_enabled = false;
+    defaults.rpc_port = 50001;
+    defaults.rpc_ephemeral = false;
+    defaults.rpc_allow_edits = false;
+    ASSERT_TRUE(defaults.Save());
+  }
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_FALSE(loaded.rpc_enabled);
+  EXPECT_EQ(loaded.rpc_port, 50001);
+  EXPECT_FALSE(loaded.rpc_ephemeral);
+  EXPECT_FALSE(loaded.rpc_allow_edits);
+}
+
+#if !defined(_WIN32)
+TEST(RpcHostTest, DisabledServerLeavesNoSocketAndNoInstanceFile) {
+  TestScene test(TempDir("rpc_disabled"));
+  test.scene.Settings().rpc_enabled = false;
+  test.scene.Settings().rpc_port = FreePort();
+  test.scene.Rpc().ApplySettings();
+  EXPECT_FALSE(test.scene.Rpc().Running());
+  EXPECT_TRUE(test.scene.Rpc().Url().empty());
+  EXPECT_TRUE(test.scene.Rpc().InstanceFilePath().empty());
+}
+
+TEST(RpcHostTest, InstanceDescriptorLifecycleAndPermissions) {
+  const fs::path config = TempDir("rpc_instance");
+  auto test = std::make_unique<TestScene>(config);
+  test->scene.Settings().rpc_enabled = true;
+  test->scene.Settings().rpc_ephemeral = true;
+  test->scene.Settings().rpc_allow_edits = true;
+  test->scene.Rpc().ApplySettings();
+
+  ASSERT_TRUE(test->scene.Rpc().Running());
+  EXPECT_TRUE(test->scene.Rpc().LastError().empty());
+  EXPECT_EQ(test->scene.Rpc().Url().find("http://127.0.0.1:"), 0u);
+
+  const fs::path inst_file = test->scene.Rpc().InstanceFilePath();
+  ASSERT_FALSE(inst_file.empty());
+  ASSERT_TRUE(fs::exists(inst_file));
+
+  struct stat st{};
+  ASSERT_EQ(::stat(inst_file.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+
+  nlohmann::json inst;
+  ASSERT_TRUE(rpc::ReadJsonFile(inst_file, inst));
+  EXPECT_EQ(inst["endpoint"], test->scene.Rpc().Url());
+  EXPECT_EQ(inst["token"].get<std::string>().size(), 64u);
+  EXPECT_EQ(inst["read_only"], false);
+
+  // Opening a project updates the instance descriptor metadata.
+  std::string err;
+  const fs::path proj_dir = TempDir("rpc_instance_proj");
+  const fs::path mproj =
+      Templates::CreateProject(proj_dir, "RpcInstanceTest", false, &err);
+  ASSERT_FALSE(mproj.empty()) << err;
+  ASSERT_TRUE(test->scene.OpenProject(mproj));
+
+  ASSERT_TRUE(rpc::ReadJsonFile(inst_file, inst));
+  EXPECT_EQ(inst["project_name"], "RpcInstanceTest");
+  EXPECT_FALSE(inst["project_root"].get<std::string>().empty());
+
+  // Destruction removes the instance file cleanly.
+  test.reset();
+  EXPECT_FALSE(fs::exists(inst_file));
+}
+
+TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
+  const fs::path config = TempDir("rpc_cli_e2e");
+  TestScene test(config);
+  UiQueue ui;
+
+  std::string err;
+  const fs::path proj_dir = TempDir("rpc_cli_proj");
+  const fs::path mproj =
+      Templates::CreateProject(proj_dir, "CliE2eGame", false, &err);
+  ASSERT_FALSE(mproj.empty()) << err;
+  ASSERT_TRUE(test.scene.OpenProject(mproj));
+
+  test.scene.Settings().rpc_enabled = true;
+  test.scene.Settings().rpc_ephemeral = true;
+  test.scene.Settings().rpc_allow_edits = true;
+  test.scene.Rpc().ApplySettings();
+  ASSERT_TRUE(test.scene.Rpc().Running());
+
+  // 1. Auto-discovery via `mercury editors --json`.
+  auto editors = RunCliPumpingUi({"editors", "--json"}, config, ui);
+  ASSERT_EQ(editors.exit_code, 0) << editors.output;
+  auto editors_json = nlohmann::json::parse(editors.output);
+  ASSERT_EQ(editors_json.size(), 1u);
+  EXPECT_EQ(editors_json[0]["project_name"], "CliE2eGame");
+
+  // 2. `mercury ping --json`
+  auto ping = RunCliPumpingUi({"ping", "--json"}, config, ui);
+  ASSERT_EQ(ping.exit_code, 0) << ping.output;
+  auto ping_json = nlohmann::json::parse(ping.output);
+  EXPECT_EQ(ping_json["pong"], true);
+
+  // 3. `mercury info --json`
+  auto info = RunCliPumpingUi({"info", "--json"}, config, ui);
+  ASSERT_EQ(info.exit_code, 0) << info.output;
+  auto info_json = nlohmann::json::parse(info.output);
+  EXPECT_EQ(info_json["tool_count"], 32);
+  EXPECT_EQ(info_json["read_only"], false);
+  EXPECT_EQ(info_json["project_name"], "CliE2eGame");
+
+  // 4. `mercury state --json`
+  auto state = RunCliPumpingUi({"state", "--json"}, config, ui);
+  ASSERT_EQ(state.exit_code, 0) << state.output;
+  auto state_json = nlohmann::json::parse(state.output);
+  EXPECT_EQ(state_json["project"]["name"], "CliE2eGame");
+  EXPECT_EQ(state_json["rpc"]["read_only"], false);
+
+  // 5. `mercury resources list --json`
+  auto res_list = RunCliPumpingUi({"resources", "list", "--json"}, config, ui);
+  ASSERT_EQ(res_list.exit_code, 0) << res_list.output;
+  auto res_json = nlohmann::json::parse(res_list.output);
+  EXPECT_TRUE(res_json["resources"].is_array());
+  EXPECT_FALSE(res_json["resources"].empty());
+
+  // 6. Read-only mode blocks write tools via gRPC.
+  test.scene.Settings().rpc_allow_edits = false;
+  test.scene.Rpc().ApplySettings();
+  auto denied =
+      RunCliPumpingUi({"call", "save_map", "{}", "--json"}, config, ui);
+  EXPECT_NE(denied.exit_code, 0);
+  EXPECT_NE(denied.output.find("read-only"), std::string::npos)
+      << denied.output;
+
+  // 7. Wrong bearer token via --endpoint is rejected.
+  auto bad_auth = RunCliPumpingUi(
+      {"ping", "--endpoint", test.scene.Rpc().Url(), "--token", "wrong-token"},
+      config, ui);
+  EXPECT_NE(bad_auth.exit_code, 0);
+
+  test.scene.Rpc().Stop();
+}
+
+TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
+  const fs::path config = TempDir("rpc_cli_async");
+  auto test = std::make_unique<TestScene>(config);
+  UiQueue ui;
+  AsyncPingGuard async_ping;
+
+  test->scene.Settings().rpc_enabled = true;
+  test->scene.Settings().rpc_ephemeral = true;
+  test->scene.Rpc().ApplySettings();
+  ASSERT_TRUE(test->scene.Rpc().Running());
+
+  // Start CLI ping in background, wait for handler to capture done, complete
+  // it.
+  os::Process proc;
+  std::string err;
+  ASSERT_TRUE(proc.Start({MERCURY_CLI_PATH, "ping", "--json"}, {}, &err,
+                         {"XDG_CONFIG_HOME=" + config.string()}))
+      << err;
+
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!async_ping.Started() && std::chrono::steady_clock::now() < deadline) {
+    ui.PumpOnce();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(async_ping.Started());
+
+  rpc::ToolDone done = async_ping.TakeDone();
+  ASSERT_TRUE(static_cast<bool>(done));
+  done(ToolResult{
+      true, nlohmann::json{{"pong", true}, {"editor_version", "async"}}, {}});
+  rpc::CallTracker::SetAssertOnDoubleDone(false);
+  done(ToolResult{false, nlohmann::json{{"error", "double"}}, {}});
+  rpc::CallTracker::SetAssertOnDoubleDone(true);
+
+  while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(proc.GetExitCode(), std::optional<int>(0));
+
+  // Now test shutdown while an async call is still open.
+  AsyncPingGuard async_ping2;
+  os::Process proc2;
+  ASSERT_TRUE(proc2.Start({MERCURY_CLI_PATH, "ping", "--json"}, {}, &err,
+                          {"XDG_CONFIG_HOME=" + config.string()}))
+      << err;
+  const auto deadline2 =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!async_ping2.Started() &&
+         std::chrono::steady_clock::now() < deadline2) {
+    ui.PumpOnce();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(async_ping2.Started());
+  rpc::ToolDone late_done = async_ping2.TakeDone();
+
+  // Destroying the scene must fail open calls quickly without hanging.
+  test.reset();
+  while (proc2.IsRunning() && std::chrono::steady_clock::now() < deadline2) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(proc2.IsRunning());
+  EXPECT_NE(proc2.GetExitCode(), std::optional<int>(0));
+
+  // Calling done after host death is a harmless no-op.
+  late_done(ToolResult{true, nlohmann::json{{"pong", true}}, {}});
+}
+#endif  // !_WIN32

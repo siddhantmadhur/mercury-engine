@@ -76,13 +76,11 @@ void EditorSettings::Load() {
 #endif
     pack_size_mb = static_cast<int>(
         std::max<int64_t>(0, editor->properties.GetInt("pack_size_mb", 256)));
-    mcp_enabled = editor->properties.GetBool("mcp_enabled", false);
-    mcp_port = static_cast<int>(std::clamp<int64_t>(
-        editor->properties.GetInt("mcp_port", 49152), 0, 65535));
-    mcp_ephemeral = editor->properties.GetBool("mcp_ephemeral", false);
-    mcp_allow_edits = editor->properties.GetBool("mcp_allow_edits", false);
-    mcp_write_config = editor->properties.GetBool("mcp_write_config", true);
-    mcp_token = editor->properties.GetString("mcp_token");
+    rpc_enabled = editor->properties.GetBool("rpc_enabled", true);
+    rpc_port = static_cast<int>(std::clamp<int64_t>(
+        editor->properties.GetInt("rpc_port", 49152), 0, 65535));
+    rpc_ephemeral = editor->properties.GetBool("rpc_ephemeral", true);
+    rpc_allow_edits = editor->properties.GetBool("rpc_allow_edits", true);
   }
   if (auto windows = document.Find("windows")) {
     show_ui_builder = windows->properties.GetBool("ui_builder", false);
@@ -129,12 +127,10 @@ bool EditorSettings::Save() const {
   editor.Set("show_metal_hud", show_metal_hud);
 #endif
   editor.Set("pack_size_mb", static_cast<int64_t>(pack_size_mb));
-  editor.Set("mcp_enabled", mcp_enabled);
-  editor.Set("mcp_port", static_cast<int64_t>(mcp_port));
-  editor.Set("mcp_ephemeral", mcp_ephemeral);
-  editor.Set("mcp_allow_edits", mcp_allow_edits);
-  editor.Set("mcp_write_config", mcp_write_config);
-  editor.Set("mcp_token", mcp_token);
+  editor.Set("rpc_enabled", rpc_enabled);
+  editor.Set("rpc_port", static_cast<int64_t>(rpc_port));
+  editor.Set("rpc_ephemeral", rpc_ephemeral);
+  editor.Set("rpc_allow_edits", rpc_allow_edits);
   mtext::Array projects;
   for (const auto& path : recent_projects) projects.emplace_back(path);
   document.Add("recent").properties.Set("projects", projects);

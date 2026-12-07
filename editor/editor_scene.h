@@ -27,7 +27,7 @@
 #include "editor_settings.h"
 #include "input_actions_window.h"
 #include "lore_vcs.h"
-#include "mcp/mcp_host.h"
+#include "rpc/rpc_host.h"
 #include "overlay_canvas.h"
 #include "play_session.h"
 #include "project/asset_database.h"
@@ -114,7 +114,7 @@ class EditorScene : public MapScene {
   /**
    * @brief The whole Scene-viewport camera state, as one value
    *
-   * Tools that move the camera (the MCP `capture_viewport` tool) take a copy
+   * Tools that move the camera (the RPC `capture_viewport` tool) take a copy
    * with GetViewState(), change it with SetViewState(), and restore the copy
    * afterwards, so a capture never leaves the editor looking somewhere else.
    */
@@ -212,7 +212,7 @@ class EditorScene : public MapScene {
   // whole tree.
   uint64_t HierarchyRevision() const { return hierarchy_revision_; }
   // For code that adds, removes, renames or reparents nodes in GetMap()
-  // directly (the MCP scene tools) instead of through CreateNode and friends:
+  // directly (the RPC scene tools) instead of through CreateNode and friends:
   // tells the hierarchy panel to rebuild.
   void NotifyHierarchyChanged() { ++hierarchy_revision_; }
   // Bumped whenever the rendered scene/overlay view changes (camera, tools,
@@ -284,11 +284,11 @@ class EditorScene : public MapScene {
   UIBuilder& UIBuilderRef() { return ui_builder_; }
   InputActionsWindow& InputActionsRef() { return input_actions_; }
   LoreVcs& LoreRef() { return lore_; }
-  // The opt-in MCP server; see mcp/mcp_host.h.
-  McpHost& Mcp() { return mcp_; }
+  // The local gRPC server; see rpc/rpc_host.h.
+  RpcHost& Rpc() { return rpc_; }
   // Expires when the editor starts shutting this scene down (the start of
   // OnDestroy, before the subsystems stop) or when the scene is destroyed.
-  // Work that outlives one UI-thread callback (an async MCP tool, a timer)
+  // Work that outlives one UI-thread callback (an async RPC tool, a timer)
   // holds the weak_ptr and checks lock() before it touches the scene.
   std::weak_ptr<const void> LifetimeToken() const { return lifetime_; }
 
@@ -324,7 +324,7 @@ class EditorScene : public MapScene {
   ViewState GetViewState() const;
   void SetViewState(const ViewState& state);
   // World-space bounds of a node from its collider, physics mesh or model,
-  // including the oriented box used by the spatial MCP queries. False when the
+  // including the oriented box used by the spatial RPC queries. False when the
   // node has no usable bounds. Does not affect picking or gizmo drawing.
   bool GetNodeWorldBounds(kEntityId entity, NodeWorldBounds& out);
   bool GetNodeWorldBounds(const MapNode& node, NodeWorldBounds& out);
@@ -416,8 +416,9 @@ class EditorScene : public MapScene {
   UIBuilder ui_builder_{console_};
   InputActionsWindow input_actions_{console_};
   LoreVcs lore_{console_, settings_};
-  // The MCP server host; declared after console_ so its reference is valid.
-  McpHost mcp_{*this, console_};
+  // The local gRPC server host; declared after console_ so its reference is
+  // valid.
+  RpcHost rpc_{*this, console_};
 
   Map map_;
   std::string map_path_;

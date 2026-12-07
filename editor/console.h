@@ -63,7 +63,7 @@ class Console {
   std::vector<Line> Snapshot();
   size_t GetVersion();  // changes whenever a line is added or cleared
 
-  // Sequence numbers, for readers that poll (the MCP read_console tool). Every
+  // Sequence numbers, for readers that poll (the RPC read_console tool). Every
   // line added gets the next number, starting at 0, and a number is never
   // reused: not after the oldest lines are dropped at kMaxLines, not after
   // Clear(). A "cursor" is the number of the first line a reader has not seen.

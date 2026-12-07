@@ -17,10 +17,10 @@
  * --dump-schema writes the fields of every script and exits (the editor runs
  * this after each build so its Inspector knows the scripts).
  * --dump-engine-schema writes the engine's own component types as JSON
- * (the MCP server and other tooling read it); --validate reports project
- * problems; --inspect-asset prints one asset as JSON. --headless renders
- * offscreen without a window, and --frames N steps exactly N frames and exits
- * 0, which lets tests and automation run a game headlessly.
+ * (the `mercury` CLI / RPC server and other tooling read it); --validate
+ * reports project problems; --inspect-asset prints one asset as JSON.
+ * --headless renders offscreen without a window, and --frames N steps exactly N
+ * frames and exits 0, which lets tests and automation run a game headlessly.
  */
 #ifndef MERCURY_PLAYER_PLAYER_H
 #define MERCURY_PLAYER_PLAYER_H

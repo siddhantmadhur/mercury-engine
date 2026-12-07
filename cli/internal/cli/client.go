@@ -1,0 +1,255 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	"git.smadhur.dev/mercury/cli/internal/catalogue"
+	"git.smadhur.dev/mercury/cli/internal/discovery"
+	"git.smadhur.dev/mercury/cli/internal/rpcserver"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+)
+
+func (a *App) resolveInstance() (discovery.Instance, error) {
+	cwd, _ := os.Getwd()
+	if a.InstancesDir != "" {
+		return discovery.ResolveInDir(a.InstancesDir, a.targetOpts(), cwd)
+	}
+	return discovery.Resolve(a.targetOpts(), cwd)
+}
+
+func (a *App) listInstances() ([]discovery.Instance, error) {
+	if a.InstancesDir != "" {
+		return discovery.ListLiveInDir(a.InstancesDir)
+	}
+	return discovery.ListLive()
+}
+
+func (a *App) connect() (rpcv1.EditorServiceClient, discovery.Instance, func(), error) {
+	inst, err := a.resolveInstance()
+	if err != nil {
+		return nil, discovery.Instance{}, nil, err
+	}
+	target := strings.TrimPrefix(inst.Endpoint, "http://")
+	target = strings.TrimPrefix(target, "https://")
+
+	conn, err := grpc.NewClient(
+		target,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(rpcserver.MaxMessageBytes),
+			grpc.MaxCallSendMsgSize(rpcserver.MaxMessageBytes),
+		),
+	)
+	if err != nil {
+		return nil, discovery.Instance{}, nil, fmt.Errorf("connect to %s: %w", inst.Endpoint, err)
+	}
+	cleanup := func() { _ = conn.Close() }
+	return rpcv1.NewEditorServiceClient(conn), inst, cleanup, nil
+}
+
+func (a *App) authContext(parent context.Context, inst discovery.Instance, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx := parent
+	if inst.Token != "" {
+		ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+inst.Token))
+	}
+	if a.Timeout > 0 {
+		d = a.Timeout
+	}
+	if d > 0 {
+		return context.WithTimeout(ctx, d)
+	}
+	return context.WithCancel(ctx)
+}
+
+func toolTimeout(tool string) time.Duration {
+	if spec, ok := catalogue.Find(tool); ok {
+		return time.Duration(spec.TimeoutSecs+5) * time.Second
+	}
+	return time.Duration(catalogue.DefaultTimeoutSecs+5) * time.Second
+}
+
+func (a *App) invokeTool(parent context.Context, tool string, args any) (*rpcv1.InvokeToolResponse, error) {
+	client, inst, cleanup, err := a.connect()
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	var argsJSON string
+	switch v := args.(type) {
+	case nil:
+		argsJSON = "{}"
+	case string:
+		if strings.TrimSpace(v) == "" {
+			argsJSON = "{}"
+		} else {
+			argsJSON = v
+		}
+	default:
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("marshal %s args: %w", tool, err)
+		}
+		argsJSON = string(raw)
+	}
+
+	ctx, cancel := a.authContext(parent, inst, toolTimeout(tool))
+	defer cancel()
+
+	resp, err := client.InvokeTool(ctx, &rpcv1.InvokeToolRequest{
+		Tool:     tool,
+		ArgsJson: argsJSON,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.GetOk() {
+		var errBody struct {
+			Error      string `json:"error"`
+			Suggestion string `json:"suggestion"`
+		}
+		if json.Unmarshal([]byte(resp.GetResultJson()), &errBody) == nil && errBody.Error != "" {
+			if a.JSON {
+				_, _ = fmt.Fprintln(a.Stdout, prettyJSONString(resp.GetResultJson()))
+				return nil, &ToolError{Message: errBody.Error, Suggestion: errBody.Suggestion, AlreadyJSON: true}
+			}
+			return nil, &ToolError{Message: errBody.Error, Suggestion: errBody.Suggestion}
+		}
+		if a.JSON {
+			_, _ = fmt.Fprintln(a.Stdout, prettyJSONString(resp.GetResultJson()))
+			return nil, &ToolError{Message: resp.GetResultJson(), AlreadyJSON: true}
+		}
+		return nil, errors.New(resp.GetResultJson())
+	}
+	return resp, nil
+}
+
+func (a *App) invokeAndDecode(parent context.Context, tool string, args any, dst any) (string, error) {
+	resp, err := a.invokeTool(parent, tool, args)
+	if err != nil {
+		return "", err
+	}
+	if dst != nil {
+		if err := json.Unmarshal([]byte(resp.GetResultJson()), dst); err != nil {
+			return resp.GetResultJson(), fmt.Errorf("parse %s response: %w", tool, err)
+		}
+	}
+	return resp.GetResultJson(), nil
+}
+
+func readJSONInput(inline string, filePath string, stdin io.Reader) (string, error) {
+	switch {
+	case inline == "-":
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	case strings.HasPrefix(inline, "@"):
+		raw, err := os.ReadFile(strings.TrimPrefix(inline, "@"))
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	case inline != "":
+		return inline, nil
+	case filePath == "-":
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	case filePath != "":
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	default:
+		return "", nil
+	}
+}
+
+func parseNodeSelector(pathArg string, uid uint64, uidSet bool) (map[string]any, error) {
+	if uidSet && pathArg != "" {
+		return nil, errors.New("specify either a node path or --uid, not both")
+	}
+	if uidSet {
+		return map[string]any{"uid": uid}, nil
+	}
+	if pathArg != "" {
+		return map[string]any{"path": pathArg}, nil
+	}
+	return nil, errors.New("a node path or --uid is required")
+}
+
+func parseOpNodeSelector(pathArg string, uid uint64, uidSet bool, alias string) (map[string]any, error) {
+	count := 0
+	if pathArg != "" {
+		count++
+	}
+	if uidSet {
+		count++
+	}
+	if alias != "" {
+		count++
+	}
+	if count == 0 {
+		return nil, errors.New("specify a node path, --uid, or alias")
+	}
+	if count > 1 {
+		return nil, errors.New("specify only one of node path, --uid, or alias")
+	}
+	if alias != "" {
+		return map[string]any{"alias": alias}, nil
+	}
+	return parseNodeSelector(pathArg, uid, uidSet)
+}
+
+func parseFloatList(s string, expected int) ([]float64, error) {
+	parts := strings.Split(s, ",")
+	if len(parts) != expected {
+		return nil, fmt.Errorf("expected %d comma-separated numbers, got %q", expected, s)
+	}
+	out := make([]float64, expected)
+	for i, p := range parts {
+		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid number %q: %w", p, err)
+		}
+		out[i] = v
+	}
+	return out, nil
+}
+
+func parseSetAssignments(pairs []string) (map[string]any, error) {
+	out := make(map[string]any, len(pairs))
+	for _, pair := range pairs {
+		k, rawVal, ok := strings.Cut(pair, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("invalid assignment %q (expected key=value)", pair)
+		}
+		var val any
+		if err := json.Unmarshal([]byte(rawVal), &val); err != nil {
+			// Fall back to treating unquoted scalar as string.
+			val = rawVal
+		}
+		out[strings.TrimSpace(k)] = val
+	}
+	return out, nil
+}

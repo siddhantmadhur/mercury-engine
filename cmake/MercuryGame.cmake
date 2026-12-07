@@ -58,8 +58,8 @@ function(mercury_add_game TARGET)
     add_executable(${TARGET} ${GAME_MAIN} ${GAME_SCRIPTS} ${GAME_SOURCES})
     target_include_directories(${TARGET} PRIVATE "${GAME_PROJECT}/src")
     target_link_libraries(${TARGET} PRIVATE mercury)
-    # Games always link the plain Rust archive; the MCP transport is
-    # editor-only (see cmake/Rust.cmake).
+    # Games always link the plain Rust archive; the Go gRPC server is
+    # editor-only (see cmake/Go.cmake).
     mercury_link_rust(${TARGET})
     if (EMSCRIPTEN)
         mercury_apply_emscripten_link_options(${TARGET})

@@ -1163,7 +1163,7 @@ bool InspectTexture(const fs::path& file, const std::string& res_path,
 bool InspectAudioClip(const fs::path& file, const std::string& res_path,
                       std::string* json_out, std::string* error) {
   // A decoder without an audio device: miniaudio reads the file's headers
-  // only, which keeps an MCP call cheap and works for packed files too.
+  // only, which keeps an RPC call cheap and works for packed files too.
   const auto bytes = os::ReadBytes(file);
   if (!bytes) {
     if (error) *error = std::format("could not read {}", res_path);

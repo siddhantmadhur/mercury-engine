@@ -218,7 +218,7 @@ class Application : public RenderHost {
   };
   std::vector<PendingDump> pending_dumps_;
 
-  // Live input from the MCP play_input tool. PlaySession launches the game
+  // Live input from the RPC play_input tool. PlaySession launches the game
   // with MERCURY_INPUT_STDIN=1 and writes one command per line to its stdin.
   bool stdin_input_ = false;
   std::string stdin_buffer_;

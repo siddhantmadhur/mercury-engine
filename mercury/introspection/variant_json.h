@@ -11,7 +11,7 @@
  * editor). Public introspection headers stay plain std types.
  *
  * The one JSON encoding of a property value, shared by the introspection
- * schema (EngineSchemaJson, InspectAsset) and the editor's MCP tools, so a
+ * schema (EngineSchemaJson, InspectAsset) and the editor's RPC tools, so a
  * value reads the same wherever a client sees it.
  */
 #ifndef MERCURY_INTROSPECTION_VARIANT_JSON_H

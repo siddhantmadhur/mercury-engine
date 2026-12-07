@@ -63,7 +63,7 @@ The editor has a Hierarchy, Inspector, Scene view, Project browser and Console. 
 
 Run a project without the editor with its built game executable (or `./build/release/bin/mercury_player <project.mproj> [--map res://maps/x.mmap]` for engine-only projects). `--dump-schema file` writes the project's component schema.
 
-The player also has options the MCP server and other automation use; every one of them that prints does so on stdout, so the output can be parsed:
+The player also has options the `mercury` CLI and other automation use; every one of them that prints does so on stdout, so the output can be parsed:
 
 - `--dump-engine-schema [file|-]` writes the engine's own component types as JSON and exits. `-` or no value means stdout. Unlike `--dump-schema` it needs no project.
 - `--validate [--json]` reports the project's problems as text (or JSON) and exits 1 when there are errors, 0 otherwise.

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Parsing tests for the input script: the commands the player and the MCP
+// Parsing tests for the input script: the commands the player and the RPC
 // play tools accept, including `hold` and `wait map`.
 
 #include <gtest/gtest.h>

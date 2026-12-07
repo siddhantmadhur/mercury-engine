@@ -102,8 +102,8 @@ TEST(EditorTemplates, NewProjectHasSrcAndGeneratedBuildFiles) {
   EXPECT_NE(ignores.find(".mercury/"), std::string::npos);
   EXPECT_NE(ignores.find(".clangd"), std::string::npos);
   EXPECT_NE(ignores.find("compile_commands.json"), std::string::npos);
-  // The MCP bearer token and the machine-local SDK preset are never committed.
-  EXPECT_NE(ignores.find(".mcp.json"), std::string::npos);
+  // The machine-local SDK preset is never committed.
+  EXPECT_EQ(ignores.find(".mcp.json"), std::string::npos);
   EXPECT_NE(ignores.find("CMakeUserPresets.json"), std::string::npos);
   EXPECT_TRUE(fs::exists(root / "CMakeUserPresets.json"));
 }

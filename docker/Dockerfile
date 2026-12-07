@@ -1,8 +1,8 @@
 # Build environment for Mercury Engine CI (Linux / Vulkan backend).
 #
-# Everything scripts/setup_project.pl would install on Ubuntu is baked in here
-# so CI jobs do not spend time on apt-get/rustup/cargo install. Keep this in
-# sync with install_apt() in scripts/setup_project.pl.
+# Everything `mercury setup` would install on Ubuntu is baked in here so CI jobs
+# do not spend time on apt-get/rustup/cargo/go install. Keep this in sync with
+# installApt() in cli/internal/setup/setup.go.
 #
 # The image is built and pushed to the GitLab container registry by the
 # `build-image-job` in .gitlab-ci.yml whenever something under docker/ changes.
@@ -11,6 +11,7 @@ FROM ubuntu:24.04
 ARG DEBIAN_FRONTEND=noninteractive
 ARG LLVM_VERSION=20
 ARG CXXBRIDGE_VERSION=1.0.205
+ARG GO_VERSION=1.27.1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget gnupg \
@@ -61,3 +62,11 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && cargo install cxxbridge-cmd --version ${CXXBRIDGE_VERSION} --locked \
     && rm -rf ${CARGO_HOME}/registry ${CARGO_HOME}/git \
     && chmod -R a+rwX ${RUSTUP_HOME} ${CARGO_HOME}
+
+# Go toolchain (editor gRPC c-archive + mercury CLI).
+ENV PATH=/usr/local/go/bin:$PATH
+RUN arch="$(dpkg --print-architecture)" \
+    && curl --proto '=https' --tlsv1.2 -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" \
+        -o /tmp/go.tar.gz \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm -f /tmp/go.tar.gz

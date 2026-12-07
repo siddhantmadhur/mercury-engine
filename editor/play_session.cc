@@ -231,7 +231,7 @@ bool PlaySession::StartGame() {
     args.push_back(map_);
   }
   std::vector<std::string> environment;
-  // Lets the MCP play_input tool write commands to the game's stdin.
+  // Lets the RPC play_input tool write commands to the game's stdin.
   environment.emplace_back("MERCURY_INPUT_STDIN=1");
   // The game's liveness snapshot for play_status.
   if (status_path_.empty()) {

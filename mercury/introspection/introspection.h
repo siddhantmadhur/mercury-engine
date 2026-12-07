@@ -6,7 +6,7 @@
  * introspection.h
  *
  * The engine's introspection API: what the engine knows about itself, in the
- * forms tools need. The MCP server (and the editor panels that share its
+ * forms tools need. The RPC server (and the editor panels that share its
  * work) consumes this; it is also usable from any process that links mercury.
  *
  * Three questions, one namespace:

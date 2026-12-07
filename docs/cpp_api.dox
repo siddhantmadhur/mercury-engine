@@ -532,7 +532,7 @@ The `Mercury_DIR` cache variable in the generated presets reads
 `$env{MERCURY_SDK}/cmake`; pass `-DMercury_DIR` to override it. A Vulkan SDK
 (headers and loader) is required at configure time; the packaged editor ships
 the MoltenVK runtime, but C++ builds still need `find_package(Vulkan)` to
-succeed. `scripts/setup_project.pl` installs it on a development machine.
+succeed. `mercury setup` installs it on a development machine.
 
 @section cpp_api_new_script The New Script dialog
 

@@ -8,7 +8,7 @@
  * The non-UI half of InputActionsWindow::WriteHeader: generate the C++
  * header named by an InputActionsDesc and write it only when generation reports
  * no errors. The window keeps its console messages and its revision
- * bookkeeping; other callers (the MCP authoring tools) use this directly so
+ * bookkeeping; other callers (the RPC authoring tools) use this directly so
  * there is one generator and one WriteIfChanged rule.
  */
 #ifndef MERCURY_EDITOR_INPUT_ACTIONS_CODEGEN_UTIL_H

@@ -27,7 +27,7 @@
  *   <frame> quit
  *   # comments and blank lines are ignored
  *
- * Live commands (the MCP play_input tool, one per stdin line) use the same
+ * Live commands (the RPC play_input tool, one per stdin line) use the same
  * command names without the leading frame number, plus "hold <key> <frames>"
  * and "wait map". They apply on the frame the line is read.
  *
@@ -81,7 +81,7 @@ class InputScript {
   void Apply(uint64_t frame, InputManager& input, GLFWwindow* window,
              const Hooks& hooks);
 
-  // Live command channel (MCP play_input): parses one command line without
+  // Live command channel (RPC play_input): parses one command line without
   // a frame number and queues it for the current frame. `hold` and `wait map`
   // keep state, so ApplyLiveFrame must be called every frame.
   bool ApplyLiveLine(const std::string& line, uint64_t frame,

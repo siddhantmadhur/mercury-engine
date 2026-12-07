@@ -217,7 +217,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   RegisterBuiltinTypes();
   Mercury::rust::Init();
 
-  // The engine's own component types as JSON, for MCP clients and tooling.
+  // The engine's own component types as JSON, for RPC clients and tooling.
   // They do not depend on the project, so this works without one.
   if (!engine_schema_path.empty()) {
     const std::string schema = introspection::EngineSchemaJson();
@@ -331,7 +331,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   auto application = std::make_unique<DefaultApplication>(
       project->GetWindowTitle(), static_cast<float>(project->GetWindowWidth()),
       static_cast<float>(project->GetWindowHeight()));
-  // Offscreen rendering: no window or swapchain, frames still render (MCP
+  // Offscreen rendering: no window or swapchain, frames still render (RPC
   // clients and tests read screenshots back through the editor's hosted API).
   if (headless) application->EnableHeadlessMode(true);
   auto scene = std::make_unique<MapScene>(project, MapScene::Mode::kPlay);

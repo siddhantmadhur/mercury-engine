@@ -1,0 +1,827 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Package catalogue holds the canonical list of Mercury editor RPC tools,
+// their Read/Write/Exec modes, reply timeouts, descriptions, and JSON schemas.
+package catalogue
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// DefaultTimeoutSecs is the default RPC timeout for tools that do not ask for
+// a longer one. Tool calls queue onto the editor's UI thread.
+const DefaultTimeoutSecs uint32 = 30
+
+// Mode describes what a tool may do to the editor or project.
+type Mode string
+
+const (
+	ModeRead  Mode = "read"
+	ModeWrite Mode = "write"
+	ModeExec  Mode = "exec"
+)
+
+// ToolSpec describes one editor RPC tool.
+type ToolSpec struct {
+	Name            string
+	Description     string
+	Mode            Mode
+	TimeoutSecs     uint32
+	InputSchemaJSON string
+}
+
+// IsReadOnly reports whether this tool is allowed when the server is in
+// read-only mode.
+func (s ToolSpec) IsReadOnly() bool {
+	return s.Mode == ModeRead
+}
+
+func spec(name, description string, mode Mode, timeoutSecs uint32, schema map[string]any) ToolSpec {
+	if timeoutSecs == 0 {
+		timeoutSecs = DefaultTimeoutSecs
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		panic(fmt.Sprintf("invalid schema for %s: %v", name, err))
+	}
+	return ToolSpec{
+		Name:            name,
+		Description:     description,
+		Mode:            mode,
+		TimeoutSecs:     timeoutSecs,
+		InputSchemaJSON: string(raw),
+	}
+}
+
+func emptyObjSchema() map[string]any {
+	return map[string]any{
+		"type":       "object",
+		"properties": map[string]any{},
+	}
+}
+
+func objSchema(props map[string]any, required []string, defs map[string]any) map[string]any {
+	out := map[string]any{
+		"type":       "object",
+		"properties": props,
+	}
+	if len(required) > 0 {
+		out["required"] = required
+	}
+	if len(defs) > 0 {
+		out["$defs"] = defs
+	}
+	return out
+}
+
+func nodeSelectorDef() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "A reference to one node of the open map: give exactly one of uid and path.",
+		"properties": map[string]any{
+			"uid": map[string]any{
+				"description": "The node's uid, from any tool result (uid). Stable while the editor is running and the node exists; not saved in the map file. A number or a decimal string.",
+				"anyOf": []any{
+					map[string]any{"type": "integer", "minimum": 0},
+					map[string]any{"type": "string"},
+				},
+			},
+			"path": map[string]any{
+				"type":        "string",
+				"description": "The node's full path starting at the root's name, such as \"Root/Player/Camera\". The engine's own form without the root (\"Player/Camera\", and \".\" for the root) is accepted too.",
+			},
+		},
+	}
+}
+
+func opNodeSelectorDef() map[string]any {
+	def := nodeSelectorDef()
+	props := def["properties"].(map[string]any)
+	props["alias"] = map[string]any{
+		"type":        "string",
+		"description": "The id an earlier create or instantiate_prefab operation of the SAME batch gave its node. Only valid inside apply_scene_operations.",
+	}
+	return def
+}
+
+func transformArgsDef() map[string]any {
+	vec3 := map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "minItems": 3, "maxItems": 3}
+	vec4 := map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "minItems": 4, "maxItems": 4}
+	pos := cloneMap(vec3)
+	pos["description"] = "Local position [x, y, z] in world units (meters to the physics), relative to the parent."
+	rot := cloneMap(vec3)
+	rot["description"] = "Local rotation as Euler angles [x, y, z] in DEGREES, applied X, then Y, then Z. Give this or rotation_quat, not both."
+	quat := cloneMap(vec4)
+	quat["description"] = "Local rotation as a quaternion [x, y, z, w] (normalized for you; it must not be all zeros). Give this or rotation_euler_degrees, not both."
+	scale := cloneMap(vec3)
+	scale["description"] = "Local scale [x, y, z]; 1 is the original size."
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"position":               pos,
+			"rotation_euler_degrees": rot,
+			"rotation_quat":          quat,
+			"scale":                  scale,
+		},
+	}
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+var allTools = buildAll()
+
+// All returns a copy of the complete tool catalogue.
+func All() []ToolSpec {
+	out := make([]ToolSpec, len(allTools))
+	copy(out, allTools)
+	return out
+}
+
+// Find returns the ToolSpec for the given name, if it exists.
+func Find(name string) (ToolSpec, bool) {
+	for _, t := range allTools {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return ToolSpec{}, false
+}
+
+func buildAll() []ToolSpec {
+	var tools []ToolSpec
+
+	// Core
+	tools = append(tools,
+		spec(
+			"ping",
+			"Checks that the Mercury editor is reachable. Returns {\"pong\":true,\"editor_version\":\"<version>\"}.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"get_server_info",
+			"Returns the editor RPC server's version, endpoint, read-only flag, PID, project info, and tool count.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+	)
+
+	// Scene Read
+	tools = append(tools,
+		spec(
+			"get_editor_state",
+			"Returns a snapshot of the editor: start here to learn what is open. Result includes project ({name, root, main_map} or null), open_map ({path, dirty}), selection ({node, asset}), camera ({target, position, yaw, pitch, distance, view_2d}), play_session_running, rpc ({read_only}), and console ({errors, warnings, latest_cursor}). Engine conventions: +Y is up, right-handed, local transforms relative to parent.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"get_component_schema",
+			"Describes the components and asset types the engine knows, including the open project's scripts. Without `type`, returns {components: [{name, category, is_script}], asset_types: [{name, description}]}. With `type`, returns full field metadata.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"type": map[string]any{
+					"type":        "string",
+					"description": "The exact name of one component or asset type, such as \"Rigidbody\" or \"Material\". Omit to list all types.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"find_nodes",
+			"Finds nodes of the open map by name, component, tag or path prefix; all given filters must match. Returns {nodes: [...], truncated} in map order.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"name_glob": map[string]any{
+					"type":        "string",
+					"description": "Case-insensitive glob matched against node name (* and ?).",
+				},
+				"component": map[string]any{
+					"type":        "string",
+					"description": "Only nodes that have a component of this exact type.",
+				},
+				"tag": map[string]any{
+					"type":        "string",
+					"description": "Only nodes whose tag equals this string exactly.",
+				},
+				"path_prefix": map[string]any{
+					"type":        "string",
+					"description": "Only nodes whose full path starts with this prefix (e.g. \"Root/Enemies/\").",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     1000,
+					"default":     100,
+					"description": "The most nodes to return, 1 to 1000. Defaults to 100.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"get_node",
+			"Describes one node of the open map, including its local transform, components with stored properties, and optionally direct children.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"node": map[string]any{
+					"$ref": "#/$defs/NodeSelector",
+				},
+				"include_components": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Include the node's components with their stored properties. Defaults to true.",
+				},
+				"include_children": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Include the node's direct children as [{name, uid}]. Defaults to false.",
+				},
+			}, []string{"node"}, map[string]any{
+				"NodeSelector": nodeSelectorDef(),
+			}),
+		),
+		spec(
+			"read_console",
+			"Reads the editor's Console: editor messages, engine logs, build and game output. Returns {entries, next_cursor, truncated, dropped}.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"cursor": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"description": "Sequence cursor from previous read_console next_cursor or get_editor_state console.latest_cursor.",
+				},
+				"min_level": map[string]any{
+					"type":        "string",
+					"enum":        []string{"info", "warning", "error"},
+					"description": "Only entries at this level or worse: \"info\", \"warning\", or \"error\".",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     1000,
+					"default":     200,
+					"description": "The most entries to return, 1 to 1000. Defaults to 200.",
+				},
+			}, nil, nil),
+		),
+	)
+
+	// Scene Write
+	tools = append(tools,
+		spec(
+			"apply_scene_operations",
+			"Edits the open map with an atomic, all-or-nothing batch of operations (create, instantiate_prefab, delete, reparent, set_transform, set_property, add_component, remove_component) as one undo step. Supports dry_run validation and intra-batch aliases.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"operations": map[string]any{
+					"type":        "array",
+					"description": "The operations, applied in order (1 to 1000). Later operations can refer to earlier created nodes with {\"alias\": \"<id>\"}.",
+					"items":       map[string]any{"$ref": "#/$defs/Operation"},
+				},
+				"select": map[string]any{
+					"$ref":        "#/$defs/OpNodeSelector",
+					"description": "A node to select in the editor once the batch succeeds (uid, path, or alias).",
+				},
+				"dry_run": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Validate the whole batch without changing the map, selection, or undo history.",
+				},
+			}, []string{"operations"}, map[string]any{
+				"NodeSelector":   nodeSelectorDef(),
+				"OpNodeSelector": opNodeSelectorDef(),
+				"TransformArgs":  transformArgsDef(),
+				"ComponentArgs": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"type"},
+					"properties": map[string]any{
+						"type": map[string]any{"type": "string", "description": "Component type name."},
+						"props": map[string]any{
+							"type":        "object",
+							"description": "Initial property values by field name.",
+						},
+					},
+				},
+				"Operation": map[string]any{
+					"type":        "object",
+					"description": "One scene operation selected by `op` (create, instantiate_prefab, delete, reparent, set_transform, set_property, add_component, remove_component).",
+					"required":    []string{"op"},
+					"properties": map[string]any{
+						"op": map[string]any{
+							"type": "string",
+							"enum": []string{
+								"create", "instantiate_prefab", "delete", "reparent",
+								"set_transform", "set_property", "add_component", "remove_component",
+							},
+							"description": "Operation kind.",
+						},
+					},
+				},
+			}),
+		),
+		spec(
+			"select_node",
+			"Selects a node in the editor's hierarchy and inspector. Allowed in read-only mode.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"node": map[string]any{"$ref": "#/$defs/NodeSelector"},
+			}, []string{"node"}, map[string]any{
+				"NodeSelector": nodeSelectorDef(),
+			}),
+		),
+		spec(
+			"save_map",
+			"Saves the open map to its .mmap file in the project. Returns {\"path\": \"res://...\"}.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"undo",
+			"Undoes the editor's last change to the map. Returns {\"undone\": bool, \"can_undo\": bool, \"can_redo\": bool}.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"redo",
+			"Redoes the change `undo` reverted. Returns {\"redone\": bool, \"can_undo\": bool, \"can_redo\": bool}.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+	)
+
+	// Spatial & Capture
+	vec3Prop := func(desc string) map[string]any {
+		return map[string]any{
+			"type":        "array",
+			"items":       map[string]any{"type": "number"},
+			"minItems":    3,
+			"maxItems":    3,
+			"description": desc,
+		}
+	}
+	tools = append(tools,
+		spec(
+			"query_scene_spatial",
+			"Queries oriented bounds and rays in the edit-mode scene (bounds, nodes_in_box, raycast, raycast_ground).",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"bounds", "nodes_in_box", "raycast", "raycast_ground"},
+					"description": "The spatial query to run.",
+				},
+				"node": map[string]any{
+					"$ref":        "#/$defs/NodeSelector",
+					"description": "The node to describe, for bounds.",
+				},
+				"box": map[string]any{
+					"type":        "object",
+					"description": "The world-space AABB {min: [x,y,z], max: [x,y,z]} for nodes_in_box.",
+					"required":    []string{"min", "max"},
+					"properties": map[string]any{
+						"min": vec3Prop("Minimum corner [x, y, z]."),
+						"max": vec3Prop("Maximum corner [x, y, z]."),
+					},
+				},
+				"origin":    vec3Prop("Ray origin [x, y, z], for raycast / raycast_ground."),
+				"direction": vec3Prop("Ray direction [x, y, z]. Defaults to straight down [0, -1, 0]."),
+				"max_distance": map[string]any{
+					"type":        "number",
+					"description": "How far to follow the ray. Defaults to 10000.",
+				},
+				"layer_mask": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"description": "Bit N set tests nodes on layer N. Defaults to all layers.",
+				},
+			}, []string{"mode"}, map[string]any{
+				"NodeSelector": nodeSelectorDef(),
+			}),
+		),
+		spec(
+			"capture_viewport",
+			"Captures the 3D scene viewport as a PNG image. Returns PNG bytes and metadata (width, height, detail, visual_tokens, camera, source). Restores the editor camera afterwards.",
+			ModeRead,
+			60,
+			objSchema(map[string]any{
+				"preset": map[string]any{
+					"type":        "string",
+					"enum":        []string{"current", "top_down", "isometric", "front", "player_pov"},
+					"default":     "current",
+					"description": "Where to look. Default current.",
+				},
+				"frame": map[string]any{
+					"$ref":        "#/$defs/NodeSelector",
+					"description": "Frame this node instead of using the preset's framing.",
+				},
+				"width": map[string]any{
+					"type":        "integer",
+					"minimum":     64,
+					"maximum":     2576,
+					"description": "Explicit PNG width in pixels (64 to 2576).",
+				},
+				"height": map[string]any{
+					"type":        "integer",
+					"minimum":     64,
+					"maximum":     2576,
+					"description": "Explicit PNG height in pixels (64 to 2576).",
+				},
+				"detail": map[string]any{
+					"type":        "string",
+					"enum":        []string{"low", "medium", "high", "max"},
+					"default":     "low",
+					"description": "Output resolution preset: low (672px), medium (1008px), high (1568px), max (2576px).",
+				},
+				"colliders": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Overlay a box around every collider node.",
+				},
+				"highlight": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"$ref": "#/$defs/NodeSelector"},
+					"description": "Overlay a box around each of these nodes.",
+				},
+				"offscreen": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Render offscreen immediately instead of waiting for a presented frame.",
+				},
+			}, nil, map[string]any{
+				"NodeSelector": nodeSelectorDef(),
+			}),
+		),
+	)
+
+	// Assets & Build
+	tools = append(tools,
+		spec(
+			"list_project_assets",
+			"Lists the open project's asset files sorted by res:// path, optionally filtered by type and path_glob.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"type": map[string]any{
+					"type":        "string",
+					"description": "Filter by engine asset type (Map, Prefab, Model, Texture, AudioClip, Font, UXML, StyleSheet, AnimatorController, InputActions, Script, Material, etc.).",
+				},
+				"path_glob": map[string]any{
+					"type":        "string",
+					"description": "Glob matched against res:// path (e.g. \"assets/**/*.png\").",
+				},
+				"include_details": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Include inspect_asset details for each asset.",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"description": "Maximum assets to return (default 100, max 1000).",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"inspect_asset",
+			"Describes what is inside one project asset file (model bounds/clips, texture dimensions/format, audio duration, .masset fields).",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"res_path": map[string]any{
+					"type":        "string",
+					"description": "Project path, e.g. \"res://assets/player.masset\" or \"res://models/ship.glb\".",
+				},
+			}, []string{"res_path"}, nil),
+		),
+		spec(
+			"validate_project",
+			"Checks every project file (.mproj, .mmap, .mprefab, .masset, .manim, .minput) with the engine's own loaders against the live type registry.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"build_scripts",
+			"Builds the project's scripts exactly like the editor's Build button and Play do, then refreshes the script schema.",
+			ModeExec,
+			300,
+			emptyObjSchema(),
+		),
+	)
+
+	// Authoring Assets
+	tools = append(tools,
+		spec(
+			"scaffold_script",
+			"Creates a new C++ script from the editor's template (cpp_behaviour, cpp_system, or cpp_editor_system) without overwriting existing files; optionally builds the project.",
+			ModeWrite,
+			300,
+			objSchema(map[string]any{
+				"name": map[string]any{
+					"type":        "string",
+					"description": "Valid C++ class name, e.g. \"PlayerController\".",
+				},
+				"kind": map[string]any{
+					"type":        "string",
+					"enum":        []string{"cpp_behaviour", "cpp_system", "cpp_editor_system"},
+					"description": "Template kind: \"cpp_behaviour\", \"cpp_system\", or \"cpp_editor_system\".",
+				},
+				"build": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "When true, build the project after creating the files.",
+				},
+			}, []string{"name", "kind"}, nil),
+		),
+		spec(
+			"create_or_update_asset",
+			"Creates or updates a .masset data asset in the open project, validating type and fields against the live type registry.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Asset res:// path ending in .masset.",
+				},
+				"type": map[string]any{
+					"type":        "string",
+					"description": "Registered data asset type (required when creating, e.g. \"Material\").",
+				},
+				"fields": map[string]any{
+					"type":        "object",
+					"description": "Field name to JSON value.",
+				},
+				"create_only": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Refuse to overwrite an asset that already exists.",
+				},
+			}, []string{"path", "fields"}, nil),
+		),
+	)
+
+	// Authoring Project
+	tools = append(tools,
+		spec(
+			"manage_input_actions",
+			"Reads or atomically edits the open project's .minput input actions file and regenerates its C++ header.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"ops": map[string]any{
+					"type":        "array",
+					"description": "Operations to apply in order (create_file, add_map, remove_map, add_action, remove_action, add_binding, remove_binding, add_composite, set_header). Omit for a read-only summary.",
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"op"},
+						"properties": map[string]any{
+							"op": map[string]any{
+								"type": "string",
+								"enum": []string{
+									"create_file", "add_map", "remove_map",
+									"add_action", "remove_action", "add_binding",
+									"remove_binding", "add_composite", "set_header",
+								},
+							},
+						},
+					},
+				},
+			}, nil, nil),
+		),
+		spec(
+			"manage_maps_and_settings",
+			"Manages the open project's maps and settings: create_map, open_map, set_main_map, or update_settings.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"action": map[string]any{
+					"type":        "string",
+					"enum":        []string{"create_map", "open_map", "set_main_map", "update_settings"},
+					"description": "Action to perform.",
+				},
+				"path": map[string]any{
+					"type":        "string",
+					"description": "res:// path to the .mmap (for create_map, open_map, set_main_map).",
+				},
+				"template": map[string]any{
+					"type":        "string",
+					"enum":        []string{"2d", "3d"},
+					"description": "Map template for create_map: \"2d\" or \"3d\".",
+				},
+				"open": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "create_map only: open the new map after writing it.",
+				},
+				"discard": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "open_map/create_map: allow discarding unsaved map changes.",
+				},
+				"settings": map[string]any{
+					"type":        "object",
+					"description": "update_settings only: dotted or nested project settings.",
+				},
+			}, []string{"action"}, nil),
+		),
+	)
+
+	// Play & Runtime
+	tools = append(tools,
+		spec(
+			"play_start",
+			"Starts a Play session in the editor (same build-and-run path as the editor's Play button). Returns {state, map, console_cursor, target, executable}.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"map": map[string]any{
+					"type":        "string",
+					"description": "res:// path to a .mmap to play. Defaults to the open map or project main map.",
+				},
+				"save": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Save the open map before playing if it has unsaved changes.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"play_stop",
+			"Stops the current Play session (build or game child process) and returns {state: \"idle\"}.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"play_status",
+			"Reports the Play session's state without changing it: {state, last_build_succeeded, map, target, executable, frames, fps, map_loading}.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"play_logs",
+			"Reads build and game output from the editor's Console (sources \"build\" and \"game\").",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"cursor": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"description": "Where to continue reading (console_cursor or next_cursor).",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     1000,
+					"default":     200,
+					"description": "Maximum entries to return (1 to 1000, default 200).",
+				},
+				"levels": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string", "enum": []string{"info", "warning", "error"}},
+					"description": "Exact severities to keep.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"play_input",
+			"Sends input commands (press, release, tap, mouse, look, hold, wait) to the running Play session.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"lines": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Input-script command lines without frame numbers.",
+				},
+			}, []string{"lines"}, nil),
+		),
+		spec(
+			"play_dump",
+			"Writes a runtime dump of the running Play session and returns {path, nodes, errors}.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"nodes": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Node paths to dump (default every node).",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"play_capture",
+			"Captures the running Play session's next frame to a PNG in .mercury/tmp and returns {path}.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"inspect_runtime_entity",
+			"Runs the map headlessly with scripted input for N frames and reports runtime node dumps.",
+			ModeExec,
+			600,
+			objSchema(map[string]any{
+				"map": map[string]any{
+					"type":        "string",
+					"description": "res:// path to a .mmap to run. Defaults to open map or main map.",
+				},
+				"frames": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     3600,
+					"default":     60,
+					"description": "Frames to simulate (1 to 3600, default 60).",
+				},
+				"inputs": map[string]any{
+					"type":        "array",
+					"description": "Scripted inputs {frame, command, args}.",
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"frame", "command"},
+						"properties": map[string]any{
+							"frame":   map[string]any{"type": "integer", "minimum": 1, "maximum": 3600},
+							"command": map[string]any{"type": "string", "enum": []string{"press", "release", "tap", "mouse", "look"}},
+							"args":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						},
+					},
+				},
+				"dump_at": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "integer", "minimum": 1, "maximum": 3600},
+					"description": "Frames at which to write a runtime dump. Defaults to [frames].",
+				},
+				"nodes": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Node paths to dump at each frame.",
+				},
+				"save": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Save the open map before running if it has unsaved changes.",
+				},
+			}, nil, nil),
+		),
+	)
+
+	// Guides & API
+	tools = append(tools,
+		spec(
+			"get_agent_guides",
+			"Returns Mercury project guides (AGENTS.md, CLAUDE.md, GEMINI.md, cpp) generated from the live project.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"files": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Which guides to return: any of AGENTS.md, CLAUDE.md, GEMINI.md, cpp. Omit for all.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"search_api",
+			"Searches the SDK's public C++ headers for a symbol and returns its signature, doc comment, and header path.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"query": map[string]any{
+					"type":        "string",
+					"description": "A C++ symbol name or substring, e.g. \"CharacterController\".",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     100,
+					"default":     10,
+					"description": "Maximum results (1 to 100, default 10).",
+				},
+			}, []string{"query"}, nil),
+		),
+	)
+
+	return tools
+}

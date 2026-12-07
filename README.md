@@ -121,7 +121,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 `CMAKE_OSX_DEPLOYMENT_TARGET` in `CMakeLists.txt`.
 
 ```sh
-./scripts/setup_project.pl              # detects macOS; Homebrew: CMake, Ninja, ccache, Rust, MoltenVK, Vulkan, DXC
+mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Rust, Go, MoltenVK, Vulkan, DXC
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
@@ -150,7 +150,7 @@ To publish the editor itself (Play and Build Game work without this checkout):
 ### Linux (X11 and Wayland)
 
 ```sh
-./scripts/setup_project.pl              # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Rust
+mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Rust, Go
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests

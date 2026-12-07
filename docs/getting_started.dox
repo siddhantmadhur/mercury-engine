@@ -45,7 +45,7 @@ and the Rust toolchain. On macOS the minimum is macOS 26. Follow the more detail
 toolchain, Vulkan loader, MoltenVK, DXC and the other development packages:
 
 @code{.sh}
-./scripts/setup_project.pl
+mercury setup
 @endcode
 
 @section getting_started_build Build and run an example
