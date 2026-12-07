@@ -224,18 +224,3 @@ func newProjectCmd(app *App) *cobra.Command {
 	})
 	return cmd
 }
-
-func newExamplesCmd(app *App) *cobra.Command {
-	return &cobra.Command{
-		Use:   "examples [path]",
-		Short: "List bundled SDK example projects or read a file inside one",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			uri := "mercury://examples"
-			if len(args) == 1 {
-				uri = "mercury://examples/" + strings.TrimPrefix(args[0], "/")
-			}
-			return readAndPrintResource(app, cmd, uri)
-		},
-	}
-}

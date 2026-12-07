@@ -87,8 +87,7 @@ TEST(RpcToolsGuidesTest, ListsEveryResourceAndTheAssetTemplate) {
             (std::vector<std::string>{
                 "mercury://guides/AGENTS.md", "mercury://guides/CLAUDE.md",
                 "mercury://guides/GEMINI.md", "mercury://guides/cpp",
-                "mercury://project/structure", "mercury://project/schema",
-                "mercury://examples"}));
+                "mercury://project/structure", "mercury://project/schema"}));
   for (const json& resource : result.result["resources"]) {
     const std::string uri = resource["uri"];
     EXPECT_EQ(resource["mimeType"], uri.starts_with("mercury://guides/")
@@ -97,14 +96,12 @@ TEST(RpcToolsGuidesTest, ListsEveryResourceAndTheAssetTemplate) {
         << uri;
   }
 
-  ASSERT_EQ(result.result["templates"].size(), 3u);
+  ASSERT_EQ(result.result["templates"].size(), 2u);
   EXPECT_EQ(result.result["templates"][0]["uriTemplate"],
             "mercury://asset/{+path}");
   EXPECT_TRUE(result.result["templates"][0]["name"].is_string());
   EXPECT_EQ(result.result["templates"][0]["mimeType"], "application/json");
   EXPECT_EQ(result.result["templates"][1]["uriTemplate"],
-            "mercury://examples/{+path}");
-  EXPECT_EQ(result.result["templates"][2]["uriTemplate"],
             "mercury://api/{symbol}");
 }
 
@@ -449,15 +446,12 @@ TEST(RpcToolsGuidesTest, UnknownResourceErrors) {
   EXPECT_FALSE(fixture.CallTool("__resources/read", json{{"uri", 42}}).ok);
 }
 
-TEST(RpcToolsGuidesTest, ExamplesAndApiResources) {
+TEST(RpcToolsGuidesTest, ApiResources) {
   RpcToolFixture fixture;
   const ToolResult examples =
       fixture.CallTool("__resources/read", json{{"uri", "mercury://examples"}});
-  ASSERT_TRUE(examples.ok) << examples.result.dump();
-  const json index =
-      json::parse(examples.result["contents"][0]["text"].get<std::string>());
-  ASSERT_TRUE(index["examples"].is_array());
-  EXPECT_FALSE(index["examples"].empty());
+  EXPECT_FALSE(examples.ok);
+  EXPECT_TRUE(Contains(examples.result["error"], "resource not found"));
 
   const ToolResult api = fixture.CallTool(
       "__resources/read", json{{"uri", "mercury://api/CharacterController"}});

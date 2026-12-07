@@ -60,7 +60,8 @@ function(mercury_add_game TARGET)
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_GRAPHICS_WEBGL=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
-        target_compile_options(${TARGET} PRIVATE "--use-port=contrib.glfw3")
+        target_compile_options(${TARGET} PRIVATE
+                "--use-port=contrib.glfw3" "-fwasm-exceptions")
         target_link_libraries(${TARGET} PRIVATE ${Mercury_LIBRARIES})
         mercury_apply_emscripten_link_options(${TARGET})
     else ()

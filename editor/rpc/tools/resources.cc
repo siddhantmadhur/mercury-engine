@@ -26,7 +26,6 @@
 #include <fstream>
 #include <map>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -86,8 +85,6 @@ nlohmann::json Content(std::string_view uri, std::string_view mime,
                        {"uri", uri}, {"mimeType", mime}, {"text", text}}})}};
 }
 
-constexpr std::string_view kExamplesUri = "mercury://examples";
-constexpr std::string_view kExamplesPrefix = "mercury://examples/";
 constexpr std::string_view kApiPrefix = "mercury://api/";
 
 std::string Lower(std::string_view text) {
@@ -109,115 +106,6 @@ std::string Trim(std::string_view text) {
     end--;
   }
   return std::string(text.substr(begin, end - begin));
-}
-
-fs::path ExamplesDir() {
-  const os::EngineSdkPaths sdk = os::EngineSdkDir();
-  std::vector<fs::path> candidates;
-  if (!sdk.root.empty()) {
-    candidates.push_back(sdk.root / "examples");
-    candidates.push_back(sdk.root.parent_path() / "examples");
-  }
-  for (const fs::path& candidate : candidates) {
-    std::error_code ec;
-    if (fs::is_directory(candidate, ec) && !ec) return candidate;
-  }
-  return {};
-}
-
-bool IsValidUtf8Text(std::string_view text) {
-  const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
-  size_t i = 0;
-  while (i < text.size()) {
-    const unsigned char c = bytes[i];
-    if (c == 0) return false;  // reject binary NUL bytes
-    if (c < 0x80) {
-      i++;
-      continue;
-    }
-    size_t len = 0;
-    uint32_t cp = 0;
-    if ((c & 0xE0) == 0xC0) {
-      len = 2;
-      cp = c & 0x1F;
-    } else if ((c & 0xF0) == 0xE0) {
-      len = 3;
-      cp = c & 0x0F;
-    } else if ((c & 0xF8) == 0xF0) {
-      len = 4;
-      cp = c & 0x07;
-    } else {
-      return false;
-    }
-    if (i + len > text.size()) return false;
-    for (size_t j = 1; j < len; ++j) {
-      if ((bytes[i + j] & 0xC0) != 0x80) return false;
-      cp = (cp << 6) | (bytes[i + j] & 0x3F);
-    }
-    if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) ||
-        (len == 4 && cp < 0x10000) || (cp >= 0xD800 && cp <= 0xDFFF) ||
-        cp > 0x10FFFF) {
-      return false;
-    }
-    i += len;
-  }
-  return true;
-}
-
-// Reads a file below `root`, refusing traversal and symlink escapes.
-bool ReadContained(const fs::path& root, std::string_view relative,
-                   std::string* out) {
-  if (root.empty() || relative.empty()) return false;
-  std::error_code ec;
-  const fs::path base = fs::weakly_canonical(root, ec);
-  if (ec) return false;
-  const fs::path file =
-      fs::weakly_canonical(base / fs::path(std::string(relative)), ec);
-  if (ec) return false;
-  const fs::path rel = file.lexically_relative(base);
-  if (rel.empty() || *rel.begin() == "..") return false;
-  if (!fs::is_regular_file(file, ec) || ec) return false;
-  const uintmax_t size = fs::file_size(file, ec);
-  if (ec || size > 2 * 1024 * 1024) return false;
-  std::ifstream in(file, std::ios::binary);
-  if (!in) return false;
-  std::ostringstream text;
-  text << in.rdbuf();
-  std::string content = text.str();
-  if (!IsValidUtf8Text(content)) return false;
-  *out = std::move(content);
-  return true;
-}
-
-struct ExampleInfo {
-  const char* name;
-  const char* purpose;
-};
-
-constexpr ExampleInfo kExamples[] = {
-    {"cpp_hello", "Minimal C++ project: a Behaviour and the build target"},
-    {"roll_a_ball", "Roll a ball with input actions, physics and UI"},
-    {"breakout", "Breakout: sprites, collisions, input and UI"},
-    {"pong", "Pong: two paddles, a ball and a score"},
-    {"space_invaders", "Space Invaders: waves, shooting and animation"},
-    {"monkey_ball", "3D rolling, camera follow and a timer"},
-};
-
-nlohmann::json ExamplesIndex() {
-  nlohmann::json list = nlohmann::json::array();
-  const fs::path root = ExamplesDir();
-  for (const ExampleInfo& example : kExamples) {
-    std::error_code ec;
-    const bool present =
-        !root.empty() && fs::is_directory(root / example.name, ec) && !ec;
-    list.push_back(
-        {{"name", example.name},
-         {"path", std::string("mercury://examples/") + example.name + "/"},
-         {"description", example.purpose},
-         {"available", present}});
-  }
-  return nlohmann::json{{"root", root.generic_string()},
-                        {"examples", std::move(list)}};
 }
 
 // --------------------------------------------------------------- API index
@@ -304,6 +192,7 @@ std::string DocBefore(const std::vector<std::string>& lines, size_t index) {
 void BuildApiIndex(ApiIndex& index) {
   const os::EngineSdkPaths sdk = os::EngineSdkDir();
   for (const fs::path& dir : sdk.include_dirs) {
+    if (dir.filename() == "include-glfw") continue;
     const std::string dir_text = dir.generic_string();
     if (dir_text.find("third_party") != std::string::npos) continue;
     std::error_code ec;
@@ -492,7 +381,6 @@ std::vector<std::string> FixedUris() {
   }
   uris.emplace_back(kStructureUri);
   uris.emplace_back(kSchemaUri);
-  uris.emplace_back(kExamplesUri);
   return uris;
 }
 
@@ -524,22 +412,11 @@ ToolResult ListResourcesTool(EditorScene&, const nlohmann::json&) {
        {"description",
         "Every component, script and asset type the engine knows, with their "
         "fields, types, defaults, methods and enum values."}});
-  resources.push_back(
-      {{"uri", std::string(kExamplesUri)},
-       {"name", "examples"},
-       {"mimeType", "application/json"},
-       {"description",
-        "The example projects bundled in the SDK, with a one-line purpose "
-        "each. Read mercury://examples/{+path} for a file inside one."}});
 
   nlohmann::json templates = nlohmann::json::array();
   templates.push_back({{"uriTemplate", std::string(kAssetPrefix) + "{+path}"},
                        {"name", "asset"},
                        {"mimeType", "application/json"}});
-  templates.push_back(
-      {{"uriTemplate", std::string(kExamplesPrefix) + "{+path}"},
-       {"name", "example"},
-       {"mimeType", "text/plain"}});
   templates.push_back({{"uriTemplate", std::string(kApiPrefix) + "{symbol}"},
                        {"name", "api"},
                        {"mimeType", "application/json"}});
@@ -608,18 +485,6 @@ ToolResult ReadResourceTool(EditorScene& scene, const nlohmann::json& args) {
   } else if (uri.starts_with(kAssetPrefix)) {
     return ReadAsset(scene, std::string_view(uri).substr(kAssetPrefix.size()),
                      uri);
-  } else if (uri == kExamplesUri) {
-    return ToolResult{
-        true, Content(uri, "application/json", ExamplesIndex().dump()), {}};
-  } else if (uri.starts_with(kExamplesPrefix)) {
-    const auto decoded =
-        PercentDecode(std::string_view(uri).substr(kExamplesPrefix.size()));
-    std::string text;
-    if (!decoded || !ReadContained(ExamplesDir(), *decoded, &text)) {
-      return Error("example not found: " + uri +
-                   " (read mercury://examples for the bundled projects)");
-    }
-    return ToolResult{true, Content(uri, "text/plain", std::move(text)), {}};
   } else if (uri.starts_with(kApiPrefix)) {
     const auto decoded =
         PercentDecode(std::string_view(uri).substr(kApiPrefix.size()));

@@ -95,7 +95,6 @@ Tools that are not in the catalogue below are not available in this editor build
 
 - `mercury://guides/AGENTS.md`, `mercury://guides/CLAUDE.md`, `mercury://guides/GEMINI.md`: this guide, with the agent-specific setup at the top (also `mercury editor guides`). They are never written to disk by the editor.
 - `mercury://guides/cpp`: the C++ gameplay guide, full format-2 file reference, runner/input-script reference, and intentional-behavior notes.
-- `mercury://examples` and `mercury://examples/{+path}`: the bundled example projects and their files (read-only, from the SDK).
 - `mercury://api/{symbol}`: a C++ API signature, doc comment and header from the SDK's public headers (also `mercury editor api search`).
 - `mercury://project/structure`: the project's files by kind as `res://` paths (`mercury editor project structure`).
 - `mercury://project/schema`: every component, script and asset type the engine knows, with their fields, types, defaults and enum values.

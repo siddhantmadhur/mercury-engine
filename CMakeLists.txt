@@ -736,12 +736,6 @@ endif ()
 # copies the same tree into <app>/Contents/Resources/sdk.
 # --------------------------------------------------------------------------
 
-# Example projects, read through mercury://examples (the RPC resources).
-# They live inside the SDK so an agent without a source checkout can read
-# them, and double as the fixtures the packaged editor tests use.
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples/"
-        DESTINATION sdk/examples
-        COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mercury/"
         DESTINATION sdk/include/mercury
         COMPONENT sdk
@@ -785,17 +779,22 @@ install(DIRECTORY "${MERCURY_GENERATED_DIR}/"
         DESTINATION sdk/include
         COMPONENT sdk
         FILES_MATCHING PATTERN "*.h"
-        # The Go c-archive header for the RPC server is internal to the editor.
-        PATTERN "mercury/rpc/libmercury_rpc.h" EXCLUDE)
+        # The Go c-archive header for the RPC server is internal to the editor,
+        # and mcp/ headers are stale remnants if present in an older build dir.
+        PATTERN "mercury/rpc" EXCLUDE
+        PATTERN "mercury/mcp" EXCLUDE
+        PATTERN "mcp" EXCLUDE)
 if (MERCURY_CXX_INCLUDE_DIR)
     install(FILES "${MERCURY_CXX_INCLUDE_DIR}/cxx.h"
             DESTINATION sdk/include COMPONENT sdk)
 endif ()
 
 # Only the third-party headers reachable from Mercury's public headers.
+# Native GLFW headers go into sdk/include-glfw so sdk-web (which shares
+# sdk/include) does not pick up native GLFW instead of Emscripten's port.
 if (NOT EMSCRIPTEN)
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include/"
-            DESTINATION sdk/include COMPONENT sdk)
+            DESTINATION sdk/include-glfw COMPONENT sdk)
 endif ()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics/Jolt/"
         DESTINATION sdk/include/Jolt COMPONENT sdk)
@@ -824,25 +823,6 @@ foreach (INCLUDE_DIR
             DESTINATION sdk/include COMPONENT sdk)
 endforeach ()
 
-# Static archives. Filament builds in its own tree. The Go RPC archive
-# (editor-only) is never installed: SDK games link the plain engine archives.
-install(DIRECTORY "${CMAKE_BINARY_DIR}/lib/"
-        DESTINATION sdk/lib COMPONENT sdk
-        FILES_MATCHING PATTERN "*.a"
-        PATTERN "libmercury_editor_lib.a" EXCLUDE
-        PATTERN "libmercury_rpc.a" EXCLUDE
-        PATTERN "libgtest.a" EXCLUDE
-        PATTERN "libgtest_main.a" EXCLUDE
-        PATTERN "libgmock.a" EXCLUDE
-        PATTERN "libgmock_main.a" EXCLUDE)
-if (EXISTS "${CMAKE_BINARY_DIR}/_deps/filament/out/lib")
-    install(DIRECTORY "${CMAKE_BINARY_DIR}/_deps/filament/out/lib/"
-            DESTINATION sdk/lib COMPONENT sdk
-            FILES_MATCHING PATTERN "*.a")
-endif ()
-
-include(CMakePackageConfigHelpers)
-set(MERCURY_SDK_CONFIG_DIR "${CMAKE_BINARY_DIR}/sdk-config")
 # The in-tree link order; see cmake/MercuryConfig.cmake.in.
 if (EMSCRIPTEN)
     set(MERCURY_SDK_LIBRARY_NAMES
@@ -898,6 +878,54 @@ else ()
             libzstd.a
             ${MERCURY_SDK_TRAILING_RUST})
 endif ()
+
+# Archives that Filament builds in its own tree; everything else is in
+# ${CMAKE_BINARY_DIR}/lib.
+set(MERCURY_FILAMENT_SDK_ARCHIVES
+        libfilament.a
+        libbackend.a
+        libbluevk.a
+        libfilaflat.a
+        libfilabridge.a
+        libfilament-iblprefilter.a
+        libgeometry.a
+        libibl.a
+        libimage.a
+        libsmol-v.a
+        libutils.a
+        libzstd.a)
+
+# Static archives. Install only MERCURY_SDK_LIBRARY_NAMES so editor-only,
+# test, stale, and Filament build-tool archives stay out of the SDK.
+set(MERCURY_SDK_INSTALL_NAMES ${MERCURY_SDK_LIBRARY_NAMES})
+list(REMOVE_DUPLICATES MERCURY_SDK_INSTALL_NAMES)
+set(MERCURY_SDK_INSTALL_ARCHIVES "")
+foreach (NAME ${MERCURY_SDK_INSTALL_NAMES})
+    if (NAME IN_LIST MERCURY_FILAMENT_SDK_ARCHIVES)
+        list(APPEND MERCURY_SDK_INSTALL_ARCHIVES
+                "${CMAKE_BINARY_DIR}/_deps/filament/out/lib/${NAME}")
+    else ()
+        list(APPEND MERCURY_SDK_INSTALL_ARCHIVES
+                "${CMAKE_BINARY_DIR}/lib/${NAME}")
+    endif ()
+endforeach ()
+install(FILES ${MERCURY_SDK_INSTALL_ARCHIVES}
+        DESTINATION sdk/lib
+        COMPONENT sdk)
+
+if (MERCURY_BUILD_TESTS AND NOT EMSCRIPTEN)
+    list(JOIN MERCURY_SDK_INSTALL_NAMES "," MERCURY_EXPECTED_SDK_LIBS_CSV)
+    add_test(NAME sdk_release_layout_test
+            COMMAND "${CMAKE_COMMAND}"
+                    "-DMERCURY_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                    "-DMERCURY_BINARY_DIR=${CMAKE_BINARY_DIR}"
+                    "-DMERCURY_GENERATOR=${CMAKE_GENERATOR}"
+                    "-DMERCURY_EXPECTED_SDK_LIBS=${MERCURY_EXPECTED_SDK_LIBS_CSV}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_release_layout_test.cmake")
+endif ()
+
+include(CMakePackageConfigHelpers)
+set(MERCURY_SDK_CONFIG_DIR "${CMAKE_BINARY_DIR}/sdk-config")
 configure_package_config_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryConfig.cmake.in"
         "${MERCURY_SDK_CONFIG_DIR}/MercuryConfig.cmake"
@@ -956,21 +984,6 @@ foreach (INCLUDE_DIR
             "${CMAKE_CURRENT_SOURCE_DIR}/${INCLUDE_DIR}")
 endforeach ()
 
-# Archives that Filament builds in its own tree; everything else is in
-# ${CMAKE_BINARY_DIR}/lib.
-set(MERCURY_FILAMENT_SDK_ARCHIVES
-        libfilament.a
-        libbackend.a
-        libbluevk.a
-        libfilaflat.a
-        libfilabridge.a
-        libfilament-iblprefilter.a
-        libgeometry.a
-        libibl.a
-        libimage.a
-        libsmol-v.a
-        libutils.a
-        libzstd.a)
 set(MERCURY_DEV_SDK_LIBRARIES "")
 foreach (NAME ${MERCURY_SDK_LIBRARY_NAMES})
     if (NAME IN_LIST MERCURY_FILAMENT_SDK_ARCHIVES)

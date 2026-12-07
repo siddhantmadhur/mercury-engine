@@ -255,7 +255,6 @@ With no subcommand, launches Mercury Editor (optionally opening a .mproj and
 		newAPICmd(app),
 		newResourcesCmd(app),
 		newProjectCmd(app),
-		newExamplesCmd(app),
 	)
 
 	return cmd

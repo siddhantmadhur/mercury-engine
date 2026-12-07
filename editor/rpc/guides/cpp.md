@@ -234,6 +234,6 @@ The `play_input` tool (`mercury editor play input`) sends the same commands (wit
 - Trust is a human decision. No tool can grant it; trust state is reported by `get_editor_state.build.trusted`.
 - `play_logs` is silent while a healthy game is idle. Use `play_status` (`frames`, `fps`, `map_loading`) to distinguish idle from hung.
 
-## Examples and API reference
+## API reference
 
-The SDK ships bundled example projects. Read `mercury://examples` for the index and `mercury://examples/{path}` for a file. Use the `search_api` tool (or `mercury://api/{symbol}`) to find a C++ signature, its doc comment, and the header that declares it, without a source checkout.
+Use the `search_api` tool (or `mercury://api/{symbol}`) to find a C++ signature, its doc comment, and the header that declares it, without a source checkout.

@@ -970,6 +970,27 @@ func (p *packager) copyTree(src, dst string) (int, error) {
 	return count, nil
 }
 
+func (p *packager) copyWebSDK(stageSDKDir, destDir string) (int, error) {
+	// Omit include/: sdk-web shares ../sdk/include inside the .app bundle.
+	copied := 0
+	for _, sub := range []string{"lib", "cmake"} {
+		srcSub := filepath.Join(stageSDKDir, sub)
+		st, err := os.Stat(srcSub)
+		if err != nil {
+			return 0, err
+		}
+		if !st.IsDir() {
+			return 0, fmt.Errorf("expected directory %s", srcSub)
+		}
+		n, err := p.copyTree(srcSub, filepath.Join(destDir, sub))
+		if err != nil {
+			return 0, err
+		}
+		copied += n
+	}
+	return copied, nil
+}
+
 func (p *packager) bundleEngineResources() error {
 	if p.repoRoot == "" {
 		return errors.New("cannot locate repository root for engine UI resources")
@@ -1038,10 +1059,8 @@ func (p *packager) bundleEngineResources() error {
 				wstage := filepath.Join(webBuild, "sdk-install")
 				_ = os.RemoveAll(wstage)
 				if p.runCmd(cmake, "--install", webBuild, "--prefix", wstage, "--component", "sdk") == nil {
-					if st, err := os.Stat(filepath.Join(wstage, "sdk")); err == nil && st.IsDir() {
-						if n, err := p.copyTree(filepath.Join(wstage, "sdk"), filepath.Join(p.resDir, "sdk-web")); err == nil {
-							p.log("Bundled the WebAssembly SDK (%d files)", n)
-						}
+					if n, err := p.copyWebSDK(filepath.Join(wstage, "sdk"), filepath.Join(p.resDir, "sdk-web")); err == nil {
+						p.log("Bundled the WebAssembly SDK (%d files)", n)
 					}
 				}
 				_ = os.RemoveAll(wstage)

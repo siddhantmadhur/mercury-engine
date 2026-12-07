@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Package sdk manages installed Mercury Engine SDK directories (headers,
-// static archives, CMake package configs, examples, and player binaries).
+// static archives, CMake package configs, and player binaries).
 package sdk
 
 import (

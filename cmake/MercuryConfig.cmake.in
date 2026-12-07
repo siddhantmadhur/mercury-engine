@@ -12,16 +12,32 @@ if (NOT EMSCRIPTEN)
     find_dependency(Vulkan)
 endif ()
 
-set(Mercury_SDK_DIR "${PACKAGE_PREFIX_DIR}/sdk")
-if (NOT EXISTS "${Mercury_SDK_DIR}/include/mercury/scripting/behaviour.h")
-    # The macOS app ships the SDK at Contents/Resources/sdk (and sdk-web).
-    set(Mercury_SDK_DIR "${PACKAGE_PREFIX_DIR}")
+# MercuryConfig.cmake always lives at <sdk-root>/cmake/MercuryConfig.cmake
+# (whether <prefix>/sdk, Contents/Resources/sdk, or Contents/Resources/sdk-web).
+get_filename_component(Mercury_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+# In a macOS .app bundle, sdk-web omits duplicate headers and shares
+# ../sdk/include with the native SDK.
+set(Mercury_SDK_INCLUDE_DIR "${Mercury_SDK_DIR}/include")
+if (NOT EXISTS "${Mercury_SDK_INCLUDE_DIR}/mercury/scripting/behaviour.h"
+        AND EXISTS "${Mercury_SDK_DIR}/../sdk/include/mercury/scripting/behaviour.h")
+    get_filename_component(Mercury_SDK_INCLUDE_DIR
+            "${Mercury_SDK_DIR}/../sdk/include" ABSOLUTE)
+endif ()
+if (NOT EXISTS "${Mercury_SDK_INCLUDE_DIR}/mercury/scripting/behaviour.h")
+    set(Mercury_FOUND FALSE)
+    set(Mercury_NOT_FOUND_MESSAGE
+            "the Mercury SDK is missing headers under ${Mercury_SDK_INCLUDE_DIR}")
+    return()
 endif ()
 
 set(Mercury_INCLUDE_DIRS
-        "${Mercury_SDK_DIR}/include/mercury"
-        "${Mercury_SDK_DIR}/include/editor"
-        "${Mercury_SDK_DIR}/include")
+        "${Mercury_SDK_INCLUDE_DIR}/mercury"
+        "${Mercury_SDK_INCLUDE_DIR}/editor"
+        "${Mercury_SDK_INCLUDE_DIR}")
+if (NOT EMSCRIPTEN AND EXISTS "${Mercury_SDK_DIR}/include-glfw")
+    list(APPEND Mercury_INCLUDE_DIRS "${Mercury_SDK_DIR}/include-glfw")
+endif ()
 
 # The archives in the order the in-tree build links them. A flat alphabetical
 # list cannot resolve static-library dependencies or would force-load duplicate

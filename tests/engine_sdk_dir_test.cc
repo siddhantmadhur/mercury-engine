@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -82,9 +83,13 @@ TEST(EngineSdk, PrefersBundleThenExeThenParentThenDev) {
 
   // The .app's Resources/sdk wins over both.
   MakeSdk(bundle / "sdk");
+  fs::create_directories(bundle / "sdk" / "include-glfw");
   paths = os::MakeEngineSdkPaths(exe, bundle, engine, build);
   EXPECT_EQ(paths.root, bundle / "sdk");
   EXPECT_FALSE(paths.development);
+  EXPECT_NE(std::find(paths.include_dirs.begin(), paths.include_dirs.end(),
+                      bundle / "sdk" / "include-glfw"),
+            paths.include_dirs.end());
 
   fs::remove_all(temp);
 }

@@ -7,7 +7,9 @@ package macospack
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -148,5 +150,244 @@ func TestMatchBundledRuntimeDylib(t *testing.T) {
 	}
 	if got := matchBundledRuntimeDylib("/opt/homebrew/lib/libfoo.1.dylib", bundled); got != "" {
 		t.Fatalf("expected empty non-match, got %q", got)
+	}
+}
+
+func TestBundleExecutableNameNeverCollidesWithMercuryCLI(t *testing.T) {
+	for _, name := range []string{"Mercury", "mercury", "Mercury Editor", ""} {
+		if got := BundleExecutableName("editor", name); got != "mercury_editor" {
+			t.Fatalf("BundleExecutableName(editor, %q) = %q, want mercury_editor", name, got)
+		}
+	}
+	plist := RenderInfoPlist("editor", "mercury_editor", "dev.smadhur.mercury", "Mercury", "1.0.0", "26.0", "", "")
+	if !strings.Contains(plist, "<key>CFBundleExecutable</key>\n    <string>mercury_editor</string>") {
+		t.Fatalf("editor Info.plist must specify mercury_editor executable:\n%s", plist)
+	}
+}
+
+func TestCopyWebSDKOmitsIncludeAndExamples(t *testing.T) {
+	tmp := t.TempDir()
+	stage := filepath.Join(tmp, "sdk")
+	for _, rel := range []string{
+		"lib/libmercury.a",
+		"cmake/MercuryConfig.cmake",
+		"include/mercury/scripting/behaviour.h",
+		"examples/pong/pong.mproj",
+	} {
+		dst := filepath.Join(stage, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dest := filepath.Join(tmp, "sdk-web")
+	p := &packager{}
+	n, err := p.copyWebSDK(stage, dest)
+	if err != nil {
+		t.Fatalf("copyWebSDK failed: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("copied %d files, want 2 (lib + cmake only)", n)
+	}
+	for _, want := range []string{"lib/libmercury.a", "cmake/MercuryConfig.cmake"} {
+		if _, err := os.Stat(filepath.Join(dest, want)); err != nil {
+			t.Fatalf("missing expected %s: %v", want, err)
+		}
+	}
+	for _, unwanted := range []string{"include", "examples"} {
+		if _, err := os.Stat(filepath.Join(dest, unwanted)); !os.IsNotExist(err) {
+			t.Fatalf("%s must not be copied into sdk-web (err=%v)", unwanted, err)
+		}
+	}
+}
+
+func compileTestC(t *testing.T, srcContent, outPath string, extraArgs ...string) {
+	t.Helper()
+	srcPath := outPath + ".c"
+	if err := os.WriteFile(srcPath, []byte(srcContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"-mmacosx-version-min=15.0", "-Wl,-headerpad_max_install_names", srcPath, "-o", outPath}, extraArgs...)
+	cmd := exec.Command("cc", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cc %v failed: %v\n%s", args, err, out)
+	}
+}
+
+func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Mach-O / plutil / otool test")
+	}
+	tmp := t.TempDir()
+	repoRoot := filepath.Join(tmp, "repo")
+	buildDir := filepath.Join(tmp, "build")
+	outDir := filepath.Join(tmp, "out")
+	binDir := filepath.Join(buildDir, "bin")
+	matsDir := filepath.Join(buildDir, "materials")
+	uiDir := filepath.Join(repoRoot, "mercury", "ui", "resources")
+	vkDir := filepath.Join(tmp, "vulkan-sdk")
+	icdDir := filepath.Join(vkDir, "etc", "vulkan", "icd.d")
+	vkLibDir := filepath.Join(vkDir, "lib")
+	for _, d := range []string{binDir, matsDir, uiDir, icdDir, vkLibDir, outDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury_editor"))
+	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury_player"))
+	if err := os.WriteFile(filepath.Join(binDir, "mercury"), []byte("cli-must-not-be-bundled"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "theme.mss"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(matsDir, "pbr.filamat"), []byte("mat"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mvkPath := filepath.Join(vkLibDir, "libMoltenVK.dylib")
+	compileTestC(t, "int fake_mvk(void) { return 42; }\n", mvkPath, "-shared", "-install_name", "@rpath/libMoltenVK.dylib")
+	icdPath := filepath.Join(icdDir, "MoltenVK_icd.json")
+	if err := os.WriteFile(icdPath, []byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../../lib/libMoltenVK.dylib","api_version":"1.2.0"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VULKAN_SDK", vkDir)
+
+	res, err := Package(Options{
+		Target:       "editor",
+		Name:         "Mercury",
+		DisplayName:  "Mercury",
+		BundleID:     "dev.smadhur.mercury.test",
+		RepoRoot:     repoRoot,
+		BuildDir:     buildDir,
+		OutputDir:    outDir,
+		SkipBuild:    true,
+		NoEngineLibs: true,
+		NoSign:       true,
+	})
+	if err != nil {
+		t.Fatalf("Package(editor) failed: %v", err)
+	}
+
+	macosDir := filepath.Join(res.AppDir, "Contents", "MacOS")
+	if _, err := os.Stat(filepath.Join(macosDir, "mercury_editor")); err != nil {
+		t.Fatalf("missing mercury_editor: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(macosDir, "mercury_player")); err != nil {
+		t.Fatalf("missing mercury_player: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(macosDir, "mercury")); !os.IsNotExist(err) {
+		t.Fatalf("mercury CLI binary must NOT be bundled into editor .app (err=%v)", err)
+	}
+	plistBytes, err := os.ReadFile(filepath.Join(res.AppDir, "Contents", "Info.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plistBytes), "<string>mercury_editor</string>") {
+		t.Fatalf("Info.plist missing CFBundleExecutable mercury_editor:\n%s", string(plistBytes))
+	}
+}
+
+func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS dylib rewriting / dyld test")
+	}
+	tmp := t.TempDir()
+	extLibDir := filepath.Join(tmp, "external-homebrew")
+	fwDir := filepath.Join(tmp, "editor-frameworks")
+	packsDir := filepath.Join(tmp, "packs")
+	outDir := filepath.Join(tmp, "out")
+	for _, d := range []string{extLibDir, fwDir, packsDir, outDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Build a library with an external install_name and a versioned symlink,
+	// mirroring Homebrew's libvulkan.1.dylib -> libvulkan.1.4.363.dylib layout.
+	extReal := filepath.Join(extLibDir, "libfakevk.1.4.0.dylib")
+	extSymlink := filepath.Join(extLibDir, "libfakevk.1.dylib")
+	extInstallName := extSymlink
+	compileTestC(t, "int fake_vk_init(void) { return 7; }\n", extReal, "-shared", "-install_name", extInstallName)
+	if err := os.Symlink(extReal, extSymlink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy only the real versioned library into the editor's Frameworks dir,
+	// matching how macospack bundles runtime libraries.
+	fwLib := filepath.Join(fwDir, "libfakevk.1.4.0.dylib")
+	fwBytes, err := os.ReadFile(extReal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fwLib, fwBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("install_name_tool", "-id", "@rpath/libfakevk.1.4.0.dylib", fwLib).CombinedOutput(); err != nil {
+		t.Fatalf("install_name_tool -id failed: %v\n%s", err, out)
+	}
+
+	// Compile a game executable directly against extSymlink so its load
+	// command contains extLibDir/libfakevk.1.dylib (not @rpath).
+	gameExe := filepath.Join(tmp, "game_exe")
+	compileTestC(t, "int fake_vk_init(void);\nint main(void) { return fake_vk_init() == 7 ? 0 : 1; }\n",
+		gameExe, "-L"+extLibDir, "-lfakevk.1")
+
+	listFile := filepath.Join(tmp, "player-libs.txt")
+	if err := os.WriteFile(listFile, []byte("libfakevk.1.4.0.dylib\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	icdFile := filepath.Join(tmp, "MoltenVK_icd.json")
+	if err := os.WriteFile(icdFile, []byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../libfakevk.1.4.0.dylib","api_version":"1.2.0"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
+		if err := os.WriteFile(filepath.Join(packsDir, f), []byte("pack"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := Package(Options{
+		Target:     "player",
+		Name:       "DemoGame",
+		BundleID:   "com.mercury.demogame.test",
+		Executable: gameExe,
+		PacksDir:   packsDir,
+		OutputDir:  outDir,
+		SkipBuild:  true,
+		NoSign:     true,
+		Runtime: &RuntimeOptions{
+			LibraryList:   listFile,
+			FrameworksDir: fwDir,
+			ICDManifest:   icdFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Package(player with runtime) failed: %v", err)
+	}
+
+	// Delete the external Homebrew directory so dyld can only load the bundled Frameworks copy.
+	if err := os.RemoveAll(extLibDir); err != nil {
+		t.Fatal(err)
+	}
+
+	bundledExe := filepath.Join(res.AppDir, "Contents", "MacOS", res.Slug)
+	otoolOut, err := exec.Command("otool", "-L", bundledExe).CombinedOutput()
+	if err != nil {
+		t.Fatalf("otool -L failed: %v\n%s", err, otoolOut)
+	}
+	if !strings.Contains(string(otoolOut), "@rpath/libfakevk.1.4.0.dylib") {
+		t.Fatalf("bundled executable missing rewritten @rpath/libfakevk.1.4.0.dylib:\n%s", string(otoolOut))
+	}
+	if strings.Contains(string(otoolOut), extLibDir) {
+		t.Fatalf("bundled executable still leaks external library path:\n%s", string(otoolOut))
+	}
+
+	if runOut, err := exec.Command(bundledExe).CombinedOutput(); err != nil {
+		t.Fatalf("bundled game executable failed to launch after external dylib removal: %v\n%s", err, runOut)
 	}
 }

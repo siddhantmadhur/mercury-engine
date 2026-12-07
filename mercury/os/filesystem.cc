@@ -631,6 +631,10 @@ EngineSdkPaths InstalledSdkPaths(const fs::path& root) {
   paths.root = root;
   paths.include_dirs = {root / "include" / "mercury",
                         root / "include" / "editor", root / "include"};
+  std::error_code ec;
+  if (fs::is_directory(root / "include-glfw", ec) && !ec) {
+    paths.include_dirs.push_back(root / "include-glfw");
+  }
   paths.cmake_dir = root / "cmake";
   paths.lib_dir = root / "lib";
   return paths;

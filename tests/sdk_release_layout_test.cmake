@@ -1,0 +1,248 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Verifies release SDK installation invariants, standalone game builds against
+# the installed SDK, and sibling sdk / sdk-web header sharing.
+
+cmake_minimum_required(VERSION 3.25)
+
+foreach (VAR MERCURY_SOURCE_DIR MERCURY_BINARY_DIR MERCURY_GENERATOR MERCURY_EXPECTED_SDK_LIBS)
+    if (NOT DEFINED ${VAR} OR "${${VAR}}" STREQUAL "")
+        message(FATAL_ERROR "${VAR} is required")
+    endif ()
+endforeach ()
+
+function(run_checked MSG)
+    execute_process(COMMAND ${ARGN}
+            RESULT_VARIABLE RC
+            OUTPUT_VARIABLE OUT
+            ERROR_VARIABLE ERR)
+    if (NOT RC EQUAL 0)
+        message(FATAL_ERROR "${MSG} (exit ${RC}):\n${OUT}\n${ERR}")
+    endif ()
+endfunction()
+
+set(WORK "${MERCURY_BINARY_DIR}/_sdk_release_layout_test")
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}" "${WORK}/Resources")
+
+set(STAGE "${WORK}/stage")
+set(RESOURCES "${WORK}/Resources")
+set(SDK_DIR "${RESOURCES}/sdk")
+
+# ---------------------------------------------------------------------------
+# 1. Install SDK component and verify exact archives, headers, and exclusions.
+# ---------------------------------------------------------------------------
+run_checked("cmake --install sdk"
+        "${CMAKE_COMMAND}" --install "${MERCURY_BINARY_DIR}" --prefix "${STAGE}" --component sdk)
+if (NOT IS_DIRECTORY "${STAGE}/sdk")
+    message(FATAL_ERROR "staged sdk/ directory missing at ${STAGE}/sdk")
+endif ()
+file(RENAME "${STAGE}/sdk" "${SDK_DIR}")
+
+if (EXISTS "${SDK_DIR}/examples")
+    message(FATAL_ERROR "sdk/examples must not be installed")
+endif ()
+
+file(GLOB ACTUAL_ARCHIVES "${SDK_DIR}/lib/*.a")
+set(ACTUAL_NAMES "")
+foreach (ARCHIVE ${ACTUAL_ARCHIVES})
+    get_filename_component(NAME "${ARCHIVE}" NAME)
+    list(APPEND ACTUAL_NAMES "${NAME}")
+endforeach ()
+list(SORT ACTUAL_NAMES)
+
+string(REPLACE "," ";" EXPECTED_NAMES "${MERCURY_EXPECTED_SDK_LIBS}")
+list(REMOVE_DUPLICATES EXPECTED_NAMES)
+list(SORT EXPECTED_NAMES)
+
+string(JOIN ";" ACTUAL_STR ${ACTUAL_NAMES})
+string(JOIN ";" EXPECTED_STR ${EXPECTED_NAMES})
+if (NOT "${ACTUAL_STR}" STREQUAL "${EXPECTED_STR}")
+    message(FATAL_ERROR
+            "sdk/lib archive set mismatch!\nExpected: ${EXPECTED_STR}\nActual:   ${ACTUAL_STR}")
+endif ()
+
+foreach (FORBIDDEN_PATH
+        "${SDK_DIR}/include/mercury/rpc"
+        "${SDK_DIR}/include/mercury/mcp"
+        "${SDK_DIR}/include/mcp"
+        "${SDK_DIR}/include/editor/rpc/tools"
+        "${SDK_DIR}/include/editor/rpc/tool_registry.h"
+        "${SDK_DIR}/include/editor/rpc/json_util.h"
+        "${SDK_DIR}/include/GLFW")
+    if (EXISTS "${FORBIDDEN_PATH}")
+        message(FATAL_ERROR "forbidden/internal path leaked into SDK: ${FORBIDDEN_PATH}")
+    endif ()
+endforeach ()
+
+if (NOT EXISTS "${SDK_DIR}/include-glfw/GLFW/glfw3.h")
+    message(FATAL_ERROR "native GLFW headers missing from sdk/include-glfw")
+endif ()
+
+file(READ "${SDK_DIR}/cmake/MercuryGame.cmake" GAME_CMAKE_CONTENT)
+string(FIND "${GAME_CMAKE_CONTENT}" "-fwasm-exceptions" WASM_EXC_POS)
+if (WASM_EXC_POS EQUAL -1)
+    message(FATAL_ERROR "sdk/cmake/MercuryGame.cmake must set -fwasm-exceptions for EMSCRIPTEN builds")
+endif ()
+
+# ---------------------------------------------------------------------------
+# 2. Configure, compile, and link a standalone native game against the SDK.
+# ---------------------------------------------------------------------------
+set(TINY_GAME "${WORK}/tiny_game")
+file(MAKE_DIRECTORY "${TINY_GAME}/src")
+file(WRITE "${TINY_GAME}/tiny_game.mproj"
+        "[project]\nname = \"Tiny Game\"\n[build]\ntarget = \"tiny_game\"\n")
+file(WRITE "${TINY_GAME}/src/spin.cc" [=[
+#include "scripting/behaviour.h"
+
+class TinySpin : public Mercury::Behaviour {
+ public:
+  void OnFrame(double) override {}
+};
+
+MERCURY_SCRIPT(TinySpin);
+]=])
+file(WRITE "${TINY_GAME}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(tiny_game LANGUAGES C CXX)
+find_package(Mercury CONFIG REQUIRED)
+set(_FOUND_MERCURY_BEHAVIOUR FALSE)
+foreach (_INC_DIR ${Mercury_INCLUDE_DIRS})
+    if (EXISTS "${_INC_DIR}/scripting/behaviour.h")
+        set(_FOUND_MERCURY_BEHAVIOUR TRUE)
+        break ()
+    endif ()
+endforeach ()
+if (NOT _FOUND_MERCURY_BEHAVIOUR)
+    message(FATAL_ERROR "Mercury_INCLUDE_DIRS missing scripting/behaviour.h: ${Mercury_INCLUDE_DIRS}")
+endif ()
+if (NOT Mercury_LIBRARIES)
+    message(FATAL_ERROR "Mercury_LIBRARIES is empty")
+endif ()
+mercury_add_game(tiny_game PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
+]=])
+
+set(NATIVE_BUILD "${WORK}/build-native")
+set(NATIVE_EXTRA "")
+if (CMAKE_HOST_APPLE)
+    list(APPEND NATIVE_EXTRA "-DCMAKE_OSX_DEPLOYMENT_TARGET=26.0")
+endif ()
+run_checked("configure tiny_game against installed native SDK"
+        "${CMAKE_COMMAND}" -S "${TINY_GAME}" -B "${NATIVE_BUILD}"
+        -G "${MERCURY_GENERATOR}"
+        -DCMAKE_BUILD_TYPE=Release
+        "-DMercury_DIR=${SDK_DIR}/cmake"
+        ${NATIVE_EXTRA})
+run_checked("build tiny_game against installed native SDK"
+        "${CMAKE_COMMAND}" --build "${NATIVE_BUILD}" --target tiny_game)
+set(NATIVE_EXE "${NATIVE_BUILD}/bin/tiny_game")
+if (CMAKE_HOST_WIN32)
+    set(NATIVE_EXE "${NATIVE_BUILD}/bin/tiny_game.exe")
+endif ()
+if (NOT EXISTS "${NATIVE_EXE}")
+    message(FATAL_ERROR "tiny_game executable missing at ${NATIVE_EXE}")
+endif ()
+
+# ---------------------------------------------------------------------------
+# 3. Verify sibling sdk-web resolves ../sdk/include and omits include-glfw.
+# ---------------------------------------------------------------------------
+set(WEB_SDK_SIM "${RESOURCES}/sdk-web")
+file(MAKE_DIRECTORY "${WEB_SDK_SIM}/lib" "${WEB_SDK_SIM}/cmake")
+file(COPY "${SDK_DIR}/cmake/" DESTINATION "${WEB_SDK_SIM}/cmake")
+foreach (NAME ${EXPECTED_NAMES})
+    file(WRITE "${WEB_SDK_SIM}/lib/${NAME}" "stub\n")
+endforeach ()
+if (EXISTS "${WEB_SDK_SIM}/include")
+    message(FATAL_ERROR "simulated sdk-web must omit include/")
+endif ()
+
+set(WEB_CHECK_SRC "${WORK}/web_cfg_check")
+file(MAKE_DIRECTORY "${WEB_CHECK_SRC}")
+file(WRITE "${WEB_CHECK_SRC}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(web_cfg_check NONE)
+set(EMSCRIPTEN TRUE)
+find_package(Mercury CONFIG REQUIRED)
+if (NOT "${Mercury_SDK_DIR}" STREQUAL "@WEB_SDK_SIM@")
+    message(FATAL_ERROR "Expected Mercury_SDK_DIR=@WEB_SDK_SIM@, got ${Mercury_SDK_DIR}")
+endif ()
+list(FIND Mercury_INCLUDE_DIRS "@SDK_DIR@/include" INC_IDX)
+if (INC_IDX EQUAL -1)
+    message(FATAL_ERROR "Expected shared @SDK_DIR@/include in Mercury_INCLUDE_DIRS: ${Mercury_INCLUDE_DIRS}")
+endif ()
+foreach (DIR ${Mercury_INCLUDE_DIRS})
+    string(FIND "${DIR}" "include-glfw" GLFW_POS)
+    if (NOT GLFW_POS EQUAL -1)
+        message(FATAL_ERROR "EMSCRIPTEN Mercury_INCLUDE_DIRS must not include GLFW: ${Mercury_INCLUDE_DIRS}")
+    endif ()
+endforeach ()
+foreach (LIB ${Mercury_LIBRARIES})
+    string(FIND "${LIB}" "@WEB_SDK_SIM@/lib/" LIB_POS)
+    if (NOT LIB_POS EQUAL 0)
+        message(FATAL_ERROR "Expected web library under @WEB_SDK_SIM@/lib/, got ${LIB}")
+    endif ()
+endforeach ()
+]=])
+configure_file("${WEB_CHECK_SRC}/CMakeLists.txt" "${WEB_CHECK_SRC}/CMakeLists.txt" @ONLY)
+run_checked("configure web_cfg_check against header-deduplicated sdk-web"
+        "${CMAKE_COMMAND}" -S "${WEB_CHECK_SRC}" -B "${WORK}/build-web-check"
+        -G "${MERCURY_GENERATOR}"
+        "-DMercury_DIR=${WEB_SDK_SIM}/cmake")
+
+# ---------------------------------------------------------------------------
+# 4. If build/web-release + Emscripten exist, verify a real WASM game build.
+# ---------------------------------------------------------------------------
+set(WEB_ENGINE_BUILD "${MERCURY_SOURCE_DIR}/build/web-release")
+set(EM_TOOLCHAIN "")
+if (DEFINED ENV{EMSDK} AND EXISTS "$ENV{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake")
+    set(EM_TOOLCHAIN "$ENV{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake")
+else ()
+    foreach (CAND
+            "/opt/homebrew/opt/emscripten/libexec/cmake/Modules/Platform/Emscripten.cmake"
+            "/usr/local/opt/emscripten/libexec/cmake/Modules/Platform/Emscripten.cmake"
+            "/usr/share/emscripten/cmake/Modules/Platform/Emscripten.cmake")
+        if (EXISTS "${CAND}")
+            set(EM_TOOLCHAIN "${CAND}")
+            break ()
+        endif ()
+    endforeach ()
+endif ()
+
+if (EXISTS "${WEB_ENGINE_BUILD}/CMakeCache.txt" AND NOT "${EM_TOOLCHAIN}" STREQUAL "")
+    set(WEB_STAGE "${WORK}/web-stage")
+    set(WEB_SDK_REAL "${RESOURCES}/sdk-web-real")
+    run_checked("cmake --install web-release sdk"
+            "${CMAKE_COMMAND}" --install "${WEB_ENGINE_BUILD}" --prefix "${WEB_STAGE}" --component sdk)
+    if (EXISTS "${WEB_STAGE}/sdk/examples")
+        message(FATAL_ERROR "web-release sdk/examples must not be installed")
+    endif ()
+    file(MAKE_DIRECTORY "${WEB_SDK_REAL}")
+    file(COPY "${WEB_STAGE}/sdk/lib" DESTINATION "${WEB_SDK_REAL}")
+    file(COPY "${WEB_STAGE}/sdk/cmake" DESTINATION "${WEB_SDK_REAL}")
+    if (EXISTS "${WEB_SDK_REAL}/include")
+        message(FATAL_ERROR "real sdk-web bundle must omit include/")
+    endif ()
+
+    set(WEB_BUILD "${WORK}/build-web-real")
+    run_checked("configure tiny_game against deduplicated sdk-web"
+            "${CMAKE_COMMAND}" -S "${TINY_GAME}" -B "${WEB_BUILD}"
+            -G "${MERCURY_GENERATOR}"
+            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_TOOLCHAIN_FILE=${EM_TOOLCHAIN}"
+            "-DMercury_DIR=${WEB_SDK_REAL}/cmake")
+    run_checked("build tiny_game against deduplicated sdk-web"
+            "${CMAKE_COMMAND}" --build "${WEB_BUILD}" --target tiny_game)
+    if (NOT EXISTS "${WEB_BUILD}/bin/tiny_game.js")
+        message(FATAL_ERROR "tiny_game.js missing after Emscripten SDK build")
+    endif ()
+    if (NOT EXISTS "${WEB_BUILD}/bin/tiny_game.wasm")
+        message(FATAL_ERROR "tiny_game.wasm missing after Emscripten SDK build")
+    endif ()
+else ()
+    message(STATUS "Skipping real Emscripten SDK build check (web-release build or Emscripten toolchain not present)")
+endif ()
+
+file(REMOVE_RECURSE "${WORK}")
+message(STATUS "sdk_release_layout_test passed")
