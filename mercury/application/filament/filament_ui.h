@@ -47,6 +47,7 @@ class FilamentUiRenderer {
   // Renders into the caller's output; attach it to a View of your own
   // with BlendMode::TRANSLUCENT to draw it over the scene.
   filament::Scene* scene() const { return scene_; }
+  size_t RenderableCount() const { return renderables_.size(); }
 
  private:
   struct TextureEntry {

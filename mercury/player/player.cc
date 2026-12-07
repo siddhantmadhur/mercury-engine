@@ -14,7 +14,9 @@
 #include <vector>
 
 #include "application/default_application.h"
+#include "debugger/crash_reporter.h"
 #include "debugger/debugger.h"
+#include "version.h"
 #include "introspection/introspection.h"
 #include "os/filesystem.h"
 #include "pack/mpack.h"
@@ -181,6 +183,7 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
 }
 
 int RunPlayer(int argc, char** argv, const char* default_project) {
+  CrashReporter::Install("mercury_player", MERCURY_VERSION_STRING);
   const char* program =
       (argc > 0 && argv && argv[0]) ? argv[0] : "mercury_player";
   // A game with an app hook owns the options the player does not know; the

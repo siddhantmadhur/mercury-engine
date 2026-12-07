@@ -94,9 +94,11 @@ class Process {
 };
 
 // Starts a program that outlives this process (no output capture), e.g. the
-// user's IDE.
+// user's IDE. Optional `environment` entries ("NAME=VALUE") override or extend
+// the inherited environment for the launched process only.
 bool LaunchDetached(const std::vector<std::string>& args,
-                    std::string* error = nullptr);
+                    std::string* error = nullptr,
+                    const std::vector<std::string>& environment = {});
 
 // True if `program` (without .exe) is found in one of the PATH folders.
 bool IsOnPath(const std::string& program);

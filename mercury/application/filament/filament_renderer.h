@@ -76,6 +76,15 @@ class FilamentRenderer {
   // How many room captures (all bounces count once) have been taken.
   uint32_t ProbeCaptureCount() const { return probe_captures_; }
 
+  // Forces an immediate multi-bounce probe capture for the scene's active
+  // LightProbeVolume (bypassing quiet/interval delays). Returns false if no
+  // enabled LightProbeVolume is placed or capture fails.
+  bool BakeProbesNow(filament::Engine* engine, GameScene& game,
+                     int override_bounces, int override_capture_size,
+                     RenderHost::LightProbeBakeResult* out, std::string* why);
+
+  RenderHost::RenderStats GetStats() const;
+
  private:
   struct MeshEntry {
     filament::VertexBuffer* vertices = nullptr;

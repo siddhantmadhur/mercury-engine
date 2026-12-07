@@ -499,6 +499,15 @@ bool Map::Load(const std::filesystem::path& path, std::string* error,
 }
 
 std::string Map::SaveToString(const ResourceTypeFn& resource_type) const {
+  return SaveDocument("mmap", resource_type);
+}
+
+std::string Map::SavePrefabToString(const ResourceTypeFn& resource_type) const {
+  return SaveDocument("mprefab", resource_type);
+}
+
+std::string Map::SaveDocument(const char* root_tag,
+                              const ResourceTypeFn& resource_type) const {
   // Build the node and component sections first, then number the resources
   // they use.
   struct PendingSection {
@@ -595,7 +604,7 @@ std::string Map::SaveToString(const ResourceTypeFn& resource_type) const {
   });
 
   mtext::Document document;
-  document.Add("mmap").attributes.Set("format", kMapFormatVersion);
+  document.Add(root_tag).attributes.Set("format", kMapFormatVersion);
 
   // Number the referenced resources in the order they first appear.
   std::vector<std::string> resource_order;
@@ -643,6 +652,66 @@ std::string Map::SaveToString(const ResourceTypeFn& resource_type) const {
 bool Map::Save(const std::filesystem::path& path,
                const ResourceTypeFn& resource_type) const {
   return os::WriteFileAtomic(path, SaveToString(resource_type));
+}
+
+bool Map::SavePrefab(const std::filesystem::path& path,
+                     const ResourceTypeFn& resource_type) const {
+  return os::WriteFileAtomic(path, SavePrefabToString(resource_type));
+}
+
+Map Map::ExtractSubtreeAsPrefab(const MapNode& source) {
+  Map prefab;
+  const std::string source_path = source.GetPath();
+  auto cloned = CloneNode(source, nullptr);
+
+  // Strip prefab-instance diff tracking on the extracted root and descendants
+  // that belonged to an enclosing prefab, while preserving nested prefab
+  // instances inside the subtree.
+  std::function<void(MapNode&, bool)> clean = [&](MapNode& n, bool is_root) {
+    if (is_root) {
+      n.from_prefab = false;
+      n.prefab.clear();
+      n.prefab_base.clear();
+      n.prefab_base_tag.clear();
+      n.prefab_base_layer = 0;
+      n.prefab_base_active = true;
+    } else if (n.from_prefab && n.prefab.empty()) {
+      n.from_prefab = false;
+      n.prefab_base.clear();
+      n.prefab_base_tag.clear();
+      n.prefab_base_layer = 0;
+      n.prefab_base_active = true;
+    }
+    if (source_path != ".") {
+      const std::string prefix = source_path + "/";
+      auto unrebase = [&](mtext::Variant& value) {
+        auto path = value.Get<mtext::NodePath>();
+        if (!path || path->path.empty()) return;
+        if (path->path == source_path) {
+          path->path = ".";
+        } else if (path->path.starts_with(prefix)) {
+          path->path = path->path.substr(prefix.size());
+        }
+      };
+      for (auto& component : n.components) {
+        ForEachValue(component.properties, unrebase);
+      }
+      for (auto& component : n.prefab_base) {
+        ForEachValue(component.properties, unrebase);
+      }
+    }
+    for (auto& child : n.children) {
+      // Stop clearing nested prefab children if this child is itself a nested
+      // prefab instance root (its children belong to that nested prefab).
+      if (!n.prefab.empty()) continue;
+      clean(*child, false);
+    }
+  };
+  clean(*cloned, true);
+
+  prefab.root_ = std::move(cloned);
+  prefab.AssignUids(*prefab.root_);
+  return prefab;
 }
 
 MapNode* Map::FindNode(std::string_view path) {

@@ -24,6 +24,7 @@
 #include "application/render_hooks.h"
 #include "components/components.h"
 #include "debugger/debugger.h"
+#include "debugger/profiler.h"
 #include "filament/metal_layer.h"
 #include "filament/vulkan_platform_glfw.h"
 #include "os/filesystem.h"
@@ -579,7 +580,10 @@ void FilamentApplication::Render() {
     return true;
   });
 
-  scene_renderer_.SyncScene(*game_scene_);
+  {
+    MERCURY_PROFILE_SCOPE_CAT("sync_scene", "render");
+    scene_renderer_.SyncScene(*game_scene_);
+  }
   std::erase_if(garbage_color_gradings_, [&](const auto& item) {
     if (item.first + 3 > frame_counter_) return false;
     engine_->destroy(item.second);
@@ -591,7 +595,19 @@ void FilamentApplication::Render() {
   if ((!IsHeadless() || recording_due) && !scene_texture_enabled_) {
     game_ui = game_scene_->GetUIDrawData();
   }
-  ui_renderer_.Prepare(engine_, game_ui ? *game_ui : UI::UIDrawData{});
+  {
+    MERCURY_PROFILE_SCOPE_CAT("ui_prepare", "ui");
+    ui_renderer_.Prepare(engine_, game_ui ? *game_ui : UI::UIDrawData{});
+  }
+  {
+    const RenderStats rs = GetRenderStats();
+    Profiler::SetCounter("draw_calls", static_cast<double>(rs.draw_calls));
+    Profiler::SetCounter("proxies", static_cast<double>(rs.proxies));
+    Profiler::SetCounter("meshes", static_cast<double>(rs.meshes));
+    Profiler::SetCounter("textures", static_cast<double>(rs.textures));
+    Profiler::SetCounter("ui_renderables",
+                         static_cast<double>(rs.ui_renderables));
+  }
 
   if (!renderer_->beginFrame(frame_swap)) return;
 
@@ -992,6 +1008,129 @@ bool FilamentApplication::CopyUIPreviewPixels(int& width, int& height,
                                               std::vector<uint8_t>& rgba_out,
                                               uint64_t* frame_id) {
   return CopyOffscreen(ui_preview_target_, width, height, rgba_out, frame_id);
+}
+
+bool FilamentApplication::RenderUIPreviewPixelsNow(
+    const UI::UIDrawData& draw_data, int width, int height,
+    glm::vec4 background, std::vector<uint8_t>* rgba, std::string* why) {
+  if (why) why->clear();
+  const auto fail = [why](const char* reason) {
+    if (why) *why = reason;
+    return false;
+  };
+  if (!rgba || width <= 0 || height <= 0) {
+    return fail("invalid UI preview arguments");
+  }
+  if (!engine_ || !renderer_ || !ui_preview_renderer_.scene()) {
+    return fail("renderer not ready");
+  }
+  const uint32_t w = static_cast<uint32_t>(std::clamp(width, 1, 8192));
+  const uint32_t h = static_cast<uint32_t>(std::clamp(height, 1, 8192));
+  EnsureOffscreen(ui_preview_target_, w, h, ui_preview_renderer_.scene(), true);
+  if (!ui_preview_target_.target || !ui_preview_target_.view) {
+    return fail("offscreen UI preview target unavailable");
+  }
+  ui_preview_renderer_.Prepare(engine_, draw_data);
+  const glm::vec4 bg = glm::clamp(background, 0.0f, 1.0f);
+  if (ui_preview_sky_) {
+    ui_preview_sky_->setColor(
+        ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), bg.a)));
+  }
+  ui_preview_target_.view->setViewport(filament::Viewport(0, 0, w, h));
+  filament::RenderTarget* prev = ui_preview_target_.view->getRenderTarget();
+  if (!prev)
+    ui_preview_target_.view->setRenderTarget(ui_preview_target_.target);
+  renderer_->renderStandaloneView(ui_preview_target_.view);
+  if (!prev) ui_preview_target_.view->setRenderTarget(nullptr);
+
+  if (ui_preview_target_.readback_pending) engine_->flushAndWait();
+  ReadOffscreen(ui_preview_target_);
+  engine_->flushAndWait();
+  if (!ui_preview_target_.has_pixels) {
+    return fail("UI preview readback produced no pixels");
+  }
+  *rgba = ui_preview_target_.pixels;
+  return true;
+}
+
+bool FilamentApplication::RenderPreviewSceneNow(GameScene& preview_scene,
+                                                const RenderCamera& camera,
+                                                int width, int height,
+                                                std::vector<uint8_t>* rgba,
+                                                std::string* why) {
+  if (why) why->clear();
+  const auto fail = [why](const char* reason) {
+    if (why) *why = reason;
+    return false;
+  };
+  if (!rgba || width <= 0 || height <= 0) {
+    return fail("invalid asset preview arguments");
+  }
+  if (!engine_ || !renderer_) {
+    return fail("renderer not ready");
+  }
+  const uint32_t w = static_cast<uint32_t>(std::clamp(width, 1, 4096));
+  const uint32_t h = static_cast<uint32_t>(std::clamp(height, 1, 4096));
+
+  fil::FilamentRenderer preview_renderer;
+  if (!preview_renderer.Init(engine_)) {
+    return fail("failed to initialize preview renderer");
+  }
+  const glm::vec4 bg = glm::clamp(camera.background, 0.0f, 1.0f);
+  filament::Skybox* preview_sky =
+      filament::Skybox::Builder()
+          .color(ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)))
+          .build(*engine_);
+  preview_renderer.SetFallbackSkybox(preview_sky);
+  preview_renderer.SetProbeBackground(camera.background);
+  preview_renderer.SyncScene(preview_scene);
+
+  Offscreen target;
+  EnsureOffscreen(target, w, h, preview_renderer.scene(), false);
+  bool ok = false;
+  if (target.target && target.view && target.camera) {
+    SetupCamera(target.camera, camera);
+    ApplyPostProcess(target.view, preview_scene.GetRenderSettings(), camera,
+                     false);
+    target.view->setViewport(filament::Viewport(0, 0, w, h));
+    target.view->setVisibleLayers(0xff, camera.culling_mask & 0xff);
+    renderer_->renderStandaloneView(target.view);
+    ReadOffscreen(target);
+    engine_->flushAndWait();
+    if (target.has_pixels) {
+      *rgba = target.pixels;
+      ok = true;
+    } else if (why) {
+      *why = "asset preview readback produced no pixels";
+    }
+  } else if (why) {
+    *why = "failed to allocate offscreen preview target";
+  }
+
+  DestroyOffscreen(target);
+  preview_renderer.Shutdown(engine_);
+  if (preview_sky) engine_->destroy(preview_sky);
+  return ok;
+}
+
+bool FilamentApplication::BakeLightProbesNow(int override_bounces,
+                                             int override_capture_size,
+                                             LightProbeBakeResult* out,
+                                             std::string* why) {
+  if (!engine_ || !game_scene_) {
+    if (why) *why = "renderer not ready";
+    return false;
+  }
+  const bool ok = scene_renderer_.BakeProbesNow(
+      engine_, *game_scene_, override_bounces, override_capture_size, out, why);
+  if (ok) engine_->flushAndWait();
+  return ok;
+}
+
+RenderHost::RenderStats FilamentApplication::GetRenderStats() const {
+  RenderStats stats = scene_renderer_.GetStats();
+  stats.ui_renderables = static_cast<uint32_t>(ui_renderer_.RenderableCount());
+  return stats;
 }
 
 void FilamentApplication::RequestCapture(const std::string& file) {

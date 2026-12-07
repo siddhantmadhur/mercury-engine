@@ -284,13 +284,21 @@ void Application::StepFrame() {
   // takes long), but never more than a few so a stall cannot snowball.
   int ticks_run = 0;
   while (time_since_last_tick_ >= kTickMs && ticks_run < 5) {
-    game_scene_->OnTickBegin();
-    game_scene_->OnTick(kTickMs);
-    game_scene_->SimulatePhysics(1);
+    {
+      MERCURY_PROFILE_SCOPE_CAT("on_tick", "script");
+      game_scene_->OnTickBegin();
+      game_scene_->OnTick(kTickMs);
+    }
+    {
+      MERCURY_PROFILE_SCOPE_CAT("physics_step", "physics");
+      game_scene_->SimulatePhysics(1);
+    }
     input_manager_.ResetFreshPresses();
     time_since_last_tick_ -= kTickMs;
     ticks_run++;
   }
+  Profiler::SetCounter("entities",
+                       static_cast<double>(game_scene_->GetRegistry().alive()));
   if (time_since_last_tick_ > kTickMs)
     time_since_last_tick_ = std::fmod(time_since_last_tick_, kTickMs);
 

@@ -40,6 +40,19 @@ endif ()
 
 project(MercuryEngine VERSION 1.0.0 LANGUAGES C CXX ASM)
 
+# Use lld on Linux when available: linking ~15+ static test/editor/example
+# binaries against Filament, Jolt, Assimp, Rust and Go is 5-10x faster than
+# single-threaded GNU BFD ld.
+if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+    find_program(MERCURY_LLD_LINKER NAMES ld.lld lld)
+    if (MERCURY_LLD_LINKER)
+        add_link_options(-fuse-ld=lld)
+        message(STATUS "Using lld linker: ${MERCURY_LLD_LINKER}")
+    endif ()
+endif ()
+
+option(MERCURY_ENABLE_PCH "Enable precompiled headers for faster C++ builds" ON)
+
 # One version source. The generated version.h is what every engine component,
 # the extension ABI check and the SDK's package version use. A non-release
 # build carries a -dev suffix; Release builds pick up the release tag when
@@ -158,11 +171,11 @@ add_library(mercury STATIC ${MERCURY_ENGINE_SOURCES})
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_source_files_properties(
             "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
-            PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+            PROPERTIES COMPILE_OPTIONS "-fno-rtti" SKIP_PRECOMPILE_HEADERS ON)
 elseif (MSVC)
     set_source_files_properties(
             "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
-            PROPERTIES COMPILE_OPTIONS "/GR-")
+            PROPERTIES COMPILE_OPTIONS "/GR-" SKIP_PRECOMPILE_HEADERS ON)
 endif ()
 
 target_compile_features(mercury PUBLIC cxx_std_20)
@@ -236,6 +249,25 @@ if (APPLE AND NOT EMSCRIPTEN)
             "-lobjc")
 elseif (UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(mercury PUBLIC ${CMAKE_DL_LIBS})
+endif ()
+
+if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
+    target_precompile_headers(mercury PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
+            $<$<COMPILE_LANGUAGE:CXX>:<chrono>>
+            $<$<COMPILE_LANGUAGE:CXX>:<cstdint>>
+            $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
+            $<$<COMPILE_LANGUAGE:CXX>:<format>>
+            $<$<COMPILE_LANGUAGE:CXX>:<functional>>
+            $<$<COMPILE_LANGUAGE:CXX>:<map>>
+            $<$<COMPILE_LANGUAGE:CXX>:<memory>>
+            $<$<COMPILE_LANGUAGE:CXX>:<optional>>
+            $<$<COMPILE_LANGUAGE:CXX>:<string>>
+            $<$<COMPILE_LANGUAGE:CXX>:<string_view>>
+            $<$<COMPILE_LANGUAGE:CXX>:<unordered_map>>
+            $<$<COMPILE_LANGUAGE:CXX>:<vector>>
+            $<$<COMPILE_LANGUAGE:CXX>:<glm/glm.hpp>>
+            $<$<COMPILE_LANGUAGE:CXX>:<entt/entt.hpp>>)
 endif ()
 
 # Filament's Vulkan backend dlopen()s "libvulkan.1.dylib" by name. Linking the
@@ -376,6 +408,19 @@ if (MERCURY_BUILD_EDITOR)
     # Tool handlers pass nlohmann::json values around; the library is internal
     # to the editor (not installed as a link dependency), like toml++ above.
     target_link_libraries(mercury_editor_lib PRIVATE nlohmann_json::nlohmann_json)
+    if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
+        target_precompile_headers(mercury_editor_lib PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
+                $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
+                $<$<COMPILE_LANGUAGE:CXX>:<format>>
+                $<$<COMPILE_LANGUAGE:CXX>:<functional>>
+                $<$<COMPILE_LANGUAGE:CXX>:<memory>>
+                $<$<COMPILE_LANGUAGE:CXX>:<optional>>
+                $<$<COMPILE_LANGUAGE:CXX>:<string>>
+                $<$<COMPILE_LANGUAGE:CXX>:<vector>>
+                $<$<COMPILE_LANGUAGE:CXX>:<glm/glm.hpp>>
+                $<$<COMPILE_LANGUAGE:CXX>:<entt/entt.hpp>>)
+    endif ()
 
     # The RPC tool groups (editor/rpc/tools/<group>.cc). Each file registers its
     # tools with a static initializer (MERCURY_RPC_TOOL), which a static
@@ -392,6 +437,18 @@ if (MERCURY_BUILD_EDITOR)
             "${CMAKE_CURRENT_SOURCE_DIR}/editor")
     target_link_libraries(mercury_rpc_tools PRIVATE
             mercury mercury_wx nlohmann_json::nlohmann_json)
+    if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
+        target_precompile_headers(mercury_rpc_tools PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
+                $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
+                $<$<COMPILE_LANGUAGE:CXX>:<format>>
+                $<$<COMPILE_LANGUAGE:CXX>:<memory>>
+                $<$<COMPILE_LANGUAGE:CXX>:<string>>
+                $<$<COMPILE_LANGUAGE:CXX>:<vector>>
+                $<$<COMPILE_LANGUAGE:CXX>:<glm/glm.hpp>>
+                $<$<COMPILE_LANGUAGE:CXX>:<entt/entt.hpp>>
+                $<$<COMPILE_LANGUAGE:CXX>:<nlohmann/json.hpp>>)
+    endif ()
 
     # The agent guide templates (editor/rpc/guides/*.md) are embedded into a
     # generated source at build time, so there is no run-time file lookup. The
@@ -472,11 +529,14 @@ if (MERCURY_BUILD_TESTS)
             "Folder of the benchmark project (models and maps) used by tests")
     set(MERCURY_TEST_TARGETS "")
 
-    # mercury_add_test(<target> [EDITOR] <sources...>)
+    # mercury_add_test(<target> [EDITOR] [DISCOVER] <sources...>)
     #
     # EDITOR marks tests that link mercury_editor_lib and its RPC tool handlers.
+    # DISCOVER registers each GoogleTest case as its own CTest entry so slow
+    # integration/GPU tests run in parallel across cores; fast unit binaries
+    # omit it and run in a single process to avoid hundreds of process spawns.
     function(mercury_add_test TARGET)
-        cmake_parse_arguments(TEST "EDITOR" "" "" ${ARGN})
+        cmake_parse_arguments(TEST "EDITOR;DISCOVER;CUSTOM_DISCOVER" "" "" ${ARGN})
         add_executable(${TARGET} ${TEST_UNPARSED_ARGUMENTS})
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -484,7 +544,16 @@ if (MERCURY_BUILD_TESTS)
                 MERCURY_BENCHMARK_DIR="${MERCURY_BENCHMARK_DIR}")
         # Keep the plain build fast: tests are built by the `check` target.
         set_target_properties(${TARGET} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-        gtest_discover_tests(${TARGET} DISCOVERY_MODE PRE_TEST)
+        # Compile test translation units at -O1 in Release builds to roughly
+        # halve compile time on header changes without affecting engine speed.
+        if (NOT MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")
+            target_compile_options(${TARGET} PRIVATE -O1)
+        endif ()
+        if (TEST_DISCOVER)
+            gtest_discover_tests(${TARGET} DISCOVERY_MODE PRE_TEST)
+        elseif (NOT TEST_CUSTOM_DISCOVER)
+            add_test(NAME ${TARGET} COMMAND ${TARGET})
+        endif ()
         if (TEST_EDITOR)
             target_link_libraries(${TARGET} PRIVATE mercury_editor_lib)
             mercury_link_rpc_tools(${TARGET})
@@ -549,9 +618,19 @@ if (MERCURY_BUILD_TESTS)
                 monkey_ball)
     endif ()
 
-    mercury_add_test(filament_smoke_test
+    mercury_add_test(filament_smoke_test CUSTOM_DISCOVER
             tests/filament_smoke_test.cc
             tests/test_paths.h)
+    if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+        # Software lavapipe spawns multiple JIT threads per process; cap thread
+        # count and give each test a 2-slot cost so parallel CTest does not
+        # oversubscribe CPU/RAM on CI runners.
+        gtest_discover_tests(filament_smoke_test
+                DISCOVERY_MODE PRE_TEST
+                PROPERTIES PROCESSORS 2 ENVIRONMENT "LP_NUM_THREADS=2")
+    else ()
+        gtest_discover_tests(filament_smoke_test DISCOVERY_MODE PRE_TEST)
+    endif ()
 
     # An example running headlessly, the way the RPC tools drive games:
     # load the project, step 30 frames and exit 0 (--headless --frames).
@@ -635,7 +714,7 @@ if (MERCURY_BUILD_TESTS)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
                 about_dialog_smoke)
 
-        mercury_add_test(editor_test EDITOR
+        mercury_add_test(editor_test EDITOR DISCOVER
                 tests/editor_settings_test.cc
                 tests/editor_templates_test.cc
                 tests/editor_version_test.cc
@@ -654,7 +733,7 @@ if (MERCURY_BUILD_TESTS)
 
         # The RPC host: registry dispatch, mode re-check, instance descriptor
         # management, disabled-means-no-socket rule, and CLI end-to-end checks.
-        mercury_add_test(rpc_host_test EDITOR
+        mercury_add_test(rpc_host_test EDITOR DISCOVER
                 tests/rpc_host_test.cc)
         # The test includes <nlohmann/json.hpp> directly; mercury_editor_lib
         # links it PRIVATE, so the usage requirement does not propagate.
@@ -670,10 +749,20 @@ if (MERCURY_BUILD_TESTS)
         file(GLOB RPC_TOOLS_TESTS CONFIGURE_DEPENDS
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/rpc_tools_*_test.cc")
         if (RPC_TOOLS_TESTS)
-            mercury_add_test(rpc_tools_test EDITOR ${RPC_TOOLS_TESTS}
+            mercury_add_test(rpc_tools_test EDITOR DISCOVER ${RPC_TOOLS_TESTS}
                     tests/rpc_tools_fixture.h)
             target_link_libraries(rpc_tools_test PRIVATE
                     nlohmann_json::nlohmann_json)
+            if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
+                target_precompile_headers(rpc_tools_test PRIVATE
+                        $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
+                        $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
+                        $<$<COMPILE_LANGUAGE:CXX>:<memory>>
+                        $<$<COMPILE_LANGUAGE:CXX>:<string>>
+                        $<$<COMPILE_LANGUAGE:CXX>:<vector>>
+                        $<$<COMPILE_LANGUAGE:CXX>:<gtest/gtest.h>>
+                        $<$<COMPILE_LANGUAGE:CXX>:<nlohmann/json.hpp>>)
+            endif ()
         endif ()
 
         # Tiny modules for editor_extension_test: one valid, one with a
@@ -710,8 +799,23 @@ if (MERCURY_BUILD_TESTS)
                 editor_test_extension editor_test_extension_bad_abi)
     endif ()
 
+    include(ProcessorCount)
+    ProcessorCount(MERCURY_CTEST_JOBS)
+    if (MERCURY_CTEST_JOBS EQUAL 0)
+        set(MERCURY_CTEST_JOBS 4)
+    endif ()
+    if (DEFINED ENV{MERCURY_CTEST_NESTED_BUILD_JOBS}
+            AND NOT "$ENV{MERCURY_CTEST_NESTED_BUILD_JOBS}" STREQUAL "")
+        set(MERCURY_CHECK_CMD
+                "${CMAKE_COMMAND}" -E env
+                "CMAKE_BUILD_PARALLEL_LEVEL=$ENV{MERCURY_CTEST_NESTED_BUILD_JOBS}"
+                "${CMAKE_CTEST_COMMAND}" --output-on-failure --parallel "${MERCURY_CTEST_JOBS}")
+    else ()
+        set(MERCURY_CHECK_CMD
+                "${CMAKE_CTEST_COMMAND}" --output-on-failure --parallel "${MERCURY_CTEST_JOBS}")
+    endif ()
     add_custom_target(check
-            COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
+            COMMAND ${MERCURY_CHECK_CMD}
             DEPENDS ${MERCURY_TEST_TARGETS}
             COMMENT "Running the Mercury tests"
             USES_TERMINAL)

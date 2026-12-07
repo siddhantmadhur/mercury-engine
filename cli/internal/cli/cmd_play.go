@@ -33,6 +33,8 @@ func newPlayCmd(app *App) *cobra.Command {
 		newPlayCaptureCmd(app),
 		newPlayRecordCmd(app),
 		newPlayInspectCmd(app),
+		newPlayTestCmd(app),
+		newPlayProfileCmd(app),
 	)
 	return cmd
 }

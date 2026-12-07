@@ -22,6 +22,7 @@ func newAssetsCmd(app *App) *cobra.Command {
 		newAssetsListCmd(app),
 		newAssetsInspectCmd(app),
 		newAssetsWriteCmd(app),
+		newAssetsPreviewCmd(app),
 	)
 	return cmd
 }

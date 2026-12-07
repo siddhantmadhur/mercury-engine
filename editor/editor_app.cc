@@ -4,6 +4,10 @@
 
 #include "editor_app.h"
 
+#include "debugger/crash_reporter.h"
+#include "debugger/profiler.h"
+#include "version.h"
+
 #include <wx/display.h>
 #include <wx/image.h>
 
@@ -105,6 +109,7 @@ MercuryEditorApp::MercuryEditorApp() = default;
 MercuryEditorApp::~MercuryEditorApp() = default;
 
 bool MercuryEditorApp::OnInit() {
+  Mercury::CrashReporter::Install("mercury_editor", MERCURY_VERSION_STRING);
   Mercury::cmake_build::EnsureMacOSGuiToolPath();
   wxInitAllImageHandlers();
   SetAppName("Mercury Editor");
@@ -161,6 +166,14 @@ bool MercuryEditorApp::OnInit() {
   frame_timer_.SetOwner(this);
   Bind(wxEVT_TIMER, &MercuryEditorApp::OnTimer, this, frame_timer_.GetId());
   ScheduleNextFrame();
+  if (Mercury::CrashReporter::HasUnreadReports()) {
+    CallAfter([this]() {
+      if (shutting_down_) return;
+      wxWindow* win = editor_frame_ ? static_cast<wxWindow*>(editor_frame_)
+                                    : static_cast<wxWindow*>(launcher_frame_);
+      ShowCrashReportsDialog(win, /*unread_banner=*/true);
+    });
+  }
   return true;
 }
 
@@ -356,14 +369,23 @@ void MercuryEditorApp::OnTimer(wxTimerEvent& /*evt*/) {
   if (dt < 0.0f || dt > max_dt) dt = default_dt;
 
   in_tick_ = true;
-  application_->StepFrame();
-
-  if (extensions_) {
-    extensions_->Update();
+  Profiler::BeginFrame();
+  {
+    MERCURY_PROFILE_SCOPE_CAT("EditorTick", "editor");
+    {
+      MERCURY_PROFILE_SCOPE_CAT("StepFrame", "render");
+      application_->StepFrame();
+    }
+    if (extensions_) {
+      MERCURY_PROFILE_SCOPE_CAT("ExtensionsUpdate", "editor");
+      extensions_->Update();
+    }
+    if (editor_frame_) {
+      MERCURY_PROFILE_SCOPE_CAT("SyncFromController", "ui");
+      editor_frame_->SyncFromController(dt);
+    }
   }
-  if (editor_frame_) {
-    editor_frame_->SyncFromController(dt);
-  }
+  Profiler::EndFrame();
   in_tick_ = false;
   ScheduleNextFrame();
 }

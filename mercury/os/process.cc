@@ -171,7 +171,8 @@ void Process::Reap(bool /*block*/) {}
 bool Process::IsRunning() { return false; }
 void Process::Kill() {}
 bool LaunchDetached(const std::vector<std::string>& /*args*/,
-                    std::string* error) {
+                    std::string* error,
+                    const std::vector<std::string>& /*environment*/) {
   if (error) *error = "subprocesses are not supported on WebAssembly";
   return false;
 }
@@ -340,17 +341,46 @@ void Process::Kill() {
   Reap(true);
 }
 
-bool LaunchDetached(const std::vector<std::string>& args, std::string* error) {
+bool LaunchDetached(const std::vector<std::string>& args, std::string* error,
+                    const std::vector<std::string>& environment) {
   if (args.empty()) return false;
   std::string command_line;
   for (const auto& arg : args) {
     if (!command_line.empty()) command_line += ' ';
     command_line += QuoteArgument(arg);
   }
+  std::string env_block;
+  void* env_ptr = nullptr;
+  if (!environment.empty()) {
+    std::vector<std::string> keys;
+    for (const auto& entry : environment) {
+      const auto eq = entry.find('=');
+      keys.push_back(eq != std::string::npos ? entry.substr(0, eq) : entry);
+    }
+    if (LPCH raw = GetEnvironmentStringsA()) {
+      for (const char* p = raw; *p; p += std::strlen(p) + 1) {
+        std::string entry(p);
+        std::string key = entry.substr(0, entry.find('='));
+        if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+          env_block.append(entry);
+          env_block.push_back('\0');
+        }
+      }
+      FreeEnvironmentStringsA(raw);
+    }
+    for (const auto& entry : environment) {
+      if (entry.find('=') != std::string::npos) {
+        env_block.append(entry);
+        env_block.push_back('\0');
+      }
+    }
+    env_block.push_back('\0');
+    env_ptr = env_block.data();
+  }
   STARTUPINFOA startup = {sizeof(startup)};
   PROCESS_INFORMATION info = {};
   if (!CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, FALSE,
-                      DETACHED_PROCESS, nullptr, nullptr, &startup, &info)) {
+                      DETACHED_PROCESS, env_ptr, nullptr, &startup, &info)) {
     if (error) *error = "could not start " + args[0];
     return false;
   }
@@ -554,11 +584,37 @@ void Process::Kill() {
   }
 }
 
-bool LaunchDetached(const std::vector<std::string>& args, std::string* error) {
+bool LaunchDetached(const std::vector<std::string>& args, std::string* error,
+                    const std::vector<std::string>& environment) {
   if (args.empty()) return false;
   std::vector<char*> argv;
   for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
   argv.push_back(nullptr);
+
+  std::vector<std::string> env_storage;
+  std::vector<char*> env_ptrs;
+  char** child_env = environ;
+  if (!environment.empty()) {
+    std::vector<std::string> keys;
+    for (const auto& entry : environment) {
+      const auto eq = entry.find('=');
+      keys.push_back(eq != std::string::npos ? entry.substr(0, eq) : entry);
+    }
+    for (char** item = environ; *item; ++item) {
+      const std::string entry(*item);
+      const std::string key = entry.substr(0, entry.find('='));
+      if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+        env_storage.push_back(entry);
+      }
+    }
+    for (const auto& entry : environment) {
+      if (entry.find('=') != std::string::npos) env_storage.push_back(entry);
+    }
+    for (auto& entry : env_storage) env_ptrs.push_back(entry.data());
+    env_ptrs.push_back(nullptr);
+    child_env = env_ptrs.data();
+  }
+
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
   // A new session, so closing the editor's terminal does not end it.
@@ -570,7 +626,7 @@ bool LaunchDetached(const std::vector<std::string>& args, std::string* error) {
 #endif
   pid_t pid = -1;
   const int result =
-      posix_spawnp(&pid, argv[0], nullptr, &attributes, argv.data(), environ);
+      posix_spawnp(&pid, argv[0], nullptr, &attributes, argv.data(), child_env);
   posix_spawnattr_destroy(&attributes);
   if (result != 0) {
     if (error)

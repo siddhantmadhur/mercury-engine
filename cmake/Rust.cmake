@@ -14,7 +14,11 @@ find_program(CXXBRIDGE_EXECUTABLE cxxbridge
         REQUIRED
         DOC "cxxbridge-cmd; install with `cargo install cxxbridge-cmd --version 1.0.205`")
 
-set(MERCURY_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
+if (DEFINED ENV{MERCURY_CARGO_TARGET_DIR} AND NOT "$ENV{MERCURY_CARGO_TARGET_DIR}" STREQUAL "")
+    set(MERCURY_CARGO_TARGET_DIR "$ENV{MERCURY_CARGO_TARGET_DIR}")
+else ()
+    set(MERCURY_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
+endif ()
 set(MERCURY_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
 
 # The version of the cxx crate must match the C++ header/source generator.
@@ -100,7 +104,16 @@ target_include_directories(mercury PUBLIC
 # Cargo static library
 # --------------------------------------------------------------------------
 
-if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+if (DEFINED ENV{MERCURY_CARGO_PROFILE} AND NOT "$ENV{MERCURY_CARGO_PROFILE}" STREQUAL "")
+    set(MERCURY_CARGO_PROFILE "$ENV{MERCURY_CARGO_PROFILE}")
+    if (MERCURY_CARGO_PROFILE STREQUAL "release")
+        set(MERCURY_CARGO_PROFILE_FLAG "--release")
+    elseif (MERCURY_CARGO_PROFILE STREQUAL "debug")
+        set(MERCURY_CARGO_PROFILE_FLAG "")
+    else ()
+        set(MERCURY_CARGO_PROFILE_FLAG "--profile" "${MERCURY_CARGO_PROFILE}")
+    endif ()
+elseif (CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(MERCURY_CARGO_PROFILE "debug")
     set(MERCURY_CARGO_PROFILE_FLAG "")
 else ()

@@ -12,8 +12,8 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 34 {
-		t.Fatalf("expected 34 tools, got %d", len(tools))
+	if len(tools) != 45 {
+		t.Fatalf("expected 45 tools, got %d", len(tools))
 	}
 
 	seen := make(map[string]bool)
@@ -50,7 +50,9 @@ func TestModesAndTimeouts(t *testing.T) {
 		"find_nodes", "get_node", "read_console", "select_node",
 		"query_scene_spatial", "capture_viewport", "list_project_assets",
 		"inspect_asset", "validate_project", "play_status", "play_logs",
-		"get_agent_guides", "search_api",
+		"get_agent_guides", "search_api", "preview_ui_document",
+		"render_asset_preview", "capture_editor_panel", "get_editor_flamegraph",
+		"get_crash_reports",
 	}
 	for _, name := range readOnly {
 		spec, ok := Find(name)
@@ -65,8 +67,10 @@ func TestModesAndTimeouts(t *testing.T) {
 	writeOrExec := []string{
 		"apply_scene_operations", "save_map", "undo", "redo", "build_scripts",
 		"package_project", "scaffold_script", "create_or_update_asset", "manage_input_actions",
-		"manage_maps_and_settings", "play_start", "play_stop", "play_input",
+		"manage_maps_and_settings", "wire_event_callback", "create_prefab_from_node",
+		"inspect_or_edit_animator", "play_start", "play_stop", "play_input",
 		"play_dump", "play_capture", "play_record", "inspect_runtime_entity",
+		"test_gameplay", "profile_simulation_frame", "bake_light_probes",
 	}
 	for _, name := range writeOrExec {
 		spec, ok := Find(name)
@@ -79,12 +83,17 @@ func TestModesAndTimeouts(t *testing.T) {
 	}
 
 	checks := map[string]uint32{
-		"capture_viewport":       60,
-		"play_record":            120,
-		"build_scripts":          300,
-		"scaffold_script":        300,
-		"package_project":        600,
-		"inspect_runtime_entity": 600,
+		"capture_viewport":         60,
+		"preview_ui_document":      60,
+		"render_asset_preview":     60,
+		"play_record":              120,
+		"bake_light_probes":        120,
+		"build_scripts":            300,
+		"scaffold_script":          300,
+		"profile_simulation_frame": 300,
+		"package_project":          600,
+		"inspect_runtime_entity":   600,
+		"test_gameplay":            600,
 	}
 	for name, want := range checks {
 		spec, _ := Find(name)

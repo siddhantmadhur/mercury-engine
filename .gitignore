@@ -30,8 +30,9 @@ compile_commands.json
 __pycache__/
 *.pyc
 
-# Generated Doxygen output (run `doxygen Doxyfile`)
+# Generated Doxygen / GitLab Pages output (run `doxygen Doxyfile`)
 /docs/doxygen/
+/public/
 
 # Screenshots from input-script replays (examples/*/tests/*.input)
 captures/

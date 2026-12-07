@@ -65,6 +65,7 @@
 #ifndef MERCURY_ANIMATION_ANIMATOR_CONTROLLER_H
 #define MERCURY_ANIMATION_ANIMATOR_CONTROLLER_H
 
+#include <filesystem>
 #include <glm/glm.hpp>
 #include <memory>
 #include <set>
@@ -139,11 +140,32 @@ class AnimatorController {
   const std::vector<AnimatorParameter>& Parameters() const {
     return parameters_;
   }
+  std::vector<AnimatorParameter>& MutableParameters() { return parameters_; }
   const std::vector<AnimatorLayer>& Layers() const { return layers_; }
+  std::vector<AnimatorLayer>& MutableLayers() { return layers_; }
   // The model whose clips the states name (res:// path), may be empty.
   const std::string& GetModel() const { return model_; }
+  void SetModel(std::string model) { model_ = std::move(model); }
   bool IsLooping(std::string_view clip) const;
+  bool LoopAll() const { return loop_all_; }
+  const std::set<std::string, std::less<>>& LoopClips() const {
+    return loop_clips_;
+  }
+  void SetLoopAll(bool loop_all) {
+    loop_all_ = loop_all;
+    if (loop_all_) loop_clips_.clear();
+  }
+  void SetLoopClips(std::set<std::string, std::less<>> clips) {
+    loop_all_ = false;
+    loop_clips_ = std::move(clips);
+  }
   const std::string& GetRootMotionNode() const { return root_motion_node_; }
+  void SetRootMotionNode(std::string node) {
+    root_motion_node_ = std::move(node);
+  }
+
+  std::string SaveToString() const;
+  bool Save(const std::filesystem::path& path) const;
 
  private:
   std::vector<AnimatorParameter> parameters_;

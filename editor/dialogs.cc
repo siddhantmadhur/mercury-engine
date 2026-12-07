@@ -4,6 +4,9 @@
 
 #include "dialogs.h"
 
+#include "debugger/crash_reporter.h"
+#include "os/process.h"
+
 #include <wx/checkbox.h>
 #include <wx/choice.h>
 #include <wx/clipbrd.h>
@@ -1510,6 +1513,103 @@ void ShowAboutDialog(wxWindow* parent) {
     dlg.CentreOnScreen();
   }
   dlg.ShowModal();
+}
+
+void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
+  auto reports = CrashReporter::ListReports(50);
+
+  wxDialog dlg(parent, wxID_ANY,
+               unread_banner ? "Mercury Editor - Previous Crash Detected"
+                             : "Mercury Crash Reports",
+               wxDefaultPosition, wxSize(820, 540),
+               wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  auto* root = new wxBoxSizer(wxVERTICAL);
+
+  if (unread_banner) {
+    auto* banner = new wxStaticText(
+        &dlg, wxID_ANY,
+        "Mercury recorded a crash report during a previous session. Inspect "
+        "the stack trace and profiler scope below, or copy it to attach to a "
+        "bug report.");
+    banner->Wrap(760);
+    root->Add(banner, 0, wxEXPAND | wxALL, 10);
+  }
+
+  auto* split = new wxBoxSizer(wxHORIZONTAL);
+  auto* list =
+      new wxListBox(&dlg, wxID_ANY, wxDefaultPosition, wxSize(240, -1));
+  auto* viewer =
+      new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                     wxTE_MULTILINE | wxTE_READONLY | wxHSCROLL);
+  wxFont mono(10, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL,
+              wxFONTWEIGHT_NORMAL);
+  viewer->SetFont(mono);
+
+  auto populate = [&]() {
+    list->Clear();
+    for (const auto& r : reports) {
+      std::string label = r.filename;
+      if (r.unread) label = "* " + label;
+      list->Append(wxString::FromUTF8(label));
+    }
+    if (!reports.empty()) {
+      list->SetSelection(0);
+      viewer->SetValue(wxString::FromUTF8(reports[0].full_text));
+    } else {
+      viewer->SetValue("No crash reports recorded.\n\nCrash directory: " +
+                       CrashReporter::CrashDirectory().string());
+    }
+  };
+  populate();
+
+  list->Bind(wxEVT_LISTBOX, [&](wxCommandEvent&) {
+    const int sel = list->GetSelection();
+    if (sel >= 0 && sel < static_cast<int>(reports.size())) {
+      viewer->SetValue(wxString::FromUTF8(reports[sel].full_text));
+    }
+  });
+
+  split->Add(list, 0, wxEXPAND | wxRIGHT, 8);
+  split->Add(viewer, 1, wxEXPAND);
+  root->Add(split, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+
+  auto* btns = new wxBoxSizer(wxHORIZONTAL);
+  auto* copy_btn = new wxButton(&dlg, wxID_ANY, "Copy Report");
+  auto* folder_btn = new wxButton(&dlg, wxID_ANY, "Open Crash Folder");
+  auto* clear_btn = new wxButton(&dlg, wxID_ANY, "Clear All");
+  auto* close_btn = new wxButton(&dlg, wxID_OK, "Close");
+
+  copy_btn->Bind(wxEVT_BUTTON, [viewer, copy_btn](wxCommandEvent&) {
+    if (wxTheClipboard && wxTheClipboard->Open()) {
+      wxTheClipboard->SetData(new wxTextDataObject(viewer->GetValue()));
+      wxTheClipboard->Close();
+      copy_btn->SetLabel("Copied");
+    }
+  });
+  folder_btn->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+    os::OpenWithDefaultApp(CrashReporter::CrashDirectory());
+  });
+  clear_btn->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    CrashReporter::ClearReports();
+    reports.clear();
+    populate();
+  });
+
+  btns->Add(copy_btn, 0, wxRIGHT, 6);
+  btns->Add(folder_btn, 0, wxRIGHT, 6);
+  btns->Add(clear_btn, 0);
+  btns->AddStretchSpacer();
+  btns->Add(close_btn, 0);
+  root->Add(btns, 0, wxEXPAND | wxALL, 10);
+
+  dlg.SetSizer(root);
+  if (parent) {
+    dlg.CenterOnParent();
+  } else {
+    dlg.CentreOnScreen();
+  }
+  dlg.ShowModal();
+  CrashReporter::MarkAllRead();
 }
 
 }  // namespace Mercury::EditorUI

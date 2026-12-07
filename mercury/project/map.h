@@ -125,6 +125,18 @@ class Map {
   bool Save(const std::filesystem::path& path,
             const ResourceTypeFn& resource_type = {}) const;
 
+  // Same serialization as SaveToString/Save, but emits a [mprefab] header so
+  // the file can be instantiated as a prefab.
+  std::string SavePrefabToString(
+      const ResourceTypeFn& resource_type = {}) const;
+  bool SavePrefab(const std::filesystem::path& path,
+                  const ResourceTypeFn& resource_type = {}) const;
+
+  // Extracts `node` and its descendants into a standalone Map rooted at a copy
+  // of `node`, stripping prefab-instance metadata on the new root and rebasing
+  // NodePaths pointing inside `node`'s subtree so they are relative to ".".
+  static Map ExtractSubtreeAsPrefab(const MapNode& node);
+
   MapNode* GetRoot() { return root_.get(); }
   const MapNode* GetRoot() const { return root_.get(); }
 
@@ -186,6 +198,8 @@ class Map {
   static void RebaseNodePaths(MapNode& node, const std::string& instance_path);
 
  private:
+  std::string SaveDocument(const char* root_tag,
+                           const ResourceTypeFn& resource_type) const;
   static const MapNode* FindFrom(const MapNode* root, std::string_view path);
   static std::unique_ptr<MapNode> CloneNode(const MapNode& node,
                                             MapNode* parent);

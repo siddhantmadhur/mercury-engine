@@ -272,8 +272,16 @@ class EditorScene : public MapScene {
   void CancelScriptReconfigure();
   bool CreateFolder(const std::filesystem::path& dir, const std::string& name);
   bool DeleteProjectPath(const std::filesystem::path& target);
-  void OpenInExternalEditor(const std::filesystem::path& file);
+  void OpenInExternalEditor(const std::filesystem::path& file, int line = 0);
   void OpenScriptFile(const std::filesystem::path& file, int line = 0);
+  // Refreshes CMake/.clangd/compile_commands.json and opens the project root
+  // in the user's configured (or auto-detected) IDE with MERCURY_SDK, INCLUDE,
+  // CPATH, and CPLUS_INCLUDE_PATH populated with the engine SDK headers.
+  bool OpenProjectInIDE();
+  // Returns the environment overrides (MERCURY_SDK, INCLUDE, CPATH,
+  // CPLUS_INCLUDE_PATH) passed when launching an IDE.
+  std::vector<std::string> BuildIdeEnvironment() const;
+  static std::string DetectDefaultIdeCommand();
   void OpenInUIBuilder(const std::string& res_path);
   void OpenInInputActions(const std::string& res_path);
   bool ConsumeUIBuilderFocusRequest();
@@ -300,6 +308,44 @@ class EditorScene : public MapScene {
   // Work that outlives one UI-thread callback (an async RPC tool, a timer)
   // holds the weak_ptr and checks lock() before it touches the scene.
   std::weak_ptr<const void> LifetimeToken() const { return lifetime_; }
+
+  // Optional UI-frame panel capture hooks installed by EditorFrame (or tests)
+  // so RPC tools can list/capture wxWidgets panels without coupling EditorScene
+  // to wx headers.
+  struct PanelInfo {
+    std::string id;
+    std::string caption;
+    bool visible = false;
+    int width = 0;
+    int height = 0;
+  };
+  struct PanelCaptureResult {
+    bool ok = false;
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> png_bytes;
+    std::string error;
+  };
+  using PanelListFn = std::function<std::vector<PanelInfo>()>;
+  using PanelCaptureFn =
+      std::function<PanelCaptureResult(std::string_view panel_id)>;
+  void SetPanelCaptureHooks(PanelListFn list_fn, PanelCaptureFn capture_fn) {
+    panel_list_fn_ = std::move(list_fn);
+    panel_capture_fn_ = std::move(capture_fn);
+  }
+  bool HasPanelCaptureHooks() const {
+    return static_cast<bool>(panel_capture_fn_);
+  }
+  std::vector<PanelInfo> ListEditorPanels() const {
+    return panel_list_fn_ ? panel_list_fn_() : std::vector<PanelInfo>{};
+  }
+  PanelCaptureResult CaptureEditorPanel(std::string_view panel_id) const {
+    if (!panel_capture_fn_) {
+      return PanelCaptureResult{
+          false, 0, 0, {}, "editor UI window not attached"};
+    }
+    return panel_capture_fn_(panel_id);
+  }
 
   // Scene Viewport & Camera API
   void SetSceneViewportSize(glm::vec2 size);
@@ -489,6 +535,8 @@ class EditorScene : public MapScene {
   glm::vec2 drag_start_mouse_ = {0.0f, 0.0f};
   int hovered_handle_ = -1;
   float game_aspect_ = 16.0f / 9.0f;
+  PanelListFn panel_list_fn_;
+  PanelCaptureFn panel_capture_fn_;
 };
 
 }  // namespace Mercury

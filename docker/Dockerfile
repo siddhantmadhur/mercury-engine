@@ -38,9 +38,10 @@ RUN wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
 # else is built with the same toolchain so the C++ standard library matches.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        clang-${LLVM_VERSION} libc++-${LLVM_VERSION}-dev libc++abi-${LLVM_VERSION}-dev \
+        clang-${LLVM_VERSION} lld-${LLVM_VERSION} libc++-${LLVM_VERSION}-dev libc++abi-${LLVM_VERSION}-dev \
     && ln -sf /usr/bin/clang-${LLVM_VERSION} /usr/local/bin/clang \
     && ln -sf /usr/bin/clang++-${LLVM_VERSION} /usr/local/bin/clang++ \
+    && ln -sf /usr/bin/ld.lld-${LLVM_VERSION} /usr/local/bin/ld.lld \
     && rm -rf /var/lib/apt/lists/*
 ENV CC=clang \
     CXX=clang++ \

@@ -85,6 +85,54 @@ class RenderHost {
                                    uint64_t* frame_id = nullptr) {
     return false;
   }
+  // Synchronously render a UI draw list into an offscreen target and copy its
+  // top-down RGBA8 pixels without waiting for a presented frame.
+  virtual bool RenderUIPreviewPixelsNow(const UI::UIDrawData& draw_data,
+                                        int width, int height,
+                                        glm::vec4 background,
+                                        std::vector<uint8_t>* rgba,
+                                        std::string* why) {
+    if (why) *why = "offscreen UI preview rendering not supported";
+    return false;
+  }
+  // Synchronously render an isolated preview scene from `camera` into an
+  // offscreen target and copy its top-down RGBA8 pixels without touching the
+  // active scene.
+  virtual bool RenderPreviewSceneNow(class GameScene& preview_scene,
+                                     const struct RenderCamera& camera,
+                                     int width, int height,
+                                     std::vector<uint8_t>* rgba,
+                                     std::string* why) {
+    if (why) *why = "offscreen asset preview rendering not supported";
+    return false;
+  }
+  struct LightProbeBakeResult {
+    bool baked = false;
+    uint32_t capture_count = 0;
+    int bounces = 0;
+    int capture_size = 0;
+    glm::vec3 center = glm::vec3(0.0f);
+    double elapsed_ms = 0.0;
+  };
+  // Trigger an immediate multi-bounce cubemap capture on the active scene's
+  // LightProbeVolume, bypassing frame quiet/interval delays. Pass <= 0 for
+  // override_bounces or override_capture_size to use the volume's own settings.
+  virtual bool BakeLightProbesNow(int override_bounces,
+                                  int override_capture_size,
+                                  LightProbeBakeResult* out, std::string* why) {
+    if (why) *why = "light probe baking not supported";
+    return false;
+  }
+  struct RenderStats {
+    uint32_t draw_calls = 0;
+    uint32_t proxies = 0;
+    uint32_t meshes = 0;
+    uint32_t textures = 0;
+    uint32_t ui_renderables = 0;
+    uint32_t probe_captures = 0;
+    bool has_probe = false;
+  };
+  virtual RenderStats GetRenderStats() const { return {}; }
   // The FPS overlay / telemetry toggle.
   virtual void SetShowRenderStats(bool show) {}
   virtual int GetAverageFps() const { return 0; }

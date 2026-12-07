@@ -48,6 +48,7 @@ func newSceneCmd(app *App) *cobra.Command {
 		newSceneSaveCmd(app),
 		newSceneUndoCmd(app),
 		newSceneRedoCmd(app),
+		newWireEventCmd(app),
 	)
 	return cmd
 }

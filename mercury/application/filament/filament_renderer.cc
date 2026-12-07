@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1632,6 +1633,72 @@ void FilamentRenderer::SetProbeBackground(const glm::vec4& srgb) {
     probe_background_ = linear;
     scene_revision_++;
   }
+}
+
+bool FilamentRenderer::BakeProbesNow(filament::Engine* engine, GameScene& game,
+                                     int override_bounces,
+                                     int override_capture_size,
+                                     RenderHost::LightProbeBakeResult* out,
+                                     std::string* why) {
+  if (why) why->clear();
+  if (!engine || !scene_) {
+    if (why) *why = "renderer not ready";
+    return false;
+  }
+  SyncScene(game);
+  ProbeVolumeData probe = game.GetLighting().probes;
+  if (!probe.placed || !probe.enabled) {
+    if (why) *why = "no enabled LightProbeVolume in the active scene";
+    return false;
+  }
+  if (override_bounces > 0) {
+    probe.bounces = std::clamp(override_bounces, 1, 4);
+  }
+  if (override_capture_size > 0) {
+    probe.capture_size = std::clamp(override_capture_size, 64, 1024);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  const bool ok =
+      CaptureProbe(engine, probe, game.GetRenderSettings().soft_shadows);
+  const auto t1 = std::chrono::steady_clock::now();
+  if (!ok) {
+    if (why) *why = "failed to capture light probe cubemap";
+    return false;
+  }
+  probe_wanted_ = true;
+  probe_values_ = probe;
+  probe_revision_ = scene_revision_;
+  probe_capture_frame_ = frame_;
+  if (probe_light_ && scene_) {
+    scene_->setIndirectLight(probe_light_);
+  }
+  if (out) {
+    out->baked = true;
+    out->capture_count = probe_captures_;
+    out->bounces = std::clamp(probe.bounces, 1, 4);
+    out->capture_size = static_cast<int>(std::bit_floor(
+        static_cast<uint32_t>(std::clamp(probe.capture_size, 64, 1024))));
+    out->center = (probe.min + probe.max) * 0.5f;
+    out->elapsed_ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count();
+  }
+  return true;
+}
+
+RenderHost::RenderStats FilamentRenderer::GetStats() const {
+  RenderHost::RenderStats stats;
+  stats.proxies = static_cast<uint32_t>(proxies_.size());
+  stats.meshes = static_cast<uint32_t>(meshes_.size());
+  stats.textures = static_cast<uint32_t>(textures_.size());
+  stats.probe_captures = probe_captures_;
+  stats.has_probe = probe_light_ != nullptr;
+  for (const auto& [entity, record] : proxies_) {
+    if (!record.visible) continue;
+    for (const auto& draw : record.draws) {
+      if (draw.in_scene) stats.draw_calls++;
+    }
+  }
+  return stats;
 }
 
 void FilamentRenderer::DestroyLights(filament::Engine* engine) {

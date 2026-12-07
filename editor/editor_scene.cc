@@ -8,6 +8,7 @@
 #include <format>
 
 #include "cmake_build.h"
+#include "debugger/crash_reporter.h"
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
 #include "os/process.h"
@@ -59,6 +60,9 @@ EditorScene::EditorScene(fs::path initial_project, std::string initial_map)
     if (level == PDebug::Level::kWarn) console_level = Console::Level::kWarning;
     if (level == PDebug::Level::kError) console_level = Console::Level::kError;
     console_.Add(console_level, Console::Source::kEditor, message);
+    if (level == PDebug::Level::kWarn || level == PDebug::Level::kError) {
+      CrashReporter::RecordBreadcrumb(message);
+    }
   });
   ui_builder_.list_files = [this](const std::vector<std::string>& extensions) {
     return ListProjectFiles(extensions);
@@ -112,9 +116,15 @@ void EditorScene::UpdateBackgroundTasks() {
 }
 
 void EditorScene::OnFrame(double /*delta_t*/) {
-  UpdateBackgroundTasks();
-  PollScriptReconfigure();
-  lore_.Update();
+  {
+    MERCURY_PROFILE_SCOPE_CAT("BackgroundTasks", "editor");
+    UpdateBackgroundTasks();
+    PollScriptReconfigure();
+  }
+  {
+    MERCURY_PROFILE_SCOPE_CAT("LoreUpdate", "editor");
+    lore_.Update();
+  }
   if (play_.TakeSchemaUpdated()) LoadScriptSchema();
 
   if (IsModelPreloading() && PollModelPreload() && !pending_import_.empty()) {
@@ -130,6 +140,7 @@ void EditorScene::OnFrame(double /*delta_t*/) {
     transform_uid_ = 0;
   }
   if (scene_dirty_ && GetProject() && !IsModelPreloading()) {
+    MERCURY_PROFILE_SCOPE_CAT("SyncFromMap", "editor");
     if (auto jobs = MissingModels(map_); !jobs.empty()) {
       StartModelPreload(std::move(jobs));
       RequestViewRedraw();
@@ -194,6 +205,7 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   if (main_map.empty() || !OpenMap(main_map)) {
     NewMap("");
   }
+  CrashReporter::SetContext(project->GetName(), map_path_);
   ++map_revision_;
   return true;
 }
@@ -320,6 +332,7 @@ void EditorScene::RefreshScriptSchemaIfChanged() {
 bool EditorScene::OpenMap(const std::string& res_path) {
   auto project = GetProject();
   if (!project) return false;
+  CrashReporter::SetContext(project->GetName(), res_path);
   Map loaded;
   std::string error;
   if (!loaded.Load(project->Resolve(res_path), &error)) {
@@ -1134,22 +1147,67 @@ void EditorScene::CreateUIFile(const fs::path& dir, const std::string& kind) {
   if (uxml) OpenInUIBuilder(res_path);
 }
 
-void EditorScene::OpenScriptFile(const fs::path& file, int /*line*/) {
-  OpenInExternalEditor(file);
+std::vector<std::string> EditorScene::BuildIdeEnvironment() const {
+  std::vector<std::string> env;
+  const os::EngineSdkPaths sdk = os::EngineSdkDir();
+  if (!sdk.root.empty()) {
+    env.push_back("MERCURY_SDK=" + sdk.root.string());
+  }
+  if (!sdk.include_dirs.empty()) {
+#if defined(_WIN32)
+    constexpr char kSep = ';';
+#else
+    constexpr char kSep = ':';
+#endif
+    std::string joined;
+    for (const auto& dir : sdk.include_dirs) {
+      if (!joined.empty()) joined.push_back(kSep);
+      joined += dir.string();
+    }
+    auto extend = [&](const char* var) {
+      std::string val = joined;
+      if (const char* existing = std::getenv(var);
+          existing && existing[0] != '\0') {
+        val.push_back(kSep);
+        val += existing;
+      }
+      env.push_back(std::string(var) + "=" + val);
+    };
+    extend("INCLUDE");
+    extend("CPATH");
+    extend("CPLUS_INCLUDE_PATH");
+  }
+  return env;
 }
 
-void EditorScene::OpenInExternalEditor(const fs::path& file) {
-  auto project = GetProject();
-  if (settings_.external_editor.empty()) {
-    if (!os::OpenWithDefaultApp(file)) {
-      console_.Error("Could not open " + file.string());
+std::string EditorScene::DetectDefaultIdeCommand() {
+  static constexpr const char* kCandidates[] = {
+      "code", "cursor", "zed", "clion", "subl", "nvim", "hx"};
+  for (const char* candidate : kCandidates) {
+    if (os::IsOnPath(candidate)) {
+      if (std::string_view(candidate) == "code" ||
+          std::string_view(candidate) == "cursor") {
+        return std::string(candidate) + " \"{project}\" -g \"{file}:{line}\"";
+      }
+      if (std::string_view(candidate) == "zed") {
+        return "zed \"{project}\" \"{file}:{line}\"";
+      }
+      if (std::string_view(candidate) == "subl") {
+        return "subl \"{project}\" \"{file}:{line}\"";
+      }
+      return std::string(candidate) + " \"{project}\"";
     }
-    return;
   }
+  return {};
+}
+
+namespace {
+
+std::vector<std::string> TokenizeCommand(const std::string& command) {
   std::vector<std::string> args;
   std::string current;
   bool quoted = false;
-  for (char c : settings_.external_editor) {
+  for (char c : command) {
     if (c == '"') {
       quoted = !quoted;
     } else if (c == ' ' && !quoted) {
@@ -1160,6 +1218,13 @@ void EditorScene::OpenInExternalEditor(const fs::path& file) {
     }
   }
   if (!current.empty()) args.push_back(std::move(current));
+  return args;
+}
+
+void SubstitutePlaceholders(std::vector<std::string>& args,
+                            const std::filesystem::path& project_root,
+                            const std::filesystem::path& file, int line) {
+  const std::string line_str = line > 0 ? std::to_string(line) : "1";
   for (auto& arg : args) {
     auto replace = [&](const std::string& key, const std::string& value) {
       for (size_t pos; (pos = arg.find(key)) != std::string::npos;) {
@@ -1167,10 +1232,94 @@ void EditorScene::OpenInExternalEditor(const fs::path& file) {
       }
     };
     replace("{file}", file.string());
-    replace("{project}", project ? project->GetRoot().string() : "");
+    replace("{project}", project_root.string());
+    replace("{line}", line_str);
   }
+}
+
+}  // namespace
+
+bool EditorScene::OpenProjectInIDE() {
+  auto project = GetProject();
+  if (!project) {
+    console_.Warn("Open in IDE: no project is open");
+    return false;
+  }
+
+  // Ensure .clangd, CMakePresets.json, CMakeUserPresets.json, and
+  // compile_commands.json are up to date before launching the IDE.
+  EditorUI::ScaffoldProject(*project);
+  EditorUI::RefreshProjectCompileCommands(project->GetRoot());
+
+  const std::vector<std::string> ide_env = BuildIdeEnvironment();
+  std::string cmd_template = settings_.external_editor;
+  if (cmd_template.empty()) {
+    cmd_template = DetectDefaultIdeCommand();
+  }
+  if (cmd_template.empty()) {
+    if (!os::OpenWithDefaultApp(project->GetRoot())) {
+      console_.Error("Open in IDE: could not open " +
+                     project->GetRoot().string());
+      return false;
+    }
+    return true;
+  }
+
+  auto args = TokenizeCommand(cmd_template);
+  if (args.empty()) return false;
+  // When opening the project (no specific file), strip file-only arguments
+  // (like "-g {file}:{line}") and pass the project root cleanly.
+  std::vector<std::string> filtered;
+  bool has_project_placeholder = false;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i].find("{project}") != std::string::npos) {
+      has_project_placeholder = true;
+    }
+    if (args[i].find("{file}") != std::string::npos) {
+      if (!filtered.empty() &&
+          (filtered.back() == "-g" || filtered.back() == "--goto")) {
+        filtered.pop_back();
+      }
+      continue;
+    }
+    filtered.push_back(args[i]);
+  }
+  if (!has_project_placeholder) {
+    filtered.push_back("{project}");
+  }
+  SubstitutePlaceholders(filtered, project->GetRoot(), project->GetRoot(), 0);
+
   std::string error;
-  if (!os::LaunchDetached(args, &error)) {
+  if (!os::LaunchDetached(filtered, &error, ide_env)) {
+    console_.Error("Open in IDE: " + error);
+    return false;
+  }
+  console_.Info("Opened project in IDE (" + filtered[0] +
+                ") with Mercury SDK include paths");
+  return true;
+}
+
+void EditorScene::OpenScriptFile(const fs::path& file, int line) {
+  OpenInExternalEditor(file, line);
+}
+
+void EditorScene::OpenInExternalEditor(const fs::path& file, int line) {
+  auto project = GetProject();
+  std::string cmd_template = settings_.external_editor;
+  if (cmd_template.empty()) {
+    cmd_template = DetectDefaultIdeCommand();
+  }
+  if (cmd_template.empty()) {
+    if (!os::OpenWithDefaultApp(file)) {
+      console_.Error("Could not open " + file.string());
+    }
+    return;
+  }
+  auto args = TokenizeCommand(cmd_template);
+  SubstitutePlaceholders(args, project ? project->GetRoot() : fs::path(), file,
+                         line);
+  std::string error;
+  if (!os::LaunchDetached(args, &error, BuildIdeEnvironment())) {
     console_.Error("External editor: " + error);
   }
 }

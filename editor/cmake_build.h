@@ -139,6 +139,15 @@ inline std::vector<std::string> ConfigureArguments(
 #if defined(__APPLE__)
   args.push_back("-DCMAKE_OSX_DEPLOYMENT_TARGET=26.0");
 #endif
+  if (const char* c_launcher = std::getenv("CMAKE_C_COMPILER_LAUNCHER");
+      c_launcher && *c_launcher) {
+    args.push_back("-DCMAKE_C_COMPILER_LAUNCHER=" + std::string(c_launcher));
+  }
+  if (const char* cxx_launcher = std::getenv("CMAKE_CXX_COMPILER_LAUNCHER");
+      cxx_launcher && *cxx_launcher) {
+    args.push_back("-DCMAKE_CXX_COMPILER_LAUNCHER=" +
+                   std::string(cxx_launcher));
+  }
   return args;
 }
 

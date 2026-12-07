@@ -437,6 +437,17 @@ std::string RelativeToRoot(std::string file, std::string_view root) {
   std::string generic = file;
   std::replace(generic.begin(), generic.end(), '\\', '/');
   if (generic.starts_with(prefix)) return generic.substr(prefix.size());
+  // ccache with CCACHE_BASEDIR rewrites source paths relative to the build
+  // directory (<root>/.mercury/build/<config>), producing "../../../src/...".
+  if (generic.starts_with("../")) {
+    const fs::path resolved =
+        (fs::path(prefix) / ".mercury" / "build" / "debug" / fs::path(generic))
+            .lexically_normal();
+    const std::string resolved_str = resolved.generic_string();
+    if (resolved_str.starts_with(prefix)) {
+      return resolved_str.substr(prefix.size());
+    }
+  }
   return file;
 }
 

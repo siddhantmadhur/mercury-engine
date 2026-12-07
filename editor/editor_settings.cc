@@ -100,6 +100,7 @@ void EditorSettings::Load() {
     show_lore = windows->properties.GetBool("lore", true);
     show_ui_builder = windows->properties.GetBool("ui_builder", false);
     show_input_actions = windows->properties.GetBool("input_actions", false);
+    show_flamegraph = windows->properties.GetBool("flamegraph", false);
     popout_camera_preview =
         windows->properties.GetBool("popout_camera_preview", false);
     popout_ui_builder = windows->properties.GetBool("popout_ui_builder", false);
@@ -196,6 +197,7 @@ bool EditorSettings::Save() const {
   windows.Set("lore", show_lore);
   windows.Set("ui_builder", show_ui_builder);
   windows.Set("input_actions", show_input_actions);
+  windows.Set("flamegraph", show_flamegraph);
   windows.Set("popout_camera_preview", popout_camera_preview);
   windows.Set("popout_ui_builder", popout_ui_builder);
   windows.Set("popout_input_actions", popout_input_actions);

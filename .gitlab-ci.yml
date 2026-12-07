@@ -13,15 +13,17 @@ stages:
   - release
 
 variables:
-  # Wipe all untracked files (like build/) and dirty submodules, EXCEPT .ccache/
-  GIT_CLEAN_FLAGS: -ffdxx -e .ccache/
+  # Wipe all untracked files (like build/) and dirty submodules, EXCEPT local
+  # runner caches (.ccache/ and .ci-cache/ for Cargo/Go).
+  GIT_CLEAN_FLAGS: -ffdxx -e .ccache/ -e .ci-cache/
   CCACHE_DIR: "$CI_PROJECT_DIR/.ccache"
-  CCACHE_MAXSIZE: "5G"
+  CCACHE_MAXSIZE: "10G"
+  CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_ctime,include_file_mtime"
   # Prebuilt toolchain image (see docker/Dockerfile and build-image-job below).
   # Bump BUILD_IMAGE_TAG whenever docker/Dockerfile changes. Runners use the
   # "if-not-present" pull policy, so a reused tag (like :latest) would keep running
   # jobs in the old cached image instead of the one build-image-job just pushed.
-  BUILD_IMAGE_TAG: "4"
+  BUILD_IMAGE_TAG: "5"
   BUILD_IMAGE: "$CI_REGISTRY_IMAGE/build-env:$BUILD_IMAGE_TAG"
 
 
@@ -71,6 +73,9 @@ clangformat-job:
   tags: ['us-east-2b']
   stage: format
   image: $BUILD_IMAGE
+  needs:
+    - job: build-image-job
+      optional: true
   variables:
     GIT_SUBMODULE_STRATEGY: none
   rules:
@@ -84,6 +89,9 @@ verify-license-job:
   tags: ['us-east-2b']
   stage: format
   image: $BUILD_IMAGE
+  needs:
+    - job: build-image-job
+      optional: true
   variables:
     GIT_SUBMODULE_STRATEGY: none
   rules:
@@ -97,20 +105,35 @@ ctest-build-job:
   tags: ['us-east-2b']
   stage: build
   image: $BUILD_IMAGE
+  # Run in parallel with format jobs on normal MRs; still wait for
+  # build-image-job whenever docker/ changes on an MR.
+  needs:
+    - job: build-image-job
+      optional: true
   variables:
     GIT_SUBMODULE_STRATEGY: recursive
     GIT_SUBMODULE_FORCE_CLEAN: "true"
     CMAKE_C_COMPILER_LAUNCHER: ccache
     CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    # Allow nested CMake builds in temporary test directories to reuse ccache.
+    CCACHE_NOHASHDIR: "true"
+    CCACHE_BASEDIR: "/tmp"
+    # Persist Cargo and Go build/module caches directly on the runner via
+    # GIT_CLEAN_FLAGS (no 40s GitLab cache zip/extract overhead).
+    CARGO_HOME: "$CI_PROJECT_DIR/.ci-cache/cargo-home"
+    MERCURY_CARGO_TARGET_DIR: "$CI_PROJECT_DIR/.ci-cache/cargo-target"
+    MERCURY_CARGO_PROFILE: "ci"
+    GOCACHE: "$CI_PROJECT_DIR/.ci-cache/go-build"
+    GOMODCACHE: "$CI_PROJECT_DIR/.ci-cache/go-mod"
+    # Keep parallel CTest runs from spawning 40+ nested clang++ or 64+ Mesa
+    # lavapipe JIT threads simultaneously on an 8-core runner. Scoped to CTest
+    # (via CMakeLists.txt `check` target) so the main Ninja build uses all cores.
+    MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
+    LP_NUM_THREADS: "2"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  cache:
-    key: "mercury-build-$CI_COMMIT_REF_SLUG"
-    fallback_keys:
-      - "mercury-build-$CI_DEFAULT_BRANCH"
-    paths:
-      - .ccache/
   script:
+    - mkdir -p "$CARGO_HOME" "$MERCURY_CARGO_TARGET_DIR" "$GOCACHE" "$GOMODCACHE"
     - ccache --zero-stats
     - cargo fetch --manifest-path Cargo.toml --locked
     - go -C cli mod download
@@ -208,3 +231,30 @@ release-job:
     - if: $CI_COMMIT_TAG
   script:
     - bash scripts/create_gitlab_release.sh dist
+
+# Builds Doxygen API documentation on tag releases and publishes it to GitLab
+# Pages. Generated HTML stays purely in CI artifacts (`public/`) and is never
+# committed to the repository.
+pages:
+  tags: ['linux']
+  stage: release
+  image: alpine:3.21
+  needs:
+    - job: release-job
+      artifacts: false
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - apk add --no-cache doxygen
+    - |
+      VERSION="${CI_COMMIT_TAG#release/}"
+      VERSION="${VERSION#v}"
+      rm -rf public docs/doxygen
+      (cat Doxyfile; printf '\nPROJECT_NUMBER = "%s"\nOUTPUT_DIRECTORY = .\nHTML_OUTPUT = public\n' "$VERSION") | doxygen -
+      test -f public/index.html
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - public

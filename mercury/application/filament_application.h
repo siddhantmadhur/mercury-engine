@@ -63,6 +63,17 @@ class FilamentApplication : public Application {
   bool CopyUIPreviewPixels(int& width, int& height,
                            std::vector<uint8_t>& rgba_out,
                            uint64_t* frame_id = nullptr) override;
+  bool RenderUIPreviewPixelsNow(const UI::UIDrawData& draw_data, int width,
+                                int height, glm::vec4 background,
+                                std::vector<uint8_t>* rgba,
+                                std::string* why) override;
+  bool RenderPreviewSceneNow(GameScene& preview_scene,
+                             const RenderCamera& camera, int width, int height,
+                             std::vector<uint8_t>* rgba,
+                             std::string* why) override;
+  bool BakeLightProbesNow(int override_bounces, int override_capture_size,
+                          LightProbeBakeResult* out, std::string* why) override;
+  RenderStats GetRenderStats() const override;
   void SetShowRenderStats(bool show) override { show_stats_ = show; }
 
   // The live Filament objects behind the renderer. Game code, editor systems

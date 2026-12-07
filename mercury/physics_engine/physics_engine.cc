@@ -4,6 +4,8 @@
 
 #include "physics_engine.h"
 
+#include "debugger/profiler.h"
+
 #include <algorithm>
 #include <cmath>
 #include <mutex>
@@ -524,15 +526,21 @@ std::optional<RayCastResult> PhysicsEngine::RayCast(glm::vec3 origin,
 }
 
 void PhysicsEngine::Compute(int steps) {
+  MERCURY_PROFILE_SCOPE_CAT("jolt_compute", "physics");
   // If the scene defines a velocity/position it should overwrite what the
   // physics has calculated
   this->SynchronizePObjects();
   const float step = 1.0f / static_cast<float>(tick_rate_);
-  for (int i = 0; i < steps; i++) {
-    in_step_ = true;
-    physics_system_.Update(step, 1, temp_allocator_, job_system_thread_pool_);
-    in_step_ = false;
+  {
+    MERCURY_PROFILE_SCOPE_CAT("jolt_update", "physics");
+    for (int i = 0; i < steps; i++) {
+      in_step_ = true;
+      physics_system_.Update(step, 1, temp_allocator_, job_system_thread_pool_);
+      in_step_ = false;
+    }
   }
+  Profiler::SetCounter("physics_bodies",
+                       static_cast<double>(jolt_bodies_ref_.size()));
 
   auto& body_interface = physics_system_.GetBodyInterface();
 

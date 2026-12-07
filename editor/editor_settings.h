@@ -114,6 +114,7 @@ struct EditorSettings {
   bool show_lore = true;
   bool show_ui_builder = false;
   bool show_input_actions = false;
+  bool show_flamegraph = false;
   // Detached popout window open/closed state.
   bool popout_camera_preview = false;
   bool popout_ui_builder = false;

@@ -27,6 +27,7 @@
 
 #include "console_panel.h"
 #include "editor_scene.h"
+#include "flamegraph_panel.h"
 #include "extension.h"
 #include "hierarchy_panel.h"
 #include "input_actions_panel.h"
@@ -168,6 +169,7 @@ class EditorFrame : public wxFrame {
 #endif
   wxButton* build_scripts_btn_ = nullptr;
   wxButton* build_game_btn_ = nullptr;
+  wxButton* open_ide_btn_ = nullptr;
   wxButton* save_btn_ = nullptr;
   wxButton* undo_btn_ = nullptr;
   wxButton* redo_btn_ = nullptr;
@@ -194,6 +196,7 @@ class EditorFrame : public wxFrame {
   LorePanel* lore_panel_ = nullptr;
   UIBuilderPanel* ui_builder_panel_ = nullptr;
   InputActionsPanel* input_actions_panel_ = nullptr;
+  FlamegraphPanel* flamegraph_panel_ = nullptr;
 
   // Pop-out OS frames
   CameraPreviewFrame* camera_preview_frame_ = nullptr;
@@ -210,6 +213,7 @@ class EditorFrame : public wxFrame {
   wxMenuItem* mi_lore_ = nullptr;
   wxMenuItem* mi_uibuilder_ = nullptr;
   wxMenuItem* mi_input_actions_ = nullptr;
+  wxMenuItem* mi_flamegraph_ = nullptr;
   wxMenuItem* mi_cam_preview_ = nullptr;
 #if defined(__APPLE__)
   wxMenuItem* mi_metal_hud_ = nullptr;

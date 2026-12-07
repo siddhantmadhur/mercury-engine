@@ -9,7 +9,12 @@
 #include <wx/checkbox.h>
 #include <wx/choice.h>
 #include <wx/combobox.h>
+#include <wx/dcbuffer.h>
+#include <wx/dcclient.h>
+#include <wx/dcmemory.h>
 #include <wx/filedlg.h>
+#include <wx/image.h>
+#include <wx/mstream.h>
 #include <wx/listctrl.h>
 #include <wx/menu.h>
 #include <wx/notebook.h>
@@ -25,10 +30,17 @@
 #include <sstream>
 
 #include "create_menu.h"
+#include "debugger/profiler.h"
 #include "dialogs.h"
 #include "editor_icons.h"
 #include "extension.h"
 #include "wx_theme.h"
+
+#if defined(__APPLE__)
+#include <CoreGraphics/CoreGraphics.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 
 namespace Mercury::EditorUI {
 
@@ -54,6 +66,7 @@ enum MenuId {
 
   kIdProjectBuildScripts,
   kIdProjectTogglePlay,
+  kIdProjectOpenInIde,
   kIdProjectMetalHud,
   kIdProjectReloadSystems,
   kIdProjectTrustSystems,
@@ -72,11 +85,13 @@ enum MenuId {
   kIdWinLore,
   kIdWinUIBuilder,
   kIdWinInputActions,
+  kIdWinFlamegraph,
   kIdWinPopoutUIBuilder,
   kIdWinPopoutInputActions,
   kIdWinCameraPreview,
   kIdWinDockAll,
   kIdWinResetLayout,
+  kIdHelpCrashReports,
 
   kIdCreateBase = wxID_HIGHEST + 300,
 };
@@ -197,6 +212,89 @@ wxAuiFloatingFrame* MercuryAuiManager::CreateFloatingFrame(
   return ff;
 }
 
+namespace {
+
+EditorScene::PanelCaptureResult CaptureWxWindowToPng(wxWindow* win) {
+  EditorScene::PanelCaptureResult res;
+  if (!win) {
+    res.error = "window is null";
+    return res;
+  }
+  const wxSize sz = win->GetSize();
+  if (sz.x <= 0 || sz.y <= 0) {
+    res.error = "panel has zero size (it may be hidden)";
+    return res;
+  }
+#if defined(__APPLE__)
+  id nsview = reinterpret_cast<id>(win->GetHandle());
+  if (nsview) {
+    using BoundsFn = CGRect (*)(id, SEL);
+    CGRect bounds = reinterpret_cast<BoundsFn>(objc_msgSend)(
+        nsview, sel_registerName("bounds"));
+    if (bounds.size.width > 0 && bounds.size.height > 0) {
+      using RepFn = id (*)(id, SEL, CGRect);
+      id rep = reinterpret_cast<RepFn>(objc_msgSend)(
+          nsview, sel_registerName("bitmapImageRepForCachingDisplayInRect:"),
+          bounds);
+      if (rep) {
+        using CacheFn = void (*)(id, SEL, CGRect, id);
+        reinterpret_cast<CacheFn>(objc_msgSend)(
+            nsview, sel_registerName("cacheDisplayInRect:toBitmapImageRep:"),
+            bounds, rep);
+        using PixelsFn = long (*)(id, SEL);
+        long pw = reinterpret_cast<PixelsFn>(objc_msgSend)(
+            rep, sel_registerName("pixelsWide"));
+        long ph = reinterpret_cast<PixelsFn>(objc_msgSend)(
+            rep, sel_registerName("pixelsHigh"));
+        // NSBitmapImageFileTypePNG = 4
+        using PngFn = id (*)(id, SEL, unsigned long, id);
+        id nsdata = reinterpret_cast<PngFn>(objc_msgSend)(
+            rep, sel_registerName("representationUsingType:properties:"), 4UL,
+            nullptr);
+        if (nsdata) {
+          using LenFn = unsigned long (*)(id, SEL);
+          using BytesFn = const void* (*)(id, SEL);
+          const unsigned long len = reinterpret_cast<LenFn>(objc_msgSend)(
+              nsdata, sel_registerName("length"));
+          const void* ptr = reinterpret_cast<BytesFn>(objc_msgSend)(
+              nsdata, sel_registerName("bytes"));
+          if (ptr && len > 0) {
+            const auto* b = static_cast<const uint8_t*>(ptr);
+            res.png_bytes.assign(b, b + len);
+            res.width = static_cast<int>(pw > 0 ? pw : sz.x);
+            res.height = static_cast<int>(ph > 0 ? ph : sz.y);
+            res.ok = true;
+            return res;
+          }
+        }
+      }
+    }
+  }
+#endif
+  // Fallback (Windows / Linux): blit via wxWindowDC into a wxBitmap.
+  wxBitmap bmp(sz.x, sz.y, 24);
+  {
+    wxMemoryDC mem(bmp);
+    wxWindowDC src(win);
+    mem.Blit(0, 0, sz.x, sz.y, &src, 0, 0);
+  }
+  wxImage img = bmp.ConvertToImage();
+  wxMemoryOutputStream stream;
+  if (!img.IsOk() || !img.SaveFile(stream, wxBITMAP_TYPE_PNG)) {
+    res.error = "failed to encode panel PNG";
+    return res;
+  }
+  const size_t len = stream.GetLength();
+  res.png_bytes.resize(len);
+  stream.CopyTo(res.png_bytes.data(), len);
+  res.width = sz.x;
+  res.height = sz.y;
+  res.ok = true;
+  return res;
+}
+
+}  // namespace
+
 EditorFrame::EditorFrame(EditorScene& scene,
                          std::function<void()> on_close_project,
                          std::function<void()> on_exit_app)
@@ -265,9 +363,78 @@ EditorFrame::EditorFrame(EditorScene& scene,
       }
     });
   }
+
+  scene_.SetPanelCaptureHooks(
+      [this]() {
+        std::vector<EditorScene::PanelInfo> list;
+        const wxSize fsz = GetSize();
+        list.push_back(
+            {"editor", "Mercury Editor", IsShownOnScreen(), fsz.x, fsz.y});
+        auto& panes = aui_.GetAllPanes();
+        for (size_t i = 0; i < panes.GetCount(); ++i) {
+          const wxAuiPaneInfo& p = panes.Item(i);
+          if (!p.window) continue;
+          const wxSize psz = p.window->GetSize();
+          list.push_back({p.name.ToStdString(), p.caption.ToStdString(),
+                          p.IsShown(), psz.x, psz.y});
+        }
+        if (ui_builder_frame_) {
+          const wxSize s = ui_builder_frame_->GetSize();
+          list.push_back({"ui_builder_popout", "UI Builder (Popout)",
+                          ui_builder_frame_->IsShownOnScreen(), s.x, s.y});
+        }
+        if (input_actions_frame_) {
+          const wxSize s = input_actions_frame_->GetSize();
+          list.push_back({"input_actions_popout", "Input Actions (Popout)",
+                          input_actions_frame_->IsShownOnScreen(), s.x, s.y});
+        }
+        if (camera_preview_frame_) {
+          const wxSize s = camera_preview_frame_->GetSize();
+          list.push_back({"camera_preview", "Camera Preview",
+                          camera_preview_frame_->IsShownOnScreen(), s.x, s.y});
+        }
+        return list;
+      },
+      [this](std::string_view panel_id) -> EditorScene::PanelCaptureResult {
+        wxWindow* target = nullptr;
+        if (panel_id == "editor" || panel_id == "window") {
+          target = this;
+        } else if (panel_id == "camera_preview" && camera_preview_frame_) {
+          target = camera_preview_frame_;
+        } else if (panel_id == "ui_builder" && ui_builder_frame_ &&
+                   ui_builder_frame_->IsShown()) {
+          target = ui_builder_frame_;
+        } else if (panel_id == "input_actions" && input_actions_frame_ &&
+                   input_actions_frame_->IsShown()) {
+          target = input_actions_frame_;
+        } else {
+          wxAuiPaneInfo& pane = aui_.GetPane(std::string(panel_id));
+          if (pane.IsOk() && pane.window) {
+            if (!pane.IsShown()) {
+              return {false,
+                      0,
+                      0,
+                      {},
+                      std::format("panel '{}' is currently hidden", panel_id)};
+            }
+            target = pane.window;
+          }
+        }
+        if (!target) {
+          return {false,
+                  0,
+                  0,
+                  {},
+                  std::format("unknown editor panel '{}' (call with "
+                              "panel=\"list\" to see available panels)",
+                              panel_id)};
+        }
+        return CaptureWxWindowToPng(target);
+      });
 }
 
 EditorFrame::~EditorFrame() {
+  scene_.SetPanelCaptureHooks({}, {});
   DestroyChildFrames();
   aui_.UnInit();
 }
@@ -357,6 +524,7 @@ void EditorFrame::BuildMenuBar() {
   auto* proj_menu = new wxMenu();
   proj_menu->Append(kIdProjectBuildScripts, "Build Project\tF7");
   proj_menu->Append(kIdProjectTogglePlay, "Play / Stop\tF5");
+  proj_menu->Append(kIdProjectOpenInIde, "Open in IDE\tCtrl+Shift+I");
 #if defined(__APPLE__)
   mi_metal_hud_ = proj_menu->AppendCheckItem(
       kIdProjectMetalHud, "Metal Performance HUD on Play",
@@ -388,6 +556,8 @@ void EditorFrame::BuildMenuBar() {
   mi_uibuilder_ = window_menu_->AppendCheckItem(kIdWinUIBuilder, "UI Builder");
   mi_input_actions_ =
       window_menu_->AppendCheckItem(kIdWinInputActions, "Input Actions");
+  mi_flamegraph_ =
+      window_menu_->AppendCheckItem(kIdWinFlamegraph, "Flamegraph Profiler");
   window_menu_->Append(kIdWinPopoutUIBuilder, "Pop Out UI Builder Window...");
   window_menu_->Append(kIdWinPopoutInputActions,
                        "Pop Out Input Actions Window...");
@@ -399,6 +569,8 @@ void EditorFrame::BuildMenuBar() {
   mb->Append(window_menu_, "&Window");
 
   auto* help_menu = new wxMenu();
+  help_menu->Append(kIdHelpCrashReports, "Crash Reports...");
+  help_menu->AppendSeparator();
   help_menu->Append(wxID_ABOUT, "About Mercury Editor");
   mb->Append(help_menu, "&Help");
 
@@ -421,6 +593,13 @@ void EditorFrame::BuildToolbar() {
   build_game_btn_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     ShowReleaseBuildDialog(this, scene_);
   });
+
+  open_ide_btn_ = new wxButton(toolbar_, wxID_ANY, "Open in IDE");
+  open_ide_btn_->SetToolTip(
+      "Open the project in your configured IDE with Mercury SDK include paths "
+      "(INCLUDE / compile_commands.json)");
+  open_ide_btn_->Bind(wxEVT_BUTTON,
+                      [this](wxCommandEvent&) { scene_.OpenProjectInIDE(); });
 
 #if defined(__APPLE__)
   metal_hud_cb_ = new wxCheckBox(toolbar_, wxID_ANY, "Metal HUD");
@@ -466,7 +645,8 @@ void EditorFrame::BuildToolbar() {
          0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
   s->Add(play_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
   s->Add(build_scripts_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
-  s->Add(build_game_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+  s->Add(build_game_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+  s->Add(open_ide_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
 #if defined(__APPLE__)
   if (metal_hud_cb_) {
     s->Add(metal_hud_cb_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
@@ -488,6 +668,7 @@ void EditorFrame::BuildAuiPanes() {
   lore_panel_ = new LorePanel(this, scene_.LoreRef());
   ui_builder_panel_ = new UIBuilderPanel(this, scene_);
   input_actions_panel_ = new InputActionsPanel(this, scene_);
+  flamegraph_panel_ = new FlamegraphPanel(this, scene_);
 
   scene_panel_->SetOnPopoutPreview(
       [this](bool show) { ShowCameraPreviewPopout(show); });
@@ -572,6 +753,18 @@ void EditorFrame::BuildAuiPanes() {
                                 .PinButton(true)
                                 .CloseButton(true));
 
+  aui_.AddPane(flamegraph_panel_, wxAuiPaneInfo()
+                                      .Name("flamegraph")
+                                      .Caption("Flamegraph Profiler")
+                                      .Bottom()
+                                      .Layer(0)
+                                      .Position(3)
+                                      .BestSize(wxSize(640, 260))
+                                      .MinSize(wxSize(320, 180))
+                                      .Show(scene_.Settings().show_flamegraph)
+                                      .PinButton(true)
+                                      .CloseButton(true));
+
   aui_.AddPane(ui_builder_panel_,
                wxAuiPaneInfo()
                    .Name("ui_builder")
@@ -623,6 +816,7 @@ void EditorFrame::BuildAuiPanes() {
     apply_show("project", scene_.Settings().show_project);
     apply_show("console", scene_.Settings().show_console);
     apply_show("lore", scene_.Settings().show_lore);
+    apply_show("flamegraph", scene_.Settings().show_flamegraph);
     apply_show("ui_builder", scene_.Settings().show_ui_builder &&
                                  !scene_.Settings().popout_ui_builder);
     apply_show("input_actions", scene_.Settings().show_input_actions &&
@@ -744,11 +938,17 @@ void EditorFrame::SetupMenuBindings() {
       },
       kIdProjectReloadSystems);
   Bind(
+      wxEVT_MENU, [this](wxCommandEvent&) { scene_.OpenProjectInIDE(); },
+      kIdProjectOpenInIde);
+  Bind(
       wxEVT_MENU,
       [this](wxCommandEvent&) {
         if (on_trust_systems_) on_trust_systems_();
       },
       kIdProjectTrustSystems);
+  Bind(
+      wxEVT_MENU, [this](wxCommandEvent&) { ShowCrashReportsDialog(this); },
+      kIdHelpCrashReports);
   Bind(
       wxEVT_MENU, [this](wxCommandEvent&) { ShowAboutDialog(this); },
       wxID_ABOUT);
@@ -781,6 +981,14 @@ void EditorFrame::SetupMenuBindings() {
         TogglePane("lore", evt.IsChecked());
       },
       kIdWinLore);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent& evt) {
+        scene_.Settings().show_flamegraph = evt.IsChecked();
+        scene_.Settings().Save();
+        TogglePane("flamegraph", evt.IsChecked());
+      },
+      kIdWinFlamegraph);
   Bind(
       wxEVT_MENU,
       [this](wxCommandEvent& evt) {
@@ -1126,6 +1334,7 @@ void EditorFrame::SyncWindowMenuChecks() {
   mi_project_->Check(is_shown("project"));
   mi_console_->Check(is_shown("console"));
   mi_lore_->Check(is_shown("lore"));
+  if (mi_flamegraph_) mi_flamegraph_->Check(is_shown("flamegraph"));
   mi_uibuilder_->Check(is_shown("ui_builder") || ui_builder_frame_ != nullptr);
   mi_input_actions_->Check(is_shown("input_actions") ||
                            input_actions_frame_ != nullptr);
@@ -1241,6 +1450,7 @@ void EditorFrame::CaptureWindowStates() {
   s.show_project = pane_shown("project");
   s.show_console = pane_shown("console");
   s.show_lore = pane_shown("lore");
+  s.show_flamegraph = pane_shown("flamegraph");
   s.popout_camera_preview = camera_preview_frame_ != nullptr;
   s.popout_ui_builder = ui_builder_frame_ != nullptr;
   s.popout_input_actions = input_actions_frame_ != nullptr;
@@ -1419,6 +1629,7 @@ void EditorFrame::RefreshToolbarAndStatus() {
   if (!status_synced_once_ || build_enabled != last_build_enabled_) {
     build_scripts_btn_->Enable(build_enabled);
     build_game_btn_->Enable(build_enabled);
+    if (open_ide_btn_) open_ide_btn_->Enable(scene_.GetProject() != nullptr);
     last_build_enabled_ = build_enabled;
   }
   if (!status_synced_once_ || save_enabled != last_save_enabled_) {
@@ -1476,27 +1687,41 @@ void EditorFrame::SyncFromController(float dt) {
   if (scene_.ConsumeUIBuilderFocusRequest()) RevealUIBuilder();
   if (scene_.ConsumeInputActionsFocusRequest()) RevealInputActions();
 
-  RefreshToolbarAndStatus();
+  {
+    MERCURY_PROFILE_SCOPE_CAT("ToolbarStatus", "ui");
+    RefreshToolbarAndStatus();
+  }
 
   if (hierarchy_panel_ && hierarchy_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("HierarchySync", "ui");
     hierarchy_panel_->SyncFromController();
   }
   if (inspector_panel_ && inspector_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("InspectorSync", "ui");
     inspector_panel_->SyncFromController();
   }
   if (project_panel_ && project_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("ProjectBrowserSync", "ui");
     project_panel_->SyncFromController();
   }
   if (console_panel_ && console_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("ConsoleSync", "ui");
     console_panel_->SyncFromController();
   }
   if (lore_panel_ && lore_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("LoreSync", "ui");
     lore_panel_->SyncFromController();
   }
+  if (flamegraph_panel_ && flamegraph_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("FlamegraphSync", "ui");
+    flamegraph_panel_->SyncFromController();
+  }
   if (ui_builder_panel_ && ui_builder_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("UIBuilderSync", "ui");
     ui_builder_panel_->SyncFromController(dt);
   }
   if (input_actions_panel_ && input_actions_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("InputActionsSync", "ui");
     input_actions_panel_->SyncFromController(dt);
   }
 
@@ -1504,6 +1729,7 @@ void EditorFrame::SyncFromController(float dt) {
   if (input_actions_frame_) input_actions_frame_->SyncFromController(dt);
 
   if (scene_panel_ && scene_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("SceneViewportSync", "ui");
     scene_panel_->SyncFromController(dt);
   }
   if (camera_preview_frame_) camera_preview_frame_->SyncFromController();

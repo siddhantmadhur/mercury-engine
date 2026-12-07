@@ -88,13 +88,14 @@ export MERCURY_PACKAGE_URL="$PACKAGE_URL"
 export MERCURY_DIST_DIR="$DIST_DIR"
 export MERCURY_DRY_RUN="$DRY_RUN"
 
+# Use curl for all HTTP requests (Cloudflare blocks Python-urllib's default
+# User-Agent with HTTP 403 / error code 1010); python3 only builds/parses JSON.
 python3 - <<'PY'
 import json
 import os
+import subprocess
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 
 tag = os.environ["MERCURY_RELEASE_TAG"]
 description = os.environ["MERCURY_RELEASE_DESC"].strip()
@@ -135,35 +136,59 @@ if dry_run:
     print(json.dumps(payload, indent=2))
     sys.exit(0)
 
-headers = {
-    "JOB-TOKEN": job_token,
-    "Content-Type": "application/json",
-}
 
-def request(method, url, body=None):
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req) as resp:
-        return resp.status, resp.read().decode("utf-8", errors="replace")
+def curl_request(method, url, body=None):
+    cmd = [
+        "curl",
+        "--silent",
+        "--show-error",
+        "--request", method,
+        "--header", f"JOB-TOKEN: {job_token}",
+        "--write-out", "\n%{http_code}",
+    ]
+    stdin_data = None
+    if body is not None:
+        cmd += ["--header", "Content-Type: application/json", "--data-binary", "@-"]
+        stdin_data = json.dumps(body).encode("utf-8")
+    cmd.append(url)
+    proc = subprocess.run(cmd, input=stdin_data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        sys.exit(f"error: curl {method} {url} failed: {proc.stderr.decode('utf-8', errors='replace')}")
+    raw = proc.stdout.decode("utf-8", errors="replace")
+    body_text, _, code_str = raw.rpartition("\n")
+    try:
+        status = int(code_str.strip())
+    except ValueError:
+        sys.exit(f"error: unexpected curl response for {method} {url}: {raw}")
+    return status, body_text
+
+
+def require_ok(action, status, resp_body):
+    if not (200 <= status < 300):
+        sys.exit(f"error: {action} failed (HTTP {status}): {resp_body}")
+
 
 releases_url = f"{api_url}/projects/{project_id}/releases"
-try:
-    status, resp_body = request("POST", releases_url, payload)
+status, resp_body = curl_request("POST", releases_url, payload)
+if 200 <= status < 300:
     print(f"Created GitLab release {tag} (HTTP {status}).")
-except urllib.error.HTTPError as exc:
-    err_body = exc.read().decode("utf-8", errors="replace")
-    if exc.code != 409:
-        sys.exit(f"error: creating release {tag} failed (HTTP {exc.code}): {err_body}")
+elif status == 409:
     # Release already exists (e.g. retried pipeline): update notes and refresh links.
     encoded_tag = urllib.parse.quote(tag, safe="")
     release_url = f"{releases_url}/{encoded_tag}"
-    request("PUT", release_url, {"name": tag, "description": description})
+    st, rb = curl_request("PUT", release_url, {"name": tag, "description": description})
+    require_ok(f"updating release {tag}", st, rb)
     links_url = f"{release_url}/assets/links"
-    _, existing_raw = request("GET", links_url)
+    st, existing_raw = curl_request("GET", links_url)
+    require_ok(f"listing links for {tag}", st, existing_raw)
     existing = {item.get("name"): item.get("id") for item in json.loads(existing_raw)}
     for link in links:
         if link["name"] in existing:
-            request("DELETE", f"{links_url}/{existing[link['name']]}")
-        request("POST", links_url, link)
+            st, rb = curl_request("DELETE", f"{links_url}/{existing[link['name']]}")
+            require_ok(f"deleting old link {link['name']}", st, rb)
+        st, rb = curl_request("POST", links_url, link)
+        require_ok(f"adding link {link['name']}", st, rb)
     print(f"Updated existing GitLab release {tag}.")
+else:
+    sys.exit(f"error: creating release {tag} failed (HTTP {status}): {resp_body}")
 PY

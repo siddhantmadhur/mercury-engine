@@ -4,6 +4,8 @@
 
 #include "scene_viewport_panel.h"
 
+#include "debugger/profiler.h"
+
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
 
@@ -474,6 +476,7 @@ void SceneViewportPanel::SyncFromController(float dt) {
 }
 
 void SceneViewportPanel::OnPaintCanvas(wxPaintEvent&) {
+  MERCURY_PROFILE_SCOPE_CAT("ViewportPaint", "ui");
   wxAutoBufferedPaintDC dc(canvas_);
   const wxSize sz = canvas_->GetClientSize();
 

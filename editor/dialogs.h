@@ -110,6 +110,11 @@ const std::vector<ThirdPartyCredit>& GetThirdPartyCredits();
 // git commit details, and third-party library attributions.
 void ShowAboutDialog(wxWindow* parent);
 
+// Crash Reports viewer dialog showing captured stack traces, profiler scope
+// breadcrumbs, and recent logs; also shown automatically on startup when
+// unread crash reports exist from a previous session.
+void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner = false);
+
 }  // namespace Mercury::EditorUI
 
 #endif  // MERCURY_EDITOR_DIALOGS_H

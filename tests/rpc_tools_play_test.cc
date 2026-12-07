@@ -260,7 +260,10 @@ TEST(RpcToolsPlayTest, InspectRejectsBadInputFramesAndArgs) {
 
 TEST(RpcToolsPlayTest, InspectRefusesADirtyMapUnlessSaveIsTrue) {
   RpcToolFixture fixture;
-  fixture.TrustProject();
+  // This test checks dirty-map refusal and save:true dumping; it does not need
+  // to compile roll_a_ball's C++ target (covered by
+  // InspectRunsTheRollABallPlayerHeadlessly).
+  fixture.Scene().GetProject()->SetBuildTarget("");
   // The space in the name also proves the ';' path syntax end to end when the
   // saved map is dumped below.
   ASSERT_TRUE(fixture
@@ -330,7 +333,9 @@ TEST(RpcToolsPlayTest, InspectFailsWhenARequestedDumpIsNotWritten) {
                     "depends on it)";
   }
   RpcToolFixture fixture;
-  fixture.TrustProject();
+  // This test checks error reporting when the dump file cannot be written; it
+  // does not need to compile roll_a_ball's C++ target.
+  fixture.Scene().GetProject()->SetBuildTarget("");
   // A directory at the dump path makes the player's write fail, so the tool
   // finds no readable dump and must report ok = false.
   std::error_code ec;
