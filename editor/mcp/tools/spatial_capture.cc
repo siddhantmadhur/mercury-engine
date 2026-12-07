@@ -302,12 +302,22 @@ bool ParseLayerMask(const json& args, uint32_t* out, std::string* error) {
     *error = "\"layer_mask\" must be a non-negative integer";
     return false;
   }
-  const int64_t mask = value.get<int64_t>();
-  if (mask < 0) {
-    *error = "\"layer_mask\" must be a non-negative integer";
+  uint64_t raw_mask = 0;
+  if (value.is_number_unsigned()) {
+    raw_mask = value.get<uint64_t>();
+  } else {
+    const int64_t mask = value.get<int64_t>();
+    if (mask < 0) {
+      *error = "\"layer_mask\" must be a non-negative integer";
+      return false;
+    }
+    raw_mask = static_cast<uint64_t>(mask);
+  }
+  if (raw_mask > std::numeric_limits<uint32_t>::max()) {
+    *error = "\"layer_mask\" must fit in an unsigned 32-bit integer";
     return false;
   }
-  *out = static_cast<uint32_t>(mask);
+  *out = static_cast<uint32_t>(raw_mask);
   return true;
 }
 
@@ -605,10 +615,17 @@ bool ClipLine(glm::vec2& a, glm::vec2& b, int width, int height) {
 // captured image is RGBA8, so no wx/Filament drawing state is involved.
 void DrawLine(std::vector<uint8_t>& rgba, int width, int height, glm::vec2 a,
               glm::vec2 b, const std::array<uint8_t, 4>& color) {
+  if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) ||
+      !std::isfinite(b.y)) {
+    return;
+  }
   if (!ClipLine(a, b, width, height)) return;
   const glm::vec2 delta = b - a;
-  const int steps = std::max(1, static_cast<int>(std::ceil(glm::max(
-                                    std::abs(delta.x), std::abs(delta.y)))));
+  const float max_span = std::max(std::abs(delta.x), std::abs(delta.y));
+  if (!std::isfinite(max_span)) return;
+  const int max_dim = std::max(width, height) * 2 + 4;
+  const int steps = std::clamp(static_cast<int>(std::ceil(max_span)), 1,
+                               std::max(1, max_dim));
   for (int i = 0; i <= steps; i++) {
     const float t = static_cast<float>(i) / steps;
     const int x = static_cast<int>(std::lround(a.x + delta.x * t));
@@ -641,8 +658,14 @@ void DrawBox(std::vector<uint8_t>& rgba, int width, int height,
     const glm::vec4 clip = view_projection * world;
     if (clip.w <= 1e-5f) continue;  // behind the camera
     const glm::vec3 ndc = glm::vec3(clip) / clip.w;
-    pixel[i] = glm::vec2((ndc.x + 1.0f) * 0.5f * width,
-                         (1.0f - ndc.y) * 0.5f * height);
+    if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) ||
+        !std::isfinite(ndc.z)) {
+      continue;
+    }
+    const glm::vec2 projected((ndc.x + 1.0f) * 0.5f * width,
+                              (1.0f - ndc.y) * 0.5f * height);
+    if (!std::isfinite(projected.x) || !std::isfinite(projected.y)) continue;
+    pixel[i] = projected;
     visible[i] = true;
   }
   for (const auto& edge : kBoxEdges) {
@@ -668,9 +691,17 @@ struct CapturePlan {
   CapturePlan(const CapturePlan&) = delete;
   CapturePlan& operator=(const CapturePlan&) = delete;
   ~CapturePlan() {
-    // A deferred capture may outlive the editor scene. Never touch a dead
-    // scene, not even to restore the camera.
-    if (camera_changed && !lifetime.expired()) scene.SetViewState(saved);
+    if (camera_changed) {
+      ActiveCaptureFlag() = false;
+      // A deferred capture may outlive the editor scene. Never touch a dead
+      // scene, not even to restore the camera.
+      if (!lifetime.expired()) scene.SetViewState(saved);
+    }
+  }
+
+  static bool& ActiveCaptureFlag() {
+    static bool active = false;
+    return active;
   }
 
   EditorScene& scene;
@@ -955,13 +986,25 @@ bool ParsePreset(const json& args, CapturePlan* plan, std::string* error,
   desired.viewport_size = glm::vec2(static_cast<float>(size.render_width),
                                     static_cast<float>(size.render_height));
 
-  plan->colliders = args.contains("colliders") && args["colliders"].is_boolean()
-                        ? args["colliders"].get<bool>()
-                        : false;
-  plan->offscreen_only = args.contains("offscreen") &&
-                         args["offscreen"].is_boolean() &&
-                         args["offscreen"].get<bool>();
-  if (args.contains("highlight") && args["highlight"].is_array()) {
+  if (args.contains("colliders") && !args["colliders"].is_null()) {
+    if (!args["colliders"].is_boolean()) {
+      *error = "\"colliders\" must be a boolean";
+      return false;
+    }
+    plan->colliders = args["colliders"].get<bool>();
+  }
+  if (args.contains("offscreen") && !args["offscreen"].is_null()) {
+    if (!args["offscreen"].is_boolean()) {
+      *error = "\"offscreen\" must be a boolean";
+      return false;
+    }
+    plan->offscreen_only = args["offscreen"].get<bool>();
+  }
+  if (args.contains("highlight") && !args["highlight"].is_null()) {
+    if (!args["highlight"].is_array()) {
+      *error = "\"highlight\" must be an array of node references";
+      return false;
+    }
     for (const json& ref : args["highlight"]) {
       std::string node_error;
       std::string node_suggestion;
@@ -983,6 +1026,11 @@ bool ParsePreset(const json& args, CapturePlan* plan, std::string* error,
 }
 
 void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
+  if (CapturePlan::ActiveCaptureFlag()) {
+    done(
+        ToolResult{false, Error("a capture_viewport call is already running")});
+    return;
+  }
   auto plan = std::make_shared<CapturePlan>(scene);
   plan->lifetime = scene.LifetimeToken();
   plan->saved = scene.GetViewState();
@@ -1004,6 +1052,7 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
     host->CopyScenePixels(width, height, scratch, &plan->saved_frame);
   }
 
+  CapturePlan::ActiveCaptureFlag() = true;
   plan->camera_changed = true;
   scene.SetViewState(plan->desired);
 

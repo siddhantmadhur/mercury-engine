@@ -276,5 +276,92 @@ TEST(ReleaseBuildTest, PackagesAndRunsLinuxBundleAndTarball) {
 }
 #endif
 
+TEST(ReleaseBuildTest, RenderWebPackageBlocksScriptBreakoutAndTemplateReeval) {
+  const auto dir = fs::temp_directory_path() /
+                   ("mercury_rb_xss_" + std::to_string(std::random_device{}()));
+  const fs::path template_dir =
+      fs::path(MERCURY_SOURCE_DIR) / "mercury" / "web";
+  const fs::path out_dir = dir / "web_out";
+  fs::create_directories(out_dir);
+
+  ReleaseBuild::PackageMetadata meta;
+  meta.title = "Title @CACHE_SCOPE@";
+  meta.publisher = "Pub";
+  meta.version = "../1.0";
+  meta.bundle_id = "id</script><script>alert(1)</script>";
+  meta.description = "Desc @ICON_LINK@";
+
+  std::string error;
+  ASSERT_TRUE(ReleaseBuild::RenderWebPackage(
+      template_dir, out_dir, meta, "app.js", "app.wasm", {}, {}, &error))
+      << error;
+
+  const std::string html = ReadFile(out_dir / "index.html");
+  EXPECT_EQ(html.find("</script><script>alert(1)</script>"), std::string::npos);
+  EXPECT_NE(html.find("\\u003c/script\\u003e"), std::string::npos);
+  EXPECT_NE(html.find("Title @CACHE_SCOPE@"), std::string::npos);
+  EXPECT_NE(html.find("Desc @ICON_LINK@"), std::string::npos);
+
+  fs::remove_all(dir);
+}
+
+TEST(ReleaseBuildTest, StageLinuxBundleStripsDesktopNewlines) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_rb_desk_" + std::to_string(std::random_device{}()));
+  const fs::path out_dir = dir / "linux_out";
+  fs::create_directories(dir);
+
+  ReleaseBuild::PackageMetadata meta;
+  meta.title = "Game\nExec=evil";
+  meta.description = "Desc\r\nExec=evil";
+  meta.publisher = "Pub\nBadKey=1";
+  meta.version = "1.0\nEvil=1";
+  meta.bundle_id = "com.test\nEvil=1";
+
+  std::string error;
+  ASSERT_TRUE(ReleaseBuild::StageLinuxBundle(out_dir, {}, meta, {}, &error))
+      << error;
+
+  const std::string desktop =
+      ReadFile(out_dir / (ReleaseBuild::Slugify(meta.title) + ".desktop"));
+  EXPECT_NE(desktop.find("Name=GameExec=evil\n"), std::string::npos);
+  EXPECT_EQ(desktop.find("\nExec=evil"), std::string::npos);
+  EXPECT_EQ(desktop.find("\nBadKey=1"), std::string::npos);
+  EXPECT_EQ(desktop.find("\nEvil=1"), std::string::npos);
+
+  fs::remove_all(dir);
+}
+
+TEST(ReleaseBuildTest,
+     StartRejectsOutputDirectoryOutsideProjectBeforeCreating) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_rb_pack_" + std::to_string(std::random_device{}()));
+  const fs::path proj_dir = dir / "project";
+  const fs::path outside = dir / "outside_out_dir";
+  fs::create_directories(proj_dir);
+  auto project = Project::Create(proj_dir / "test.mproj", "Test");
+  ASSERT_NE(project, nullptr);
+
+  Console console;
+  EditorSettings settings;
+  ReleaseBuild release(console, settings);
+  ReleaseBuild::Options opts;
+  opts.target = ReleaseBuild::Target::kWeb;
+  release.Start(*project, outside, opts);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (release.IsBusy() && std::chrono::steady_clock::now() < deadline) {
+    release.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  EXPECT_FALSE(release.IsBusy());
+  EXPECT_FALSE(fs::exists(outside));
+
+  fs::remove_all(dir);
+}
+
 }  // namespace
 }  // namespace Mercury

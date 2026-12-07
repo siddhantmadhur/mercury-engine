@@ -53,6 +53,7 @@ class InspectorPanel : public wxPanel {
 
   using WriteVariantFn =
       std::function<void(const mtext::Variant&, bool coalesced)>;
+  using PropsAccessor = std::function<mtext::PropertyList*()>;
 
   wxWindow* CreateValueEditor(wxWindow* parent, const FieldInfo& field,
                               FieldType type, const mtext::Variant& current,
@@ -69,13 +70,13 @@ class InspectorPanel : public wxPanel {
                               const std::string& asset_type,
                               std::function<void(const std::string&)> on_pick);
   void AddFieldRow(wxWindow* parent, wxBoxSizer* parent_sizer,
-                   const FieldInfo& field, mtext::PropertyList& props,
+                   const FieldInfo& field, PropsAccessor get_props,
                    bool* is_uidoc_source_btn_dirty,
                    std::function<void(bool coalesced)> on_prop_changed,
                    const std::string& comp_type);
   void AddLockGroupRow(wxWindow* parent, wxBoxSizer* parent_sizer,
                        const char* label, const std::string& prefix,
-                       mtext::PropertyList& props,
+                       PropsAccessor get_props,
                        std::function<void(bool coalesced)> on_prop_changed);
   void AddRawPropertyRow(
       wxWindow* parent, wxBoxSizer* parent_sizer, const mtext::Property& prop,

@@ -132,9 +132,13 @@ namespace {
 constexpr uint64_t kMaxWholeFileSize = 2ull * 1024 * 1024 * 1024;
 
 uint32_t BucketCount(size_t entries) {
-  uint32_t buckets = kMinBuckets;
-  while (buckets < entries * 2) buckets *= 2;
-  return buckets;
+  uint64_t buckets = kMinBuckets;
+  const uint64_t target = static_cast<uint64_t>(entries) * 2;
+  while (buckets < target) {
+    if (buckets > (1ull << 31)) return 0;
+    buckets *= 2;
+  }
+  return static_cast<uint32_t>(buckets);
 }
 
 uint32_t Crc32Bytes(const uint8_t* data, size_t size) {
@@ -247,7 +251,12 @@ std::optional<std::vector<uint8_t>> ReadWholeFile(
   // The size comes from the file itself; a corrupt or hostile one should not
   // be able to ask for an unbounded allocation.
   if (static_cast<uint64_t>(size) > kMaxWholeFileSize) return std::nullopt;
-  std::vector<uint8_t> data(static_cast<size_t>(size));
+  std::vector<uint8_t> data;
+  try {
+    data.resize(static_cast<size_t>(size));
+  } catch (const std::bad_alloc&) {
+    return std::nullopt;
+  }
   file.seekg(0);
   if (size > 0 && !file.read(reinterpret_cast<char*>(data.data()), size)) {
     return std::nullopt;
@@ -274,6 +283,7 @@ std::filesystem::path ArchivePath(const std::filesystem::path& dir,
 
 bool IsValidEntryPath(std::string_view path) {
   if (path.empty() || path.front() == '/' || path.back() == '/') return false;
+  if (path.find('\0') != std::string_view::npos) return false;
   if (path.find('\\') != std::string_view::npos) return false;
   if (path.find(':') != std::string_view::npos) return false;
   size_t start = 0;
@@ -499,6 +509,7 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
   ByteWriter strings;
   ByteWriter records;
   const uint32_t bucket_count = BucketCount(entries.size());
+  if (bucket_count == 0) return fail("too many entries for index");
   std::vector<uint32_t> buckets(bucket_count, 0);
   for (size_t i = 0; i < entries.size(); i++) {
     const Entry& entry = entries[i];
@@ -606,8 +617,9 @@ std::shared_ptr<Reader> Reader::Open(const std::filesystem::path& archive0,
   const uint32_t solid_block_count = in.U32();
   const uint64_t strings_size = in.U64();
   if (!in.Ok() || version != kVersion) return fail("unsupported index version");
-  if (archive_count != header.archive_count || bucket_count == 0 ||
-      (bucket_count & (bucket_count - 1)) != 0 || bucket_count <= entry_count) {
+  if (archive_count == 0 || archive_count != header.archive_count ||
+      bucket_count == 0 || (bucket_count & (bucket_count - 1)) != 0 ||
+      bucket_count <= entry_count) {
     return fail("index does not match the archive");
   }
   const uint64_t table_size = uint64_t{bucket_count} * 4;

@@ -197,28 +197,34 @@ float ComputePanelScale(const PanelSettings& settings, glm::vec2 target,
 void FocusController::SwitchFocus(VisualElement* element) {
   if (element == focused_) return;
   VisualElement* old = focused_;
+  std::shared_ptr<const bool> old_alive;
+  std::shared_ptr<const bool> element_alive =
+      element ? element->aliveToken() : std::shared_ptr<const bool>();
   if (old) {
-    std::shared_ptr<const bool> alive = old->aliveToken();
+    old_alive = old->aliveToken();
     old->SetPseudoState(kPseudoFocus, false);
     focused_ = nullptr;
     FocusOutEvent out;
     out.relatedTarget = element;
     panel_->Dispatch(out, old);
-    if (*alive) {
+    if (*old_alive) {
       BlurEvent blur;
-      blur.relatedTarget = element;
+      blur.relatedTarget =
+          (element_alive && *element_alive) ? element : nullptr;
       panel_->Dispatch(blur, old);
     }
   }
+  if (element_alive && !*element_alive) return;
   focused_ = element;
   if (element) {
+    VisualElement* related = (old_alive && *old_alive) ? old : nullptr;
     element->SetPseudoState(kPseudoFocus, true);
     FocusInEvent in;
-    in.relatedTarget = old;
+    in.relatedTarget = related;
     panel_->Dispatch(in, element);
-    if (focused_ == element) {
+    if (focused_ == element && *element_alive) {
       FocusEvent focus;
-      focus.relatedTarget = old;
+      focus.relatedTarget = (old_alive && *old_alive) ? old : nullptr;
       panel_->Dispatch(focus, element);
     }
   }
@@ -355,15 +361,20 @@ void Panel::OnElementDetached(VisualElement* element) {
 
 void Panel::CapturePointer(VisualElement* element, int pointer_id) {
   if (pointer_id != 0 || capture_ == element) return;
+  std::shared_ptr<const bool> element_alive =
+      element ? element->aliveToken() : std::shared_ptr<const bool>();
   if (capture_) {
     VisualElement* old = capture_;
     capture_ = nullptr;
     PointerCaptureOutEvent out;
     Dispatch(out, old);
   }
+  if (element_alive && !*element_alive) return;
   capture_ = element;
-  PointerCaptureEvent in;
-  Dispatch(in, element);
+  if (element) {
+    PointerCaptureEvent in;
+    Dispatch(in, element);
+  }
 }
 
 void Panel::ReleasePointer(VisualElement* element, int pointer_id) {

@@ -125,7 +125,11 @@ sub install_rust {
 sub install_cxxbridge {
     my $found = command_exists('cxxbridge');
     if ($found) {
-        my $version = `$found --version`;
+        my $version;
+        if (open(my $fh, '-|', $found, '--version')) {
+            $version = <$fh>;
+            close($fh);
+        }
         chomp $version if defined $version;
         if (defined $version && $version =~ /1\.0\.205\s*$/) {
             print "cxxbridge found: $found\n";

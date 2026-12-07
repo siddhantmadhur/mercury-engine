@@ -255,7 +255,13 @@ void RefreshProjectCompileCommands(const fs::path& root) {
     return;
   }
 
-  fs::remove(link, ec);
+  const fs::file_status link_status = fs::symlink_status(link, ec);
+  if (link_status.type() != fs::file_type::not_found &&
+      !fs::is_symlink(link_status)) {
+    // Never delete a user-owned file or directory at compile_commands.json.
+    return;
+  }
+  if (!ec && fs::is_symlink(link_status)) fs::remove(link, ec);
 #if defined(_WIN32)
   fs::copy_file(db, link, fs::copy_options::overwrite_existing, ec);
 #else

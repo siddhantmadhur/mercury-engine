@@ -382,15 +382,19 @@ bool EditorScene::SaveMap() {
 bool EditorScene::SaveNewMapAs(const std::string& res_path) {
   auto project = GetProject();
   if (!project || res_path.empty()) return false;
-  if (fs::exists(project->Resolve(res_path))) {
-    console_.Error(res_path + " already exists");
+  const fs::path resolved = project->Resolve(res_path);
+  std::error_code ec;
+  if (resolved.empty() || fs::exists(resolved, ec)) {
+    console_.Error(resolved.empty() ? "Invalid map path"
+                                    : res_path + " already exists");
     return false;
   }
-  if (map_path_.empty()) {
-    map_path_ = res_path;
-    return SaveMap();
+  const std::string previous_path = map_path_;
+  map_path_ = res_path;
+  if (!SaveMap()) {
+    map_path_ = previous_path;
+    return false;
   }
-  NewMap(res_path);
   return true;
 }
 
@@ -937,13 +941,26 @@ void EditorScene::CancelScriptReconfigure() {
 }
 
 bool EditorScene::CreateFolder(const fs::path& dir, const std::string& name) {
+  auto project = GetProject();
+  if (!project || name.empty() || name == "." || name == ".." ||
+      name.find('/') != std::string::npos ||
+      name.find('\\') != std::string::npos ||
+      name.find('\0') != std::string::npos) {
+    console_.Error("Could not create folder: invalid folder name");
+    return false;
+  }
+  const fs::path target = project->Resolve((dir / name).string());
+  if (target.empty()) {
+    console_.Error("Could not create folder: path escapes project root");
+    return false;
+  }
   std::error_code ec;
-  const bool ok = fs::create_directories(dir / name, ec);
+  const bool ok = fs::create_directories(target, ec);
   if (ec) {
     console_.Error("Could not create folder: " + ec.message());
     return false;
   }
-  return ok || fs::is_directory(dir / name);
+  return ok || fs::is_directory(target, ec);
 }
 
 bool EditorScene::DeleteProjectPath(const fs::path& target) {

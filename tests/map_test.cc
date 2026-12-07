@@ -300,5 +300,28 @@ TEST(AssetDatabase, ReloadLeavesEarlierSnapshotsUntouched) {
 
   // A path outside the project is refused rather than read.
   EXPECT_FALSE(assets.Load("res://../../../etc/hosts"));
+
+  // A dangling symlink inside the project pointing outside is also rejected.
+  std::error_code ec;
+  fs::create_symlink("/nonexistent_mercury_outside_target",
+                     dir / "assets" / "dangling.masset", ec);
+  if (!ec) {
+    EXPECT_TRUE(project->Resolve("res://assets/dangling.masset").empty());
+  }
   fs::remove_all(dir);
+}
+
+TEST(Map, RejectsExcessivelyDeepNodeTree) {
+  std::string toml = "[mmap]\nformat = 2\n\n[[node]]\nname = \"Root\"\n";
+  std::string parent = ".";
+  for (int i = 0; i < 140; ++i) {
+    const std::string name = "n" + std::to_string(i);
+    toml +=
+        "\n[[node]]\nname = \"" + name + "\"\nparent = \"" + parent + "\"\n";
+    parent = (parent == ".") ? name : (parent + "/" + name);
+  }
+  Map map;
+  std::string error;
+  EXPECT_FALSE(map.LoadFromString(toml, &error));
+  EXPECT_NE(error.find("deep"), std::string::npos) << error;
 }

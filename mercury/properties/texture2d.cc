@@ -126,5 +126,10 @@ void Texture2D::SetAtlasUV(glm::vec4 atlas_uv) {
   dirty_ = true;
 }
 
-Texture2D::~Texture2D() {}
+Texture2D::~Texture2D() {
+  if (raw_data) {
+    stbi_image_free(raw_data);
+    raw_data = nullptr;
+  }
+}
 }  // namespace Mercury

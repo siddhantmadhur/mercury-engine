@@ -361,4 +361,10 @@ TEST(McpToolsAuthoringProjectTest, ToolsAreWriteGatedAndRegistered) {
   const ToolResult denied =
       fixture.CallTool("manage_input_actions", json::object(), false);
   EXPECT_FALSE(denied.ok);
+
+  const ToolResult overflow_rate =
+      fixture.CallTool("manage_maps_and_settings",
+                       {{"action", "update_settings"},
+                        {"settings", {{"physics.tick_rate", 4294967297ULL}}}});
+  EXPECT_FALSE(overflow_rate.ok) << overflow_rate.result.dump();
 }

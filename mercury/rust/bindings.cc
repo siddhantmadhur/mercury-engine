@@ -25,41 +25,84 @@ std::string_view ToStringView(::rust::Str s) {
   return std::string_view(s.data(), s.size());
 }
 
-std::filesystem::path ToPath(::rust::Str s) {
-  return std::filesystem::path(ToStringView(s));
+std::optional<std::filesystem::path> TryToPath(::rust::Str s) {
+  const std::string_view sv = ToStringView(s);
+  if (sv.find('\0') != std::string_view::npos) return std::nullopt;
+  return std::filesystem::path(sv);
 }
 
 }  // namespace
 
-void LogDebug(::rust::Str message) { PDebug::log("{}", ToStringView(message)); }
+void LogDebug(::rust::Str message) {
+  try {
+    PDebug::log("{}", ToStringView(message));
+  } catch (...) {
+  }
+}
 
-void LogInfo(::rust::Str message) { PDebug::info("{}", ToStringView(message)); }
+void LogInfo(::rust::Str message) {
+  try {
+    PDebug::info("{}", ToStringView(message));
+  } catch (...) {
+  }
+}
 
-void LogWarn(::rust::Str message) { PDebug::warn("{}", ToStringView(message)); }
+void LogWarn(::rust::Str message) {
+  try {
+    PDebug::warn("{}", ToStringView(message));
+  } catch (...) {
+  }
+}
 
 void LogError(::rust::Str message) {
-  PDebug::error("{}", ToStringView(message));
+  try {
+    PDebug::error("{}", ToStringView(message));
+  } catch (...) {
+  }
 }
 
-bool OsExists(::rust::Str path) { return Mercury::os::Exists(ToPath(path)); }
+bool OsExists(::rust::Str path) {
+  try {
+    const auto p = TryToPath(path);
+    return p && Mercury::os::Exists(*p);
+  } catch (...) {
+    return false;
+  }
+}
 
 bool OsIsPacked(::rust::Str path) {
-  return Mercury::os::IsPacked(ToPath(path));
+  try {
+    const auto p = TryToPath(path);
+    return p && Mercury::os::IsPacked(*p);
+  } catch (...) {
+    return false;
+  }
 }
 
-bool OsHasMounts() { return Mercury::os::HasMounts(); }
+bool OsHasMounts() {
+  try {
+    return Mercury::os::HasMounts();
+  } catch (...) {
+    return false;
+  }
+}
 
 bool OsReadBytes(::rust::Str path, ::rust::Vec<uint8_t>& out) {
   // Nothing may throw into Rust: a failed allocation anywhere on the way
   // (the path, a pack entry, the copy) is just a failed read.
   try {
-    auto bytes = Mercury::os::ReadBytes(ToPath(path));
+    const auto p = TryToPath(path);
+    if (!p) {
+      out.clear();
+      return false;
+    }
+    auto bytes = Mercury::os::ReadBytes(*p);
     if (!bytes) return false;
     out.clear();
     out.reserve(bytes->size());
     std::copy(bytes->begin(), bytes->end(), std::back_inserter(out));
     return true;
-  } catch (const std::exception&) {
+  } catch (...) {
     out.clear();
     return false;
   }
@@ -67,11 +110,19 @@ bool OsReadBytes(::rust::Str path, ::rust::Vec<uint8_t>& out) {
 
 ::rust::String OsCacheDir() {
   // lossy(): a path that is not valid UTF-8 must not throw into Rust.
-  return ::rust::String::lossy(Mercury::os::CacheDir().generic_string());
+  try {
+    return ::rust::String::lossy(Mercury::os::CacheDir().generic_string());
+  } catch (...) {
+    return {};
+  }
 }
 
 ::rust::String OsExecutableDir() {
-  return ::rust::String::lossy(Mercury::os::ExecutableDir().generic_string());
+  try {
+    return ::rust::String::lossy(Mercury::os::ExecutableDir().generic_string());
+  } catch (...) {
+    return {};
+  }
 }
 
 ::rust::Str EngineVersion() { return ::rust::Str(MERCURY_ENGINE_VERSION); }

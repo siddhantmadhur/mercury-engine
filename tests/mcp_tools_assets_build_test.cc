@@ -523,3 +523,16 @@ TEST(McpToolsAssetsBuildTest, BuildScriptsSurvivesEditorShutdown) {
       std::string::npos)
       << result.result.dump();
 }
+
+TEST(McpToolsAssetsBuildTest,
+     PathGlobHandlesRepeatedWildcardsWithoutBacktracking) {
+  McpToolFixture fixture;
+  const auto start = std::chrono::steady_clock::now();
+  const ToolResult result = fixture.CallTool(
+      "list_project_assets",
+      {{"path_glob", "**/**/**/**/**/**/**/**/**/**/never_matches_anything"}});
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  ASSERT_TRUE(result.ok) << result.result.dump();
+  EXPECT_TRUE(result.result["assets"].empty());
+  EXPECT_LT(elapsed, std::chrono::seconds(2));
+}

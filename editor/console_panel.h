@@ -30,7 +30,7 @@ class ConsolePanel : public wxPanel {
 
  private:
   void UpdateTextScale();
-  void RebuildList(bool force_scroll);
+  void RebuildList();
 
   EditorScene& scene_;
   wxCheckBox* show_info_ = nullptr;

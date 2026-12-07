@@ -501,7 +501,7 @@ bool Project::SetTags(const std::vector<std::string>& names) {
 }
 
 fs::path Project::Resolve(std::string_view path) const {
-  if (path.empty()) return {};
+  if (path.empty() || path.find('\0') != std::string_view::npos) return {};
   fs::path candidate;
   if (IsResPath(path)) {
     path.remove_prefix(kResPrefix.size());
@@ -521,13 +521,38 @@ fs::path Project::Resolve(std::string_view path) const {
   if (ec) return {};
   const fs::path relative = real.lexically_relative(real_root);
   if (relative.empty() || *relative.begin() == "..") return {};
+
+  // Also reject any symlink (including a dangling symlink) along the
+  // project-relative path so an unresolved symlink target cannot bypass
+  // weakly_canonical().
+  fs::path rel_from_root = candidate.lexically_relative(root_);
+  if (rel_from_root.empty() || *rel_from_root.begin() == "..") {
+    rel_from_root = candidate.lexically_relative(real_root);
+  }
+  if (rel_from_root.empty() || *rel_from_root.begin() == "..") return {};
+
+  fs::path cur = real_root;
+  for (const fs::path& part : rel_from_root) {
+    if (part.empty() || part == ".") continue;
+    cur /= part;
+    const fs::file_status st = fs::symlink_status(cur, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) return {};
+    if (st.type() != fs::file_type::not_found && fs::is_symlink(st)) {
+      return {};
+    }
+  }
   return candidate;
 }
 
 std::string Project::ToResPath(const fs::path& path) const {
   std::error_code ec;
-  fs::path absolute = fs::weakly_canonical(fs::absolute(path, ec), ec);
-  fs::path relative = absolute.lexically_relative(root_);
+  const fs::path real_root = fs::weakly_canonical(root_, ec);
+  if (ec) return "";
+  const fs::path abs_path = fs::absolute(path, ec);
+  if (ec) return "";
+  const fs::path absolute = fs::weakly_canonical(abs_path, ec);
+  if (ec) return "";
+  const fs::path relative = absolute.lexically_relative(real_root);
   if (relative.empty() || *relative.begin() == "..") return "";
   return std::string(kResPrefix) + relative.generic_string();
 }

@@ -542,16 +542,16 @@ json ActionsResult(const std::string& path, const InputActionsDesc& desc,
 
 // ----------------------------------------------------- manage_input_actions --
 
-std::string ChooseActionsPath(const Project& project,
-                              const std::string& requested) {
-  if (!requested.empty()) return requested;
+std::string ChooseActionsPath(const Project& project) {
+  std::error_code ec;
   constexpr const char* kDefault = "res://input/actions.minput";
-  if (!fs::exists(project.Resolve(kDefault))) return kDefault;
-  for (int i = 2;; ++i) {
+  if (!fs::exists(project.Resolve(kDefault), ec)) return kDefault;
+  for (int i = 2; i < 10000; ++i) {
     const std::string candidate =
         std::format("res://input/actions{}.minput", i);
-    if (!fs::exists(project.Resolve(candidate))) return candidate;
+    if (!fs::exists(project.Resolve(candidate), ec)) return candidate;
   }
+  return {};
 }
 
 ToolResult ManageInputActions(EditorScene& scene, const json& args) {
@@ -611,9 +611,13 @@ ToolResult ManageInputActions(EditorScene& scene, const json& args) {
       }
       res_path = ops.front().path;
     } else {
-      res_path = ChooseActionsPath(*project, {});
+      res_path = ChooseActionsPath(*project);
+      if (res_path.empty()) {
+        return Error("could not find an unused input actions filename");
+      }
     }
-    if (fs::exists(project->Resolve(res_path)))
+    std::error_code ec;
+    if (fs::exists(project->Resolve(res_path), ec) && !ec)
       return Error(res_path + " already exists; refusing to overwrite it");
   } else if (res_path.empty()) {
     return Error(
@@ -709,13 +713,6 @@ const std::vector<std::string>& MapActions() {
   return actions;
 }
 
-const std::vector<std::string>& UnsupportedSettingKeys() {
-  // Kept for the error path: a key listed here was deliberately not
-  // writable. All of the settings below are writable now.
-  static const std::vector<std::string> keys = {};
-  return keys;
-}
-
 const std::vector<std::string>& SupportedSettingKeys() {
   static const std::vector<std::string> keys = {"name",
                                                 "build.target",
@@ -778,8 +775,9 @@ ToolResult CreateMap(EditorScene& scene, const Project& project,
       !OptionalBoolField(args, "discard", false, &discard, &failure))
     return Error(failure.message, failure.suggestion);
 
+  std::error_code ec;
   const fs::path file = project.Resolve(res_path);
-  if (fs::exists(file))
+  if (fs::exists(file, ec))
     return Error(res_path + " already exists; refusing to overwrite it");
   if (open && scene.IsDirty() && !discard)
     return Error("unsaved changes; call save_map first",
@@ -834,7 +832,8 @@ ToolResult SetMainMap(EditorScene& scene, Project& project, const json& args) {
   std::string res_path;
   if (!MapPath(project, args, &res_path, &failure))
     return Error(failure.message, failure.suggestion);
-  if (!fs::exists(project.Resolve(res_path)))
+  std::error_code ec;
+  if (!fs::exists(project.Resolve(res_path), ec) || ec)
     return Error(res_path + " does not exist");
   const std::string previous = project.GetMainMap();
   bool saved = false;
@@ -873,9 +872,6 @@ ToolResult UpdateSettings(Project& project, const json& args) {
   }
 
   const auto& supported = SupportedSettingKeys();
-  const auto& unsupported = UnsupportedSettingKeys();
-  std::vector<std::string> all_keys = supported;
-  all_keys.insert(all_keys.end(), unsupported.begin(), unsupported.end());
 
   // Validate everything first: no setter runs unless the whole object is OK.
   struct Pending {
@@ -884,15 +880,8 @@ ToolResult UpdateSettings(Project& project, const json& args) {
   };
   std::vector<Pending> pending;
   for (const auto& [key, value] : values) {
-    if (std::find(unsupported.begin(), unsupported.end(), key) !=
-        unsupported.end()) {
-      return Error(key +
-                       " is not supported yet; there is no editor writing "
-                       "path for [physics], [layers] or [tags] settings",
-                   "unsupported settings: physics.*, layers.*, tags.*");
-    }
     if (std::find(supported.begin(), supported.end(), key) == supported.end()) {
-      const std::string best = Closest(key, all_keys);
+      const std::string best = Closest(key, supported);
       return Error("unknown setting \"" + key + "\"" + DidYouMean(best), best);
     }
     const std::string what = "\"" + key + "\"";
@@ -918,9 +907,17 @@ ToolResult UpdateSettings(Project& project, const json& args) {
     } else if (key == "physics.tick_rate") {
       if (!value.is_number_integer())
         return Error(what + " must be an integer from 1 to 1000");
-      const int rate = value.get<int>();
-      if (rate < 1 || rate > 1000)
+      int64_t rate64 = 0;
+      if (value.is_number_unsigned()) {
+        const uint64_t u = value.get<uint64_t>();
+        if (u > 1000) return Error(what + " must be an integer from 1 to 1000");
+        rate64 = static_cast<int64_t>(u);
+      } else {
+        rate64 = value.get<int64_t>();
+      }
+      if (rate64 < 1 || rate64 > 1000)
         return Error(what + " must be an integer from 1 to 1000");
+      const int rate = static_cast<int>(rate64);
       pending.push_back({key, [&project, rate] { project.SetTickRate(rate); }});
     } else if (key == "physics.queries_hit_triggers") {
       if (!value.is_boolean()) return Error(what + " must be true or false");

@@ -327,12 +327,15 @@ SceneViewportPanel::SceneViewportPanel(wxWindow* parent, EditorScene& scene)
             res_path = rel.generic_string();
           } else {
             // Copy dropped external asset into assets/
-            fs::path dest_dir = root / "assets";
-            fs::create_directories(dest_dir, ec);
-            // Never replaces an existing asset or writes through a symlink.
-            fs::path dest = os::CopyFileWithoutOverwriting(src, dest_dir, ec);
-            if (!ec) {
-              res_path = dest.lexically_relative(root).generic_string();
+            std::string dir_err;
+            const fs::path dest_dir =
+                os::EnsureProjectContentDir(root, "assets", &dir_err);
+            if (!dest_dir.empty()) {
+              // Never replaces an existing asset or writes through a symlink.
+              fs::path dest = os::CopyFileWithoutOverwriting(src, dest_dir, ec);
+              if (!ec) {
+                res_path = dest.lexically_relative(root).generic_string();
+              }
             }
           }
           if (!res_path.empty() && HandleDroppedResPath(res_path)) return true;

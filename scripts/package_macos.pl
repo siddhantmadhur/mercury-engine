@@ -32,6 +32,7 @@ use warnings;
 use Cwd qw(abs_path);
 use File::Basename qw(basename dirname);
 use File::Copy qw(copy);
+use File::Glob qw(bsd_glob);
 use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -772,8 +773,8 @@ sub pack_engine {
 
 sub copy_packs {
     my ($dir) = @_;
-    my @packs = (glob(File::Spec->catfile($dir, '*.mpack')),
-                 glob(File::Spec->catfile($dir, '*.mindex')));
+    my @packs = (bsd_glob(File::Spec->catfile($dir, '*.mpack')),
+                 bsd_glob(File::Spec->catfile($dir, '*.mindex')));
     fail("no .mpack or .mindex files in $dir") unless @packs;
     for my $pack (@packs) {
         copy($pack, File::Spec->catfile($res, basename($pack)))
@@ -919,7 +920,7 @@ sub bundle_sdk {
 
     if ($strip_sdk) {
         my $lib = File::Spec->catdir($dest, 'lib');
-        my @archives = sort glob(File::Spec->catfile($lib, '*.a'));
+        my @archives = sort(bsd_glob(File::Spec->catfile($lib, '*.a')));
         for my $archive (@archives) {
             run_or_die('strip', '-S', $archive);
         }
@@ -1238,7 +1239,7 @@ sub verify_bundle {
     # prebuilt and can set their own, higher floor. Report it rather than
     # shipping an app whose Info.plist claims a lower version than it needs.
     my @newer;
-    for my $file (glob(File::Spec->catfile($fw, '*'))) {
+    for my $file (bsd_glob(File::Spec->catfile($fw, '*'))) {
         next unless -f $file;
         my $min = minimum_os($file);
         push @newer, basename($file) . " (macOS $min)"
@@ -1254,7 +1255,7 @@ sub verify_bundle {
     my @leaks;
     my @binaries = ($exe);
     push @binaries, $player if defined $player;
-    for my $file (@binaries, glob(File::Spec->catfile($fw, '*'))) {
+    for my $file (@binaries, bsd_glob(File::Spec->catfile($fw, '*'))) {
         next unless -f $file;
         for my $dep (otool_dependencies($file)) {
             next if is_system_library($dep);
@@ -1279,7 +1280,7 @@ sub verify_bundle {
             my $dir = File::Spec->catdir($res, $required);
             fail("missing Contents/Resources/$required") unless -d $dir;
         }
-        my $filamat = glob(File::Spec->catfile($res, 'materials', '*.filamat'));
+        my ($filamat) = bsd_glob(File::Spec->catfile($res, 'materials', '*.filamat'));
         fail("Contents/Resources/materials has no .filamat files")
             unless $filamat;
         fail("missing Contents/Resources/engine/player-libs.txt")

@@ -148,6 +148,72 @@ bool RunSync(const std::vector<std::string>& args, const fs::path& working_dir,
   return true;
 }
 
+std::string ReplacePlaceholders(
+    std::string_view text,
+    const std::vector<std::pair<std::string_view, std::string>>& replacements) {
+  std::string out;
+  out.reserve(text.size());
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t best_pos = std::string_view::npos;
+    size_t best_idx = 0;
+    for (size_t i = 0; i < replacements.size(); ++i) {
+      if (replacements[i].first.empty()) continue;
+      const size_t found = text.find(replacements[i].first, pos);
+      if (found != std::string_view::npos &&
+          (best_pos == std::string_view::npos || found < best_pos)) {
+        best_pos = found;
+        best_idx = i;
+      }
+    }
+    if (best_pos == std::string_view::npos) {
+      out.append(text.substr(pos));
+      break;
+    }
+    out.append(text.substr(pos, best_pos - pos));
+    out.append(replacements[best_idx].second);
+    pos = best_pos + replacements[best_idx].first.size();
+  }
+  return out;
+}
+
+// Escapes characters that could break out of an inline HTML <script> block
+// (e.g., "</script>", HTML comments, or U+2028/U+2029 JS line terminators).
+std::string EscapeForHtmlScript(std::string_view js_or_json) {
+  std::string out;
+  out.reserve(js_or_json.size());
+  for (size_t i = 0; i < js_or_json.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(js_or_json[i]);
+    if (c == '<') {
+      out += "\\u003c";
+    } else if (c == '>') {
+      out += "\\u003e";
+    } else if (c == '&') {
+      out += "\\u0026";
+    } else if (c == 0xE2 && i + 2 < js_or_json.size() &&
+               static_cast<unsigned char>(js_or_json[i + 1]) == 0x80 &&
+               (static_cast<unsigned char>(js_or_json[i + 2]) == 0xA8 ||
+                static_cast<unsigned char>(js_or_json[i + 2]) == 0xA9)) {
+      out += (static_cast<unsigned char>(js_or_json[i + 2]) == 0xA8)
+                 ? "\\u2028"
+                 : "\\u2029";
+      i += 2;
+    } else {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  return out;
+}
+
+std::string StripControlChars(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (unsigned char c : text) {
+    if (c >= 0x20 && c != 0x7F) out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
 void ReplaceAll(std::string& text, std::string_view from, std::string_view to) {
   if (from.empty()) return;
   size_t pos = 0;
@@ -539,19 +605,23 @@ bool ReleaseBuild::RenderWebPackage(const fs::path& template_dir,
 
   const std::string cache_scope =
       metadata.bundle_id.empty() ? Slugify(title) : metadata.bundle_id;
-  ReplaceAll(html, "@TITLE@", EscapeHtml(title));
-  ReplaceAll(html, "@PUBLISHER@", EscapeHtml(metadata.publisher));
-  ReplaceAll(html, "@DESCRIPTION@", EscapeHtml(metadata.description));
-  ReplaceAll(html, "@ICON_LINK@",
-             has_icon
-                 ? R"(<link rel="icon" type="image/png" href="favicon.png">)"
-                 : "");
-  ReplaceAll(html, "@JS_FILE@", EscapeHtml(js_filename));
-  ReplaceAll(html, "@WASM_FILE@", EscapeJsSingleQuote(wasm_filename));
-  ReplaceAll(html, "@PACK_FILES@", JsonStringArray(pack_files));
-  ReplaceAll(html, "@PACK_META@",
-             BuildPackMetadataJson(output_dir, pack_files));
-  ReplaceAll(html, "@CACHE_SCOPE@", EscapeJson(cache_scope));
+  html = ReplacePlaceholders(
+      html,
+      {
+          {"@TITLE@", EscapeHtml(title)},
+          {"@PUBLISHER@", EscapeHtml(metadata.publisher)},
+          {"@DESCRIPTION@", EscapeHtml(metadata.description)},
+          {"@ICON_LINK@",
+           has_icon ? R"(<link rel="icon" type="image/png" href="favicon.png">)"
+                    : ""},
+          {"@JS_FILE@", EscapeHtml(js_filename)},
+          {"@WASM_FILE@",
+           EscapeForHtmlScript(EscapeJsSingleQuote(wasm_filename))},
+          {"@PACK_FILES@", EscapeForHtmlScript(JsonStringArray(pack_files))},
+          {"@PACK_META@",
+           EscapeForHtmlScript(BuildPackMetadataJson(output_dir, pack_files))},
+          {"@CACHE_SCOPE@", EscapeForHtmlScript(EscapeJson(cache_scope))},
+      });
 
   if (!os::WriteFileAtomic(output_dir / "index.html", html)) {
     if (error) *error = "could not write index.html";
@@ -562,15 +632,17 @@ bool ReleaseBuild::RenderWebPackage(const fs::path& template_dir,
   if (fs::is_regular_file(manifest_in, ec)) {
     std::string manifest;
     if (!ReadTextFile(manifest_in, manifest, error)) return false;
-    ReplaceAll(manifest, "@TITLE_JSON@", EscapeJson(title));
-    ReplaceAll(manifest, "@SHORT_NAME_JSON@", EscapeJson(title.substr(0, 24)));
-    ReplaceAll(manifest, "@DESCRIPTION_JSON@",
-               EscapeJson(metadata.description));
-    ReplaceAll(
-        manifest, "@ICONS_JSON@",
-        has_icon
-            ? R"([{"src": "favicon.png", "type": "image/png", "sizes": "any"}])"
-            : "[]");
+    manifest = ReplacePlaceholders(
+        manifest,
+        {
+            {"@TITLE_JSON@", EscapeJson(title)},
+            {"@SHORT_NAME_JSON@", EscapeJson(title.substr(0, 24))},
+            {"@DESCRIPTION_JSON@", EscapeJson(metadata.description)},
+            {"@ICONS_JSON@",
+             has_icon
+                 ? R"([{"src": "favicon.png", "type": "image/png", "sizes": "any"}])"
+                 : "[]"},
+        });
     if (!os::WriteFileAtomic(output_dir / "manifest.webmanifest", manifest)) {
       if (error) *error = "could not write manifest.webmanifest";
       return false;
@@ -637,9 +709,9 @@ bool ReleaseBuild::StageLinuxBundle(const fs::path& output_dir,
       "[Desktop Entry]\n"
       "Type=Application\n"
       "Name=" +
-      title + "\n";
+      StripControlChars(title) + "\n";
   if (!metadata.description.empty()) {
-    desktop += "Comment=" + metadata.description + "\n";
+    desktop += "Comment=" + StripControlChars(metadata.description) + "\n";
   }
   desktop += "Exec=launch.sh\n";
   if (has_icon) {
@@ -647,13 +719,16 @@ bool ReleaseBuild::StageLinuxBundle(const fs::path& output_dir,
   }
   desktop += "Categories=Game;\nTerminal=false\n";
   if (!metadata.publisher.empty()) {
-    desktop += "X-Mercury-Publisher=" + metadata.publisher + "\n";
+    desktop +=
+        "X-Mercury-Publisher=" + StripControlChars(metadata.publisher) + "\n";
   }
   if (!metadata.version.empty()) {
-    desktop += "X-Mercury-Version=" + metadata.version + "\n";
+    desktop +=
+        "X-Mercury-Version=" + StripControlChars(metadata.version) + "\n";
   }
   if (!metadata.bundle_id.empty()) {
-    desktop += "X-Mercury-BundleId=" + metadata.bundle_id + "\n";
+    desktop +=
+        "X-Mercury-BundleId=" + StripControlChars(metadata.bundle_id) + "\n";
   }
   if (!os::WriteFileAtomic(output_dir / (slug + ".desktop"), desktop)) {
     if (error) *error = "could not write desktop entry";
@@ -1049,12 +1124,27 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
     result.error = std::move(message);
     return result;
   };
+  // Check containment BEFORE creating any directories so a misdirected or
+  // symlinked output_dir cannot create folders outside the project.
   std::error_code ec;
+  {
+    std::error_code root_ec;
+    const fs::path real_root = fs::weakly_canonical(root, root_ec);
+    const fs::path abs_out = fs::absolute(output_dir, ec).lexically_normal();
+    if (ec || root_ec) {
+      return fail("the output folder is not inside the project");
+    }
+    const fs::path real_out = fs::weakly_canonical(abs_out, ec);
+    const fs::path relative = real_out.lexically_relative(real_root);
+    if (ec || relative.empty() || relative == "." ||
+        *relative.begin() == "..") {
+      return fail("the output folder is not inside the project");
+    }
+  }
   fs::create_directories(output_dir, ec);
   if (ec) return fail("could not create " + output_dir.string());
   const fs::path output = fs::weakly_canonical(output_dir, ec);
-  // The CMake build can take minutes after BuildGame checked the folder; make
-  // sure it still resolves inside the project before deleting anything in it.
+  // Confirm again after directory creation in case of a concurrent symlink.
   {
     std::error_code root_ec;
     const fs::path real_root = fs::weakly_canonical(root, root_ec);
@@ -1162,8 +1252,8 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(Config config, fs::path root,
                                    ? fs::path()
                                    : fs::path(config.metadata.icon_path);
   const std::string slug = Slugify(config.metadata.title);
-  const std::string version =
-      config.metadata.version.empty() ? "1.0.0" : config.metadata.version;
+  const std::string version = SanitizeBundleName(
+      config.metadata.version.empty() ? "1.0.0" : config.metadata.version);
 
   if (config.target == Target::kWeb) {
     const fs::path js_src = config.executable;

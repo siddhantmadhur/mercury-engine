@@ -201,8 +201,6 @@ std::string KeyIssue::Message() const {
 std::vector<KeyIssue> CheckKeys(const Section& section, const KeySpec& spec) {
   std::vector<KeyIssue> issues;
   for (const auto& attribute : section.attributes) {
-    if (spec.open_properties && HasKey(spec.attributes, attribute.key))
-      continue;
     if (HasKey(spec.attributes, attribute.key)) continue;
     if (HasKey(spec.properties, attribute.key)) {
       issues.push_back({KeyIssue::Kind::kMisplacedAttribute, section.line,

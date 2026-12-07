@@ -503,3 +503,48 @@ TEST_F(MPackTest, CopyIntoProjectNeverOverwritesOrFollowsLinks) {
   ASSERT_FALSE(ec);
   EXPECT_EQ(copy.filename(), "fresh.txt");
 }
+
+TEST_F(MPackTest, RejectsZeroArchiveCountInIndex) {
+  auto put_u16 = [](std::vector<uint8_t>& buf, size_t at, uint16_t v) {
+    buf[at] = static_cast<uint8_t>(v & 0xff);
+    buf[at + 1] = static_cast<uint8_t>((v >> 8) & 0xff);
+  };
+  auto put_u32 = [](std::vector<uint8_t>& buf, size_t at, uint32_t v) {
+    for (int i = 0; i < 4; ++i)
+      buf[at + i] = static_cast<uint8_t>((v >> (8 * i)) & 0xff);
+  };
+  std::vector<uint8_t> archive(32, 0);
+  archive[0] = 'M';
+  archive[1] = 'P';
+  archive[2] = 'A';
+  archive[3] = 'K';
+  put_u32(archive, 4, mpack::kVersion);
+  put_u16(archive, 8, 0);   // archive_index
+  put_u16(archive, 10, 0);  // archive_count = 0 (invalid)
+
+  std::vector<uint8_t> index(32 + 16 * 4, 0);
+  index[0] = 'M';
+  index[1] = 'I';
+  index[2] = 'D';
+  index[3] = 'X';
+  put_u32(index, 4, mpack::kVersion);
+  put_u32(index, 8, 0);    // archive_count = 0
+  put_u32(index, 12, 0);   // entry_count = 0
+  put_u32(index, 16, 16);  // bucket_count = 16
+  put_u32(index, 20, 0);   // solid_block_count = 0
+
+  const auto pack_path = mpack::ArchivePath(dir_, "bad", 0);
+  const auto idx_path = mpack::IndexPath(dir_, "bad");
+  {
+    std::ofstream out(pack_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(archive.data()), archive.size());
+  }
+  {
+    std::ofstream out(idx_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(index.data()), index.size());
+  }
+
+  std::string error;
+  EXPECT_EQ(mpack::Reader::Open(pack_path, &error), nullptr);
+  EXPECT_FALSE(error.empty());
+}

@@ -111,10 +111,18 @@ fs::path LocalUserStorageBackend::ResolveSafePath(
         return {};
       }
       ec.clear();
-      if (!fs::create_directory(current, ec) && ec) {
+      fs::create_directory(current, ec);
+      if (ec) {
         if (error) {
           *error = "could not create directory " + current.string() + ": " +
                    ec.message();
+        }
+        return {};
+      }
+      const fs::file_status after = fs::symlink_status(current, ec);
+      if (ec || fs::is_symlink(after) || !fs::is_directory(after)) {
+        if (error) {
+          *error = current.string() + " is a symlink or not a directory";
         }
         return {};
       }
@@ -186,30 +194,13 @@ StorageStatus LocalUserStorageBackend::WriteBytes(
 }
 
 StorageStatus LocalUserStorageBackend::Remove(std::string_view key) {
-  if (!initialized_) {
-    return StorageStatus::Fail("local storage backend is not initialized");
-  }
-  std::string clean_key;
   std::string error;
-  if (!NormalizeUserKey(key, &clean_key, &error)) {
+  const fs::path target = ResolveSafePath(key, false, &error);
+  if (target.empty()) {
+    if (error == "save path not found") return StorageStatus::Ok();
     return StorageStatus::Fail(std::move(error));
   }
-  // Check without failing if parent directories do not exist.
   std::error_code ec;
-  fs::path current = root_;
-  size_t pos = 0;
-  while (true) {
-    const size_t slash = clean_key.find('/', pos);
-    if (slash == std::string::npos) break;
-    current /= clean_key.substr(pos, slash - pos);
-    const fs::file_status st = fs::symlink_status(current, ec);
-    if (st.type() == fs::file_type::not_found) return StorageStatus::Ok();
-    if (ec || fs::is_symlink(st) || !fs::is_directory(st)) {
-      return StorageStatus::Fail("save path parent is invalid");
-    }
-    pos = slash + 1;
-  }
-  const fs::path target = current / clean_key.substr(pos);
   const fs::file_status st = fs::symlink_status(target, ec);
   if (st.type() == fs::file_type::not_found) return StorageStatus::Ok();
   if (ec || fs::is_symlink(st) || !fs::is_regular_file(st)) {

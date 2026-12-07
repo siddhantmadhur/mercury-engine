@@ -333,7 +333,10 @@ bool EditorExtensionLoader::Reload() {
           "prompt is available)");
       return true;
     }
+    std::weak_ptr<bool> weak = alive_;
     const std::optional<bool> trusted = trust_prompt_(root);
+    auto token = weak.lock();
+    if (!token || !*token) return false;
     if (!trusted) {
       console_.Info(
           "Editor systems: skipped until you trust this project (Project > "
@@ -677,14 +680,40 @@ bool EditorExtensionLoader::LoadFile(const std::filesystem::path& file,
       new EditorContext(module_id, frame_, &scene_, &Settings(), &console_,
                         frame_ ? &frame_->GetAuiManager() : nullptr));
 
+  auto cleanup_failed_load = [&]() {
+    if (loaded->context) {
+      loaded->context->UnbindAll();
+      for (wxWindow* window : loaded->context->GetTrackedWindows()) {
+        if (window) window->Destroy();
+      }
+    }
+    if (wxTheApp) {
+      wxTheApp->ProcessPendingEvents();
+      wxTheApp->ProcessIdle();
+    }
+    EditorExtensionRegistry::Instance().RemoveModule(module_id);
+    if (frame_) frame_->RemoveExtensionUI(module_id);
+    if (wxTheApp) {
+      wxTheApp->ProcessPendingEvents();
+      wxTheApp->ProcessIdle();
+    }
+    loaded->context.reset();
+    if (loaded->extension && loaded->destroy) {
+      loaded->destroy(loaded->extension);
+    }
+    loaded->extension = nullptr;
+  };
+
   // OnLoad is the one call whose failure aborts the load.
   try {
     loaded->extension->OnLoad(*loaded->context);
   } catch (const std::exception& e) {
     if (error) *error = "OnLoad: " + std::string(e.what());
+    cleanup_failed_load();
     return false;
   } catch (...) {
     if (error) *error = "OnLoad: unknown exception";
+    cleanup_failed_load();
     return false;
   }
   RunExtensionCallback(module_id, "project opened",

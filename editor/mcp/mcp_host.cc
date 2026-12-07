@@ -7,6 +7,7 @@
 #include <wx/app.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -38,11 +39,15 @@ McpHost::Dispatcher& DispatcherSlot() {
   return dispatcher;
 }
 
+std::string SafeDumpJson(const nlohmann::json& value) {
+  return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 // Completes a reply with {"error": message}. Every queued call completes
 // exactly once, on every path, or the MCP client would wait forever.
 void CompleteError(rust::Box<PendingReply> reply, std::string_view message) {
   nlohmann::json error{{"error", message}};
-  CompleteReply(std::move(reply), false, error.dump(), {});
+  CompleteReply(std::move(reply), false, SafeDumpJson(error), {});
 }
 
 // Converts a tool result into the Rust image list.
@@ -70,72 +75,100 @@ rust::Vec<ImagePng> ToRustImages(const std::vector<Png>& images) {
 class ToolHostImpl final : public ToolHost,
                            public std::enable_shared_from_this<ToolHostImpl> {
  public:
-  ToolHostImpl(EditorScene& scene, std::shared_ptr<bool> alive,
+  ToolHostImpl(EditorScene& scene, std::shared_ptr<std::atomic<bool>> alive,
+               std::shared_ptr<std::atomic<bool>> session_alive,
                std::shared_ptr<CallTracker> tracker)
-      : scene_(scene), alive_(std::move(alive)), tracker_(std::move(tracker)) {}
+      : scene_(scene),
+        alive_(std::move(alive)),
+        session_alive_(std::move(session_alive)),
+        tracker_(std::move(tracker)) {}
 
   void Invoke(rust::Str tool, rust::Str args_json,
               rust::Box<PendingReply> reply) const override {
-    // Worker thread: copy everything out of the Rust side first. `pending`
-    // sits in a shared_ptr because the queued work must stay copyable for
-    // wxWidgets' CallAfter while the reply itself is move-only.
-    auto self = shared_from_this();
-    auto pending = std::make_shared<rust::Box<PendingReply>>(std::move(reply));
-    const std::string name(tool);
-    const std::string args(args_json);
-
-    const auto run = [self, pending, name, args]() {
-      if (!*self->alive_) {
-        // The editor is gone; the reply still completes exactly once.
-        CompleteError(std::move(*pending), "editor shutting down");
-        return;
+    auto pending = std::make_shared<std::optional<rust::Box<PendingReply>>>(
+        std::move(reply));
+    auto finish_error = [pending](std::string_view message) {
+      if (*pending) {
+        auto box = std::move(**pending);
+        pending->reset();
+        CompleteError(std::move(box), message);
       }
-      nlohmann::json parsed;
-      if (!ParseJson(args, parsed) ||
-          (!parsed.is_null() && !parsed.is_object())) {
-        CompleteError(std::move(*pending),
-                      "the tool arguments are not a JSON object");
-        return;
-      }
-      // UI thread: the alive token guarantees the scene is still alive (the
-      // host clears the token before the scene goes away, on this thread).
-      //
-      // The reply is completed by `done`, exactly once: a sync tool calls it
-      // before InvokeAsync returns, an async tool whenever it finishes. If the
-      // host stops first, CallTracker::FailAll answers "editor shutting down"
-      // (the destructor clears the alive token, then stops, which fails every
-      // call still waiting) and a later `done` is a no-op. `done` only touches
-      // its own call state and the reply, so it is safe after the host is
-      // gone; the alive check also keeps a result computed against a dying
-      // scene from being sent.
-      ToolDone done = self->tracker_->Track([self, pending](ToolResult result) {
-        if (!*self->alive_) {
-          CompleteError(std::move(*pending), "editor shutting down");
-          return;
-        }
-        CompleteReply(std::move(*pending), result.ok, result.result.dump(),
-                      ToRustImages(result.images));
-      });
-      ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
-                                           std::move(done));
     };
+    try {
+      // Worker thread: copy everything out of the Rust side first. `pending`
+      // sits in a shared_ptr because the queued work must stay copyable for
+      // wxWidgets' CallAfter while the reply itself is move-only.
+      auto self = shared_from_this();
+      const std::string name(tool);
+      const std::string args(args_json);
 
-    if (McpHost::Dispatcher dispatcher = DispatcherSlot()) {
-      dispatcher(run);
-      return;
+      const auto run = [self, pending, finish_error, name, args]() {
+        try {
+          if (!self->alive_->load()) {
+            // The editor is gone; the reply still completes exactly once.
+            finish_error("editor shutting down");
+            return;
+          }
+          if (!self->session_alive_->load()) {
+            finish_error("the MCP server stopped");
+            return;
+          }
+          nlohmann::json parsed;
+          if (!ParseJson(args, parsed) ||
+              (!parsed.is_null() && !parsed.is_object())) {
+            finish_error("the tool arguments are not a JSON object");
+            return;
+          }
+          ToolDone done = self->tracker_->Track(
+              [self, pending, finish_error](ToolResult result) {
+                try {
+                  if (!self->alive_->load()) {
+                    finish_error("editor shutting down");
+                    return;
+                  }
+                  if (*pending) {
+                    auto box = std::move(**pending);
+                    pending->reset();
+                    CompleteReply(std::move(box), result.ok,
+                                  SafeDumpJson(result.result),
+                                  ToRustImages(result.images));
+                  }
+                } catch (...) {
+                  finish_error("internal error serializing tool result");
+                }
+              });
+          ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
+                                               std::move(done));
+        } catch (const std::exception& e) {
+          finish_error(std::string("internal tool error: ") + e.what());
+        } catch (...) {
+          finish_error("internal tool error");
+        }
+      };
+
+      if (McpHost::Dispatcher dispatcher = DispatcherSlot()) {
+        dispatcher(run);
+        return;
+      }
+      if (wxTheApp) {
+        wxTheApp->CallAfter([run]() { run(); });
+        return;
+      }
+      // No UI thread to hand the work to (a hostless build): fail closed
+      // instead of running editor code on a background thread.
+      finish_error("the editor is not available");
+    } catch (...) {
+      try {
+        finish_error("internal MCP dispatch error");
+      } catch (...) {
+      }
     }
-    if (wxTheApp) {
-      wxTheApp->CallAfter([run]() { run(); });
-      return;
-    }
-    // No UI thread to hand the work to (a hostless build): fail closed
-    // instead of running editor code on a background thread.
-    CompleteError(std::move(*pending), "the editor is not available");
   }
 
  private:
   EditorScene& scene_;
-  std::shared_ptr<bool> alive_;
+  std::shared_ptr<std::atomic<bool>> alive_;
+  std::shared_ptr<std::atomic<bool>> session_alive_;
   std::shared_ptr<CallTracker> tracker_;
 };
 
@@ -150,7 +183,9 @@ struct McpHost::Impl {
   Console& console;
   // Held by pending UI-thread callbacks; cleared before the scene dies, so a
   // queued call answers "editor shutting down" instead of touching it.
-  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+  std::shared_ptr<std::atomic<bool>> alive =
+      std::make_shared<std::atomic<bool>>(true);
+  std::shared_ptr<std::atomic<bool>> session_alive;
   std::shared_ptr<mcp::ToolHost> host_impl;
   // Asynchronous tool calls still waiting for their `done`; failed when the
   // server stops, so no client waits for a reply that can no longer come.
@@ -231,7 +266,9 @@ struct McpHost::Impl {
     config.token = settings.mcp_token;
     config.editor_version = MERCURY_VERSION_STRING;
 
-    host_impl = std::make_shared<mcp::ToolHostImpl>(scene, alive, tracker);
+    session_alive = std::make_shared<std::atomic<bool>>(true);
+    host_impl = std::make_shared<mcp::ToolHostImpl>(scene, alive, session_alive,
+                                                    tracker);
     try {
       server.emplace(mcp::StartServer(config, host_impl));
     } catch (const std::exception& error) {
@@ -280,6 +317,7 @@ struct McpHost::Impl {
   }
 
   void Stop() {
+    if (session_alive) session_alive->store(false);
     // Dropping the Rust server shuts the transport down and joins its
     // threads. In-flight calls hold the tool host alive and answer through
     // the dead alive token. This runs in the McpHost destructor too, so it
@@ -287,8 +325,8 @@ struct McpHost::Impl {
     //
     // Calls an async tool has not completed yet are answered first, so the
     // clients still connected get the error rather than a dropped connection.
-    if (tracker->FailAll(*alive ? "the MCP server stopped"
-                                : "editor shutting down") > 0) {
+    if (tracker->FailAll(alive->load() ? "the MCP server stopped"
+                                       : "editor shutting down") > 0) {
       // The transport drops its tasks the moment the server is dropped, so
       // give the answers a moment to reach their connections. Bounded, and
       // only when a call was still open.
@@ -372,7 +410,7 @@ McpHost::McpHost(EditorScene& scene, Console& console)
 McpHost::~McpHost() {
   // First thing, so a queued call answers with an error instead of running
   // against the dying scene.
-  *impl_->alive = false;
+  impl_->alive->store(false);
   Stop();
 }
 
@@ -408,7 +446,14 @@ void EnsureMcpJsonGitignored(const std::filesystem::path& root) {
   std::error_code ec;
   if (!std::filesystem::exists(root / ".git", ec)) return;
   const std::filesystem::path gitignore = root / ".gitignore";
-  if (std::filesystem::exists(gitignore, ec)) {
+  const std::filesystem::file_status st =
+      std::filesystem::symlink_status(gitignore, ec);
+  if (ec && ec != std::errc::no_such_file_or_directory) return;
+  if (st.type() != std::filesystem::file_type::not_found) {
+    if (std::filesystem::is_symlink(st) ||
+        !std::filesystem::is_regular_file(st)) {
+      return;
+    }
     std::ifstream in(gitignore);
     std::string line;
     while (std::getline(in, line)) {

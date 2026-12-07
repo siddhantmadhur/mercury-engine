@@ -515,7 +515,20 @@ bool ParseInputLines(const json& args, uint32_t frames,
         *error = "input \"args\" must contain only strings";
         return false;
       }
-      line.args.push_back(argument.get<std::string>());
+      const std::string arg_str = argument.get<std::string>();
+      if (arg_str.empty()) {
+        *error = "input \"args\" entries must not be empty";
+        return false;
+      }
+      for (unsigned char ch : arg_str) {
+        if (std::iscntrl(ch) || std::isspace(ch)) {
+          *error =
+              "input \"args\" entries must not contain whitespace or control "
+              "characters";
+          return false;
+        }
+      }
+      line.args.push_back(arg_str);
     }
     const size_t expected = line.command == "press" ||
                                     line.command == "release" ||
@@ -525,6 +538,15 @@ bool ParseInputLines(const json& args, uint32_t frames,
     if (line.args.size() != expected) {
       *error = "input \"" + line.command + "\" needs " +
                std::to_string(expected) + " argument(s)";
+      return false;
+    }
+    std::string probe_line = "0 " + line.command;
+    for (const std::string& arg_str : line.args) probe_line += " " + arg_str;
+    probe_line += "\n";
+    InputScript probe;
+    std::string script_error;
+    if (!probe.LoadFromString(probe_line, &script_error)) {
+      *error = script_error.empty() ? "invalid input step" : script_error;
       return false;
     }
     out->push_back(std::move(line));
@@ -752,17 +774,10 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
     done(Fail("Project cache: " + cache_error));
     return;
   }
-  const fs::path temp_dir = cache / "tmp";
-  std::error_code ec;
-  if (fs::is_symlink(temp_dir, ec)) {
-    done(
-        Fail("Project cache tmp is a symlink; refusing to write an input "
-             "script there"));
-    return;
-  }
-  fs::create_directories(temp_dir, ec);
-  if (ec) {
-    done(Fail("Project cache tmp: " + ec.message()));
+  const fs::path temp_dir =
+      os::EnsureProjectCacheSubdir(cache, "tmp", &cache_error);
+  if (temp_dir.empty()) {
+    done(Fail("Project cache tmp: " + cache_error));
     return;
   }
 
@@ -771,9 +786,16 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
   // absolute path under a directory with spaces would be split into nodes.
   // Application::WritePendingDump resolves it against the project root.
   std::vector<fs::path> dump_paths;
+  std::error_code ec;
   for (uint32_t frame : dump_frames) {
-    dump_paths.push_back(temp_dir /
-                         ("dump_" + std::to_string(frame) + ".json"));
+    const fs::path dump_path =
+        temp_dir / ("dump_" + std::to_string(frame) + ".json");
+    const fs::file_status st = fs::symlink_status(dump_path, ec);
+    if (st.type() != fs::file_type::not_found &&
+        (fs::is_symlink(st) || fs::is_regular_file(st))) {
+      fs::remove(dump_path, ec);
+    }
+    dump_paths.push_back(dump_path);
   }
 
   const std::string stamp = std::to_string(
@@ -824,6 +846,7 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
     const fs::path build_dir =
         os::EnsureProjectBuildDir(project->GetRoot(), "debug", &build_error);
     if (build_dir.empty()) {
+      RemoveInspectFiles(*job);
       job->done(Fail("Project build: " + build_error));
       return;
     }
@@ -836,6 +859,7 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
       // applies once the build is done.
       job->deadline = std::chrono::steady_clock::now() + kInspectBuildDeadline;
     } else if (!scene.PlayRef().LastBuildSucceeded()) {
+      RemoveInspectFiles(*job);
       job->done(Fail("the C++ build could not start; see the editor Console"));
       return;
     }
@@ -863,7 +887,13 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
 // ------------------------------------------------------- play_input/artifact
 
 bool ValidateLiveInputLine(const std::string& line, std::string* error) {
-  const auto first = line.find_first_not_of(" \t\r");
+  if (line.find('\n') != std::string::npos ||
+      line.find('\r') != std::string::npos ||
+      line.find('\0') != std::string::npos) {
+    *error = "input lines must be single-line commands";
+    return false;
+  }
+  const auto first = line.find_first_not_of(" \t");
   if (first == std::string::npos) {
     *error = "input lines must not be empty";
     return false;
@@ -1052,11 +1082,9 @@ void PlayDumpTool(EditorScene& scene, const json& args, mcp::ToolDone done) {
     done(Fail("Project cache: " + cache_error));
     return;
   }
-  const fs::path tmp = cache / "tmp";
-  std::error_code ec;
-  fs::create_directories(tmp, ec);
-  if (ec) {
-    done(Fail("Project cache tmp: " + ec.message()));
+  const fs::path tmp = os::EnsureProjectCacheSubdir(cache, "tmp", &cache_error);
+  if (tmp.empty()) {
+    done(Fail("Project cache tmp: " + cache_error));
     return;
   }
   const std::string relative =
@@ -1094,8 +1122,11 @@ void PlayCaptureTool(EditorScene& scene, const json&, mcp::ToolDone done) {
     done(Fail("Project cache: " + cache_error));
     return;
   }
-  std::error_code ec;
-  fs::create_directories(cache / "tmp", ec);
+  const fs::path tmp = os::EnsureProjectCacheSubdir(cache, "tmp", &cache_error);
+  if (tmp.empty()) {
+    done(Fail("Project cache tmp: " + cache_error));
+    return;
+  }
   const std::string relative =
       ".mercury/tmp/play_capture_" + ArtifactStamp() + ".png";
   if (!scene.PlayRef().WriteInput("capture " + relative)) {

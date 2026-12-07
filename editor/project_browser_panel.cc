@@ -744,9 +744,14 @@ void ProjectBrowserPanel::HandleCreateMap(const fs::path& dir) {
     fs::create_directories(dir, ec);
     const fs::path file = dir / filename;
     const std::string res_path = project->ToResPath(file);
+    const fs::path resolved = project->Resolve(res_path);
+    if (res_path.empty() || resolved.empty() || fs::exists(resolved, ec)) {
+      scene_.ConsoleRef().Error(
+          resolved.empty() ? "Invalid map path" : res_path + " already exists");
+      return;
+    }
     if (scene_.IsDirty()) scene_.SaveMap();
-    scene_.SaveNewMapAs(res_path);
-    scene_.OpenMap(res_path);
+    scene_.NewMap(res_path);
     RefreshAll(true);
   }
 }

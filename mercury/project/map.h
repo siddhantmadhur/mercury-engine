@@ -187,7 +187,8 @@ class Map {
 
  private:
   static const MapNode* FindFrom(const MapNode* root, std::string_view path);
-  std::unique_ptr<MapNode> CloneNode(const MapNode& node, MapNode* parent);
+  static std::unique_ptr<MapNode> CloneNode(const MapNode& node,
+                                            MapNode* parent);
   void AssignUids(MapNode& node);
   // Rewrites NodePath values starting with old_prefix to start with
   // new_prefix instead.

@@ -151,33 +151,79 @@ json ParseOrNull(const std::string& text) {
 // ------------------------------------------------------------------- glob --
 
 bool GlobMatchImpl(std::string_view pattern, std::string_view text) {
+  enum class Kind { kStarStarSlash, kStarStar, kStar, kQMark, kLiteral };
+  struct Token {
+    Kind kind;
+    char ch = '\0';
+  };
+  std::vector<Token> tokens;
+  tokens.reserve(pattern.size());
   while (!pattern.empty()) {
     if (pattern.front() == '*') {
       size_t stars = 0;
       while (stars < pattern.size() && pattern[stars] == '*') stars++;
-      const bool crosses_folders = stars > 1;
       pattern.remove_prefix(stars);
-      // "**/": the folder part may also be empty ("a/**/x" matches "a/x").
-      if (crosses_folders && !pattern.empty() && pattern.front() == '/' &&
-          GlobMatchImpl(pattern.substr(1), text)) {
-        return true;
+      if (stars > 1) {
+        if (!pattern.empty() && pattern.front() == '/') {
+          pattern.remove_prefix(1);
+          tokens.push_back({Kind::kStarStarSlash});
+        } else {
+          tokens.push_back({Kind::kStarStar});
+        }
+      } else {
+        tokens.push_back({Kind::kStar});
       }
-      for (size_t i = 0;; i++) {
-        if (GlobMatchImpl(pattern, text.substr(i))) return true;
-        if (i >= text.size()) return false;
-        if (!crosses_folders && text[i] == '/') return false;
-      }
+    } else if (pattern.front() == '?') {
+      pattern.remove_prefix(1);
+      tokens.push_back({Kind::kQMark});
+    } else {
+      tokens.push_back({Kind::kLiteral, pattern.front()});
+      pattern.remove_prefix(1);
     }
-    if (text.empty()) return false;
-    if (pattern.front() == '?') {
-      if (text.front() == '/') return false;
-    } else if (pattern.front() != text.front()) {
-      return false;
-    }
-    pattern.remove_prefix(1);
-    text.remove_prefix(1);
   }
-  return text.empty();
+
+  const size_t n = text.size();
+  std::vector<uint8_t> cur(n + 1, 0);
+  std::vector<uint8_t> next(n + 1, 0);
+  cur[0] = 1;
+
+  for (const Token& tok : tokens) {
+    std::fill(next.begin(), next.end(), 0);
+    if (tok.kind == Kind::kStarStarSlash) {
+      bool seen = false;
+      for (size_t j = 0; j <= n; ++j) {
+        if (cur[j]) {
+          next[j] = 1;
+          seen = true;
+        } else if (seen && j > 0 && text[j - 1] == '/') {
+          next[j] = 1;
+        }
+      }
+    } else if (tok.kind == Kind::kStarStar) {
+      bool seen = false;
+      for (size_t j = 0; j <= n; ++j) {
+        seen = seen || cur[j] != 0;
+        if (seen) next[j] = 1;
+      }
+    } else if (tok.kind == Kind::kStar) {
+      bool seen = false;
+      for (size_t j = 0; j <= n; ++j) {
+        if (j > 0 && text[j - 1] == '/') seen = false;
+        seen = seen || cur[j] != 0;
+        if (seen) next[j] = 1;
+      }
+    } else if (tok.kind == Kind::kQMark) {
+      for (size_t j = 1; j <= n; ++j) {
+        if (cur[j - 1] && text[j - 1] != '/') next[j] = 1;
+      }
+    } else {
+      for (size_t j = 1; j <= n; ++j) {
+        if (cur[j - 1] && text[j - 1] == tok.ch) next[j] = 1;
+      }
+    }
+    cur.swap(next);
+  }
+  return cur[n] != 0;
 }
 
 // ------------------------------------------------- list_project_assets tool

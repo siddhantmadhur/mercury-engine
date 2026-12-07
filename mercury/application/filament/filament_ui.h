@@ -75,6 +75,14 @@ class FilamentUiRenderer {
     uint64_t frame = 0;
     filament::MaterialInstance* material = nullptr;
   };
+  struct GarbageVertexBuffer {
+    uint64_t frame = 0;
+    filament::VertexBuffer* buffer = nullptr;
+  };
+  struct GarbageIndexBuffer {
+    uint64_t frame = 0;
+    filament::IndexBuffer* buffer = nullptr;
+  };
 
   filament::Scene* scene_ = nullptr;
   filament::Material* material_ = nullptr;
@@ -89,6 +97,8 @@ class FilamentUiRenderer {
   std::unordered_map<uint32_t, TextureEntry> textures_;
   std::vector<GarbageTexture> garbage_;
   std::vector<GarbageMaterial> garbage_materials_;
+  std::vector<GarbageVertexBuffer> garbage_vertex_buffers_;
+  std::vector<GarbageIndexBuffer> garbage_index_buffers_;
   UI::UIDrawData last_data_;
   bool has_last_data_ = false;
   uint64_t frame_ = 0;

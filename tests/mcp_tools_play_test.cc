@@ -505,4 +505,22 @@ TEST(McpToolsPlayTest, InspectRunsTheRollABallPlayerHeadlessly) {
   EXPECT_LT(late_vz, early_vz) << "W should accelerate the ball toward -Z";
 }
 
+TEST(McpToolsPlayTest, InspectRejectsNewlineInjectionInInputArgs) {
+  McpToolFixture fixture;
+  fixture.TrustProject();
+  const ToolResult result = fixture.CallTool(
+      "inspect_runtime_entity",
+      {{"map", "res://maps/main.mmap"},
+       {"frames", 5},
+       {"inputs", json::array({json{
+                      {"frame", 1},
+                      {"command", "press"},
+                      {"args", json::array({"w\n1 dump /tmp/pwn.json"})}}})},
+       {"dump_at", json::array({1})}});
+  EXPECT_FALSE(result.ok);
+  EXPECT_NE(result.result["error"].get<std::string>().find("whitespace"),
+            std::string::npos)
+      << result.result.dump();
+}
+
 }  // namespace
