@@ -62,6 +62,9 @@ FilamentApplication::FilamentApplication(const std::string& window_title,
     : Application(window_title, initial_width, initial_height) {}
 
 FilamentApplication::~FilamentApplication() {
+  if (video_recorder_.IsRecording()) {
+    video_recorder_.Stop();
+  }
   if (game_scene_) {
     game_scene_->SetRenderHost(nullptr);
   }
@@ -71,6 +74,7 @@ FilamentApplication::~FilamentApplication() {
     DestroyOffscreen(preview_target_);
     DestroyOffscreen(ui_preview_target_);
     DestroyOffscreen(capture_target_);
+    DestroyOffscreen(record_target_);
     if (scene_view_) scene_view_->setColorGrading(nullptr);
     if (color_grading_) {
       engine_->destroy(color_grading_);
@@ -516,9 +520,25 @@ void FilamentApplication::Render() {
 #endif
   filament::SwapChain* frame_swap = IsHeadless() ? headless_swap_ : swapchain_;
   if (!frame_swap) return;
+  const bool capture_pending = !capture_path_.empty() && !capture_ready_;
+  const bool capture_due =
+      capture_pending && (frame_counter_ + 1 >= capture_frame_);
+  const double record_dt =
+      (IsHeadless() && !HasInputScript()) ? (1000.0 / 60.0) : GetLastDeltaMs();
+  const bool recording_due = video_recorder_.IsRecording() &&
+                             video_recorder_.ShouldCaptureFrame(record_dt);
   if (!renderer_->shouldRenderFrame()) {
-    renderer_->skipFrame();
-    return;
+    // Never skip a frame that has a capture or recording frame due. In headless
+    // runs with a pending capture (e.g. MERCURY_CAPTURE_FRAME), also wait for
+    // in-flight GPU work instead of spinning skipped frames past quit /
+    // --frames before capture_frame_ is reached.
+    if (capture_due || recording_due || (IsHeadless() && capture_pending)) {
+      engine_->flushAndWait();
+    }
+    if (!renderer_->shouldRenderFrame()) {
+      renderer_->skipFrame();
+      return;
+    }
   }
   frame_counter_++;
 
@@ -568,7 +588,7 @@ void FilamentApplication::Render() {
   const RenderSettings render_settings = game_scene_->GetRenderSettings();
 
   const UI::UIDrawData* game_ui = nullptr;
-  if (!IsHeadless() && !scene_texture_enabled_) {
+  if ((!IsHeadless() || recording_due) && !scene_texture_enabled_) {
     game_ui = game_scene_->GetUIDrawData();
   }
   ui_renderer_.Prepare(engine_, game_ui ? *game_ui : UI::UIDrawData{});
@@ -650,6 +670,33 @@ void FilamentApplication::Render() {
     capture_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
     renderer_->render(capture_target_.view);
     ReadOffscreen(capture_target_);
+  }
+
+  // Gameplay clip recording (ffmpeg): render the main camera directly at low
+  // resolution into a dedicated offscreen target so both headless and windowed
+  // sessions produce small 30 fps clips without CPU downscaling.
+  const bool recording_frame = recording_due && main;
+  if (recording_frame) {
+    const uint32_t w = video_recorder_.Width();
+    const uint32_t h = video_recorder_.Height();
+    EnsureOffscreen(record_target_, w, h, scene_renderer_.scene(), false);
+    const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
+    scene_sky_->setColor(
+        ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
+    SetupCamera(record_target_.camera, *main);
+    ApplyPostProcess(record_target_.view, render_settings, *main, true);
+    scene_renderer_.SetSkyboxForClear(main->clear ==
+                                      static_cast<int>(CameraClear::kSkybox));
+    record_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
+    renderer_->render(record_target_.view);
+    if (game_ui) {
+      ui_renderer_.scene()->setSkybox(nullptr);
+      ui_view_->setRenderTarget(record_target_.target);
+      ui_view_->setViewport(filament::Viewport(0, 0, w, h));
+      renderer_->render(ui_view_);
+      ui_view_->setRenderTarget(nullptr);
+    }
+    ReadOffscreen(record_target_);
   }
 
   // The editor's scene viewport.
@@ -763,6 +810,17 @@ void FilamentApplication::Render() {
       WriteCapture(capture_target_.pixels, capture_target_.width,
                    capture_target_.height);
       capture_target_.has_pixels = false;
+    }
+  }
+  if (recording_frame) {
+    engine_->flushAndWait();
+    if (record_target_.has_pixels) {
+      video_recorder_.WriteFrame(record_target_.pixels.data(),
+                                 record_target_.pixels.size());
+      record_target_.has_pixels = false;
+      if (record_quit_ && !video_recorder_.IsRecording()) {
+        Quit();
+      }
     }
   }
 
@@ -953,9 +1011,41 @@ void FilamentApplication::RequestCapture(const std::string& file) {
   capture_path_ = path.string();
   capture_frame_ = frame_counter_;
   capture_quit_ = false;
+  capture_ready_ = false;
   if (IsHeadless()) {
     PDebug::info("Headless capture of {} will render offscreen this frame",
                  capture_path_);
+  }
+}
+
+void FilamentApplication::StartRecording(const std::string& file,
+                                         uint64_t max_frames, uint32_t width,
+                                         uint32_t height, uint32_t fps) {
+  // Like dumps and captures, recording paths belong inside the project root
+  // when a project is loaded so an input script cannot write outside it.
+  std::filesystem::path path(file);
+  if (auto* scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+    if (const auto project = scene->GetProject()) {
+      path = project->Resolve(file);
+      if (path.empty()) {
+        PDebug::error("Recording skipped: path {} escapes the project root",
+                      file);
+        return;
+      }
+    }
+  }
+  VideoRecorderOptions options;
+  if (width > 0) options.width = width;
+  if (height > 0) options.height = height;
+  if (fps > 0) options.fps = fps;
+  options.max_frames = max_frames;
+  record_quit_ = false;
+  video_recorder_.Start(path, options);
+}
+
+void FilamentApplication::StopRecording() {
+  if (video_recorder_.IsRecording()) {
+    video_recorder_.Stop();
   }
 }
 
@@ -966,6 +1056,26 @@ void FilamentApplication::ReadCaptureSettings() {
   }
   if (const char* quit = std::getenv("MERCURY_CAPTURE_QUIT")) {
     capture_quit_ = std::string(quit) == "1";
+  }
+  if (const char* record_path = std::getenv("MERCURY_RECORD");
+      record_path && *record_path) {
+    VideoRecorderOptions options;
+    if (const char* w = std::getenv("MERCURY_RECORD_WIDTH")) {
+      options.width = static_cast<uint32_t>(std::strtoul(w, nullptr, 10));
+    }
+    if (const char* h = std::getenv("MERCURY_RECORD_HEIGHT")) {
+      options.height = static_cast<uint32_t>(std::strtoul(h, nullptr, 10));
+    }
+    if (const char* fps = std::getenv("MERCURY_RECORD_FPS")) {
+      options.fps = static_cast<uint32_t>(std::strtoul(fps, nullptr, 10));
+    }
+    if (const char* frames = std::getenv("MERCURY_RECORD_FRAMES")) {
+      options.max_frames = std::strtoull(frames, nullptr, 10);
+    }
+    if (const char* quit = std::getenv("MERCURY_RECORD_QUIT")) {
+      record_quit_ = std::string(quit) == "1";
+    }
+    video_recorder_.Start(record_path, options);
   }
 }
 
@@ -985,6 +1095,7 @@ void FilamentApplication::WriteCapture(const std::vector<uint8_t>& pixels,
     PDebug::error("Could not write capture to {}", capture_path_);
   }
   capture_path_.clear();
+  capture_ready_ = false;
   if (capture_quit_) Quit();
 }
 

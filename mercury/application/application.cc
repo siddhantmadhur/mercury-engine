@@ -245,6 +245,11 @@ void Application::StepFrame() {
   }
   InputScript::Hooks hooks;
   hooks.capture = [this](const std::string& file) { RequestCapture(file); };
+  hooks.record_start = [this](const std::string& file, uint64_t max_frames,
+                              uint32_t width, uint32_t height, uint32_t fps) {
+    StartRecording(file, max_frames, width, height, fps);
+  };
+  hooks.record_stop = [this] { StopRecording(); };
   hooks.dump = [this](const std::string& file,
                       const std::vector<std::string>& nodes) {
     pending_dumps_.push_back(PendingDump{file, nodes});
@@ -345,13 +350,24 @@ void Application::StepFrame() {
     // Give a pending capture a few frames to finish writing, then quit
     // anyway: a capture that can never be produced (no camera, an
     // unsupported backend) must not hold the process open forever.
-    if (!HasPendingCapture() || quit_wait_frames_++ >= 3) Quit();
+    if (!HasPendingCapture() || quit_wait_frames_++ >= 3) {
+      if (IsRecording()) StopRecording();
+      Quit();
+    }
   }
 }
 
 void Application::RequestCapture(const std::string& file) {
   PDebug::warn("This renderer cannot save captures ({})", file);
 }
+
+void Application::StartRecording(const std::string& file,
+                                 uint64_t /*max_frames*/, uint32_t /*width*/,
+                                 uint32_t /*height*/, uint32_t /*fps*/) {
+  PDebug::warn("This renderer cannot record gameplay ({})", file);
+}
+
+void Application::StopRecording() {}
 
 void Application::PollLiveInput() {
 #if defined(__EMSCRIPTEN__)

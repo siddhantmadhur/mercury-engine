@@ -17,6 +17,74 @@
 
 namespace Mercury {
 
+namespace {
+
+bool ParsePositiveU64(const std::string& text, uint64_t* out) {
+  if (text.empty()) return false;
+  char* end = nullptr;
+  const unsigned long long value = std::strtoull(text.c_str(), &end, 10);
+  if (end != text.c_str() + text.size() || value == 0) return false;
+  if (out) *out = static_cast<uint64_t>(value);
+  return true;
+}
+
+bool ValidateRecordArgs(const std::vector<std::string>& args,
+                        std::string* error) {
+  if (args.empty()) {
+    if (error) *error = "record needs start, clip or stop";
+    return false;
+  }
+  if (args[0] == "stop") {
+    if (args.size() != 1) {
+      if (error) *error = "record stop takes no extra arguments";
+      return false;
+    }
+    return true;
+  }
+  if (args[0] == "start") {
+    if (args.size() != 2 && args.size() != 4 && args.size() != 5) {
+      if (error)
+        *error = "record start expects <file.mp4> [width height [fps]]";
+      return false;
+    }
+    if (args.size() >= 4 && (!ParsePositiveU64(args[2], nullptr) ||
+                             !ParsePositiveU64(args[3], nullptr))) {
+      if (error) *error = "record start width and height must be positive";
+      return false;
+    }
+    if (args.size() == 5 && !ParsePositiveU64(args[4], nullptr)) {
+      if (error) *error = "record start fps must be positive";
+      return false;
+    }
+    return true;
+  }
+  if (args[0] == "clip") {
+    if (args.size() != 3 && args.size() != 5 && args.size() != 6) {
+      if (error)
+        *error = "record clip expects <file.mp4> <frames> [width height [fps]]";
+      return false;
+    }
+    if (!ParsePositiveU64(args[2], nullptr)) {
+      if (error) *error = "record clip frame count must be positive";
+      return false;
+    }
+    if (args.size() >= 5 && (!ParsePositiveU64(args[3], nullptr) ||
+                             !ParsePositiveU64(args[4], nullptr))) {
+      if (error) *error = "record clip width and height must be positive";
+      return false;
+    }
+    if (args.size() == 6 && !ParsePositiveU64(args[5], nullptr)) {
+      if (error) *error = "record clip fps must be positive";
+      return false;
+    }
+    return true;
+  }
+  if (error) *error = "record needs start, clip or stop";
+  return false;
+}
+
+}  // namespace
+
 bool InputScript::Load(const std::string& file, std::string* error) {
   auto text = os::ReadText(file);
   if (!text) {
@@ -55,9 +123,9 @@ bool InputScript::LoadFromString(const std::string& text, std::string* error) {
     }
     std::istringstream args(step.rest);
     for (std::string arg; args >> arg;) step.args.push_back(arg);
-    static const char* kCommands[] = {"press", "release", "tap",  "mouse",
-                                      "look",  "hold",    "wait", "capture",
-                                      "dump",  "log",     "quit"};
+    static const char* kCommands[] = {"press",  "release", "tap",  "mouse",
+                                      "look",   "hold",    "wait", "capture",
+                                      "record", "dump",    "log",  "quit"};
     if (std::find(std::begin(kCommands), std::end(kCommands), step.command) ==
         std::end(kCommands)) {
       if (error)
@@ -89,6 +157,13 @@ bool InputScript::LoadFromString(const std::string& text, std::string* error) {
         (step.args.size() != 1 || step.args[0] != "map")) {
       if (error) *error = std::format("{}: wait needs \"map\"", number);
       return false;
+    }
+    if (step.command == "record") {
+      std::string rec_error;
+      if (!ValidateRecordArgs(step.args, &rec_error)) {
+        if (error) *error = std::format("{}: {}", number, rec_error);
+        return false;
+      }
     }
     steps_.push_back(std::move(step));
   }
@@ -144,6 +219,45 @@ void InputScript::ApplyCommand(const std::string& command,
                                         std::strtof(args[1].c_str(), nullptr)));
   } else if (command == "capture") {
     if (hooks.capture) hooks.capture(rest);
+  } else if (command == "record") {
+    if (args.empty()) return;
+    if (args[0] == "stop") {
+      if (hooks.record_stop) hooks.record_stop();
+    } else if (args[0] == "start" && args.size() >= 2) {
+      uint64_t width = 0;
+      uint64_t height = 0;
+      uint64_t fps = 0;
+      if (args.size() >= 4) {
+        ParsePositiveU64(args[2], &width);
+        ParsePositiveU64(args[3], &height);
+      }
+      if (args.size() == 5) {
+        ParsePositiveU64(args[4], &fps);
+      }
+      if (hooks.record_start) {
+        hooks.record_start(args[1], 0, static_cast<uint32_t>(width),
+                           static_cast<uint32_t>(height),
+                           static_cast<uint32_t>(fps));
+      }
+    } else if (args[0] == "clip" && args.size() >= 3) {
+      uint64_t frames = 0;
+      uint64_t width = 0;
+      uint64_t height = 0;
+      uint64_t fps = 0;
+      ParsePositiveU64(args[2], &frames);
+      if (args.size() >= 5) {
+        ParsePositiveU64(args[3], &width);
+        ParsePositiveU64(args[4], &height);
+      }
+      if (args.size() == 6) {
+        ParsePositiveU64(args[5], &fps);
+      }
+      if (hooks.record_start) {
+        hooks.record_start(args[1], frames, static_cast<uint32_t>(width),
+                           static_cast<uint32_t>(height),
+                           static_cast<uint32_t>(fps));
+      }
+    }
   } else if (command == "dump") {
     if (hooks.dump) {
       // <file.json> [path; path; ...]. The file is the first whitespace
@@ -223,9 +337,9 @@ bool InputScript::ApplyLiveLine(const std::string& line, uint64_t frame,
   std::vector<std::string> argv;
   for (std::string arg; args >> arg;) argv.push_back(arg);
 
-  static const char* kCommands[] = {"press", "release", "tap",  "mouse",
-                                    "look",  "hold",    "wait", "capture",
-                                    "dump",  "log",     "quit"};
+  static const char* kCommands[] = {"press",  "release", "tap",  "mouse",
+                                    "look",   "hold",    "wait", "capture",
+                                    "record", "dump",    "log",  "quit"};
   if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
       std::end(kCommands)) {
     if (error) *error = "unknown input command " + command;
@@ -248,6 +362,9 @@ bool InputScript::ApplyLiveLine(const std::string& line, uint64_t frame,
   }
   if (command == "dump" && argv.empty()) {
     if (error) *error = "dump needs a file path";
+    return false;
+  }
+  if (command == "record" && !ValidateRecordArgs(argv, error)) {
     return false;
   }
   if (live_wait_map_) {

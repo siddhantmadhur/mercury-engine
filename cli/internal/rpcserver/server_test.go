@@ -147,12 +147,12 @@ func TestServerInfoListToolsAndInvoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetServerInfo: %v", err)
 	}
-	if info.Version != "1.2.3" || !info.ReadOnly || info.Pid != 4242 || info.ProjectName != "RollABall" || info.ToolCount != 33 {
+	if info.Version != "1.2.3" || !info.ReadOnly || info.Pid != 4242 || info.ProjectName != "RollABall" || info.ToolCount != 34 {
 		t.Fatalf("unexpected ServerInfo: %+v", info)
 	}
 
 	toolsResp, err := client.ListTools(ctx, &rpcv1.ListToolsRequest{})
-	if err != nil || len(toolsResp.Tools) != 33 {
+	if err != nil || len(toolsResp.Tools) != 34 {
 		t.Fatalf("ListTools: len=%d, err=%v", len(toolsResp.Tools), err)
 	}
 

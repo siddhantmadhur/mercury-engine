@@ -12,8 +12,8 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 33 {
-		t.Fatalf("expected 33 tools, got %d", len(tools))
+	if len(tools) != 34 {
+		t.Fatalf("expected 34 tools, got %d", len(tools))
 	}
 
 	seen := make(map[string]bool)
@@ -66,7 +66,7 @@ func TestModesAndTimeouts(t *testing.T) {
 		"apply_scene_operations", "save_map", "undo", "redo", "build_scripts",
 		"package_project", "scaffold_script", "create_or_update_asset", "manage_input_actions",
 		"manage_maps_and_settings", "play_start", "play_stop", "play_input",
-		"play_dump", "play_capture", "inspect_runtime_entity",
+		"play_dump", "play_capture", "play_record", "inspect_runtime_entity",
 	}
 	for _, name := range writeOrExec {
 		spec, ok := Find(name)
@@ -80,6 +80,7 @@ func TestModesAndTimeouts(t *testing.T) {
 
 	checks := map[string]uint32{
 		"capture_viewport":       60,
+		"play_record":            120,
 		"build_scripts":          300,
 		"scaffold_script":        300,
 		"package_project":        600,

@@ -216,11 +216,14 @@ smoothness = 0.6
 - `wait map` (block the script until the map has loaded; script frames also freeze while `IsLoadingMap()` is true)
 - `dump <file.json> [path; path; ...]` (relative paths resolve against the project root; multiple dumps in one frame are all written)
 - `capture <file.png>` (relative paths resolve against the project root; works headless by rendering offscreen)
-- `log <text...>`, `quit` (waits for pending dumps and captures)
+- `record start <file.mp4> [width height [fps]]`, `record clip <file.mp4> <frames> [width height [fps]]`, `record stop` (streams low-res 30 fps RGBA frames into `ffmpeg` to produce a compact H.264 MP4 clip; defaults to 640x360 @ 30 fps; relative paths resolve against the project root; works headless and windowed)
+- `log <text...>`, `quit` (waits for pending dumps, captures, and finalizes active recordings)
 
 `MERCURY_CAPTURE=<file>`, `MERCURY_CAPTURE_FRAME=<app frame>` and `MERCURY_CAPTURE_QUIT=1` capture without a script. The frame is an application frame, not an input-script frame. A headless capture renders the main camera offscreen.
 
-The `play_input` tool (`mercury editor play input`) sends the same commands (without a frame number) to a running Play session; `play_dump` (`mercury editor play dump`) and `play_capture` (`mercury editor play capture`) return a runtime dump and a PNG respectively.
+`MERCURY_RECORD=<file.mp4>` (with optional `MERCURY_RECORD_WIDTH=640`, `MERCURY_RECORD_HEIGHT=360`, `MERCURY_RECORD_FPS=30`, `MERCURY_RECORD_FRAMES=N`, `MERCURY_RECORD_QUIT=1`) records a low-res 30 fps MP4 clip via `ffmpeg` without a script.
+
+The `play_input` tool (`mercury editor play input`) sends the same commands (without a frame number) to a running Play session; `play_dump` (`mercury editor play dump`), `play_capture` (`mercury editor play capture`), and `play_record` (`mercury editor play record`) return a runtime dump, a PNG, and a low-res 30 fps MP4 clip respectively.
 
 ## Notes and intentional behavior
 

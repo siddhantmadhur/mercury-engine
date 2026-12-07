@@ -59,3 +59,59 @@ TEST(InputScript, LiveLinesUseTheSameCommandsWithoutAFrame) {
   script.ApplyLiveFrame(0, input, nullptr, hooks);
   EXPECT_TRUE(input.IsPressed(GLFW_KEY_W));
 }
+
+TEST(InputScript, ParsesAndDispatchesRecordCommands) {
+  InputScript script;
+  std::string error;
+  ASSERT_TRUE(
+      script.LoadFromString("0 record start clip.mp4 640 360 30\n"
+                            "5 record stop\n"
+                            "10 record clip burst.mp4 15 320 180 30\n",
+                            &error))
+      << error;
+
+  struct StartCall {
+    std::string file;
+    uint64_t frames;
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps;
+  };
+  std::vector<StartCall> starts;
+  int stops = 0;
+  InputScript::Hooks hooks;
+  hooks.record_start = [&](const std::string& file, uint64_t frames, uint32_t w,
+                           uint32_t h, uint32_t fps) {
+    starts.push_back({file, frames, w, h, fps});
+  };
+  hooks.record_stop = [&] { stops++; };
+
+  InputManager input;
+  script.Apply(0, input, nullptr, hooks);
+  script.Apply(5, input, nullptr, hooks);
+  script.Apply(10, input, nullptr, hooks);
+
+  ASSERT_EQ(starts.size(), 2u);
+  EXPECT_EQ(starts[0].file, "clip.mp4");
+  EXPECT_EQ(starts[0].frames, 0u);
+  EXPECT_EQ(starts[0].width, 640u);
+  EXPECT_EQ(starts[0].height, 360u);
+  EXPECT_EQ(starts[0].fps, 30u);
+  EXPECT_EQ(stops, 1);
+  EXPECT_EQ(starts[1].file, "burst.mp4");
+  EXPECT_EQ(starts[1].frames, 15u);
+  EXPECT_EQ(starts[1].width, 320u);
+  EXPECT_EQ(starts[1].height, 180u);
+  EXPECT_EQ(starts[1].fps, 30u);
+}
+
+TEST(InputScript, RejectsMalformedRecordCommands) {
+  InputScript script;
+  std::string error;
+  EXPECT_FALSE(script.LoadFromString("0 record\n", &error));
+  EXPECT_FALSE(script.LoadFromString("0 record bogus foo.mp4\n", &error));
+  EXPECT_FALSE(script.LoadFromString("0 record start\n", &error));
+  EXPECT_FALSE(script.LoadFromString("0 record start out.mp4 640\n", &error));
+  EXPECT_FALSE(script.LoadFromString("0 record clip out.mp4 0\n", &error));
+  EXPECT_FALSE(script.LoadFromString("0 record stop extra\n", &error));
+}

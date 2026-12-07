@@ -9,9 +9,13 @@
 #include <utils/EntityManager.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -22,6 +26,7 @@
 #include "application/default_application.h"
 #include "application/filament/filament_ui.h"
 #include "application/filament_application.h"
+#include "os/process.h"
 #include "properties/camera.h"
 #include "properties/model.h"
 #include "properties/render_mesh.h"
@@ -681,4 +686,197 @@ TEST(FilamentSmokeTest, UiRendererReusesStaticFramesAndFreesEntities) {
   }
   ui.Shutdown(engine);
   EXPECT_EQ(em.getEntityCount(), baseline_entities);
+}
+
+namespace {
+
+class ScopedEnvVar {
+ public:
+  ScopedEnvVar(const char* name, const std::string& value) : name_(name) {
+    if (const char* prev = std::getenv(name)) {
+      had_prev_ = true;
+      prev_ = prev;
+    }
+    Set(value);
+  }
+
+  ~ScopedEnvVar() {
+    if (had_prev_) {
+      Set(prev_);
+    } else {
+      Unset();
+    }
+  }
+
+ private:
+  void Set(const std::string& value) {
+#if defined(_WIN32)
+    _putenv_s(name_, value.c_str());
+#else
+    setenv(name_, value.c_str(), 1);
+#endif
+  }
+
+  void Unset() {
+#if defined(_WIN32)
+    _putenv_s(name_, "");
+#else
+    unsetenv(name_);
+#endif
+  }
+
+  const char* name_;
+  bool had_prev_ = false;
+  std::string prev_;
+};
+
+class ScopedTempDir {
+ public:
+  explicit ScopedTempDir(const std::string& prefix) {
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    path_ = std::filesystem::temp_directory_path() /
+            (prefix + "_" + std::to_string(stamp));
+    std::error_code ec;
+    std::filesystem::create_directories(path_, ec);
+  }
+
+  ~ScopedTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+  }
+
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+void ExpectValidPng(const std::filesystem::path& file) {
+  std::error_code ec;
+  ASSERT_TRUE(std::filesystem::is_regular_file(file, ec)) << file;
+  ASSERT_GT(std::filesystem::file_size(file, ec), 8u) << file;
+  std::ifstream in(file, std::ios::binary);
+  ASSERT_TRUE(in) << file;
+  std::array<unsigned char, 8> header{};
+  in.read(reinterpret_cast<char*>(header.data()), header.size());
+  ASSERT_EQ(in.gcount(), 8) << file;
+  const std::array<unsigned char, 8> kPngSig = {0x89, 'P',  'N',  'G',
+                                                0x0d, 0x0a, 0x1a, 0x0a};
+  EXPECT_EQ(header, kPngSig) << file;
+}
+
+}  // namespace
+
+// Regression for #576: on fast headless scenes, FrameSkipper skips frames
+// while the first GPU frames compile/drain, so an input-script capture must
+// flush and render offscreen instead of being dropped before `quit`.
+TEST(FilamentSmokeTest, HeadlessInputScriptCaptureWritesPngBeforeQuit) {
+  ScopedTempDir tmp("mercury_headless_script_capture");
+  const std::filesystem::path out1 = tmp.path() / "sub" / "frame10.png";
+  const std::filesystem::path out2 = tmp.path() / "sub" / "frame20.png";
+  const std::filesystem::path script = tmp.path() / "capture.input";
+  {
+    std::ofstream out(script);
+    ASSERT_TRUE(out) << script;
+    out << "10 capture " << out1.string() << "\n"
+        << "20 capture " << out2.string() << "\n"
+        << "200 quit\n";
+  }
+
+  ScopedEnvVar env_script("MERCURY_INPUT_SCRIPT", script.string());
+  DefaultApplication app("Headless Script Capture", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<SmokeScene>());
+  ASSERT_EQ(app.Run(), 0);
+
+  ExpectValidPng(out1);
+  ExpectValidPng(out2);
+}
+
+// Regression for #576: MERCURY_CAPTURE + MERCURY_CAPTURE_FRAME +
+// MERCURY_CAPTURE_QUIT=1 must not spin skipped headless frames past a fast
+// map's frame budget without rendering and writing the PNG.
+TEST(FilamentSmokeTest, HeadlessEnvCaptureWritesPngAndQuits) {
+  ScopedTempDir tmp("mercury_headless_env_capture");
+  const std::filesystem::path out = tmp.path() / "env_capture.png";
+
+  ScopedEnvVar env_path("MERCURY_CAPTURE", out.string());
+  ScopedEnvVar env_frame("MERCURY_CAPTURE_FRAME", "10");
+  ScopedEnvVar env_quit("MERCURY_CAPTURE_QUIT", "1");
+
+  DefaultApplication app("Headless Env Capture", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<SmokeScene>());
+  ASSERT_TRUE(app.StartHosted());
+
+  for (int i = 0; i < 20 && !app.ShouldQuit(); i++) {
+    app.StepFrame();
+  }
+  EXPECT_TRUE(app.ShouldQuit());
+  ExpectValidPng(out);
+}
+
+void ExpectValidMp4(const std::filesystem::path& file) {
+  std::error_code ec;
+  ASSERT_TRUE(std::filesystem::is_regular_file(file, ec)) << file;
+  ASSERT_GT(std::filesystem::file_size(file, ec), 128u) << file;
+  std::ifstream in(file, std::ios::binary);
+  ASSERT_TRUE(in) << file;
+  std::array<char, 12> header{};
+  in.read(header.data(), header.size());
+  ASSERT_EQ(in.gcount(), 12) << file;
+  // ISO Base Media / MP4 files start with a size + "ftyp" box.
+  EXPECT_EQ(std::string(header.data() + 4, 4), "ftyp") << file;
+}
+
+TEST(FilamentSmokeTest, HeadlessFfmpegRecordsLowRes30FpsClip) {
+  if (!os::IsOnPath("ffmpeg")) {
+    GTEST_SKIP() << "ffmpeg not found on PATH";
+  }
+
+  ScopedTempDir tmp("mercury_headless_ffmpeg_record");
+  const std::filesystem::path clip = tmp.path() / "debug_clip.mp4";
+  const std::filesystem::path script = tmp.path() / "record.input";
+  {
+    std::ofstream out(script);
+    ASSERT_TRUE(out) << script;
+    out << "2 record clip " << clip.string() << " 10 320 180 30\n"
+        << "30 quit\n";
+  }
+
+  ScopedEnvVar env_script("MERCURY_INPUT_SCRIPT", script.string());
+  DefaultApplication app("Headless Video Record", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<SmokeScene>());
+  ASSERT_EQ(app.Run(), 0);
+
+  ExpectValidMp4(clip);
+}
+
+TEST(FilamentSmokeTest, HeadlessEnvRecordWritesMp4AndQuits) {
+  if (!os::IsOnPath("ffmpeg")) {
+    GTEST_SKIP() << "ffmpeg not found on PATH";
+  }
+
+  ScopedTempDir tmp("mercury_headless_env_record");
+  const std::filesystem::path clip = tmp.path() / "env_clip.mp4";
+
+  ScopedEnvVar env_path("MERCURY_RECORD", clip.string());
+  ScopedEnvVar env_width("MERCURY_RECORD_WIDTH", "320");
+  ScopedEnvVar env_height("MERCURY_RECORD_HEIGHT", "180");
+  ScopedEnvVar env_fps("MERCURY_RECORD_FPS", "30");
+  ScopedEnvVar env_frames("MERCURY_RECORD_FRAMES", "8");
+  ScopedEnvVar env_quit("MERCURY_RECORD_QUIT", "1");
+
+  DefaultApplication app("Headless Env Video Record", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<SmokeScene>());
+  ASSERT_TRUE(app.StartHosted());
+
+  for (int i = 0; i < 40 && !app.ShouldQuit(); i++) {
+    app.StepFrame();
+  }
+  EXPECT_TRUE(app.ShouldQuit());
+  ExpectValidMp4(clip);
 }

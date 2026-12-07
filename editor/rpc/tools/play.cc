@@ -942,7 +942,7 @@ ToolResult PlayInput(EditorScene& scene, const json& args) {
   return Ok({{"sent", lines.size()}});
 }
 
-enum class ArtifactKind { kDump, kCapture };
+enum class ArtifactKind { kDump, kCapture, kRecord };
 
 struct PlayArtifactJob {
   EditorScene* scene = nullptr;
@@ -954,6 +954,10 @@ struct PlayArtifactJob {
   std::chrono::steady_clock::time_point deadline;
   uintmax_t last_size = 0;
   int stable_polls = 0;
+  uint32_t record_frames = 0;
+  uint32_t record_fps = 0;
+  uint32_t record_width = 0;
+  uint32_t record_height = 0;
   std::unique_ptr<wxTimer> timer;
 };
 
@@ -1001,9 +1005,17 @@ void FinishPlayArtifact(std::unique_ptr<PlayArtifactJob> job,
     std::error_code ec;
     const uintmax_t size = fs::file_size(job->file, ec);
     if (ec || size == 0) {
-      error = "could not read the capture";
+      error = job->kind == ArtifactKind::kRecord
+                  ? "could not read the recorded clip"
+                  : "could not read the capture";
     } else {
       result["bytes"] = size;
+      if (job->kind == ArtifactKind::kRecord) {
+        result["frames"] = job->record_frames;
+        result["fps"] = job->record_fps;
+        result["width"] = job->record_width;
+        result["height"] = job->record_height;
+      }
     }
   }
   const bool ok = error.empty();
@@ -1013,8 +1025,10 @@ void FinishPlayArtifact(std::unique_ptr<PlayArtifactJob> job,
   done(ToolResult{ok, std::move(result), {}});
 }
 
-bool StartPlayArtifact(EditorScene& scene, ArtifactKind kind,
-                       const std::string& relative, rpc::ToolDone& done) {
+bool StartPlayArtifact(
+    EditorScene& scene, ArtifactKind kind, const std::string& relative,
+    rpc::ToolDone& done,
+    std::chrono::seconds timeout = std::chrono::seconds(10)) {
   if (ActiveArtifact()) return false;
   auto project = scene.GetProject();
   if (!project) return false;
@@ -1025,7 +1039,7 @@ bool StartPlayArtifact(EditorScene& scene, ArtifactKind kind,
   job->kind = kind;
   job->relative = relative;
   job->file = project->GetRoot() / relative;
-  job->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  job->deadline = std::chrono::steady_clock::now() + timeout;
   if (wxTheApp) {
     job->timer = std::make_unique<PlayArtifactTimer>();
     job->timer->Start(50);
@@ -1139,6 +1153,111 @@ void PlayCaptureTool(EditorScene& scene, const json&, rpc::ToolDone done) {
   }
 }
 
+void PlayRecordTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
+  if (!scene.PlayRef().IsRunning()) {
+    done(Fail("no Play session is running; call play_start first"));
+    return;
+  }
+  if (ActiveArtifact()) {
+    done(Fail("a play_dump, play_capture or play_record is already waiting"));
+    return;
+  }
+  auto project = scene.GetProject();
+  if (!project) {
+    done(Fail("no project is open"));
+    return;
+  }
+  if (!os::IsOnPath("ffmpeg")) {
+    done(
+        Fail("ffmpeg was not found on PATH; install ffmpeg to record gameplay "
+             "clips"));
+    return;
+  }
+
+  uint32_t fps = 30;
+  if (args.contains("fps") && !args.at("fps").is_null()) {
+    if (!ParseUint(args.at("fps"), &fps) || fps < 1 || fps > 60) {
+      done(Fail("\"fps\" must be an integer between 1 and 60"));
+      return;
+    }
+  }
+  uint32_t width = 640;
+  if (args.contains("width") && !args.at("width").is_null()) {
+    if (!ParseUint(args.at("width"), &width) || width < 64 || width > 1920) {
+      done(Fail("\"width\" must be an integer between 64 and 1920"));
+      return;
+    }
+  }
+  uint32_t height = 360;
+  if (args.contains("height") && !args.at("height").is_null()) {
+    if (!ParseUint(args.at("height"), &height) || height < 64 ||
+        height > 1080) {
+      done(Fail("\"height\" must be an integer between 64 and 1080"));
+      return;
+    }
+  }
+  width &= ~1u;
+  height &= ~1u;
+
+  uint32_t frames = 0;
+  if (args.contains("frames") && !args.at("frames").is_null()) {
+    if (!ParseUint(args.at("frames"), &frames) || frames < 1 || frames > 1800) {
+      done(Fail("\"frames\" must be an integer between 1 and 1800"));
+      return;
+    }
+  } else {
+    double duration = 3.0;
+    if (args.contains("duration") && !args.at("duration").is_null()) {
+      if (!args.at("duration").is_number()) {
+        done(Fail("\"duration\" must be a number in seconds (0.1 to 30)"));
+        return;
+      }
+      duration = args.at("duration").get<double>();
+      if (duration < 0.1 || duration > 30.0) {
+        done(Fail("\"duration\" must be between 0.1 and 30 seconds"));
+        return;
+      }
+    }
+    frames = static_cast<uint32_t>(std::clamp<long>(
+        std::lround(duration * static_cast<double>(fps)), 1, 1800));
+  }
+
+  std::string cache_error;
+  const fs::path cache = project->EnsureCacheDir(&cache_error);
+  if (cache.empty()) {
+    done(Fail("Project cache: " + cache_error));
+    return;
+  }
+  const fs::path tmp = os::EnsureProjectCacheSubdir(cache, "tmp", &cache_error);
+  if (tmp.empty()) {
+    done(Fail("Project cache tmp: " + cache_error));
+    return;
+  }
+  const std::string relative =
+      ".mercury/tmp/play_record_" + ArtifactStamp() + ".mp4";
+  const std::string command =
+      "record clip " + relative + " " + std::to_string(frames) + " " +
+      std::to_string(width) + " " + std::to_string(height) + " " +
+      std::to_string(fps);
+  if (!scene.PlayRef().WriteInput(command)) {
+    done(Fail("could not write to the game process; is it still running?"));
+    return;
+  }
+  const int64_t clip_seconds =
+      static_cast<int64_t>(std::ceil(static_cast<double>(frames) / fps));
+  const auto timeout =
+      std::chrono::seconds(std::max<int64_t>(20, clip_seconds * 3 + 15));
+  if (!StartPlayArtifact(scene, ArtifactKind::kRecord, relative, done,
+                         timeout)) {
+    done(Fail("could not start recording"));
+    return;
+  }
+  ActiveArtifact()->record_frames = frames;
+  ActiveArtifact()->record_fps = fps;
+  ActiveArtifact()->record_width = width;
+  ActiveArtifact()->record_height = height;
+}
+
 }  // namespace
 
 namespace rpc {
@@ -1228,7 +1347,9 @@ void TickPlayArtifacts() {
   const bool exists = fs::exists(slot->file, ec) && !ec;
   const uintmax_t size = exists ? fs::file_size(slot->file, ec) : 0;
   if (exists && !ec && size > 0) {
-    if (slot->kind == ArtifactKind::kDump) {
+    if (slot->kind == ArtifactKind::kDump ||
+        slot->kind == ArtifactKind::kRecord) {
+      // Dumps and recorded clips are written atomically via temp file + rename.
       std::unique_ptr<PlayArtifactJob> job = std::move(slot);
       FinishPlayArtifact(std::move(job), "");
       return;
@@ -1249,11 +1370,13 @@ void TickPlayArtifacts() {
   if (std::chrono::steady_clock::now() >= slot->deadline) {
     const ArtifactKind kind = slot->kind;
     std::unique_ptr<PlayArtifactJob> job = std::move(slot);
-    FinishPlayArtifact(std::move(job),
-                       kind == ArtifactKind::kDump
-                           ? "timed out waiting for the game to write the dump"
-                           : "timed out waiting for the game to capture a "
-                             "frame");
+    FinishPlayArtifact(
+        std::move(job),
+        kind == ArtifactKind::kDump
+            ? "timed out waiting for the game to write the dump"
+            : (kind == ArtifactKind::kRecord
+                   ? "timed out waiting for the game to finish recording"
+                   : "timed out waiting for the game to capture a frame"));
   }
 }
 
@@ -1266,6 +1389,7 @@ MERCURY_RPC_TOOL("play_logs", kRead, &PlayLogs);
 MERCURY_RPC_TOOL("play_input", kExec, &PlayInput);
 MERCURY_RPC_TOOL_ASYNC("play_dump", kExec, &PlayDumpTool);
 MERCURY_RPC_TOOL_ASYNC("play_capture", kExec, &PlayCaptureTool);
+MERCURY_RPC_TOOL_ASYNC("play_record", kExec, &PlayRecordTool);
 MERCURY_RPC_TOOL_ASYNC("inspect_runtime_entity", kExec,
                        &InspectRuntimeEntityTool);
 

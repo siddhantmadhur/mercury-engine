@@ -52,7 +52,7 @@ TEST(RpcToolsPlayTest, LiveInputAndArtifactToolsAreRegistered) {
   ASSERT_NE(input, nullptr);
   EXPECT_EQ(input->mode, Mercury::rpc::ToolMode::kExec);
   EXPECT_FALSE(input->IsAsync());
-  for (const char* name : {"play_dump", "play_capture"}) {
+  for (const char* name : {"play_dump", "play_capture", "play_record"}) {
     const Mercury::rpc::ToolEntry* entry =
         Mercury::rpc::ToolRegistry::Instance().Find(name);
     ASSERT_NE(entry, nullptr) << name;
@@ -66,6 +66,7 @@ TEST(RpcToolsPlayTest, LiveInputAndArtifactsRefuseWithoutAPlaySession) {
   EXPECT_FALSE(fixture.CallTool("play_input", {{"lines", {"press w"}}}).ok);
   EXPECT_FALSE(fixture.CallTool("play_dump").ok);
   EXPECT_FALSE(fixture.CallTool("play_capture").ok);
+  EXPECT_FALSE(fixture.CallTool("play_record").ok);
 }
 
 TEST(RpcToolsPlayTest, StatusIsIdleBeforeAnythingStarts) {

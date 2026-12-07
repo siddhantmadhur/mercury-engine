@@ -28,6 +28,7 @@
 #include "filament/filament_renderer.h"
 #include "filament/filament_ui.h"
 #include "filament/vulkan_platform_glfw.h"
+#include "video_recorder.h"
 
 namespace Mercury {
 
@@ -84,6 +85,10 @@ class FilamentApplication : public Application {
   bool Initialize() override;
   void OnResize(int32_t width, int32_t height) override;
   void RequestCapture(const std::string& file) override;
+  void StartRecording(const std::string& file, uint64_t max_frames,
+                      uint32_t width, uint32_t height, uint32_t fps) override;
+  void StopRecording() override;
+  bool IsRecording() const override { return video_recorder_.IsRecording(); }
   bool HasPendingCapture() const override { return !capture_path_.empty(); }
 
  private:
@@ -162,6 +167,8 @@ class FilamentApplication : public Application {
   // Headless capture: the main camera rendered into its own target, since
   // there is no window to read back.
   Offscreen capture_target_;
+  // Low-res offscreen target for ffmpeg gameplay clip recording.
+  Offscreen record_target_;
   std::unordered_map<std::string, Offscreen> render_texture_targets_;
   kEntityId preview_camera_ = entt::null;
   const UI::UIDrawData* ui_preview_data_ = nullptr;
@@ -184,6 +191,10 @@ class FilamentApplication : public Application {
   std::vector<uint8_t> capture_pixels_;
   uint32_t capture_width_ = 0;
   uint32_t capture_height_ = 0;
+
+  // MERCURY_RECORD=<file.mp4> / `record` input-script command.
+  VideoRecorder video_recorder_;
+  bool record_quit_ = false;
 };
 
 }  // namespace Mercury

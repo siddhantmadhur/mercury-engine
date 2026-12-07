@@ -31,6 +31,7 @@ func newPlayCmd(app *App) *cobra.Command {
 		newPlayInputCmd(app),
 		newPlayDumpCmd(app),
 		newPlayCaptureCmd(app),
+		newPlayRecordCmd(app),
 		newPlayInspectCmd(app),
 	)
 	return cmd
@@ -313,6 +314,87 @@ func newPlayCaptureCmd(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Copy captured PNG to this output path")
+	return cmd
+}
+
+func newPlayRecordCmd(app *App) *cobra.Command {
+	var duration float64
+	var frames uint32
+	var fps uint32
+	var width uint32
+	var height uint32
+	var outputPath string
+	cmd := &cobra.Command{
+		Use:   "record",
+		Short: "Record a low-res 30 fps MP4 gameplay clip via ffmpeg from the running Play session",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			req := map[string]any{
+				"fps":    fps,
+				"width":  width,
+				"height": height,
+			}
+			if cmd.Flags().Changed("frames") {
+				req["frames"] = frames
+			} else {
+				req["duration"] = duration
+			}
+			var res struct {
+				Path         string `json:"path"`
+				AbsolutePath string `json:"absolute_path"`
+				Bytes        uint64 `json:"bytes"`
+				Frames       uint32 `json:"frames"`
+				FPS          uint32 `json:"fps"`
+				Width        uint32 `json:"width"`
+				Height       uint32 `json:"height"`
+			}
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_record", req, &res)
+			if err != nil {
+				return err
+			}
+			sourcePath := res.AbsolutePath
+			if sourcePath == "" {
+				sourcePath = res.Path
+			}
+			finalPath := sourcePath
+			if outputPath != "" && sourcePath != "" {
+				data, err := os.ReadFile(sourcePath)
+				if err != nil {
+					return err
+				}
+				if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(outputPath, data, 0o644); err != nil {
+					return err
+				}
+				finalPath = outputPath
+			}
+			if app.JSON {
+				if outputPath != "" {
+					return app.writeJSON(map[string]any{
+						"path":        finalPath,
+						"source_path": sourcePath,
+						"bytes":       res.Bytes,
+						"frames":      res.Frames,
+						"fps":         res.FPS,
+						"width":       res.Width,
+						"height":      res.Height,
+					})
+				}
+				return app.writeRawJSON(raw)
+			}
+			fmt.Fprintf(app.Stdout, "Recorded Play clip (%dx%d @ %d fps, %d frames): %s\n",
+				res.Width, res.Height, res.FPS, res.Frames, finalPath)
+			return nil
+		},
+	}
+	cmd.Flags().Float64Var(&duration, "duration", 3.0, "Clip duration in seconds (0.1..30)")
+	cmd.Flags().Uint32Var(&frames, "frames", 0, "Exact video frame count (1..1800, overrides --duration)")
+	cmd.Flags().Uint32Var(&fps, "fps", 30, "Output frame rate (1..60)")
+	cmd.Flags().Uint32Var(&width, "width", 640, "Output width in pixels (64..1920)")
+	cmd.Flags().Uint32Var(&height, "height", 360, "Output height in pixels (64..1080)")
+	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Copy recorded MP4 to this output path")
 	return cmd
 }
 

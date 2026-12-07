@@ -58,6 +58,14 @@ class Process {
   // no stdin pipe or has exited.
   bool WriteStdin(std::string_view text);
 
+  // Closes the child's stdin pipe so filter processes (such as ffmpeg) see EOF
+  // and finish flushing their output cleanly.
+  void CloseStdin();
+
+  // Waits up to `timeout_ms` milliseconds for the child to exit cleanly
+  // (negative waits indefinitely). Returns true if the child has exited.
+  bool Wait(int timeout_ms = -1);
+
  private:
   // Keeps a runaway child from growing the editor's heap without bound.
   static constexpr size_t kMaxBufferedOutputBytes = 1024 * 1024;

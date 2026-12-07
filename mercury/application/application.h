@@ -124,6 +124,7 @@ class Application : public RenderHost {
    * @brief Quit application window
    */
   void Quit() const;
+  bool ShouldQuit() const { return !game_scene_ || game_scene_->ShouldQuit(); }
 
   /**
    * Changes the scene context being displayed. NOT thread-safe!
@@ -174,6 +175,14 @@ class Application : public RenderHost {
   // (MERCURY_INPUT_SCRIPT). Backends without readback log a warning.
   virtual void RequestCapture(const std::string& file);
 
+  // Records a low-res gameplay clip via ffmpeg (MERCURY_INPUT_SCRIPT /
+  // MERCURY_RECORD / RPC play_record). `max_frames == 0` records until
+  // StopRecording() or shutdown.
+  virtual void StartRecording(const std::string& file, uint64_t max_frames,
+                              uint32_t width, uint32_t height, uint32_t fps);
+  virtual void StopRecording();
+  virtual bool IsRecording() const { return false; }
+
   // True while a requested capture has not been written yet. `quit` waits
   // for this so a script's last-frame capture is not lost.
   virtual bool HasPendingCapture() const { return false; }
@@ -189,6 +198,8 @@ class Application : public RenderHost {
   int32_t GetWidth() const;
   int32_t GetHeight() const;
   GLFWwindow* GetWindow() const;
+  double GetLastDeltaMs() const { return delta_time_; }
+  bool HasInputScript() const { return !input_script_.IsEmpty(); }
 
  public:
   int GetAverageFps() const override { return average_fps_; }

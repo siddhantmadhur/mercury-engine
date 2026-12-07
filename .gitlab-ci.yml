@@ -1,18 +1,16 @@
-# Create exactly one pipeline per push: a merge request pipeline when the branch has
-# an open MR, otherwise a normal branch pipeline. Without this, every push creates
-# both, and jobs that have no `rules:` (format, build) only run in the branch one,
-# so the MR page shows just build-image-job.
+# Run CI pipelines on merge requests and release pipelines on pushed tags
+# (never on plain branch pushes).
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
-      when: never
-    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
 
 stages:
   - image
   - format
   - build
+  - package
+  - release
 
 variables:
   # Wipe all untracked files (like build/) and dirty submodules, EXCEPT .ccache/
@@ -29,7 +27,7 @@ variables:
 
 # Rebuilds the toolchain image and pushes it to the GitLab container registry.
 # Uses kaniko so the runner needs neither privileged mode nor a Docker socket.
-# Runs when docker/ changes, or manually from the pipeline page.
+# Runs when docker/ changes on an MR, or manually from an MR pipeline.
 #
 # Pushing through the public (Cloudflare) registry URL fails with 413 because
 # image layers are larger than Cloudflare's request size limit. Set the CI/CD
@@ -49,9 +47,11 @@ build-image-job:
     REGISTRY_PUSH_HOST: "$CI_REGISTRY"
     KANIKO_PUSH_ARGS: "--insecure --skip-tls-verify"
   rules:
-    - changes:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
         - docker/**/*
-    - when: manual
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
       allow_failure: true
   script:
     - 'PUSH_REPO="${REGISTRY_PUSH_HOST}${CI_REGISTRY_IMAGE#$CI_REGISTRY}"'
@@ -73,6 +73,8 @@ clangformat-job:
   image: $BUILD_IMAGE
   variables:
     GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - echo "Linting code...."
     - git ls-files '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' ':!third_party/**' ':!build/**' | xargs -r clang-format -i --style=file:.clang-format
@@ -84,6 +86,8 @@ verify-license-job:
   image: $BUILD_IMAGE
   variables:
     GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - echo "Checking for files not including LICENSE header..."
     - perl scripts/addlicenses.pl
@@ -98,6 +102,8 @@ ctest-build-job:
     GIT_SUBMODULE_FORCE_CLEAN: "true"
     CMAKE_C_COMPILER_LAUNCHER: ccache
     CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   cache:
     key: "mercury-build-$CI_COMMIT_REF_SLUG"
     fallback_keys:
@@ -111,3 +117,94 @@ ctest-build-job:
     - cmake --preset release
     - cmake --build --preset check
     - ccache --show-stats
+
+# ---------------------------------------------------------------- Tag Releases
+
+package-linux-job:
+  tags: ['linux']
+  stage: package
+  image: $BUILD_IMAGE
+  variables:
+    GIT_SUBMODULE_STRATEGY: recursive
+    GIT_SUBMODULE_FORCE_CLEAN: "true"
+    CMAKE_C_COMPILER_LAUNCHER: ccache
+    CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  rules:
+    - if: $CI_COMMIT_TAG
+  cache:
+    key: "mercury-release-linux"
+    fallback_keys:
+      - "mercury-build-$CI_DEFAULT_BRANCH"
+    paths:
+      - .ccache/
+  script:
+    - VERSION="${CI_COMMIT_TAG#release/}"
+    - VERSION="${VERSION#v}"
+    - ARCH="$(go env GOARCH)"
+    - ccache --zero-stats
+    - cargo fetch --manifest-path Cargo.toml --locked
+    - go -C cli mod download
+    - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
+    - cmake --build build/release --target mercury_cli mercury_editor mercury_player
+    - mkdir -p dist
+    - tar -C build/release/bin -czf "dist/mercury-${VERSION}-linux-${ARCH}.tar.gz" mercury
+    - STAGE="dist/staging/mercury-editor"
+    - rm -rf "$STAGE"
+    - mkdir -p "$STAGE"
+    - cp build/release/bin/mercury_editor "$STAGE/mercury_editor"
+    - cp build/release/bin/mercury_player "$STAGE/mercury_player"
+    - cp -R build/release/materials "$STAGE/materials"
+    - cp -R mercury/ui/resources "$STAGE/ui"
+    - cp -R mercury/web "$STAGE/web"
+    - cmake --install build/release --prefix "$STAGE/sdk"
+    - tar -C dist/staging -czf "dist/mercury-editor-${VERSION}-linux-${ARCH}.tar.gz" mercury-editor
+    - rm -rf dist/staging
+    - ls -lh dist/
+    - ccache --show-stats
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - dist/mercury-*.tar.gz
+
+package-macos-job:
+  tags: ['macos']
+  stage: package
+  variables:
+    GIT_SUBMODULE_STRATEGY: recursive
+    GIT_SUBMODULE_FORCE_CLEAN: "true"
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$HOME/.cargo/bin:$PATH"
+    - VERSION="${CI_COMMIT_TAG#release/}"
+    - VERSION="${VERSION#v}"
+    - ARCH="$(go env GOARCH)"
+    - cargo fetch --manifest-path Cargo.toml --locked
+    - go -C cli mod download
+    - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
+    - cmake --build build/release --target mercury_cli mercury_editor mercury_player
+    - mkdir -p dist
+    - tar -C build/release/bin -czf "dist/mercury-${VERSION}-macos-${ARCH}.tar.gz" mercury
+    - ./build/release/bin/mercury editor package --target editor --version "${VERSION}" --output dist/macos-editor --build-dir build/release --skip-build --strip-sdk --zip
+    - mv "dist/macos-editor/Mercury Editor-${VERSION}-macos.zip" "dist/mercury-editor-${VERSION}-macos-${ARCH}.zip"
+    - rm -rf dist/macos-editor
+    - ls -lh dist/
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - dist/mercury-*.tar.gz
+      - dist/mercury-*.zip
+
+release-job:
+  tags: ['linux']
+  stage: release
+  image: $BUILD_IMAGE
+  needs:
+    - package-linux-job
+    - package-macos-job
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - bash scripts/create_gitlab_release.sh dist

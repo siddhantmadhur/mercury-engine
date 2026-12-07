@@ -367,7 +367,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     // the run forever.
     int simulated = 0;
     const auto wait_started = std::chrono::steady_clock::now();
-    while (simulated < frames) {
+    while (simulated < frames && !application->ShouldQuit()) {
       const bool loading = application->IsMapLoading();
       application->StepFrame();
       if (!loading) simulated++;

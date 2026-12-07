@@ -19,8 +19,10 @@ extern char** environ;
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace Mercury::os {
 
@@ -47,10 +49,19 @@ bool Process::WriteStdin(std::string_view text) {
   if (!running_.load()) return false;
 #if defined(_WIN32)
   if (!write_pipe_) return false;
-  DWORD written = 0;
-  return WriteFile(write_pipe_, text.data(), static_cast<DWORD>(text.size()),
-                   &written, nullptr) &&
-         written == text.size();
+  size_t offset = 0;
+  while (offset < text.size()) {
+    const DWORD chunk =
+        static_cast<DWORD>(std::min<size_t>(text.size() - offset, 0x40000000u));
+    DWORD written = 0;
+    if (!WriteFile(write_pipe_, text.data() + offset, chunk, &written,
+                   nullptr) ||
+        written == 0) {
+      return false;
+    }
+    offset += static_cast<size_t>(written);
+  }
+  return true;
 #else
   if (write_fd_ < 0) return false;
   size_t offset = 0;
@@ -66,6 +77,42 @@ bool Process::WriteStdin(std::string_view text) {
   }
   return true;
 #endif
+#endif
+}
+
+void Process::CloseStdin() {
+#if defined(_WIN32)
+  if (write_pipe_) {
+    CloseHandle(write_pipe_);
+    write_pipe_ = nullptr;
+  }
+#elif !defined(__EMSCRIPTEN__)
+  if (write_fd_ >= 0) {
+    close(write_fd_);
+    write_fd_ = -1;
+  }
+#endif
+}
+
+bool Process::Wait(int timeout_ms) {
+#if defined(__EMSCRIPTEN__)
+  (void)timeout_ms;
+  return true;
+#else
+  if (!running_.load()) return true;
+  if (timeout_ms < 0) {
+    Reap(true);
+    return !running_.load();
+  }
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (running_.load()) {
+    Reap(false);
+    if (!running_.load()) return true;
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return true;
 #endif
 }
 
@@ -339,8 +386,14 @@ bool Process::Start(const std::vector<std::string>& args,
     return false;
   }
   // The child keeps the read end as stdin; the parent writes to input_fds[1]
-  // and must not leak it into the child.
+  // and must not leak it into the child. Ignore SIGPIPE in the parent so a
+  // child exiting early turns write() into EPIPE instead of killing us.
   fcntl(input_fds[1], F_SETFD, FD_CLOEXEC);
+#if defined(F_SETNOSIGPIPE)
+  fcntl(input_fds[1], F_SETNOSIGPIPE, 1);
+#endif
+  static std::once_flag ignore_sigpipe;
+  std::call_once(ignore_sigpipe, [] { signal(SIGPIPE, SIG_IGN); });
 
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -369,10 +422,16 @@ bool Process::Start(const std::vector<std::string>& args,
 #endif
 
   // Own process group, so Kill() also stops whatever the child starts
-  // (a build tool and the programs it starts).
+  // (a build tool and the programs it starts). Restore default SIGPIPE in the
+  // child so it still exits normally on broken pipes.
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
-  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+  sigset_t default_signals;
+  sigemptyset(&default_signals);
+  sigaddset(&default_signals, SIGPIPE);
+  posix_spawnattr_setsigdefault(&attributes, &default_signals);
+  posix_spawnattr_setflags(&attributes,
+                           POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
   posix_spawnattr_setpgroup(&attributes, 0);
 
   std::vector<char*> argv;

@@ -18,6 +18,12 @@
  *                             (press now, release after <frames> frames)
  *   <frame> wait map           (resume the script once the map has loaded)
  *   <frame> capture <file.png> (save this frame)
+ *   <frame> record start <file.mp4> [width height [fps]]
+ *                             (record low-res gameplay clip via ffmpeg;
+ *                              defaults to 640x360 @ 30 fps)
+ *   <frame> record clip <file.mp4> <frames> [width height [fps]]
+ *                             (record a fixed number of video frames and stop)
+ *   <frame> record stop       (finalize and save the active recording)
  *   <frame> dump <file.json> [path; path; ...]
  *                             (write a runtime state snapshot; paths may
  *                              contain spaces and are separated by ';';
@@ -65,6 +71,10 @@ class InputScript {
 
   struct Hooks {
     std::function<void(const std::string& file)> capture;
+    std::function<void(const std::string& file, uint64_t max_frames,
+                       uint32_t width, uint32_t height, uint32_t fps)>
+        record_start;
+    std::function<void()> record_stop;
     // The host decides when the snapshot is written so it sees the state
     // after this frame's simulation. Empty `nodes` means every node.
     std::function<void(const std::string& file,

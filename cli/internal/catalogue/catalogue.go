@@ -739,6 +739,48 @@ func buildAll() []ToolSpec {
 			emptyObjSchema(),
 		),
 		spec(
+			"play_record",
+			"Records a low-res 30 fps MP4 gameplay clip via ffmpeg from the running Play session into .mercury/tmp for visual debugging and returns {path, bytes, frames, fps, width, height}.",
+			ModeExec,
+			120,
+			objSchema(map[string]any{
+				"duration": map[string]any{
+					"type":        "number",
+					"minimum":     0.1,
+					"maximum":     30,
+					"default":     3,
+					"description": "Clip length in seconds (0.1 to 30, default 3). Ignored when frames is set.",
+				},
+				"frames": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     1800,
+					"description": "Exact number of video frames to record (1 to 1800); overrides duration.",
+				},
+				"fps": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     60,
+					"default":     30,
+					"description": "Output frame rate (1 to 60, default 30).",
+				},
+				"width": map[string]any{
+					"type":        "integer",
+					"minimum":     64,
+					"maximum":     1920,
+					"default":     640,
+					"description": "Output width in pixels (64 to 1920, default 640, rounded to even).",
+				},
+				"height": map[string]any{
+					"type":        "integer",
+					"minimum":     64,
+					"maximum":     1080,
+					"default":     360,
+					"description": "Output height in pixels (64 to 1080, default 360, rounded to even).",
+				},
+			}, nil, nil),
+		),
+		spec(
 			"inspect_runtime_entity",
 			"Runs the map headlessly with scripted input for N frames and reports runtime node dumps.",
 			ModeExec,
