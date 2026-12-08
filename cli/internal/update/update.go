@@ -5,6 +5,10 @@
 // Package update checks for and applies verified updates to the mercury CLI,
 // Mercury SDK, and Mercury Editor from GitLab releases (default), GitHub, or
 // a custom release manifest URL.
+//
+// Updates are driven on demand by the CLI (and triggered by Mercury Editor on
+// startup or from Help > Check for Updates) without requiring any constantly
+// running background daemon.
 package update
 
 import (
@@ -22,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"git.smadhur.dev/mercury/cli/internal/discovery"
 	"git.smadhur.dev/mercury/cli/internal/sdk"
 	"git.smadhur.dev/mercury/cli/internal/version"
 )
@@ -29,7 +34,12 @@ import (
 const (
 	DefaultGitLabAPI = "https://git.smadhur.dev/api/v4/projects/mercury%2Fmercury/releases"
 	DefaultGitHubAPI = "https://api.github.com/repos/siddhantmadhur/mercury-engine/releases"
+
+	ChannelStable = "stable"
+	ChannelRC     = "rc"
 )
+
+var errNoStableRelease = errors.New("no stable releases found")
 
 // Asset describes a downloadable release file.
 type Asset struct {
@@ -40,24 +50,35 @@ type Asset struct {
 
 // Release describes one published Mercury release.
 type Release struct {
-	Tag         string  `json:"tag"`
-	Name        string  `json:"name"`
-	PublishedAt string  `json:"published_at,omitempty"`
-	Assets      []Asset `json:"assets"`
+	Tag          string  `json:"tag"`
+	Name         string  `json:"name"`
+	PublishedAt  string  `json:"published_at,omitempty"`
+	ReleaseURL   string  `json:"release_url,omitempty"`
+	ReleaseNotes string  `json:"release_notes,omitempty"`
+	Prerelease   bool    `json:"prerelease,omitempty"`
+	Assets       []Asset `json:"assets"`
 }
 
 // Options controls update checking and installation.
 type Options struct {
-	Source          string // "gitlab" (default), "github", or a manifest URL
-	Version         string // specific tag; empty picks latest
-	Component       string // "all", "cli", "editor", "sdk"
-	CheckOnly       bool
-	AllowUnverified bool
-	AppDir          string // target dir for Mercury Editor.app / editor install
-	SDKStore        string // override SDK store dir
-	ExePath         string // override current CLI path (primarily for tests)
-	OS              string // override runtime.GOOS (for tests)
-	Arch            string // override runtime.GOARCH (for tests)
+	Source              string        // "gitlab" (default), "github", or a manifest URL
+	Version             string        // specific tag; empty picks latest matching Channel
+	Channel             string        // "stable" (default) or "rc"
+	Component           string        // "all", "cli", "editor", "sdk"
+	CheckOnly           bool
+	AllowUnverified     bool
+	Force               bool          // bypass running-editor guard
+	AppDir              string        // target dir for Mercury Editor.app / editor install
+	SDKStore            string        // override SDK store dir
+	StatePath           string        // override updater state.json path (empty = default)
+	InstancesDir        string        // override editor instances dir (for tests)
+	WaitPID             int           // wait for this PID to exit before replacing editor
+	WaitTimeout         time.Duration // timeout for WaitPID (default 30s)
+	RelaunchPath        string        // app bundle or executable to launch after updating
+	RelaunchArgs        []string      // optional args passed when relaunching
+	ExePath             string        // override current CLI path (primarily for tests)
+	OS                  string        // override runtime.GOOS (for tests)
+	Arch                string        // override runtime.GOARCH (for tests)
 }
 
 // ComponentReport describes the check/update status of one component.
@@ -75,10 +96,124 @@ type ComponentReport struct {
 
 // Result summarizes a check or update run.
 type Result struct {
-	Source     string            `json:"source"`
-	Tag        string            `json:"tag"`
-	CheckOnly  bool              `json:"check_only"`
-	Components []ComponentReport `json:"components"`
+	Source       string            `json:"source"`
+	Channel      string            `json:"channel"`
+	Tag          string            `json:"tag"`
+	ReleaseURL   string            `json:"release_url,omitempty"`
+	ReleaseNotes string            `json:"release_notes,omitempty"`
+	NotModified  bool              `json:"not_modified,omitempty"`
+	CheckOnly    bool              `json:"check_only"`
+	Components   []ComponentReport `json:"components"`
+}
+
+// State is persisted atomically to <ConfigDir>/updater/state.json so the
+// editor and `mercury update status` can inspect update availability without
+// blocking on network I/O.
+type State struct {
+	LastCheckedAt        string            `json:"last_checked_at"`
+	Source               string            `json:"source"`
+	Channel              string            `json:"channel"`
+	ETag                 string            `json:"etag,omitempty"`
+	LatestTag            string            `json:"latest_tag,omitempty"`
+	LatestVersion        string            `json:"latest_version,omitempty"`
+	ReleaseURL           string            `json:"release_url,omitempty"`
+	ReleaseNotes         string            `json:"release_notes,omitempty"`
+	CurrentEditorVersion string            `json:"current_editor_version,omitempty"`
+	EditorUpdateAvail    bool              `json:"editor_update_available"`
+	SDKUpdateAvail       bool              `json:"sdk_update_available"`
+	CLIUpdateAvail       bool              `json:"cli_update_available"`
+	Components           []ComponentReport `json:"components,omitempty"`
+	LastError            string            `json:"last_error,omitempty"`
+}
+
+// DefaultStatePath returns <ConfigDir>/updater/state.json.
+func DefaultStatePath() (string, error) {
+	cfg, err := discovery.ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cfg, "updater", "state.json"), nil
+}
+
+// LoadState loads updater state from statePath (or DefaultStatePath when empty).
+func LoadState(statePath string) (State, error) {
+	if statePath == "" {
+		var err error
+		statePath, err = DefaultStatePath()
+		if err != nil {
+			return State{}, err
+		}
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return State{}, err
+	}
+	return st, nil
+}
+
+// SaveState writes updater state atomically to statePath (or DefaultStatePath).
+func SaveState(statePath string, st State) error {
+	if statePath == "" {
+		var err error
+		statePath, err = DefaultStatePath()
+		if err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(filepath.Dir(statePath), "state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, statePath)
+}
+
+// NormalizeChannel returns "stable" or "rc". Empty defaults to "rc" when
+// running a prerelease CLI build, otherwise "stable".
+func NormalizeChannel(ch string) string {
+	switch strings.ToLower(strings.TrimSpace(ch)) {
+	case ChannelRC, "prerelease", "beta", "alpha":
+		return ChannelRC
+	case ChannelStable:
+		return ChannelStable
+	default:
+		if isPrereleaseTag(version.Version) {
+			return ChannelRC
+		}
+		return ChannelStable
+	}
+}
+
+func isPrereleaseTag(tag string) bool {
+	norm := strings.ToLower(normalizeTag(tag))
+	if norm == "" || norm == "dev" {
+		return false
+	}
+	return strings.Contains(norm, "-rc") ||
+		strings.Contains(norm, "-alpha") ||
+		strings.Contains(norm, "-beta") ||
+		strings.Contains(norm, "-dev")
 }
 
 // Run checks for and optionally applies updates according to opts.
@@ -95,26 +230,96 @@ func Run(opts Options) (Result, error) {
 	if opts.Arch == "" {
 		opts.Arch = runtime.GOARCH
 	}
-
-	rel, sourceDesc, err := FetchRelease(opts.Source, opts.Version)
-	if err != nil {
-		return Result{}, err
-	}
-
-	checksums := loadChecksums(rel, opts.AllowUnverified)
-	targetVer := normalizeTag(rel.Tag)
+	channel := NormalizeChannel(opts.Channel)
+	opts.Channel = channel
 
 	components := expandComponents(opts.Component)
 	if len(components) == 0 {
 		return Result{}, fmt.Errorf("unknown component %q (expected all, cli, editor, or sdk)", opts.Component)
 	}
 
-	res := Result{
-		Source:    sourceDesc,
-		Tag:       rel.Tag,
-		CheckOnly: opts.CheckOnly,
+	prevState, _ := LoadState(opts.StatePath)
+	sourceURL, _, err := resolveSource(opts.Source)
+	if err != nil {
+		return Result{}, err
 	}
 
+	// Only send If-None-Match on check-only runs against the same source and
+	// channel with no explicit version override.
+	ifNoneMatch := ""
+	if opts.CheckOnly && opts.Version == "" && prevState.ETag != "" &&
+		prevState.Source == sourceURL && prevState.Channel == channel &&
+		prevState.LatestTag != "" {
+		ifNoneMatch = prevState.ETag
+	}
+
+	rel, sourceDesc, etag, notModified, err := fetchReleaseConditional(
+		opts.Source, opts.Version, channel, ifNoneMatch)
+	if err != nil {
+		if opts.CheckOnly && errors.Is(err, errNoStableRelease) {
+			res := Result{
+				Source:    sourceDesc,
+				Channel:   channel,
+				CheckOnly: true,
+			}
+			for _, comp := range components {
+				cur := ""
+				switch comp {
+				case "cli":
+					cur = version.Version
+				case "sdk":
+					cur = detectInstalledSDKVersion(opts.SDKStore)
+				case "editor":
+					cur, _ = DetectInstalledEditorVersion(opts.OS, opts.AppDir)
+				}
+				res.Components = append(res.Components, ComponentReport{
+					Component:      comp,
+					CurrentVersion: cur,
+					SkippedReason:  "no stable release published yet (try --channel rc)",
+				})
+			}
+			nextState := prevState
+			nextState.LastCheckedAt = time.Now().UTC().Format(time.RFC3339)
+			nextState.Source = sourceDesc
+			nextState.Channel = channel
+			if etag != "" {
+				nextState.ETag = etag
+			}
+			nextState.LastError = ""
+			nextState.EditorUpdateAvail = false
+			nextState.SDKUpdateAvail = false
+			nextState.CLIUpdateAvail = false
+			nextState.Components = res.Components
+			_ = SaveState(opts.StatePath, nextState)
+			return res, nil
+		}
+		recordErrorState(opts.StatePath, prevState, sourceURL, channel, err)
+		return Result{}, err
+	}
+
+	if notModified {
+		res := buildCachedCheckResult(prevState, opts, components)
+		prevState.LastCheckedAt = time.Now().UTC().Format(time.RFC3339)
+		prevState.LastError = ""
+		prevState.Components = res.Components
+		updateStateFlags(&prevState, res.Components)
+		_ = SaveState(opts.StatePath, prevState)
+		return res, nil
+	}
+
+	checksums := loadChecksums(rel, opts.AllowUnverified)
+	targetVer := normalizeTag(rel.Tag)
+
+	res := Result{
+		Source:       sourceDesc,
+		Channel:      channel,
+		Tag:          rel.Tag,
+		ReleaseURL:   rel.ReleaseURL,
+		ReleaseNotes: rel.ReleaseNotes,
+		CheckOnly:    opts.CheckOnly,
+	}
+
+	anyUpdated := false
 	for _, comp := range components {
 		var rep ComponentReport
 		switch comp {
@@ -126,36 +331,152 @@ func Run(opts Options) (Result, error) {
 			rep, err = handleEditor(rel, targetVer, checksums, opts)
 		}
 		if err != nil {
+			recordErrorState(opts.StatePath, prevState, sourceDesc, channel, fmt.Errorf("updating %s: %w", comp, err))
 			return Result{}, fmt.Errorf("updating %s: %w", comp, err)
 		}
+		if rep.Updated {
+			anyUpdated = true
+		}
 		res.Components = append(res.Components, rep)
+	}
+
+	nextState := prevState
+	nextState.LastCheckedAt = time.Now().UTC().Format(time.RFC3339)
+	nextState.Source = sourceDesc
+	nextState.Channel = channel
+	if etag != "" {
+		nextState.ETag = etag
+	}
+	nextState.LatestTag = rel.Tag
+	nextState.LatestVersion = targetVer
+	nextState.ReleaseURL = rel.ReleaseURL
+	nextState.ReleaseNotes = rel.ReleaseNotes
+	nextState.LastError = ""
+	nextState.Components = res.Components
+	updateStateFlags(&nextState, res.Components)
+	_ = SaveState(opts.StatePath, nextState)
+
+	if anyUpdated && !opts.CheckOnly && opts.RelaunchPath != "" {
+		if err := relaunchTarget(opts.OS, opts.RelaunchPath, opts.RelaunchArgs); err != nil {
+			return res, fmt.Errorf("update applied, but relaunching %s failed: %w", opts.RelaunchPath, err)
+		}
 	}
 
 	return res, nil
 }
 
-// FetchRelease queries GitLab, GitHub, or a custom manifest URL for the
-// latest release or opts.Version.
-func FetchRelease(source, wantedTag string) (Release, string, error) {
-	var kind, url string
+func recordErrorState(statePath string, prev State, source, channel string, err error) {
+	prev.LastCheckedAt = time.Now().UTC().Format(time.RFC3339)
+	if source != "" {
+		prev.Source = source
+	}
+	if channel != "" {
+		prev.Channel = channel
+	}
+	prev.LastError = err.Error()
+	_ = SaveState(statePath, prev)
+}
+
+func updateStateFlags(st *State, reports []ComponentReport) {
+	for _, r := range reports {
+		avail := r.UpdateNeeded && !r.Updated && r.SkippedReason == ""
+		switch r.Component {
+		case "editor":
+			if r.Updated {
+				st.CurrentEditorVersion = r.LatestVersion
+			} else if r.CurrentVersion != "" {
+				st.CurrentEditorVersion = r.CurrentVersion
+			}
+			st.EditorUpdateAvail = avail
+		case "sdk":
+			st.SDKUpdateAvail = avail
+		case "cli":
+			st.CLIUpdateAvail = avail
+		}
+	}
+}
+
+func buildCachedCheckResult(prev State, opts Options, components []string) Result {
+	targetVer := prev.LatestVersion
+	if targetVer == "" {
+		targetVer = normalizeTag(prev.LatestTag)
+	}
+	res := Result{
+		Source:       prev.Source,
+		Channel:      opts.Channel,
+		Tag:          prev.LatestTag,
+		ReleaseURL:   prev.ReleaseURL,
+		ReleaseNotes: prev.ReleaseNotes,
+		NotModified:  true,
+		CheckOnly:    true,
+	}
+	prevByComp := make(map[string]ComponentReport, len(prev.Components))
+	for _, c := range prev.Components {
+		prevByComp[c.Component] = c
+	}
+	for _, comp := range components {
+		rep := prevByComp[comp]
+		rep.Component = comp
+		rep.LatestVersion = targetVer
+		switch comp {
+		case "cli":
+			rep.CurrentVersion = version.Version
+			rep.UpdateNeeded = needsUpdate(rep.CurrentVersion, targetVer)
+		case "sdk":
+			rep.CurrentVersion = detectInstalledSDKVersion(opts.SDKStore)
+			rep.UpdateNeeded = rep.CurrentVersion == "" || needsUpdate(rep.CurrentVersion, targetVer)
+		case "editor":
+			curVer, _ := DetectInstalledEditorVersion(opts.OS, opts.AppDir)
+			rep.CurrentVersion = curVer
+			rep.UpdateNeeded = curVer == "" || needsUpdate(curVer, targetVer)
+		}
+		res.Components = append(res.Components, rep)
+	}
+	return res
+}
+
+func resolveSource(source string) (url, kind string, err error) {
 	switch strings.ToLower(source) {
 	case "", "gitlab":
-		kind = "gitlab"
-		url = DefaultGitLabAPI
+		return DefaultGitLabAPI, "gitlab", nil
 	case "github":
-		kind = "github"
-		url = DefaultGitHubAPI
+		return DefaultGitHubAPI, "github", nil
 	default:
 		if !strings.HasPrefix(source, "http://") && !strings.HasPrefix(source, "https://") {
-			return Release{}, "", fmt.Errorf("unsupported update source %q (use gitlab, github, or an http(s) URL)", source)
+			return "", "", fmt.Errorf("unsupported update source %q (use gitlab, github, or an http(s) URL)", source)
 		}
-		kind = "manifest"
-		url = source
+		if err := sdk.ValidateDownloadURL(source); err != nil {
+			return "", "", err
+		}
+		return source, "manifest", nil
+	}
+}
+
+// FetchRelease queries GitLab, GitHub, or a custom manifest URL for the
+// latest release or wantedTag (using the stable channel unless wantedTag is set).
+func FetchRelease(source, wantedTag string) (Release, string, error) {
+	rel, url, _, _, err := fetchReleaseConditional(source, wantedTag, ChannelStable, "")
+	return rel, url, err
+}
+
+// FetchReleaseForChannel queries a release source filtered by channel ("stable" or "rc").
+func FetchReleaseForChannel(source, wantedTag, channel string) (Release, string, error) {
+	rel, url, _, _, err := fetchReleaseConditional(source, wantedTag, NormalizeChannel(channel), "")
+	return rel, url, err
+}
+
+func fetchReleaseConditional(source, wantedTag, channel, ifNoneMatch string) (Release, string, string, bool, error) {
+	url, kind, err := resolveSource(source)
+	if err != nil {
+		return Release{}, "", "", false, err
 	}
 
-	body, err := httpGetBytes(url)
+	body, etag, status, err := httpGetBytesConditional(url, ifNoneMatch)
 	if err != nil {
-		return Release{}, url, err
+		return Release{}, url, "", false, err
+	}
+	if status == http.StatusNotModified {
+		return Release{}, url, etag, true, nil
 	}
 
 	var releases []Release
@@ -168,31 +489,44 @@ func FetchRelease(source, wantedTag string) (Release, string, error) {
 		releases, err = parseManifest(body)
 	}
 	if err != nil {
-		return Release{}, url, err
+		return Release{}, url, etag, false, err
 	}
 	if len(releases) == 0 {
-		return Release{}, url, fmt.Errorf("no releases found at %s", url)
+		return Release{}, url, etag, false, fmt.Errorf("no releases found at %s", url)
 	}
 
 	if wantedTag != "" {
 		want := normalizeTag(wantedTag)
 		for _, r := range releases {
 			if r.Tag == wantedTag || normalizeTag(r.Tag) == want {
-				return r, url, nil
+				return r, url, etag, false, nil
 			}
 		}
-		return Release{}, url, fmt.Errorf("release %q not found at %s", wantedTag, url)
+		return Release{}, url, etag, false, fmt.Errorf("release %q not found at %s", wantedTag, url)
 	}
 
-	return releases[0], url, nil
+	if channel == ChannelStable {
+		for _, r := range releases {
+			if !r.Prerelease && !isPrereleaseTag(r.Tag) {
+				return r, url, etag, false, nil
+			}
+		}
+		return Release{}, url, etag, false, fmt.Errorf("%w at %s (try --channel rc)", errNoStableRelease, url)
+	}
+
+	return releases[0], url, etag, false, nil
 }
 
 func parseGitLabReleases(body []byte) ([]Release, error) {
 	var raw []struct {
-		TagName    string `json:"tag_name"`
-		Name       string `json:"name"`
-		ReleasedAt string `json:"released_at"`
-		Assets     struct {
+		TagName     string `json:"tag_name"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		ReleasedAt  string `json:"released_at"`
+		Links       struct {
+			Self string `json:"self"`
+		} `json:"_links"`
+		Assets struct {
 			Links []struct {
 				Name string `json:"name"`
 				URL  string `json:"url"`
@@ -205,9 +539,12 @@ func parseGitLabReleases(body []byte) ([]Release, error) {
 	out := make([]Release, 0, len(raw))
 	for _, r := range raw {
 		rel := Release{
-			Tag:         r.TagName,
-			Name:        r.Name,
-			PublishedAt: r.ReleasedAt,
+			Tag:          r.TagName,
+			Name:         r.Name,
+			PublishedAt:  r.ReleasedAt,
+			ReleaseURL:   r.Links.Self,
+			ReleaseNotes: r.Description,
+			Prerelease:   isPrereleaseTag(r.TagName),
 		}
 		for _, l := range r.Assets.Links {
 			rel.Assets = append(rel.Assets, Asset{Name: l.Name, URL: l.URL})
@@ -221,8 +558,11 @@ func parseGitHubReleases(body []byte) ([]Release, error) {
 	var raw []struct {
 		TagName     string `json:"tag_name"`
 		Name        string `json:"name"`
+		Body        string `json:"body"`
+		HTMLURL     string `json:"html_url"`
 		PublishedAt string `json:"published_at"`
 		Draft       bool   `json:"draft"`
+		Prerelease  bool   `json:"prerelease"`
 		Assets      []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
@@ -237,9 +577,12 @@ func parseGitHubReleases(body []byte) ([]Release, error) {
 			continue
 		}
 		rel := Release{
-			Tag:         r.TagName,
-			Name:        r.Name,
-			PublishedAt: r.PublishedAt,
+			Tag:          r.TagName,
+			Name:         r.Name,
+			PublishedAt:  r.PublishedAt,
+			ReleaseURL:   r.HTMLURL,
+			ReleaseNotes: r.Body,
+			Prerelease:   r.Prerelease || isPrereleaseTag(r.TagName),
 		}
 		for _, a := range r.Assets {
 			rel.Assets = append(rel.Assets, Asset{Name: a.Name, URL: a.BrowserDownloadURL})
@@ -270,7 +613,6 @@ func parseManifest(body []byte) ([]Release, error) {
 		return nil, fmt.Errorf("parse release manifest: %w", err)
 	}
 	if single.Tag == "" && len(single.Assets) == 0 {
-		// Might be GitLab single release array if empty, return empty.
 		return nil, nil
 	}
 	return []Release{single}, nil
@@ -304,13 +646,198 @@ func loadChecksums(rel Release, allowUnverified bool) map[string]string {
 	return sums
 }
 
+func detectInstalledSDKVersion(sdkStore string) string {
+	curPath, err := sdk.CurrentPath(sdkStore)
+	if err != nil {
+		return ""
+	}
+	if raw, err := os.ReadFile(filepath.Join(curPath, "sdk-manifest.json")); err == nil {
+		var meta sdk.Manifest
+		if json.Unmarshal(raw, &meta) == nil && meta.Version != "" {
+			return meta.Version
+		}
+	}
+	return ""
+}
+
+// DetectInstalledEditorVersion inspects the installed Mercury Editor directory
+// (Contents/Info.plist on macOS, version.json on Linux/Windows) and returns its
+// version string and installation path.
+func DetectInstalledEditorVersion(goos, appDir string) (string, string) {
+	if goos == "darwin" {
+		var candidates []string
+		if appDir != "" {
+			if strings.HasSuffix(appDir, ".app") {
+				candidates = append(candidates, appDir)
+			} else {
+				candidates = append(candidates, filepath.Join(appDir, "Mercury Editor.app"))
+			}
+		} else {
+			candidates = append(candidates, "/Applications/Mercury Editor.app")
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				candidates = append(candidates, filepath.Join(home, "Applications", "Mercury Editor.app"))
+			}
+		}
+		for _, bundle := range candidates {
+			plist := filepath.Join(bundle, "Contents", "Info.plist")
+			if v := readPlistVersion(plist); v != "" {
+				return v, bundle
+			}
+		}
+		return "", ""
+	}
+
+	targetDir := appDir
+	if targetDir == "" {
+		if goos == "windows" {
+			if local := os.Getenv("LOCALAPPDATA"); local != "" {
+				targetDir = filepath.Join(local, "Mercury", "Editor")
+			}
+		} else {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				targetDir = filepath.Join(home, ".local", "share", "mercury", "editor")
+			}
+		}
+	}
+	if targetDir == "" {
+		return "", ""
+	}
+	if v := readVersionJSON(filepath.Join(targetDir, "version.json")); v != "" {
+		return v, targetDir
+	}
+	return "", ""
+}
+
+func readPlistVersion(plistPath string) string {
+	data, err := os.ReadFile(plistPath)
+	if err != nil {
+		return ""
+	}
+	content := string(data)
+	for _, key := range []string{"CFBundleShortVersionString", "CFBundleVersion"} {
+		marker := "<key>" + key + "</key>"
+		idx := strings.Index(content, marker)
+		if idx < 0 {
+			continue
+		}
+		rest := content[idx+len(marker):]
+		start := strings.Index(rest, "<string>")
+		if start < 0 {
+			continue
+		}
+		rest = rest[start+len("<string>"):]
+		end := strings.Index(rest, "</string>")
+		if end < 0 {
+			continue
+		}
+		v := strings.TrimSpace(rest[:end])
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func readVersionJSON(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		Version string `json:"version"`
+		Tag     string `json:"tag"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	if payload.Version != "" {
+		return strings.TrimSpace(payload.Version)
+	}
+	return strings.TrimSpace(payload.Tag)
+}
+
+func writeVersionJSON(dir, ver, tag string) error {
+	payload := map[string]string{
+		"version": ver,
+		"tag":     tag,
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "version.json"), append(raw, '\n'), 0o644)
+}
+
+func waitForPIDExit(pid int, timeout time.Duration) error {
+	if pid <= 0 {
+		return nil
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if !discovery.IsProcessAlive(pid) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out after %s waiting for Mercury Editor (PID %d) to exit", timeout.Round(time.Second), pid)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func ensureNoRunningEditor(opts Options) error {
+	if opts.WaitPID > 0 {
+		return waitForPIDExit(opts.WaitPID, opts.WaitTimeout)
+	}
+	if opts.Force {
+		return nil
+	}
+	var live []discovery.Instance
+	var err error
+	if opts.InstancesDir != "" {
+		live, err = discovery.ListLiveInDir(opts.InstancesDir)
+	} else {
+		live, err = discovery.ListLive()
+	}
+	if err != nil || len(live) == 0 {
+		return nil
+	}
+	pids := make([]string, 0, len(live))
+	for _, inst := range live {
+		pids = append(pids, strconv.Itoa(inst.PID))
+	}
+	return fmt.Errorf("Mercury Editor is currently running (PID %s); close it before updating, or pass --wait-pid %s (or --force)",
+		strings.Join(pids, ", "), pids[0])
+}
+
+func relaunchTarget(goos, target string, args []string) error {
+	var cmd *exec.Cmd
+	if goos == "darwin" && strings.HasSuffix(target, ".app") {
+		openArgs := []string{"-a", target}
+		if len(args) > 0 {
+			openArgs = append(openArgs, "--args")
+			openArgs = append(openArgs, args...)
+		}
+		cmd = exec.Command("open", openArgs...)
+	} else {
+		cmd = exec.Command(target, args...)
+	}
+	return cmd.Start()
+}
+
 func handleCLI(rel Release, targetVer string, checksums map[string]string, opts Options) (ComponentReport, error) {
 	curVer := version.Version
+	needed := needsUpdate(curVer, targetVer)
+	if opts.Version != "" {
+		needed = normalizeTag(curVer) != targetVer
+	}
 	rep := ComponentReport{
 		Component:      "cli",
 		CurrentVersion: curVer,
 		LatestVersion:  targetVer,
-		UpdateNeeded:   needsUpdate(curVer, targetVer),
+		UpdateNeeded:   needed,
 	}
 
 	asset, ok := matchCLIAsset(rel.Assets, opts.OS, opts.Arch)
@@ -392,21 +919,17 @@ func handleCLI(rel Release, targetVer string, checksums map[string]string, opts 
 }
 
 func handleSDK(rel Release, targetVer string, checksums map[string]string, opts Options) (ComponentReport, error) {
-	curVer := ""
-	if curPath, err := sdk.CurrentPath(opts.SDKStore); err == nil {
-		if raw, err := os.ReadFile(filepath.Join(curPath, "sdk-manifest.json")); err == nil {
-			var meta sdk.Manifest
-			if json.Unmarshal(raw, &meta) == nil {
-				curVer = meta.Version
-			}
-		}
+	curVer := detectInstalledSDKVersion(opts.SDKStore)
+	needed := curVer == "" || needsUpdate(curVer, targetVer)
+	if opts.Version != "" {
+		needed = normalizeTag(curVer) != targetVer
 	}
 
 	rep := ComponentReport{
 		Component:      "sdk",
 		CurrentVersion: curVer,
 		LatestVersion:  targetVer,
-		UpdateNeeded:   curVer == "" || needsUpdate(curVer, targetVer),
+		UpdateNeeded:   needed,
 	}
 
 	asset, ok := matchSDKAsset(rel.Assets, opts.OS, opts.Arch)
@@ -436,10 +959,17 @@ func handleSDK(rel Release, targetVer string, checksums map[string]string, opts 
 }
 
 func handleEditor(rel Release, targetVer string, checksums map[string]string, opts Options) (ComponentReport, error) {
+	curVer, detectedPath := DetectInstalledEditorVersion(opts.OS, opts.AppDir)
+	needed := curVer == "" || needsUpdate(curVer, targetVer)
+	if opts.Version != "" {
+		needed = normalizeTag(curVer) != targetVer
+	}
 	rep := ComponentReport{
-		Component:     "editor",
-		LatestVersion: targetVer,
-		UpdateNeeded:  true,
+		Component:      "editor",
+		CurrentVersion: curVer,
+		LatestVersion:  targetVer,
+		UpdateNeeded:   needed,
+		TargetPath:     detectedPath,
 	}
 
 	asset, ok := matchEditorAsset(rel.Assets, opts.OS, opts.Arch)
@@ -450,7 +980,7 @@ func handleEditor(rel Release, targetVer string, checksums map[string]string, op
 	rep.AssetName = asset.Name
 	rep.AssetURL = asset.URL
 
-	if opts.CheckOnly {
+	if opts.CheckOnly || !rep.UpdateNeeded {
 		return rep, nil
 	}
 
@@ -459,6 +989,7 @@ func handleEditor(rel Release, targetVer string, checksums map[string]string, op
 		return rep, fmt.Errorf("no SHA-256 checksum found for %s (pass --allow-unverified to bypass)", asset.Name)
 	}
 
+	// Download & verify before waiting on editor exit so downtime is minimal.
 	tmpDir, err := os.MkdirTemp("", "mercury-editor-update-*")
 	if err != nil {
 		return rep, err
@@ -483,29 +1014,48 @@ func handleEditor(rel Release, targetVer string, checksums map[string]string, op
 		return rep, err
 	}
 
+	// Ensure no running Mercury Editor holds files open before atomic swap.
+	if err := ensureNoRunningEditor(opts); err != nil {
+		return rep, err
+	}
+
 	appDir := opts.AppDir
 	if opts.OS == "darwin" {
 		if appDir == "" {
-			appDir = "/Applications"
+			if detectedPath != "" {
+				appDir = filepath.Dir(detectedPath)
+			} else {
+				appDir = "/Applications"
+			}
 		}
 		srcApp, err := findDirByName(extractDir, "Mercury Editor.app")
 		if err != nil {
 			return rep, err
 		}
-		destApp := filepath.Join(appDir, "Mercury Editor.app")
+		destApp := appDir
+		if !strings.HasSuffix(destApp, ".app") {
+			destApp = filepath.Join(appDir, "Mercury Editor.app")
+		}
 		if err := replaceDirAtomically(destApp, srcApp); err != nil {
 			return rep, err
 		}
 		rep.TargetPath = destApp
 	} else {
 		if appDir == "" {
-			home, _ := os.UserHomeDir()
-			appDir = filepath.Join(home, ".local", "share", "mercury", "editor")
+			if opts.OS == "windows" {
+				appDir = filepath.Join(os.Getenv("LOCALAPPDATA"), "Mercury", "Editor")
+			} else {
+				home, _ := os.UserHomeDir()
+				appDir = filepath.Join(home, ".local", "share", "mercury", "editor")
+			}
 		}
 		srcRoot := extractDir
 		entries, _ := os.ReadDir(extractDir)
 		if len(entries) == 1 && entries[0].IsDir() {
 			srcRoot = filepath.Join(extractDir, entries[0].Name())
+		}
+		if readVersionJSON(filepath.Join(srcRoot, "version.json")) == "" {
+			_ = writeVersionJSON(srcRoot, targetVer, rel.Tag)
 		}
 		if err := replaceDirAtomically(appDir, srcRoot); err != nil {
 			return rep, err
@@ -800,15 +1350,37 @@ func parseSemverParts(v string) [3]int {
 	return out
 }
 
-func httpGetBytes(url string) ([]byte, error) {
+func httpGetBytes(rawURL string) ([]byte, error) {
+	body, _, _, err := httpGetBytesConditional(rawURL, "")
+	return body, err
+}
+
+func httpGetBytesConditional(rawURL, ifNoneMatch string) ([]byte, string, int, error) {
+	if err := sdk.ValidateDownloadURL(rawURL); err != nil {
+		return nil, "", 0, err
+	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", 0, err
+	}
+	req.Header.Set("User-Agent", sdk.UserAgent())
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
+	etag := resp.Header.Get("ETag")
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, etag, resp.StatusCode, nil
 	}
-	return io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, etag, resp.StatusCode, fmt.Errorf("GET %s returned HTTP %d", rawURL, resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	return body, etag, resp.StatusCode, err
 }

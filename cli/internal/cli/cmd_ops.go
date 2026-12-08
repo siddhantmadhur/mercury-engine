@@ -269,20 +269,30 @@ func newSDKCmd(app *App) *cobra.Command {
 }
 
 func newUpdateCmd(app *App) *cobra.Command {
-	var checkOnly, allowUnverified bool
-	var ver, component, source, appDir string
+	var checkOnly, allowUnverified, quiet, force bool
+	var waitPID int
+	var ver, component, source, appDir, channel, relaunch, relaunchProject string
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Check for and install Mercury CLI, SDK, and Editor updates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var relaunchArgs []string
+			if relaunchProject != "" {
+				relaunchArgs = append(relaunchArgs, relaunchProject)
+			}
 			res, err := update.Run(update.Options{
 				Source:          source,
 				Version:         ver,
+				Channel:         channel,
 				Component:       component,
 				CheckOnly:       checkOnly,
 				AllowUnverified: allowUnverified,
+				Force:           force,
 				AppDir:          appDir,
+				WaitPID:         waitPID,
+				RelaunchPath:    relaunch,
+				RelaunchArgs:    relaunchArgs,
 			})
 			if err != nil {
 				return err
@@ -290,7 +300,18 @@ func newUpdateCmd(app *App) *cobra.Command {
 			if app.JSON {
 				return app.writeJSON(res)
 			}
-			fmt.Fprintf(app.Stdout, "Release %s (from %s)\n", res.Tag, res.Source)
+			if quiet {
+				return nil
+			}
+			cachedNote := ""
+			if res.NotModified {
+				cachedNote = " [cached]"
+			}
+			tagLabel := res.Tag
+			if tagLabel == "" {
+				tagLabel = "(none)"
+			}
+			fmt.Fprintf(app.Stdout, "Release %s (channel %s, from %s)%s\n", tagLabel, res.Channel, res.Source, cachedNote)
 			tw := newTabWriter(app.Stdout)
 			fmt.Fprintln(tw, "COMPONENT\tCURRENT\tLATEST\tSTATUS\tDETAIL")
 			for _, c := range res.Components {
@@ -318,10 +339,48 @@ func newUpdateCmd(app *App) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "Check for updates without downloading or installing")
 	cmd.Flags().StringVar(&ver, "version", "", "Specific release tag to install")
+	cmd.Flags().StringVar(&channel, "channel", "", "Release channel: stable (default) or rc")
 	cmd.Flags().StringVar(&component, "component", "all", "Component to update: all, cli, editor, or sdk")
 	cmd.Flags().StringVar(&source, "source", "gitlab", "Release source: gitlab (default), github, or custom manifest URL")
 	cmd.Flags().StringVar(&appDir, "app-dir", "", "Target installation directory for Mercury Editor")
+	cmd.Flags().IntVar(&waitPID, "wait-pid", 0, "Wait for the given editor PID to exit before applying an editor update")
+	cmd.Flags().StringVar(&relaunch, "relaunch", "", "Path to Mercury Editor app/binary to relaunch after applying an update")
+	cmd.Flags().StringVar(&relaunchProject, "relaunch-project", "", "Optional .mproj path to pass when relaunching Mercury Editor")
+	cmd.Flags().BoolVar(&force, "force", false, "Apply editor updates even if a running Mercury Editor instance is detected")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "Suppress non-error output (still updates cached updater state)")
 	cmd.Flags().BoolVar(&allowUnverified, "allow-unverified", false, "Allow updates without SHA-256 verification")
+
+	cmd.AddCommand(&cobra.Command{
+		Use:   "status",
+		Short: "Show cached update check status without contacting the network",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st, err := update.LoadState("")
+			if err != nil {
+				if os.IsNotExist(err) {
+					if app.JSON {
+						return app.writeJSON(map[string]any{"checked": false})
+					}
+					fmt.Fprintln(app.Stdout, "No update check recorded yet. Run `mercury update --check`.")
+					return nil
+				}
+				return err
+			}
+			if app.JSON {
+				return app.writeJSON(st)
+			}
+			fmt.Fprintf(app.Stdout, "Last checked: %s\n", st.LastCheckedAt)
+			fmt.Fprintf(app.Stdout, "Channel:      %s\n", st.Channel)
+			fmt.Fprintf(app.Stdout, "Latest:       %s (%s)\n", st.LatestVersion, st.LatestTag)
+			if st.CurrentEditorVersion != "" {
+				fmt.Fprintf(app.Stdout, "Editor:       %s (update available: %t)\n", st.CurrentEditorVersion, st.EditorUpdateAvail)
+			}
+			if st.LastError != "" {
+				fmt.Fprintf(app.Stdout, "Last error:   %s\n", st.LastError)
+			}
+			return nil
+		},
+	})
 	return cmd
 }
 

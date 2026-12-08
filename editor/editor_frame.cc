@@ -34,6 +34,7 @@
 #include "dialogs.h"
 #include "editor_icons.h"
 #include "extension.h"
+#include "updater.h"
 #include "wx_theme.h"
 
 #if defined(__APPLE__)
@@ -94,6 +95,7 @@ enum MenuId {
   kIdWinDockAll,
   kIdWinResetLayout,
   kIdHelpCrashReports,
+  kIdHelpCheckForUpdates,
 
   kIdCreateBase = wxID_HIGHEST + 300,
 };
@@ -367,6 +369,18 @@ EditorFrame::EditorFrame(EditorScene& scene,
     });
   }
 
+  CallAfter([this]() {
+    if (closing_) return;
+    const auto state = EditorUpdater::LoadState();
+    if (state.loaded && state.editor_update_available) {
+      available_update_version_ =
+          state.latest_tag.empty() ? state.latest_version : state.latest_tag;
+    }
+    if (EditorUpdater::ShouldAutoCheck(scene_.Settings(), state)) {
+      EditorUpdater::LaunchUpdateCheck(scene_.Settings());
+    }
+  });
+
   scene_.SetPanelCaptureHooks(
       [this]() {
         std::vector<EditorScene::PanelInfo> list;
@@ -445,6 +459,18 @@ EditorFrame::EditorFrame(EditorScene& scene,
 }
 
 EditorFrame::~EditorFrame() {
+  CallAfter([this]() {
+    if (closing_) return;
+    const auto state = EditorUpdater::LoadState();
+    if (state.loaded && state.editor_update_available) {
+      available_update_version_ =
+          state.latest_tag.empty() ? state.latest_version : state.latest_tag;
+    }
+    if (EditorUpdater::ShouldAutoCheck(scene_.Settings(), state)) {
+      EditorUpdater::LaunchUpdateCheck(scene_.Settings());
+    }
+  });
+
   scene_.SetPanelCaptureHooks({}, {});
   DestroyChildFrames();
   aui_.UnInit();
@@ -473,8 +499,7 @@ void EditorFrame::DestroyChildFrames() {
     input_actions_frame_ = nullptr;
   }
   if (animator_frame_) {
-    CaptureWindowGeometry(*animator_frame_,
-                          scene_.Settings().animator_window);
+    CaptureWindowGeometry(*animator_frame_, scene_.Settings().animator_window);
     animator_frame_->ClearOnClosed();
     animator_frame_->Destroy();
     animator_frame_ = nullptr;
@@ -589,6 +614,7 @@ void EditorFrame::BuildMenuBar() {
   mb->Append(window_menu_, "&Window");
 
   auto* help_menu = new wxMenu();
+  help_menu->Append(kIdHelpCheckForUpdates, "Check for Updates...");
   help_menu->Append(kIdHelpCrashReports, "Crash Reports...");
   help_menu->AppendSeparator();
   help_menu->Append(wxID_ABOUT, "About Mercury Editor");
@@ -697,8 +723,7 @@ void EditorFrame::BuildAuiPanes() {
       [this](bool show) { ShowUIBuilderPopout(show); });
   input_actions_panel_->SetOnPopout(
       [this](bool show) { ShowInputActionsPopout(show); });
-  animator_panel_->SetOnPopout(
-      [this](bool show) { ShowAnimatorPopout(show); });
+  animator_panel_->SetOnPopout([this](bool show) { ShowAnimatorPopout(show); });
 
   aui_.AddPane(toolbar_, wxAuiPaneInfo()
                              .Name("toolbar")
@@ -814,18 +839,17 @@ void EditorFrame::BuildAuiPanes() {
                    .PinButton(true)
                    .CloseButton(true));
 
-  aui_.AddPane(animator_panel_,
-               wxAuiPaneInfo()
-                   .Name("animator")
-                   .Caption("Animator")
-                   .Bottom()
-                   .Layer(2)
-                   .BestSize(wxSize(980, 400))
-                   .MinSize(wxSize(520, 280))
-                   .Show(scene_.Settings().show_animator &&
-                         !scene_.Settings().popout_animator)
-                   .PinButton(true)
-                   .CloseButton(true));
+  aui_.AddPane(animator_panel_, wxAuiPaneInfo()
+                                    .Name("animator")
+                                    .Caption("Animator")
+                                    .Bottom()
+                                    .Layer(2)
+                                    .BestSize(wxSize(980, 400))
+                                    .MinSize(wxSize(520, 280))
+                                    .Show(scene_.Settings().show_animator &&
+                                          !scene_.Settings().popout_animator)
+                                    .PinButton(true)
+                                    .CloseButton(true));
 
   aui_.Update();
   default_perspective_ = aui_.SavePerspective();
@@ -982,6 +1006,14 @@ void EditorFrame::SetupMenuBindings() {
         if (on_trust_systems_) on_trust_systems_();
       },
       kIdProjectTrustSystems);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent&) {
+        ShowCheckForUpdatesDialog(this, scene_, [this]() {
+          if (on_exit_app_) on_exit_app_();
+        });
+      },
+      kIdHelpCheckForUpdates);
   Bind(
       wxEVT_MENU, [this](wxCommandEvent&) { ShowCrashReportsDialog(this); },
       kIdHelpCrashReports);
@@ -1182,8 +1214,7 @@ void EditorFrame::DockAllFloatingPanels() {
     }
   }
   if (animator_frame_) {
-    CaptureWindowGeometry(*animator_frame_,
-                          scene_.Settings().animator_window);
+    CaptureWindowGeometry(*animator_frame_, scene_.Settings().animator_window);
     animator_frame_->ClearOnClosed();
     animator_frame_->Destroy();
     animator_frame_ = nullptr;
@@ -1416,8 +1447,7 @@ void EditorFrame::ShowAnimatorPopout(bool show) {
           DockPane("animator");
         }
       });
-      RestoreWindowGeometry(*animator_frame_,
-                            scene_.Settings().animator_window,
+      RestoreWindowGeometry(*animator_frame_, scene_.Settings().animator_window,
                             wxSize(1120, 680));
       animator_frame_->Bind(wxEVT_MOVE, [this](wxMoveEvent& evt) {
         if (!closing_ && animator_frame_ &&
@@ -1819,6 +1849,18 @@ void EditorFrame::RefreshToolbarAndStatus() {
     }
   }
 
+  if (!status_synced_once_ ||
+      now - last_update_state_poll_ >= std::chrono::seconds(10)) {
+    last_update_state_poll_ = now;
+    const auto st = EditorUpdater::LoadState();
+    if (st.loaded && st.editor_update_available) {
+      available_update_version_ =
+          st.latest_tag.empty() ? st.latest_version : st.latest_tag;
+    } else {
+      available_update_version_.clear();
+    }
+  }
+
   if (auto* sb = GetStatusBar()) {
     const char* hint = scene_.GetHintText();
     const std::string hint_str = hint ? hint : "";
@@ -1826,8 +1868,11 @@ void EditorFrame::RefreshToolbarAndStatus() {
       sb->SetStatusText(wxString::FromUTF8(hint_str), 0);
       last_status_hint_ = hint_str;
     }
-    const std::string proj_name =
+    std::string proj_name =
         scene_.GetProject() ? scene_.GetProject()->GetName() : "No Project";
+    if (!available_update_version_.empty()) {
+      proj_name += "  |  Update " + available_update_version_;
+    }
     if (!status_synced_once_ || proj_name != last_status_proj_) {
       sb->SetStatusText(wxString::FromUTF8(proj_name), 1);
       last_status_proj_ = proj_name;

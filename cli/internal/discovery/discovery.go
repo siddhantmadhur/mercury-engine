@@ -71,6 +71,11 @@ func InstancesDir() (string, error) {
 	return filepath.Join(cfg, "instances"), nil
 }
 
+// IsProcessAlive reports whether a process with the given PID exists.
+func IsProcessAlive(pid int) bool {
+	return isProcessAlive(pid)
+}
+
 // ListLive reads all instance descriptors from InstancesDir, prunes stale
 // descriptors whose PIDs are no longer alive, and returns the remaining ones
 // sorted by PID.

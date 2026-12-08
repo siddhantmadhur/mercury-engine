@@ -36,6 +36,7 @@
 #include "project_trust.h"
 #include "scripting/type_registry.h"
 #include "templates.h"
+#include "updater.h"
 #include "version.h"
 #include "wx_theme.h"
 
@@ -973,6 +974,86 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   rpc->SetSizer(rpc_box);
   notebook->AddPage(rpc, "CLI / gRPC");
 
+  // ---- Updates tab: CLI-driven update checking (no resident daemon). ----
+  auto* updates = new wxPanel(notebook);
+  auto* updates_box = new wxBoxSizer(wxVERTICAL);
+
+  auto* auto_check_cb = new wxCheckBox(
+      updates, wxID_ANY, "Check for updates automatically on startup");
+  auto_check_cb->SetName("updates_auto_check");
+  auto_check_cb->SetValue(scene.Settings().auto_check_updates);
+  auto_check_cb->SetToolTip(
+      "Runs `mercury update --check` once at startup when the cached check is "
+      "older than the configured interval (no background daemon is kept "
+      "running).");
+
+  auto* upd_grid = new wxFlexGridSizer(2, 8, 10);
+  upd_grid->AddGrowableCol(1, 1);
+
+  auto* ch_lbl = new wxStaticText(updates, wxID_ANY, "Release Channel:");
+  auto* ch_choice = new wxChoice(updates, wxID_ANY);
+  ch_choice->SetName("updates_channel");
+  ch_choice->Append("Stable");
+  ch_choice->Append("Release Candidate (rc)");
+  ch_choice->SetSelection(scene.Settings().update_channel == "rc" ? 1 : 0);
+
+  auto* interval_lbl =
+      new wxStaticText(updates, wxID_ANY, "Check Interval (hours):");
+  auto* interval_ctrl = new wxSpinCtrl(
+      updates, wxID_ANY, "4", wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS,
+      1, 168, std::clamp(scene.Settings().update_check_interval_hours, 1, 168));
+  interval_ctrl->SetName("updates_interval");
+
+  upd_grid->Add(ch_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  upd_grid->Add(ch_choice, 1, wxEXPAND);
+  upd_grid->Add(interval_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  upd_grid->Add(interval_ctrl, 0);
+
+  auto* upd_status = new wxStaticText(updates, wxID_ANY, wxEmptyString);
+  upd_status->SetName("updates_status");
+  auto* upd_check_btn = new wxButton(updates, wxID_ANY, "Check Now");
+  ApplyButtonPadding(upd_check_btn, 8);
+
+  auto refresh_upd_status = [upd_status]() {
+    const auto st = EditorUpdater::LoadState();
+    if (!st.loaded) {
+      upd_status->SetLabel("Status: Never checked yet.");
+    } else if (!st.last_error.empty()) {
+      upd_status->SetLabel("Last check error: " +
+                           wxString::FromUTF8(st.last_error));
+    } else if (st.editor_update_available && !st.latest_version.empty()) {
+      upd_status->SetLabel(
+          "Update available: v" + wxString::FromUTF8(st.latest_version) +
+          " (last checked " + wxString::FromUTF8(st.last_checked_at) + ")");
+    } else {
+      upd_status->SetLabel("Up to date (latest: " +
+                           wxString::FromUTF8(st.latest_version.empty()
+                                                  ? st.latest_tag
+                                                  : st.latest_version) +
+                           ")");
+    }
+  };
+  refresh_upd_status();
+
+  upd_check_btn->Bind(wxEVT_BUTTON, [&, upd_status](wxCommandEvent&) {
+    EditorSettings preview = scene.Settings();
+    preview.update_channel = ch_choice->GetSelection() == 1 ? "rc" : "stable";
+    std::string err;
+    if (!EditorUpdater::LaunchUpdateCheck(preview, &err)) {
+      upd_status->SetLabel(wxString::FromUTF8(err));
+    } else {
+      upd_status->SetLabel(
+          "Checking for updates via `mercury update --check`...");
+    }
+  });
+
+  updates_box->Add(auto_check_cb, 0, wxALL, 14);
+  updates_box->Add(upd_grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+  updates_box->Add(upd_status, 0, wxLEFT | wxRIGHT | wxTOP, 14);
+  updates_box->Add(upd_check_btn, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+  updates->SetSizer(updates_box);
+  notebook->AddPage(updates, "Updates");
+
   root->Add(notebook, 1, wxEXPAND | wxALL, 14);
 
   auto* btns = new wxBoxSizer(wxHORIZONTAL);
@@ -1000,6 +1081,10 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   scene.Settings().rpc_port = port_ctrl->GetValue();
   scene.Settings().rpc_ephemeral = ephemeral_check->GetValue();
   scene.Settings().rpc_allow_edits = access_choice->GetSelection() == 1;
+  scene.Settings().auto_check_updates = auto_check_cb->GetValue();
+  scene.Settings().update_channel =
+      ch_choice->GetSelection() == 1 ? "rc" : "stable";
+  scene.Settings().update_check_interval_hours = interval_ctrl->GetValue();
   scene.Settings().Save();
   scene.Rpc().ApplySettings();
   return true;
@@ -1507,6 +1592,157 @@ void ShowAboutDialog(wxWindow* parent) {
   dlg.SetSizer(root);
   dlg.SetMinSize(wxSize(500, 380));
   dlg.SetSize(wxSize(560, 440));
+  if (parent) {
+    dlg.CenterOnParent();
+  } else {
+    dlg.CentreOnScreen();
+  }
+  dlg.ShowModal();
+}
+
+void ShowCheckForUpdatesDialog(wxWindow* parent, EditorScene& scene,
+                               std::function<void()> on_quit_for_update) {
+  const EditorVersionInfo info = GetEditorVersionInfo();
+
+  wxDialog dlg(parent, wxID_ANY, "Check for Updates", wxDefaultPosition,
+               wxSize(540, 380), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  dlg.SetName("updates_dialog");
+  auto* root = new wxBoxSizer(wxVERTICAL);
+
+  auto* header = new wxStaticText(&dlg, wxID_ANY, "Mercury Updates");
+  header->SetFont(HeaderFont(13));
+  root->Add(header, 0, wxLEFT | wxRIGHT | wxTOP, 16);
+
+  auto* summary = new wxStaticText(&dlg, wxID_ANY, "");
+  summary->Wrap(500);
+  root->Add(summary, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+
+  auto* meta = new wxStaticText(&dlg, wxID_ANY, "");
+  meta->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  root->Add(meta, 0, wxLEFT | wxRIGHT | wxTOP, 6);
+
+  auto* notes =
+      new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxSize(-1, 140),
+                     wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
+  root->Add(notes, 1, wxEXPAND | wxALL, 12);
+
+  auto* btns = new wxBoxSizer(wxHORIZONTAL);
+  auto* check_btn = new wxButton(&dlg, wxID_ANY, "Check Now");
+  auto* apply_btn = new wxButton(&dlg, wxID_ANY, "Update & Restart");
+  auto* close_btn = new wxButton(&dlg, wxID_OK, "Close");
+  ApplyButtonPadding(check_btn, 10);
+  ApplyButtonPadding(apply_btn, 10);
+  ApplyButtonPadding(close_btn, 12);
+  close_btn->SetDefault();
+  btns->Add(check_btn, 0, wxRIGHT, 8);
+  btns->Add(apply_btn, 0);
+  btns->AddStretchSpacer();
+  btns->Add(close_btn, 0);
+  root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+  auto refresh_ui = [&](bool checking = false) {
+    const auto st = EditorUpdater::LoadState();
+    const bool has_cli = !EditorUpdater::FindMercuryCli().empty();
+    if (checking) {
+      summary->SetLabel("Checking for updates via `mercury update --check`...");
+      apply_btn->Enable(false);
+      return;
+    }
+    if (!st.loaded) {
+      summary->SetLabel(
+          "No update check recorded yet. Click \"Check Now\" to check for "
+          "Mercury Editor, SDK, and CLI updates.");
+      meta->SetLabel("Installed version: " + wxString::FromUTF8(info.version) +
+                     "  |  Channel: " +
+                     wxString::FromUTF8(scene.Settings().update_channel));
+      notes->SetValue(has_cli
+                          ? "Updates are downloaded and verified by the "
+                            "`mercury` CLI."
+                          : "The `mercury` CLI was not found on PATH. Install "
+                            "the CLI to enable one-click updates.");
+      apply_btn->Enable(false);
+      return;
+    }
+
+    if (!st.last_error.empty()) {
+      summary->SetLabel("Last update check failed: " +
+                        wxString::FromUTF8(st.last_error));
+    } else if (st.editor_update_available) {
+      summary->SetLabel("A new version of Mercury Editor is available: " +
+                        wxString::FromUTF8(st.latest_tag.empty()
+                                               ? st.latest_version
+                                               : st.latest_tag));
+    } else {
+      summary->SetLabel("Mercury Editor is up to date.");
+    }
+    meta->SetLabel(
+        "Installed: " + wxString::FromUTF8(info.version) + "  |  Latest: " +
+        wxString::FromUTF8(st.latest_version.empty() ? "-"
+                                                     : st.latest_version) +
+        "  |  Channel: " +
+        wxString::FromUTF8(st.channel.empty() ? scene.Settings().update_channel
+                                              : st.channel) +
+        "  |  Checked: " + wxString::FromUTF8(st.last_checked_at));
+    if (!st.release_notes.empty()) {
+      notes->SetValue(wxString::FromUTF8(st.release_notes));
+    } else if (!st.release_url.empty()) {
+      notes->SetValue("Release URL: " + wxString::FromUTF8(st.release_url));
+    } else {
+      notes->SetValue(
+          "Run `mercury update` in a terminal at any time to update the CLI, "
+          "SDK, and Editor.");
+    }
+    apply_btn->Enable(has_cli && st.editor_update_available);
+  };
+
+  std::string prior_timestamp = EditorUpdater::LoadState().last_checked_at;
+  wxTimer poll_timer;
+  int poll_ticks = 0;
+  poll_timer.Bind(wxEVT_TIMER, [&](wxTimerEvent&) {
+    poll_ticks++;
+    const auto st = EditorUpdater::LoadState();
+    if ((st.loaded && st.last_checked_at != prior_timestamp) ||
+        poll_ticks >= 30) {
+      poll_timer.Stop();
+      refresh_ui(false);
+    }
+  });
+
+  check_btn->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    prior_timestamp = EditorUpdater::LoadState().last_checked_at;
+    std::string err;
+    if (!EditorUpdater::LaunchUpdateCheck(scene.Settings(), &err)) {
+      summary->SetLabel(wxString::FromUTF8(err));
+      return;
+    }
+    refresh_ui(true);
+    poll_ticks = 0;
+    poll_timer.Start(500);
+  });
+
+  apply_btn->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    if (scene.HasUnsavedChanges()) {
+      const UnsavedChoice choice = ShowUnsavedChangesDialog(
+          &dlg, "Save changes before updating and restarting Mercury Editor?");
+      if (choice == UnsavedChoice::kCancel) return;
+      if (choice == UnsavedChoice::kSave && !scene.SaveAllDirty()) return;
+    }
+    fs::path mproj;
+    if (auto proj = scene.GetProject()) mproj = proj->GetFile();
+    std::string err;
+    if (!EditorUpdater::LaunchEditorUpdateAndRelaunch(scene.Settings(), mproj,
+                                                      &err)) {
+      wxMessageBox(wxString::FromUTF8(err), "Update Failed",
+                   wxOK | wxICON_ERROR, &dlg);
+      return;
+    }
+    dlg.EndModal(wxID_OK);
+    if (on_quit_for_update) on_quit_for_update();
+  });
+
+  refresh_ui(false);
+  dlg.SetSizer(root);
+  dlg.SetMinSize(wxSize(480, 340));
   if (parent) {
     dlg.CenterOnParent();
   } else {

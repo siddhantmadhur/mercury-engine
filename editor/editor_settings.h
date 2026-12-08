@@ -144,6 +144,11 @@ struct EditorSettings {
   // Whether RPC tools may change the project, the map, or the editor.
   bool rpc_allow_edits = true;
 
+  // CLI-driven update check settings ([updates] in editor.cfg).
+  bool auto_check_updates = true;
+  std::string update_channel = "stable";  // "stable" or "rc"
+  int update_check_interval_hours = 4;    // 1..168 hours
+
   // Canonical project roots whose editor systems the user trusted or refused.
   // A project in neither list has not been asked about yet.
   std::vector<std::string> trusted_projects;

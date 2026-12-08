@@ -14,6 +14,7 @@
 #include <wx/wx.h>
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -109,6 +110,12 @@ const std::vector<ThirdPartyCredit>& GetThirdPartyCredits();
 // About Mercury Editor modal dialog showing version, release tag, build,
 // git commit details, and third-party library attributions.
 void ShowAboutDialog(wxWindow* parent);
+
+// Check for Updates modal dialog backed by the `mercury` CLI updater.
+// `on_quit_for_update` is invoked after spawning `mercury update --wait-pid`
+// when the user clicks "Update & Restart".
+void ShowCheckForUpdatesDialog(wxWindow* parent, EditorScene& scene,
+                               std::function<void()> on_quit_for_update = {});
 
 // Crash Reports viewer dialog showing captured stack traces, profiler scope
 // breadcrumbs, and recent logs; also shown automatically on startup when

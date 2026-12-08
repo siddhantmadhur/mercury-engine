@@ -227,6 +227,8 @@ class EditorFrame : public wxFrame {
 
   int last_game_fps_ = -1;
   std::chrono::steady_clock::time_point last_fps_update_{};
+  std::chrono::steady_clock::time_point last_update_state_poll_{};
+  std::string available_update_version_;
 };
 
 }  // namespace Mercury::EditorUI

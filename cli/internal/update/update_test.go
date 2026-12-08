@@ -120,12 +120,14 @@ func TestUpdateCheckAndVerifiedInstall(t *testing.T) {
 	sdkStore := t.TempDir()
 
 	// 1. Check-only does not modify files.
+	statePath := filepath.Join(t.TempDir(), "state.json")
 	res, err := Run(Options{
 		Source:    srvURL + "/manifest.json",
 		Component: "all",
 		CheckOnly: true,
 		ExePath:   exePath,
 		SDKStore:  sdkStore,
+		StatePath: statePath,
 	})
 	if err != nil {
 		t.Fatalf("check-only failed: %v", err)
@@ -143,6 +145,7 @@ func TestUpdateCheckAndVerifiedInstall(t *testing.T) {
 		Source:    srvURL + "/manifest.json",
 		Component: "cli",
 		ExePath:   exePath,
+		StatePath: statePath,
 	}); err == nil {
 		t.Fatal("expected checksum mismatch error")
 	}
@@ -153,6 +156,7 @@ func TestUpdateCheckAndVerifiedInstall(t *testing.T) {
 		Source:    srvURL + "/manifest.json",
 		Component: "cli",
 		ExePath:   exePath,
+		StatePath: statePath,
 	})
 	if err != nil || !res.Components[0].Updated {
 		t.Fatalf("CLI update failed: %+v, err=%v", res, err)
@@ -165,6 +169,7 @@ func TestUpdateCheckAndVerifiedInstall(t *testing.T) {
 		Source:    srvURL + "/manifest.json",
 		Component: "sdk",
 		SDKStore:  sdkStore,
+		StatePath: statePath,
 	})
 	if err != nil || !resSDK.Components[0].Updated {
 		t.Fatalf("SDK update failed: %+v, err=%v", resSDK, err)
@@ -172,5 +177,196 @@ func TestUpdateCheckAndVerifiedInstall(t *testing.T) {
 	cur, err := sdk.CurrentPath(sdkStore)
 	if err != nil || !strings.HasSuffix(cur, "9.9.9") {
 		t.Fatalf("expected active SDK 9.9.9, got %q (err=%v)", cur, err)
+	}
+}
+
+func TestDetectInstalledEditorVersion(t *testing.T) {
+	// macOS Info.plist
+	macDir := t.TempDir()
+	plistDir := filepath.Join(macDir, "Mercury Editor.app", "Contents")
+	if err := os.MkdirAll(plistDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key>
+<string>1.2.3</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(plistDir, "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ver, bundlePath := DetectInstalledEditorVersion("darwin", macDir)
+	if ver != "1.2.3" || !strings.HasSuffix(bundlePath, "Mercury Editor.app") {
+		t.Fatalf("macOS version detection got ver=%q path=%q", ver, bundlePath)
+	}
+
+	// Linux version.json
+	linuxDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linuxDir, "version.json"), []byte(`{"version":"2.4.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ver, dirPath := DetectInstalledEditorVersion("linux", linuxDir)
+	if ver != "2.4.0" || dirPath != linuxDir {
+		t.Fatalf("linux version detection got ver=%q path=%q", ver, dirPath)
+	}
+}
+
+func TestChannelFilteringETagAndEditorGuard(t *testing.T) {
+	editorAssetName := "mercury-editor-linux-amd64.tar.gz"
+	editorBytes, editorSHA := buildTarGz(t, map[string]struct {
+		content []byte
+		mode    int64
+	}{
+		"mercury-editor/mercury_editor": {content: []byte("#!/bin/sh\necho ok\n"), mode: 0o755},
+	})
+
+	var srvURL string
+	var sawUA string
+	var conditionalHits int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases.json", func(w http.ResponseWriter, r *http.Request) {
+		sawUA = r.Header.Get("User-Agent")
+		w.Header().Set("ETag", `"etag-v1"`)
+		if r.Header.Get("If-None-Match") == `"etag-v1"` {
+			conditionalHits++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]Release{
+			{
+				Tag:          "v2.0.0-rc1",
+				Name:         "2.0.0 RC1",
+				Prerelease:   true,
+				ReleaseNotes: "RC notes",
+				Assets: []Asset{
+					{Name: editorAssetName, URL: srvURL + "/" + editorAssetName},
+					{Name: "SHA256SUMS", URL: srvURL + "/SHA256SUMS"},
+				},
+			},
+			{
+				Tag:          "v1.5.0",
+				Name:         "1.5.0",
+				ReleaseNotes: "Stable notes",
+				Assets: []Asset{
+					{Name: editorAssetName, URL: srvURL + "/" + editorAssetName},
+					{Name: "SHA256SUMS", URL: srvURL + "/SHA256SUMS"},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/"+editorAssetName, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(editorBytes)
+	})
+	mux.HandleFunc("/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s  %s\n", editorSHA, editorAssetName)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	appDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(appDir, "version.json"), []byte(`{"version":"1.5.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+
+	// Stable channel ignores v2.0.0-rc1 and sees editor 1.5.0 is already up-to-date.
+	res, err := Run(Options{
+		Source:    srvURL + "/releases.json",
+		Channel:   ChannelStable,
+		Component: "editor",
+		CheckOnly: true,
+		AppDir:    appDir,
+		StatePath: statePath,
+		OS:        "linux",
+		Arch:      "amd64",
+	})
+	if err != nil {
+		t.Fatalf("stable check failed: %v", err)
+	}
+	if !strings.HasPrefix(sawUA, "MercuryCLI/") {
+		t.Fatalf("expected MercuryCLI User-Agent, got %q", sawUA)
+	}
+	if res.Tag != "v1.5.0" || res.Components[0].UpdateNeeded || res.Components[0].CurrentVersion != "1.5.0" {
+		t.Fatalf("unexpected stable check result: %+v", res)
+	}
+
+	// Second check sends If-None-Match and receives HTTP 304 cached result.
+	res2, err := Run(Options{
+		Source:    srvURL + "/releases.json",
+		Channel:   ChannelStable,
+		Component: "editor",
+		CheckOnly: true,
+		AppDir:    appDir,
+		StatePath: statePath,
+		OS:        "linux",
+		Arch:      "amd64",
+	})
+	if err != nil || !res2.NotModified || conditionalHits != 1 {
+		t.Fatalf("expected 304 cached check, got res=%+v hits=%d err=%v", res2, conditionalHits, err)
+	}
+
+	// RC channel picks v2.0.0-rc1 and marks update available.
+	resRC, err := Run(Options{
+		Source:    srvURL + "/releases.json",
+		Channel:   ChannelRC,
+		Component: "editor",
+		CheckOnly: true,
+		AppDir:    appDir,
+		StatePath: statePath,
+		OS:        "linux",
+		Arch:      "amd64",
+	})
+	if err != nil || resRC.Tag != "v2.0.0-rc1" || !resRC.Components[0].UpdateNeeded {
+		t.Fatalf("expected RC update available, got %+v err=%v", resRC, err)
+	}
+	st, err := LoadState(statePath)
+	if err != nil || !st.EditorUpdateAvail || st.LatestTag != "v2.0.0-rc1" || st.ReleaseNotes != "RC notes" {
+		t.Fatalf("unexpected persisted state: %+v err=%v", st, err)
+	}
+
+	// Running-editor guard blocks overwrite when an alive editor PID is listed.
+	instDir := t.TempDir()
+	instJSON := fmt.Sprintf(`{"pid":%d,"endpoint":"http://127.0.0.1:12345"}`, os.Getpid())
+	if err := os.WriteFile(filepath.Join(instDir, fmt.Sprintf("%d.json", os.Getpid())), []byte(instJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(Options{
+		Source:       srvURL + "/releases.json",
+		Channel:      ChannelRC,
+		Component:    "editor",
+		AppDir:       appDir,
+		StatePath:    statePath,
+		InstancesDir: instDir,
+		OS:           "linux",
+		Arch:         "amd64",
+	}); err == nil || !strings.Contains(err.Error(), "currently running") {
+		t.Fatalf("expected running-editor guard error, got %v", err)
+	}
+
+	// Force bypasses guard and installs editor + writes version.json.
+	resApply, err := Run(Options{
+		Source:       srvURL + "/releases.json",
+		Channel:      ChannelRC,
+		Component:    "editor",
+		AppDir:       appDir,
+		StatePath:    statePath,
+		InstancesDir: instDir,
+		Force:        true,
+		OS:           "linux",
+		Arch:         "amd64",
+	})
+	if err != nil || !resApply.Components[0].Updated {
+		t.Fatalf("forced editor update failed: %+v err=%v", resApply, err)
+	}
+	newVer, _ := DetectInstalledEditorVersion("linux", appDir)
+	if newVer != "2.0.0-rc1" {
+		t.Fatalf("expected updated editor version 2.0.0-rc1, got %q", newVer)
+	}
+
+	// Non-loopback http:// URLs are rejected.
+	if err := sdk.ValidateDownloadURL("http://example.com/mercury.tar.gz"); err == nil {
+		t.Fatal("expected insecure remote http:// URL to be rejected")
 	}
 }

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include "editor_settings.h"
+#include "updater.h"
 
 #include <gtest/gtest.h>
 
@@ -192,6 +193,60 @@ TEST(EditorSettingsTest, IgnoresInvalidWindowGeometryEntries) {
   EditorSettings loaded;
   loaded.Load();
   EXPECT_FALSE(loaded.editor_window.has_geometry);
+}
+
+TEST(EditorSettingsTest, PersistsUpdaterSettingsAndReadsCachedState) {
+  ConfigEnvGuard env;
+
+  EditorSettings saved;
+  saved.auto_check_updates = false;
+  saved.update_channel = "rc";
+  saved.update_check_interval_hours = 12;
+  ASSERT_TRUE(saved.Save());
+
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_FALSE(loaded.auto_check_updates);
+  EXPECT_EQ(loaded.update_channel, "rc");
+  EXPECT_EQ(loaded.update_check_interval_hours, 12);
+
+  // Write a mock CLI updater state.json and verify LoadState + ShouldAutoCheck.
+  const fs::path state_path = EditorUpdater::DefaultStatePath();
+  fs::create_directories(state_path.parent_path());
+  {
+    std::ofstream out(state_path);
+    out << R"({
+      "last_checked_at": "2026-12-07T10:00:00Z",
+      "source": "https://git.smadhur.dev/api/v4/projects/mercury%2Fmercury/releases",
+      "channel": "rc",
+      "latest_tag": "v1.1.0-rc1",
+      "latest_version": "1.1.0-rc1",
+      "release_notes": "New updater",
+      "editor_update_available": true,
+      "sdk_update_available": false,
+      "cli_update_available": true
+    })";
+  }
+
+  const auto st = EditorUpdater::LoadState();
+  ASSERT_TRUE(st.loaded);
+  EXPECT_EQ(st.latest_tag, "v1.1.0-rc1");
+  EXPECT_EQ(st.latest_version, "1.1.0-rc1");
+  EXPECT_EQ(st.release_notes, "New updater");
+  EXPECT_TRUE(st.editor_update_available);
+  EXPECT_FALSE(st.sdk_update_available);
+  EXPECT_TRUE(st.cli_update_available);
+
+  const auto ts = EditorUpdater::ParseIso8601Utc(st.last_checked_at);
+  ASSERT_TRUE(ts.has_value());
+
+  // Disabled auto-check -> never checks.
+  EXPECT_FALSE(EditorUpdater::ShouldAutoCheck(loaded, st, *ts + 100000));
+
+  // Enabled auto-check -> fresh within 12h interval, stale after 12h.
+  loaded.auto_check_updates = true;
+  EXPECT_FALSE(EditorUpdater::ShouldAutoCheck(loaded, st, *ts + 6 * 3600));
+  EXPECT_TRUE(EditorUpdater::ShouldAutoCheck(loaded, st, *ts + 12 * 3600));
 }
 
 }  // namespace

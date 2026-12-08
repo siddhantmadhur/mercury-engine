@@ -138,6 +138,13 @@ void EditorSettings::Load() {
     const std::string server = lore->properties.GetString("server");
     if (!server.empty()) lore_server = server;
   }
+  if (auto updates = document.Find("updates")) {
+    auto_check_updates = updates->properties.GetBool("auto_check", true);
+    const std::string ch = updates->properties.GetString("channel", "stable");
+    update_channel = (ch == "rc") ? "rc" : "stable";
+    update_check_interval_hours = static_cast<int>(std::clamp<int64_t>(
+        updates->properties.GetInt("interval_hours", 4), 1, 168));
+  }
   if (auto trust = document.Find("trust")) {
     auto read_list = [&](const char* key, std::vector<std::string>& out) {
       const mtext::Variant* list = trust->properties.Get(key);
@@ -226,6 +233,12 @@ bool EditorSettings::Save() const {
   auto& lore = document.Add("lore").properties;
   lore.Set("executable", lore_executable);
   lore.Set("server", lore_server);
+  auto& updates = document.Add("updates").properties;
+  updates.Set("auto_check", auto_check_updates);
+  updates.Set("channel", update_channel == "rc" ? std::string("rc")
+                                                : std::string("stable"));
+  updates.Set("interval_hours", static_cast<int64_t>(std::clamp(
+                                    update_check_interval_hours, 1, 168)));
   return mtext::SaveFile(ConfigDir() / "editor.cfg", document);
 }
 

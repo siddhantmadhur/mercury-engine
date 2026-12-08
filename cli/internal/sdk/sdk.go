@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"git.smadhur.dev/mercury/cli/internal/version"
 )
 
 // Manifest records metadata about an installed SDK directory.
@@ -560,17 +563,55 @@ func VerifySHA256(filePath, expectedHex string) error {
 	return nil
 }
 
+// ValidateDownloadURL requires HTTPS for non-loopback URLs so downloads
+// cannot be silently downgraded to cleartext HTTP.
+func ValidateDownloadURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid download URL %q: %w", rawURL, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("refusing insecure http:// download URL %q (HTTPS is required)", rawURL)
+	default:
+		return fmt.Errorf("unsupported URL scheme %q in %q", u.Scheme, rawURL)
+	}
+}
+
+// UserAgent returns the HTTP User-Agent sent by the Mercury CLI.
+func UserAgent() string {
+	ver := version.Version
+	if ver == "" {
+		ver = "dev"
+	}
+	return fmt.Sprintf("MercuryCLI/%s (%s; %s)", ver, runtime.GOOS, runtime.GOARCH)
+}
+
 // DownloadFile downloads url to destPath using an HTTP GET request.
-func DownloadFile(url, destPath string) error {
+func DownloadFile(rawURL, destPath string) error {
+	if err := ValidateDownloadURL(rawURL); err != nil {
+		return err
+	}
 	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", UserAgent())
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
+		return fmt.Errorf("GET %s returned HTTP %d", rawURL, resp.StatusCode)
 	}
 
 	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
