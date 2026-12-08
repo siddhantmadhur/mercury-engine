@@ -45,8 +45,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"smadhur.dev/mercury/cli/internal/macospack"
-	"smadhur.dev/mercury/cli/internal/rpcserver"
+	"git.smadhur.dev/mercury/cli/internal/macospack"
+	"git.smadhur.dev/mercury/cli/internal/rpcserver"
 )
 
 type cHost struct {

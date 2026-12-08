@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Installs the Mercury Engine CLI (`mercury`) from GitLab releases.
+#
+# Usage:
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | bash
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+
+set -euo pipefail
+
+# Configuration (overridable via environment variables)
+GITLAB_HOST="${GITLAB_HOST:-https://git.smadhur.dev}"
+PROJECT_PATH="${PROJECT_PATH:-mercury/mercury}"
+BINARY_NAME="mercury"
+INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+
+TMP_DIR=""
+cleanup() {
+  if [ -n "${TMP_DIR:-}" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+
+# Helpers for logging (only emit ANSI colors when connected to a TTY)
+if [ -t 1 ]; then
+  info() { printf "\033[1;34m==>\033[0m %s\n" "$1"; }
+  warn() { printf "\033[1;33mWarning:\033[0m %s\n" "$1" >&2; }
+else
+  info() { printf "==> %s\n" "$1"; }
+  warn() { printf "Warning: %s\n" "$1" >&2; }
+fi
+
+if [ -t 2 ]; then
+  err() { printf "\033[1;31mError:\033[0m %s\n" "$1" >&2; exit 1; }
+else
+  err() { printf "Error: %s\n" "$1" >&2; exit 1; }
+fi
+
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    err "Required command '$1' not found. Please install it and try again."
+  fi
+}
+
+main() {
+  require_cmd curl
+  require_cmd tar
+
+  # 1. Detect OS
+  local os
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  case "$os" in
+    darwin) os="macos" ;;
+    linux)  os="linux" ;;
+    *)      err "Unsupported operating system: $os" ;;
+  esac
+
+  # 2. Detect Architecture
+  local arch
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64)  arch="amd64" ;;
+    arm64|aarch64) arch="arm64" ;;
+    *)             err "Unsupported architecture: $arch" ;;
+  esac
+
+  # Validate supported combinations
+  if [ "$os" = "macos" ] && [ "$arch" != "arm64" ]; then
+    err "macOS builds are currently only available for arm64 (Apple Silicon)."
+  fi
+  if [ "$os" = "linux" ] && [ "$arch" != "amd64" ]; then
+    err "Linux builds are currently only available for amd64."
+  fi
+
+  # 3. Determine Release Tag (use argument, env var, or fetch latest from GitLab)
+  local tag="${1:-${VERSION:-}}"
+  local explicit_version=0
+  if [ -n "$tag" ]; then
+    explicit_version=1
+  else
+    info "Fetching latest release version..."
+    local encoded_project="${PROJECT_PATH//\//%2F}"
+    local api_url="${GITLAB_HOST}/api/v4/projects/${encoded_project}/releases/permalink/latest"
+    local release_json
+    if ! release_json="$(curl --proto '=https' --tlsv1.2 -fsSL "$api_url")"; then
+      err "Could not fetch latest release metadata from ${api_url}."
+    fi
+
+    # Parse tag_name without requiring jq (sed consumes stdin so pipefail never trips SIGPIPE)
+    tag="$(printf '%s\n' "$release_json" \
+      | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' \
+      | sed -n '1s/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
+
+    if [ -z "$tag" ]; then
+      err "Could not determine latest version from GitLab. Pass a version explicitly (e.g., 1.0-rc.3)."
+    fi
+  fi
+
+  # 4. Construct Download URL
+  # Release archive filenames strip leading 'release/' and 'v' prefixes from the tag.
+  local archive_version="${tag#release/}"
+  archive_version="${archive_version#v}"
+  local archive_name="${BINARY_NAME}-${archive_version}-${os}-${arch}.tar.gz"
+  local encoded_tag="${tag//\//%2F}"
+  local base_download_url="${GITLAB_HOST}/${PROJECT_PATH}/-/releases/${encoded_tag}/downloads"
+  local download_url="${base_download_url}/${archive_name}"
+
+  # 5. Download and Extract in a Temporary Directory
+  TMP_DIR="$(mktemp -d)"
+
+  info "Downloading ${BINARY_NAME} ${tag} for ${os}/${arch}..."
+  if ! curl --proto '=https' --tlsv1.2 -fsSL "$download_url" -o "${TMP_DIR}/${archive_name}"; then
+    # If the user passed a bare version like "1.0.0-rc.4" for a v-prefixed tag, retry with "v".
+    if [ "$explicit_version" -eq 1 ] && [ "${tag#v}" = "$tag" ] && [ "${tag#release/}" = "$tag" ]; then
+      local v_tag="v${tag}"
+      local v_base_url="${GITLAB_HOST}/${PROJECT_PATH}/-/releases/${v_tag}/downloads"
+      local v_download_url="${v_base_url}/${archive_name}"
+      if curl --proto '=https' --tlsv1.2 -fsSL "$v_download_url" -o "${TMP_DIR}/${archive_name}"; then
+        tag="$v_tag"
+        base_download_url="$v_base_url"
+        download_url="$v_download_url"
+      else
+        err "Failed to download from ${download_url} (also tried ${v_download_url})."
+      fi
+    else
+      err "Failed to download from ${download_url}"
+    fi
+  fi
+
+  # Verify SHA-256 checksum against the release's SHA256SUMS when available
+  if [ "${MERCURY_SKIP_CHECKSUM:-0}" != "1" ]; then
+    local checksums_url="${base_download_url}/SHA256SUMS"
+    if curl --proto '=https' --tlsv1.2 -fsSL "$checksums_url" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null; then
+      local expected_sha
+      expected_sha="$(awk -v f="$archive_name" '$2 == f || $2 == ("*" f) { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
+      if [ -n "$expected_sha" ]; then
+        info "Verifying SHA-256 checksum..."
+        local actual_sha=""
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual_sha="$(sha256sum "${TMP_DIR}/${archive_name}" | awk '{ print $1 }')"
+        elif command -v shasum >/dev/null 2>&1; then
+          actual_sha="$(shasum -a 256 "${TMP_DIR}/${archive_name}" | awk '{ print $1 }')"
+        else
+          err "Neither sha256sum nor shasum found; cannot verify download integrity (set MERCURY_SKIP_CHECKSUM=1 to bypass)."
+        fi
+        if [ "$actual_sha" != "$expected_sha" ]; then
+          err "SHA-256 checksum mismatch for ${archive_name}! Expected ${expected_sha}, got ${actual_sha}."
+        fi
+      else
+        warn "No entry for ${archive_name} in SHA256SUMS; skipping checksum verification."
+      fi
+    else
+      warn "SHA256SUMS not available for release ${tag}; skipping checksum verification."
+    fi
+  fi
+
+  info "Extracting archive..."
+  tar -xzf "${TMP_DIR}/${archive_name}" -C "$TMP_DIR"
+
+  # Locate the extracted binary (handles both root-level and nested directories in the tarball)
+  local binary_path
+  binary_path="$(find "$TMP_DIR" -type f -name "$BINARY_NAME" | sed -n '1p')"
+  if [ -z "$binary_path" ]; then
+    err "Could not find '${BINARY_NAME}' binary inside the downloaded archive."
+  fi
+
+  chmod 0755 "$binary_path"
+
+  # 6. Install Binary atomically (use sudo only if INSTALL_DIR isn't writable)
+  info "Installing to ${INSTALL_DIR}/${BINARY_NAME}..."
+  local dest="${INSTALL_DIR}/${BINARY_NAME}"
+  local tmp_dest="${INSTALL_DIR}/.${BINARY_NAME}.tmp.$$"
+
+  if mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ]; then
+    cp "$binary_path" "$tmp_dest"
+    chmod 0755 "$tmp_dest"
+    mv -f "$tmp_dest" "$dest"
+  else
+    if ! command -v sudo >/dev/null 2>&1; then
+      err "Cannot write to ${INSTALL_DIR} and 'sudo' is not available. Re-run with INSTALL_DIR=\"\$HOME/.local/bin\"."
+    fi
+    info "Elevated permissions required to write to ${INSTALL_DIR}..."
+    sudo mkdir -p "$INSTALL_DIR"
+    sudo cp "$binary_path" "$tmp_dest"
+    sudo chmod 0755 "$tmp_dest"
+    sudo mv -f "$tmp_dest" "$dest"
+  fi
+
+  info "Successfully installed ${BINARY_NAME} (${tag}) to ${dest}!"
+
+  case ":${PATH}:" in
+    *":${INSTALL_DIR}:"*) ;;
+    *)
+      warn "${INSTALL_DIR} is not on your PATH. Add it to your shell profile:"
+      printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
+      ;;
+  esac
+}
+
+main "$@"

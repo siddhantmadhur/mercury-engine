@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	rpcv1 "smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
-	"smadhur.dev/mercury/cli/internal/prompt"
-	"smadhur.dev/mercury/cli/internal/sdk"
-	"smadhur.dev/mercury/cli/internal/setup"
-	"smadhur.dev/mercury/cli/internal/update"
-	"smadhur.dev/mercury/cli/internal/version"
+	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	"git.smadhur.dev/mercury/cli/internal/prompt"
+	"git.smadhur.dev/mercury/cli/internal/sdk"
+	"git.smadhur.dev/mercury/cli/internal/setup"
+	"git.smadhur.dev/mercury/cli/internal/update"
+	"git.smadhur.dev/mercury/cli/internal/version"
 	"github.com/spf13/cobra"
 )
 
