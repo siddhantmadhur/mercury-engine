@@ -175,9 +175,6 @@ bool InputScript::LoadFromString(const std::string& text, std::string* error) {
 
 void InputScript::ReleaseDue(uint64_t frame, InputManager& input,
                              GLFWwindow* window) {
-  for (int key : release_next_)
-    input.HandleKeyCallback(window, key, 0, GLFW_RELEASE, 0);
-  release_next_.clear();
   for (auto it = timed_releases_.begin(); it != timed_releases_.end();) {
     if (it->second > frame) {
       ++it;
@@ -197,7 +194,9 @@ void InputScript::ApplyCommand(const std::string& command,
     if (args.size() != 1) return;
     const int key = KeyFromControl(args[0]);
     input.HandleKeyCallback(window, key, 0, GLFW_PRESS, 0);
-    if (command == "tap") release_next_.push_back(key);
+    // Schedule tap release for the next frame so ApplyLiveFrame on this same
+    // frame does not release the key before Behaviour::OnFrame observes it.
+    if (command == "tap") timed_releases_.push_back({key, frame + 1});
   } else if (command == "release") {
     if (args.size() != 1) return;
     input.HandleKeyCallback(window, KeyFromControl(args[0]), 0, GLFW_RELEASE,

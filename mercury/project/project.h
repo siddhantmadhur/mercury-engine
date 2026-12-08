@@ -99,7 +99,6 @@ class Project {
 
   const fs::path& GetFile() const { return file_; }
   const fs::path& GetRoot() const { return root_; }
-  fs::path GetCacheDir() const { return root_ / kProjectCacheDir; }
   /**
    * @brief The project's .mercury folder, created if missing
    *

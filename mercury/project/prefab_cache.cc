@@ -22,7 +22,8 @@ const Map* PrefabCache::Get(std::string_view res_path) {
   std::string error;
   if (!map->Load(project_->Resolve(res_path), &error, Loader())) {
     PDebug::error("Could not load prefab: {}", error);
-    map.reset();  // remembered as missing so it is only reported once
+    loading_.erase(loading_.find(res_path));
+    return nullptr;
   }
   loading_.erase(loading_.find(res_path));
   const Map* raw = map.get();

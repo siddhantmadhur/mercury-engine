@@ -110,7 +110,12 @@ struct ComponentDeserializeOptions {
 
 class TypeRegistry {
  public:
+  TypeRegistry() = default;
   static TypeRegistry& Instance();
+  // Returns a standalone copy containing the process's built-in / statically
+  // linked types, so callers like ValidateProject can load a project's schema
+  // without mutating the process-wide singleton.
+  static TypeRegistry CloneBuiltins();
 
   // Registering a name again replaces the earlier entry.
   void RegisterComponent(ComponentInfo info);
@@ -196,7 +201,6 @@ class TypeRegistry {
                   std::string* error = nullptr);
 
  private:
-  TypeRegistry() = default;
   std::vector<ComponentInfo> components_;
   std::vector<AssetTypeInfo> asset_types_;
 };

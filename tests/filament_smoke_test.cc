@@ -880,3 +880,84 @@ TEST(FilamentSmokeTest, HeadlessEnvRecordWritesMp4AndQuits) {
   EXPECT_TRUE(app.ShouldQuit());
   ExpectValidMp4(clip);
 }
+
+TEST(FilamentSmokeTest, SdfTextAndUnlitRenderWithSoftShadowsWithoutAbort) {
+  class SdfTextSoftShadowScene : public GameScene {
+   public:
+    RenderSettings GetRenderSettings() const override {
+      RenderSettings s;
+      s.soft_shadows = true;
+      return s;
+    }
+
+    void OnStart() override {
+      lighting_.cast_shadows = true;
+      lighting_.color = glm::vec3(2.0f);
+      if (auto* cam = object_manager_->GetProperty<Camera>(GetPlayerCamera())) {
+        cam->SetUseObjectRotation(true);
+      }
+      if (auto* cam_t =
+              object_manager_->GetProperty<Transform>(GetPlayerCamera())) {
+        cam_t->SetPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+        cam_t->CaptureTickSnapshot();
+      }
+
+      std::vector<ModelVertex> verts(4);
+      verts[0].position = glm::vec3(0.5f, 0.5f, 0.0f);
+      verts[0].normal = glm::vec3(0.0f, 0.0f, 1.0f);
+      verts[0].uv = glm::vec2(1.0f, 0.0f);
+      verts[1].position = glm::vec3(0.5f, -0.5f, 0.0f);
+      verts[1].normal = glm::vec3(0.0f, 0.0f, 1.0f);
+      verts[1].uv = glm::vec2(1.0f, 1.0f);
+      verts[2].position = glm::vec3(-0.5f, -0.5f, 0.0f);
+      verts[2].normal = glm::vec3(0.0f, 0.0f, 1.0f);
+      verts[2].uv = glm::vec2(0.0f, 1.0f);
+      verts[3].position = glm::vec3(-0.5f, 0.5f, 0.0f);
+      verts[3].normal = glm::vec3(0.0f, 0.0f, 1.0f);
+      verts[3].uv = glm::vec2(0.0f, 0.0f);
+      auto geom = MeshGeometry::Create(std::move(verts), {0, 3, 1, 1, 3, 2});
+
+      auto add_quad = [&](glm::vec3 pos, bool sdf, bool transparent) {
+        const kEntityId e = object_manager_->NewObject();
+        object_manager_->AddProperty(e, Transform(pos));
+        RenderMesh mesh;
+        mesh.cast_shadows = false;
+        RenderDraw draw;
+        draw.geometry = geom;
+        mesh.draws.push_back(draw);
+        RenderMaterial mat;
+        mat.unlit = true;
+        mat.sdf_text = sdf;
+        mat.transparent = transparent;
+        mat.double_sided = true;
+        mat.color = glm::vec4(1.0f);
+        mesh.materials.push_back(mat);
+        mesh.ComputeBounds();
+        object_manager_->AddProperty(e, std::move(mesh));
+      };
+      add_quad(glm::vec3(-1.2f, 0.0f, 0.0f), true, true);
+      add_quad(glm::vec3(0.0f, 0.0f, 0.0f), false, true);
+      add_quad(glm::vec3(1.2f, 0.0f, 0.0f), false, false);
+    }
+
+    void OnFrame(double) override {}
+    void OnTick(double) override {}
+    void OnDestroy() override {}
+  };
+
+  DefaultApplication app("SDF Text Soft Shadow Smoke", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<SdfTextSoftShadowScene>());
+  ASSERT_TRUE(app.StartHosted());
+  app.EnableSceneTexture(true);
+  app.SetSceneViewportSize(kWidth, kHeight);
+  for (int i = 0; i < 4; i++) app.StepFrame();
+
+  std::vector<uint8_t> rgba;
+  int w = 0, h = 0;
+  std::string why;
+  ASSERT_TRUE(app.RenderScenePixelsNow(&rgba, &w, &h, &why)) << why;
+  EXPECT_EQ(w, kWidth);
+  EXPECT_EQ(h, kHeight);
+  EXPECT_EQ(rgba.size(), static_cast<size_t>(kWidth * kHeight * 4));
+}

@@ -68,7 +68,13 @@ class VfsIOStream : public Assimp::IOStream {
 
 class VfsIOSystem : public Assimp::IOSystem {
  public:
-  bool Exists(const char* file) const override { return os::Exists(file); }
+  explicit VfsIOSystem(fs::path allowed_root = {})
+      : allowed_root_(std::move(allowed_root)) {}
+
+  bool Exists(const char* file) const override {
+    if (!file || !IsAllowed(file)) return false;
+    return os::Exists(file);
+  }
   char getOsSeparator() const override { return '/'; }
   Assimp::IOStream* Open(const char* file, const char* mode) override {
     if (!file || !mode) return nullptr;
@@ -78,17 +84,28 @@ class VfsIOSystem : public Assimp::IOSystem {
     const bool read_only = std::strcmp(mode, "r") == 0 ||
                            std::strcmp(mode, "rb") == 0 ||
                            std::strcmp(mode, "rt") == 0;
-    if (!read_only) return nullptr;
+    if (!read_only || !IsAllowed(file)) return nullptr;
     auto data = os::ReadBytes(file);
     return data ? new VfsIOStream(std::move(*data)) : nullptr;
   }
   void Close(Assimp::IOStream* file) override { delete file; }
+
+ private:
+  bool IsAllowed(const char* file) const {
+    if (allowed_root_.empty()) return true;
+    return os::IsPathContainedIn(fs::path(file), allowed_root_);
+  }
+
+  fs::path allowed_root_;
 };
 
-// Makes `importer` read through the VFS when a pack is mounted. Without one
-// Assimp keeps its own file access.
-inline void UseVfs(Assimp::Importer& importer) {
-  if (os::HasMounts()) importer.SetIOHandler(new VfsIOSystem());
+// Makes `importer` read through the VFS when a pack is mounted or when reads
+// must be confined inside `allowed_root` (the project root or model folder).
+inline void UseVfs(Assimp::Importer& importer,
+                   const fs::path& allowed_root = {}) {
+  if (!allowed_root.empty() || os::HasMounts()) {
+    importer.SetIOHandler(new VfsIOSystem(allowed_root));
+  }
 }
 
 }  // namespace Mercury

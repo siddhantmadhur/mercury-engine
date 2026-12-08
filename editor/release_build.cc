@@ -325,20 +325,26 @@ bool ConvertIconToPng(const fs::path& icon_source, const fs::path& dest_png,
     return false;
   }
   if (LowerExtEquals(icon_source, ".png")) {
-    fs::copy_file(icon_source, dest_png, fs::copy_options::overwrite_existing,
-                  ec);
-    if (ec) {
+    if (!os::CopyFileAtomic(icon_source, dest_png, ec)) {
       if (error) *error = "could not copy icon: " + ec.message();
       return false;
     }
     return true;
   }
 #if defined(__APPLE__)
+  // Stage to a sibling temp file and rename so sips never follows a symlink
+  // planted at dest_png.
+  const fs::path tmp_png =
+      dest_png.parent_path() / (dest_png.filename().string() + ".sips.tmp.png");
+  fs::remove(tmp_png, ec);
   std::string run_err;
   if (RunSync({"/usr/bin/sips", "-s", "format", "png", icon_source.string(),
-               "--out", dest_png.string()},
-              dest_png.parent_path(), log, run_err)) {
-    return fs::is_regular_file(dest_png, ec);
+               "--out", tmp_png.string()},
+              dest_png.parent_path(), log, run_err) &&
+      fs::is_regular_file(tmp_png, ec)) {
+    fs::rename(tmp_png, dest_png, ec);
+    if (!ec) return true;
+    fs::remove(tmp_png, ec);
   }
 #endif
   return false;
@@ -560,11 +566,14 @@ bool ReleaseBuild::StageLinuxBundle(const fs::path& output_dir,
   const std::string slug = Slugify(title);
   const fs::path target_exe = output_dir / slug;
   if (!executable_path.empty() && fs::is_regular_file(executable_path, ec)) {
-    if (fs::weakly_canonical(executable_path, ec) !=
-        fs::weakly_canonical(target_exe, ec)) {
-      fs::copy_file(executable_path, target_exe,
-                    fs::copy_options::overwrite_existing, ec);
-      if (ec) {
+    const fs::file_status dst_st = fs::symlink_status(target_exe, ec);
+    const bool dst_is_symlink = !ec &&
+                                dst_st.type() != fs::file_type::not_found &&
+                                fs::is_symlink(dst_st);
+    ec.clear();
+    if (dst_is_symlink || fs::weakly_canonical(executable_path, ec) !=
+                              fs::weakly_canonical(target_exe, ec)) {
+      if (!os::CopyFileAtomic(executable_path, target_exe, ec)) {
         if (error) {
           *error = "could not copy Linux executable: " + ec.message();
         }
@@ -1072,11 +1081,14 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
     if (ec) return fail("could not create staging folder: " + ec.message());
   }
 
-  // Archives from an earlier build would shadow or outlive the new ones.
+  // Archives from an earlier build (or planted symlinks) would shadow or
+  // redirect the new ones.
   for (const auto& entry : fs::directory_iterator(pack_dest, ec)) {
     const auto extension = entry.path().extension();
-    if (entry.is_regular_file() && (extension == mpack::kExtension ||
-                                    extension == mpack::kIndexExtension)) {
+    const fs::file_status st = entry.symlink_status(ec);
+    if (!ec && (fs::is_regular_file(st) || fs::is_symlink(st)) &&
+        (extension == mpack::kExtension ||
+         extension == mpack::kIndexExtension)) {
       fs::remove(entry.path(), ec);
     }
   }
@@ -1236,14 +1248,10 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
     wasm_src.replace_extension(".wasm");
     const std::string js_name = slug + ".js";
     const std::string wasm_name = slug + ".wasm";
-    fs::copy_file(js_src, output / js_name,
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) {
+    if (!os::CopyFileAtomic(js_src, output / js_name, ec)) {
       return fail("could not copy " + js_src.string() + ": " + ec.message());
     }
-    fs::copy_file(wasm_src, output / wasm_name,
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) {
+    if (!os::CopyFileAtomic(wasm_src, output / wasm_name, ec)) {
       return fail("could not copy " + wasm_src.string() + ": " + ec.message());
     }
     const std::vector<std::string> pack_files = CollectPackNames(pack_dest);
@@ -1260,10 +1268,10 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
       fs::remove_all(zip_staging, ec);
       fs::create_directories(folder, ec);
       for (const auto& entry : fs::directory_iterator(output, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
+        const fs::file_status st = entry.symlink_status(ec);
+        if (ec || fs::is_symlink(st) || !fs::is_regular_file(st)) continue;
         if (LowerExtEquals(entry.path(), ".zip")) continue;
-        fs::copy_file(entry.path(), folder / entry.path().filename(),
-                      fs::copy_options::overwrite_existing, ec);
+        os::CopyFileAtomic(entry.path(), folder / entry.path().filename(), ec);
       }
       const fs::path zip_out = output / (slug + "-" + version + "-web.zip");
       fs::remove(zip_out, ec);
@@ -1380,20 +1388,14 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
         return fail("could not enumerate " + output.string() + ": " +
                     ec.message());
       }
-      if (!entry.is_regular_file(ec)) continue;
+      const fs::file_status st = entry.symlink_status(ec);
+      if (ec || fs::is_symlink(st) || !fs::is_regular_file(st)) continue;
       if (LowerExtEquals(entry.path(), ".gz")) continue;
       const fs::path dst = folder / entry.path().filename();
-      fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing,
-                    ec);
-      if (ec) {
+      if (!os::CopyFileAtomic(entry.path(), dst, ec)) {
         fs::remove_all(tar_staging, ec);
         return fail("could not stage " + entry.path().filename().string() +
                     ": " + ec.message());
-      }
-      std::error_code perm_ec;
-      const auto perms = entry.symlink_status(perm_ec).permissions();
-      if (!perm_ec) {
-        fs::permissions(dst, perms, fs::perm_options::replace, perm_ec);
       }
     }
     fs::remove(tgz_out, ec);

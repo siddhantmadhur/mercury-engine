@@ -100,6 +100,12 @@ TypeRegistry& TypeRegistry::Instance() {
   return registry;
 }
 
+TypeRegistry TypeRegistry::CloneBuiltins() {
+  TypeRegistry copy = Instance();
+  copy.ClearSchemaScripts();
+  return copy;
+}
+
 void TypeRegistry::RegisterComponent(ComponentInfo info) {
   for (auto& existing : components_) {
     if (existing.name == info.name) {
@@ -154,6 +160,9 @@ std::vector<const AssetTypeInfo*> TypeRegistry::AssetTypes() const {
 void TypeRegistry::ClearSchemaScripts() {
   std::erase_if(components_, [](const ComponentInfo& info) {
     return info.is_script && !info.attach;
+  });
+  std::erase_if(asset_types_, [](const AssetTypeInfo& info) {
+    return info.from_game && !info.native_asset;
   });
 }
 

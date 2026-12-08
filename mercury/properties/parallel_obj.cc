@@ -402,10 +402,11 @@ bool BuildPiece(const char* base, const Piece& piece, bool first,
 // everything else comes from the file system.
 class PieceIOSystem : public Assimp::IOSystem {
  public:
-  PieceIOSystem(std::string name, const std::string* text)
+  PieceIOSystem(std::string name, const std::string* text,
+                const fs::path& allowed_root)
       : name_(std::move(name)), text_(text) {
-    if (os::HasMounts()) {
-      base_ = std::make_unique<VfsIOSystem>();
+    if (!allowed_root.empty() || os::HasMounts()) {
+      base_ = std::make_unique<VfsIOSystem>(allowed_root);
     } else {
       base_ = std::make_unique<Assimp::DefaultIOSystem>();
     }
@@ -790,7 +791,10 @@ std::unique_ptr<aiScene> ImportObjInParallel(
                               (stem + ".__piece" + std::to_string(i) + ".obj"))
                                  .string();
     Assimp::Importer importer;
-    importer.SetIOHandler(new PieceIOSystem(name, &text));
+    const fs::path effective_root = options.allowed_root.empty()
+                                        ? file_path.parent_path()
+                                        : options.allowed_root;
+    importer.SetIOHandler(new PieceIOSystem(name, &text, effective_root));
     if (options.configure) options.configure(importer);
     const aiScene* scene = importer.ReadFile(name, options.flags);
     if (!scene || !scene->mRootNode) {

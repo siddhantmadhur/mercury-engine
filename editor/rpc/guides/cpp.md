@@ -199,6 +199,45 @@ smoothness = 0.6
 
 `.manim`, `.minput`, `.masset` and `.mmap` are covered by `mercury://project/schema` and `inspect_asset`; `validate_project` loads every one through the engine's own loader, so an unknown key, misplaced key, bad enum, missing `res://` file, or unknown clip is reported before the game runs.
 
+An animator controller (`.manim`) uses TOML format 2:
+
+```toml
+[manimator]
+format = 2
+
+[[model]]
+[model.props]
+model = "res://models/character.glb"
+# Clips loop by default unless loop_clips is specified; pass [] for all one-shot clips.
+loop_clips = ["Idle", "Walk"]
+
+[[parameter]]
+name = "Speed"
+type = "float"
+default = 0.0
+
+[[parameter]]
+name = "Jump"
+type = "trigger"
+
+[[state]]
+layer = "Base"
+name = "Idle"
+default = true
+[state.props]
+clip = "Idle"
+
+[[transition]]
+layer = "Base"
+from = "Idle"
+to = "Walk"
+[transition.props]
+duration = 0.2
+conditions = [["Speed", "greater", 0.1]]
+```
+
+Valid transition condition operators are `"if"`, `"ifnot"` (2-element `[param, op]` for bools/triggers) and `"greater"`, `"less"`, `"equals"`, `"notequal"` (3-element `[param, op, threshold]` for floats/ints). Do not use symbolic operators like `>`, `<`, `==`, or `!=`.
+
 ## Runner and input scripts
 
 `mercury_player` (or a game executable) accepts:

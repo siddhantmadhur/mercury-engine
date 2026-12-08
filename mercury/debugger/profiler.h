@@ -27,6 +27,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -63,6 +64,8 @@ uint64_t Frame();
 // Whether a map is loading. The benchmark's warmup counts frames after a
 // load, and each load's time is logged.
 void SetLoading(bool loading);
+// Constrains MERCURY_BENCH_OUT / MERCURY_BENCH_JSON_OUT to the loaded project.
+void SetProjectRoot(const std::filesystem::path& root);
 
 void AddCpu(std::string_view name, double ms);
 // A GPU pass of an earlier frame, measured with timestamps.

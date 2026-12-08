@@ -122,7 +122,16 @@ bool FilamentApplication::Initialize() {
   if (!Application::Initialize()) return false;
 
 #if defined(__EMSCRIPTEN__)
-  engine_ = filament::Engine::create(filament::Engine::Backend::OPENGL);
+  filament::Engine::Config engine_config;
+  engine_config.driverHandleArenaSizeMB = 8;
+  engine_config.perRenderPassArenaSizeMB = 4;
+  engine_config.perFrameCommandsSizeMB = 3;
+  engine_config.minCommandBufferSizeMB = 2;
+  engine_config.commandBufferSizeMB = 4;
+  engine_ = filament::Engine::Builder()
+                .backend(filament::Engine::Backend::OPENGL)
+                .config(&engine_config)
+                .build();
   if (!engine_) {
     PDebug::error("Filament: could not create the WebGL2 backend");
     return false;
@@ -138,8 +147,19 @@ bool FilamentApplication::Initialize() {
   // A bundled app carries its own MoltenVK; the loader has to be told
   // before Filament looks for a Vulkan driver.
   os::UseBundledVulkanDriver();
+  // Size Filament's handle and per-frame arenas for large desktop scenes
+  // (multi-submesh OBJs) instead of the mobile defaults.
+  filament::Engine::Config engine_config;
+  engine_config.driverHandleArenaSizeMB = 64;
+  engine_config.perRenderPassArenaSizeMB = 16;
+  engine_config.perFrameCommandsSizeMB = 12;
+  engine_config.minCommandBufferSizeMB = 4;
+  engine_config.commandBufferSizeMB = 12;
 #if defined(__APPLE__)
-  engine_ = filament::Engine::create(filament::Engine::Backend::VULKAN);
+  engine_ = filament::Engine::Builder()
+                .backend(filament::Engine::Backend::VULKAN)
+                .config(&engine_config)
+                .build();
 #else
   if (!IsHeadless()) {
     vulkan_platform_ = fil::CreateGlfwVulkanPlatform(GetWindow());
@@ -147,6 +167,7 @@ bool FilamentApplication::Initialize() {
   engine_ = filament::Engine::Builder()
                 .backend(filament::Engine::Backend::VULKAN)
                 .platform(vulkan_platform_.get())
+                .config(&engine_config)
                 .build();
 #endif
   if (!engine_) {
@@ -592,7 +613,8 @@ void FilamentApplication::Render() {
   const RenderSettings render_settings = game_scene_->GetRenderSettings();
 
   const UI::UIDrawData* game_ui = nullptr;
-  if ((!IsHeadless() || recording_due) && !scene_texture_enabled_) {
+  if ((!IsHeadless() || recording_due || capture_due) &&
+      !scene_texture_enabled_) {
     game_ui = game_scene_->GetUIDrawData();
   }
   {
@@ -666,13 +688,13 @@ void FilamentApplication::Render() {
     }
   }
 
-  // Headless capture. There is no window to read back, so render the main
-  // camera into a dedicated offscreen target. The readback is issued here
-  // (inside the frame) and written after endFrame, like the window capture.
-  const bool headless_capturing =
-      IsHeadless() && main && !capture_path_.empty() &&
-      frame_counter_ >= capture_frame_ && !capture_ready_;
-  if (headless_capturing) {
+  // Offscreen capture (both headless and windowed Play sessions). Rendering
+  // into a dedicated offscreen RenderTarget avoids flaky Vulkan/MoltenVK
+  // swapchain readPixels stalls on repeated captures within one session.
+  const bool offscreen_capturing =
+      main && !capture_path_.empty() && frame_counter_ >= capture_frame_ &&
+      !capture_ready_ && window_width > 0 && window_height > 0;
+  if (offscreen_capturing) {
     const uint32_t w = std::max(1u, window_width);
     const uint32_t h = std::max(1u, window_height);
     EnsureOffscreen(capture_target_, w, h, scene_renderer_.scene(), false);
@@ -685,6 +707,13 @@ void FilamentApplication::Render() {
                                       static_cast<int>(CameraClear::kSkybox));
     capture_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
     renderer_->render(capture_target_.view);
+    if (game_ui) {
+      ui_renderer_.scene()->setSkybox(nullptr);
+      ui_view_->setRenderTarget(capture_target_.target);
+      ui_view_->setViewport(filament::Viewport(0, 0, w, h));
+      renderer_->render(ui_view_);
+      ui_view_->setRenderTarget(nullptr);
+    }
     ReadOffscreen(capture_target_);
   }
 
@@ -780,31 +809,6 @@ void FilamentApplication::Render() {
     ReadOffscreen(ui_preview_target_);
   }
 
-  // A capture of the window, for scripted tests.
-  const bool capturing = !IsHeadless() && !capture_path_.empty() &&
-                         frame_counter_ >= capture_frame_ && !capture_ready_ &&
-                         window_width > 0 && window_height > 0;
-  if (capturing) {
-    const size_t bytes = size_t{window_width} * window_height * 4;
-    capture_pixels_.resize(bytes);
-    renderer_->readPixels(
-        0, 0, window_width, window_height,
-        filament::backend::PixelBufferDescriptor(
-            new uint8_t[bytes], bytes, filament::backend::PixelDataFormat::RGBA,
-            filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
-            [](void* buffer, size_t size, void* user) {
-              auto* self = static_cast<FilamentApplication*>(user);
-              if (self && size <= self->capture_pixels_.size()) {
-                std::memcpy(self->capture_pixels_.data(), buffer, size);
-                self->capture_ready_ = true;
-              }
-              delete[] static_cast<uint8_t*>(buffer);
-            },
-            this));
-    capture_width_ = window_width;
-    capture_height_ = window_height;
-  }
-
   renderer_->endFrame();
 #if defined(__EMSCRIPTEN__)
   engine_->execute();
@@ -814,13 +818,7 @@ void FilamentApplication::Render() {
     RenderHooks::Instance().InvokePostRender(*engine_, *hook_view);
   }
 
-  if (capturing) {
-    engine_->flushAndWait();
-    if (capture_ready_) {
-      WriteCapture(capture_pixels_, capture_width_, capture_height_);
-    }
-  }
-  if (headless_capturing) {
+  if (offscreen_capturing) {
     engine_->flushAndWait();
     if (capture_target_.has_pixels) {
       WriteCapture(capture_target_.pixels, capture_target_.width,
@@ -1189,7 +1187,30 @@ void FilamentApplication::StopRecording() {
 }
 
 void FilamentApplication::ReadCaptureSettings() {
-  if (const char* path = std::getenv("MERCURY_CAPTURE")) capture_path_ = path;
+  // Disable debug capture/recording environment variables in shipped packed
+  // release builds so external env vars cannot write arbitrary files.
+  if (os::HasMounts()) return;
+
+  auto resolve_env_path = [&](const char* raw,
+                              const char* var_name) -> std::filesystem::path {
+    std::filesystem::path path(raw);
+    if (auto* scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+      if (const auto project = scene->GetProject()) {
+        path = project->Resolve(raw);
+        if (path.empty()) {
+          PDebug::error("{} skipped: path {} escapes the project root",
+                        var_name, raw);
+        }
+      }
+    }
+    return path;
+  };
+
+  if (const char* path = std::getenv("MERCURY_CAPTURE"); path && *path) {
+    const std::filesystem::path resolved =
+        resolve_env_path(path, "MERCURY_CAPTURE");
+    if (!resolved.empty()) capture_path_ = resolved.string();
+  }
   if (const char* frame = std::getenv("MERCURY_CAPTURE_FRAME")) {
     capture_frame_ = std::strtoull(frame, nullptr, 10);
   }
@@ -1198,37 +1219,43 @@ void FilamentApplication::ReadCaptureSettings() {
   }
   if (const char* record_path = std::getenv("MERCURY_RECORD");
       record_path && *record_path) {
-    VideoRecorderOptions options;
-    if (const char* w = std::getenv("MERCURY_RECORD_WIDTH")) {
-      options.width = static_cast<uint32_t>(std::strtoul(w, nullptr, 10));
+    const std::filesystem::path resolved =
+        resolve_env_path(record_path, "MERCURY_RECORD");
+    if (!resolved.empty()) {
+      VideoRecorderOptions options;
+      if (const char* w = std::getenv("MERCURY_RECORD_WIDTH")) {
+        options.width = static_cast<uint32_t>(std::strtoul(w, nullptr, 10));
+      }
+      if (const char* h = std::getenv("MERCURY_RECORD_HEIGHT")) {
+        options.height = static_cast<uint32_t>(std::strtoul(h, nullptr, 10));
+      }
+      if (const char* fps = std::getenv("MERCURY_RECORD_FPS")) {
+        options.fps = static_cast<uint32_t>(std::strtoul(fps, nullptr, 10));
+      }
+      if (const char* frames = std::getenv("MERCURY_RECORD_FRAMES")) {
+        options.max_frames = std::strtoull(frames, nullptr, 10);
+      }
+      if (const char* quit = std::getenv("MERCURY_RECORD_QUIT")) {
+        record_quit_ = std::string(quit) == "1";
+      }
+      video_recorder_.Start(resolved, options);
     }
-    if (const char* h = std::getenv("MERCURY_RECORD_HEIGHT")) {
-      options.height = static_cast<uint32_t>(std::strtoul(h, nullptr, 10));
-    }
-    if (const char* fps = std::getenv("MERCURY_RECORD_FPS")) {
-      options.fps = static_cast<uint32_t>(std::strtoul(fps, nullptr, 10));
-    }
-    if (const char* frames = std::getenv("MERCURY_RECORD_FRAMES")) {
-      options.max_frames = std::strtoull(frames, nullptr, 10);
-    }
-    if (const char* quit = std::getenv("MERCURY_RECORD_QUIT")) {
-      record_quit_ = std::string(quit) == "1";
-    }
-    video_recorder_.Start(record_path, options);
   }
 }
 
 void FilamentApplication::WriteCapture(const std::vector<uint8_t>& pixels,
                                        uint32_t width, uint32_t height) {
-  {
-    std::error_code ec;
-    const std::filesystem::path parent =
-        std::filesystem::path(capture_path_).parent_path();
-    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-  }
-  if (stbi_write_png(capture_path_.c_str(), static_cast<int>(width),
-                     static_cast<int>(height), 4, pixels.data(),
-                     static_cast<int>(width) * 4)) {
+  std::string png;
+  auto write_chunk = [](void* ctx, void* data, int size) {
+    if (size <= 0) return;
+    auto* out = static_cast<std::string*>(ctx);
+    out->append(static_cast<const char*>(data), static_cast<size_t>(size));
+  };
+  const bool encoded =
+      stbi_write_png_to_func(write_chunk, &png, static_cast<int>(width),
+                             static_cast<int>(height), 4, pixels.data(),
+                             static_cast<int>(width) * 4) != 0;
+  if (encoded && os::WriteFileAtomic(capture_path_, png)) {
     PDebug::info("Saved capture to {}", capture_path_);
   } else {
     PDebug::error("Could not write capture to {}", capture_path_);

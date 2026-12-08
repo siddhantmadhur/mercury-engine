@@ -418,6 +418,16 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
     archive++;
     if (archive > UINT16_MAX) return fail("too many archives");
     out_path = ArchivePath(dir, base_name, archive);
+    std::error_code st_ec;
+    const auto st = std::filesystem::symlink_status(out_path, st_ec);
+    if (!st_ec && st.type() != std::filesystem::file_type::not_found &&
+        std::filesystem::is_symlink(st)) {
+      std::filesystem::remove(out_path, st_ec);
+      if (st_ec) {
+        return fail("refusing to write archive through symlink " +
+                    out_path.string());
+      }
+    }
     out.open(out_path, std::ios::binary | std::ios::trunc);
     const std::vector<uint8_t> blank(kHeaderSize, 0);
     out.write(reinterpret_cast<const char*>(blank.data()), blank.size());
@@ -664,6 +674,16 @@ bool Writer::Write(const std::filesystem::path& dir, std::string_view base_name,
   index.Raw(blocks_writer.Bytes().data(), blocks_writer.Bytes().size());
   const auto index_path = IndexPath(dir, base_name);
   {
+    std::error_code st_ec;
+    const auto st = std::filesystem::symlink_status(index_path, st_ec);
+    if (!st_ec && st.type() != std::filesystem::file_type::not_found &&
+        std::filesystem::is_symlink(st)) {
+      std::filesystem::remove(index_path, st_ec);
+      if (st_ec) {
+        return fail("refusing to write index through symlink " +
+                    index_path.string());
+      }
+    }
     std::ofstream file(index_path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(index.Bytes().data()),
                index.Bytes().size());

@@ -285,15 +285,20 @@ func newPlayCaptureCmd(app *App) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var res struct {
-				Path string `json:"path"`
+				Path         string `json:"path"`
+				AbsolutePath string `json:"absolute_path"`
 			}
 			raw, err := app.invokeAndDecode(cmd.Context(), "play_capture", nil, &res)
 			if err != nil {
 				return err
 			}
 			finalPath := res.Path
-			if outputPath != "" && res.Path != "" {
-				data, err := os.ReadFile(res.Path)
+			srcPath := res.AbsolutePath
+			if srcPath == "" {
+				srcPath = res.Path
+			}
+			if outputPath != "" && srcPath != "" {
+				data, err := os.ReadFile(srcPath)
 				if err != nil {
 					return err
 				}

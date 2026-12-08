@@ -4,6 +4,7 @@
 
 #include "animator_controller.h"
 
+#include <cmath>
 #include <format>
 #include <map>
 
@@ -14,13 +15,18 @@ namespace Mercury {
 
 namespace {
 
+float FiniteOr(double value, float fallback = 0.0f) {
+  const float f = static_cast<float>(value);
+  return std::isfinite(f) ? f : fallback;
+}
+
 float ToFloat(const mtext::Variant* value, float fallback = 0.0f) {
   if (!value) return fallback;
   if (auto b = value->ToBool();
       b && value->GetType() == mtext::Variant::Type::kBool) {
     return *b ? 1.0f : 0.0f;
   }
-  if (auto f = value->ToFloat()) return static_cast<float>(*f);
+  if (auto f = value->ToFloat()) return FiniteOr(*f, fallback);
   return fallback;
 }
 
@@ -104,7 +110,7 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
     }
     AnimatorLayer* layer = &controller->layers_[layer_index[name]];
     layer->weight =
-        static_cast<float>(mtext::GetFloatKey(section, "weight", 1.0));
+        FiniteOr(mtext::GetFloatKey(section, "weight", 1.0), 1.0f);
     layer->additive = mtext::GetStringKey(section, "blending") == "additive";
   }
 
@@ -142,7 +148,7 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
       AnimatorState state;
       state.name = mtext::GetStringKey(section, "name");
       state.speed =
-          static_cast<float>(mtext::GetFloatKey(section, "speed", 1.0));
+          FiniteOr(mtext::GetFloatKey(section, "speed", 1.0), 1.0f);
       state.speed_parameter = mtext::GetStringKey(section, "speed_parameter");
       state.clip = mtext::GetStringKey(section, "clip");
       const std::string blend = mtext::GetStringKey(section, "blend");
@@ -201,15 +207,15 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
       return nullptr;
     }
     transition.duration =
-        static_cast<float>(mtext::GetFloatKey(section, "duration", 0.25));
+        FiniteOr(mtext::GetFloatKey(section, "duration", 0.25), 0.25f);
     transition.fixed_duration =
         mtext::GetBoolKey(section, "fixed_duration", true);
     transition.offset =
-        static_cast<float>(mtext::GetFloatKey(section, "offset", 0.0));
+        FiniteOr(mtext::GetFloatKey(section, "offset", 0.0), 0.0f);
     transition.has_exit_time =
         mtext::GetBoolKey(section, "has_exit_time", false);
     transition.exit_time =
-        static_cast<float>(mtext::GetFloatKey(section, "exit_time", 1.0));
+        FiniteOr(mtext::GetFloatKey(section, "exit_time", 1.0), 1.0f);
     if (auto conditions = mtext::FindKey(section, "conditions")) {
       if (auto array = conditions->Get<mtext::Array>()) {
         for (const auto& item : *array) {
@@ -265,9 +271,17 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
           if (auto array = conditions->Get<mtext::Array>()) {
             static const std::set<std::string_view> kValidModes = {
                 "if", "ifnot", "greater", "less", "equals", "notequal"};
+            static const std::set<std::string_view> kThresholdModes = {
+                "greater", "less", "equals", "notequal"};
             for (const auto& item : *array) {
               auto parts = item.Get<mtext::Array>();
-              if (!parts || parts->empty()) continue;
+              if (!parts || parts->empty()) {
+                warnings->push_back(std::format(
+                    "line {}: transition condition must be a non-empty array "
+                    "([parameter, mode] or [parameter, mode, threshold])",
+                    section.line));
+                continue;
+              }
               const std::string name = (*parts)[0].ToString().value_or("");
               if (parts->size() < 2) {
                 warnings->push_back(std::format(
@@ -283,6 +297,18 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
                       "operator \"{}\" (valid: if, ifnot, greater, less, "
                       "equals, notequal)",
                       section.line, name, mode));
+                } else if (kThresholdModes.contains(mode) &&
+                           parts->size() < 3) {
+                  warnings->push_back(std::format(
+                      "line {}: transition condition for \"{}\" with operator "
+                      "\"{}\" is missing a threshold value",
+                      section.line, name, mode));
+                }
+                if (parts->size() > 3) {
+                  warnings->push_back(std::format(
+                      "line {}: transition condition for \"{}\" has {} "
+                      "elements (expected 2 or 3)",
+                      section.line, name, parts->size()));
                 }
               }
               if (!known(name)) {

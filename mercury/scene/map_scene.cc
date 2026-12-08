@@ -2220,6 +2220,7 @@ ModelImportSettings MapScene::ModelSettings(const std::string& file) const {
   defaults.convention = project_->GetModelConvention() == "unity"
                             ? ModelConvention::kUnity
                             : ModelConvention::kNative;
+  defaults.allowed_root = project_->GetRoot();
   return ModelImportSettings::ForFile(file, defaults);
 }
 

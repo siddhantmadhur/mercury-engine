@@ -18,8 +18,11 @@
 #include "components/components.h"
 #include "introspection/introspection.h"
 #include "introspection/runtime_dump.h"
+#include "os/filesystem.h"
 #include "project/map.h"
+#include "project/prefab_cache.h"
 #include "project/project.h"
+#include "properties/model.h"
 #include "properties/transform.h"
 #include "scene/map_scene.h"
 #include "scripting/type_registry.h"
@@ -669,4 +672,158 @@ parent = "."
       Mercury::introspection::DumpSceneJson(scene, {}, &error));
   ASSERT_TRUE(error.empty()) << error;
   EXPECT_EQ(document["nodes"].size(), 2u);
+}
+
+// Regression for #572: ValidateProject surfaces invalid .manim transition
+// condition operators and lengths.
+TEST(ValidateProjectTest, ReportsInvalidAnimatorConditionOperators) {
+  auto project =
+      MakeProject(Mercury::test::CacheDir() / "validate_bad_manim_cond");
+  WriteFile(project->GetRoot() / "anim" / "bad.manim", R"([manimator]
+format = 2
+
+[[parameter]]
+name = "Speed"
+type = "float"
+
+[[layer]]
+name = "Base"
+
+[[state]]
+layer = "Base"
+name = "Idle"
+default = true
+[state.props]
+clip = "Idle"
+
+[[transition]]
+layer = "Base"
+from = "Idle"
+to = "Idle"
+[transition.props]
+conditions = [["Speed", ">", 0.5]]
+)");
+  const auto report = Mercury::introspection::ValidateProject(*project);
+  bool found = false;
+  for (const auto& d : report.diagnostics) {
+    if (d.message.find("unknown operator") != std::string::npos) {
+      found = true;
+      EXPECT_GT(d.line, 0);
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
+// Regression for #430: ClearSchemaScripts also removes schema-loaded asset
+// types, and ValidateProject does not mutate TypeRegistry::Instance().
+TEST(TypeRegistryIsolationTest, ClearSchemaScriptsAndValidateProjectIsolated) {
+  Mercury::TypeRegistry reg = Mercury::TypeRegistry::CloneBuiltins();
+  Mercury::AssetTypeInfo schema_asset;
+  schema_asset.name = "LeakedSchemaAsset";
+  schema_asset.from_game = true;
+  schema_asset.native_asset = false;
+  reg.RegisterAssetType(schema_asset);
+  ASSERT_NE(reg.FindAssetType("LeakedSchemaAsset"), nullptr);
+  reg.ClearSchemaScripts();
+  EXPECT_EQ(reg.FindAssetType("LeakedSchemaAsset"), nullptr);
+
+  auto project =
+      MakeProject(Mercury::test::CacheDir() / "validate_registry_isolated");
+  WriteFile(project->GetRoot() / ".mercury" / "scripts.mschema", R"([mschema]
+format = 2
+
+[[script]]
+name = "ProjectOnlyScript"
+
+[[asset]]
+name = "ProjectOnlyAsset"
+)");
+  Mercury::TypeRegistry::Instance().ClearSchemaScripts();
+  (void)Mercury::introspection::ValidateProject(*project);
+  EXPECT_EQ(
+      Mercury::TypeRegistry::Instance().FindComponent("ProjectOnlyScript"),
+      nullptr);
+  EXPECT_EQ(Mercury::TypeRegistry::Instance().FindAssetType("ProjectOnlyAsset"),
+            nullptr);
+}
+
+// Regression for #543: PrefabCache retries loading a prefab once it exists
+// instead of caching a load failure forever.
+TEST(PrefabCacheTest, RetriesAfterInitialLoadFailure) {
+  auto project =
+      MakeProject(Mercury::test::CacheDir() / "prefab_cache_retry_test");
+  Mercury::PrefabCache cache(project);
+  EXPECT_EQ(cache.Get("res://prefabs/enemy.mprefab"), nullptr);
+  WriteFile(project->GetRoot() / "prefabs" / "enemy.mprefab", R"([mmap]
+format = 2
+
+[[node]]
+name = "Enemy"
+)");
+  const Mercury::Map* loaded = cache.Get("res://prefabs/enemy.mprefab");
+  ASSERT_NE(loaded, nullptr);
+  ASSERT_NE(loaded->GetRoot(), nullptr);
+  EXPECT_EQ(loaded->GetRoot()->name, "Enemy");
+}
+
+// Regression for #515: os::CopyFileAtomic replaces symlinks at dest instead
+// of overwriting the symlink target.
+TEST(CopyFileAtomicTest, ReplacesSymlinkWithoutOverwritingTarget) {
+#if !defined(_WIN32)
+  const fs::path dir = Mercury::test::CacheDir() / "copy_file_atomic_symlink";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const fs::path victim = dir / "victim.txt";
+  const fs::path src = dir / "src.txt";
+  const fs::path link = dir / "dest_link.txt";
+  WriteFile(victim, "ORIGINAL_SECRET");
+  WriteFile(src, "NEW_PAYLOAD");
+  fs::create_symlink(victim, link);
+
+  ASSERT_TRUE(Mercury::os::CopyFileAtomic(src, link, ec)) << ec.message();
+  EXPECT_FALSE(fs::is_symlink(fs::symlink_status(link)));
+  EXPECT_EQ(Mercury::os::ReadText(victim).value_or(""), "ORIGINAL_SECRET");
+  EXPECT_EQ(Mercury::os::ReadText(link).value_or(""), "NEW_PAYLOAD");
+  fs::remove_all(dir, ec);
+#endif
+}
+
+// Regression for #510: Model texture / MTL references must stay contained
+// within allowed_root (project root) and never read files outside it.
+TEST(ModelContainmentTest, RejectsExternalTextureAndMtlTraversal) {
+  const fs::path base = Mercury::test::CacheDir() / "model_containment_test";
+  std::error_code ec;
+  fs::remove_all(base, ec);
+  const fs::path proj = base / "proj";
+  fs::create_directories(proj / "assets");
+
+  // Put a real 1x1 PNG and MTL outside the project root.
+  const unsigned char kTinyPng[] = {
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+      0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+      0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+      0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82};
+  {
+    std::ofstream png(base / "secret.png", std::ios::binary);
+    png.write(reinterpret_cast<const char*>(kTinyPng), sizeof(kTinyPng));
+  }
+  WriteFile(proj / "assets" / "m.mtl",
+            "newmtl Mat\nKd 1 1 1\nmap_Kd ../../secret.png\n");
+  WriteFile(proj / "assets" / "m.obj",
+            "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Mat\nf 1 2 3\n");
+
+  Mercury::ModelImportSettings settings;
+  settings.allowed_root = proj;
+  std::string error;
+  auto model = Mercury::Model::Load((proj / "assets" / "m.obj").string(),
+                                    settings, &error);
+  ASSERT_NE(model, nullptr) << error;
+  for (const auto& mat : model->Materials()) {
+    EXPECT_EQ(mat.texture, nullptr)
+        << "texture outside project root must not be loaded";
+  }
+  fs::remove_all(base, ec);
 }

@@ -664,3 +664,74 @@ TEST(EditorSceneScripts, TrustedProjectReconfiguresInTheBackground) {
   }
 #endif
 }
+
+// Regression for #509: CreatePreset places new objects at the origin (0, 0, 0)
+// regardless of where the editor camera is looking.
+TEST(EditorSceneFixes, CreatePresetSpawnsAtOrigin) {
+  const fs::path parent = WorkDir("editor_preset_origin");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "OriginTest", true, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+
+  EditorScene scene;
+  ASSERT_TRUE(scene.OpenProject(mproj));
+  EditorScene::ViewState vs = scene.GetViewState();
+  vs.target = glm::vec3(12.34f, 56.78f, -9.12f);
+  vs.yaw = 45.0f;
+  vs.pitch = 30.0f;
+  scene.SetViewState(vs);
+  MapNode* cube = scene.CreatePreset(nullptr, EditorScene::Preset::kCube);
+  ASSERT_NE(cube, nullptr);
+  const ComponentData* tr = cube->FindComponent("Transform");
+  ASSERT_NE(tr, nullptr);
+  const mtext::Variant* pos = tr->properties.Get("position");
+  if (pos) {
+    const glm::vec3* v = pos->Get<glm::vec3>();
+    ASSERT_NE(v, nullptr);
+    EXPECT_EQ(*v, glm::vec3(0.0f));
+  }
+  scene.CloseProject();
+}
+
+// Regression for #543: EditorScene::OpenMap expands prefab instances using
+// PrefabCache instead of leaving them as empty nodes.
+TEST(EditorSceneFixes, OpenMapExpandsPrefabInstances) {
+  const fs::path parent = WorkDir("editor_open_map_prefab");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "PrefabOpenTest", true, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+  const fs::path root = mproj.parent_path();
+
+  fs::create_directories(root / "prefabs");
+  std::ofstream(root / "prefabs" / "box.mprefab") << R"([mmap]
+format = 2
+
+[[node]]
+name = "BoxRoot"
+
+[[component]]
+node = "."
+type = "MeshRenderer"
+)";
+  std::ofstream(root / "maps" / "with_prefab.mmap") << R"([mmap]
+format = 2
+
+[[node]]
+name = "Root"
+
+[[node]]
+name = "BoxInstance"
+parent = "."
+instance = "res://prefabs/box.mprefab"
+)";
+
+  EditorScene scene;
+  ASSERT_TRUE(scene.OpenProject(mproj));
+  ASSERT_TRUE(scene.OpenMap("res://maps/with_prefab.mmap"));
+  const MapNode* inst = scene.GetMap().FindNode("BoxInstance");
+  ASSERT_NE(inst, nullptr);
+  EXPECT_NE(inst->FindComponent("MeshRenderer"), nullptr);
+  scene.CloseProject();
+}

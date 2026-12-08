@@ -477,6 +477,7 @@ if (MERCURY_BUILD_EDITOR)
     endfunction()
 
     add_executable(mercury_editor editor/main.cc)
+    add_dependencies(mercury_editor mercury_player)
     target_link_libraries(mercury_editor PRIVATE mercury_editor_lib)
     mercury_link_rpc_tools(mercury_editor)
     mercury_link_rust(mercury_editor)

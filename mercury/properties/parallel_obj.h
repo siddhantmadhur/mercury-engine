@@ -21,6 +21,7 @@
 
 #include <assimp/Importer.hpp>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -40,6 +41,9 @@ struct ParallelObjOptions {
   std::function<bool()> cancelled;
   // The most pieces to cut the file into; 0 picks from the core count.
   size_t max_pieces = 0;
+  // Containment root for external references (.mtl); empty falls back to the
+  // model file's parent directory.
+  std::filesystem::path allowed_root;
 };
 
 /**

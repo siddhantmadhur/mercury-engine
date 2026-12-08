@@ -661,8 +661,10 @@ void ValidateAnimatorFile(ValidationReport& report, const Project& project,
           const fs::path file = project.Resolve(model_res);
           std::error_code file_ec;
           if (!file.empty() && fs::exists(file, file_ec) && !file_ec) {
-            const ModelImportSettings settings = ModelImportSettings::ForFile(
-                file.string(), ModelImportSettings{});
+            ModelImportSettings defaults;
+            defaults.allowed_root = project.GetRoot();
+            const ModelImportSettings settings =
+                ModelImportSettings::ForFile(file.string(), defaults);
             std::string load_error;
             model = Model::Load(file.string(), settings, &load_error);
             if (!model) {
@@ -908,18 +910,20 @@ ValidationReport ValidateProject(const Project& project) {
   ValidationReport report;
   const fs::path root = project.GetRoot();
   RegisterBuiltinTypes();
-  const TypeRegistry& registry = TypeRegistry::Instance();
 
-  // The project's own scripts, when something has played it before: without
-  // them every script component would read as unknown. Only in a process
-  // with no script types yet (a standalone CLI), where LoadSchema cannot
-  // clobber entries the caller is using.
-  if (!RegistryKnowsScripts(registry)) {
-    const fs::path schema = root / kProjectCacheDir / "scripts.mschema";
+  // Work on a scoped TypeRegistry snapshot so validating one project never
+  // mutates or leaks schema entries into the process-wide singleton.
+  TypeRegistry scoped_registry = TypeRegistry::Instance();
+  if (!RegistryKnowsScripts(scoped_registry)) {
+    const fs::path cache_dir = root / kProjectCacheDir;
+    const fs::path schema = cache_dir / "scripts.mschema";
     std::error_code ec;
-    if (fs::exists(schema, ec) && !ec) {
+    const fs::file_status cache_st = fs::symlink_status(cache_dir, ec);
+    const fs::file_status schema_st = fs::symlink_status(schema, ec);
+    if (!ec && fs::is_directory(cache_st) && !fs::is_symlink(cache_st) &&
+        fs::is_regular_file(schema_st) && !fs::is_symlink(schema_st)) {
       std::string error;
-      if (!TypeRegistry::Instance().LoadSchema(schema, &error)) {
+      if (!scoped_registry.LoadSchema(schema, &error)) {
         AddDiagnostic(report, "warning", project.ToResPath(schema), 0,
                       std::format("could not load the project's script "
                                   "schema: {}",
@@ -927,6 +931,7 @@ ValidationReport ValidateProject(const Project& project) {
       }
     }
   }
+  const TypeRegistry& registry = scoped_registry;
 
   std::vector<std::string> component_names;
   std::vector<std::string> asset_type_names;
@@ -1013,9 +1018,33 @@ ValidationReport ValidateProject(const Project& project) {
     } else if (extension == ".manim") {
       ValidateAnimatorFile(report, project, res_path, document, all_files);
       std::string error;
-      if (!AnimatorController::Load(file.string(), &error)) {
+      std::vector<std::string> warnings;
+      if (!AnimatorController::Load(file.string(), &error, &warnings)) {
         const auto [line, message] = SplitLoaderError(file, error);
         AddDiagnostic(report, "error", res_path, line, message);
+      }
+      for (const std::string& warning : warnings) {
+        // Key placement/unknown-key warnings and undeclared parameters are
+        // already reported with exact line numbers by ValidateAnimatorFile.
+        if (warning.find("names undeclared parameter") != std::string::npos ||
+            warning.find("belongs in ") != std::string::npos ||
+            warning.find("belongs on ") != std::string::npos ||
+            warning.find("unknown key ") != std::string::npos) {
+          continue;
+        }
+        int line = 0;
+        std::string msg = warning;
+        if (warning.starts_with("line ")) {
+          const size_t colon = warning.find(": ");
+          if (colon != std::string::npos) {
+            line = std::atoi(warning.c_str() + 5);
+            msg = warning.substr(colon + 2);
+          }
+        } else if (const size_t pos = warning.rfind("(line ");
+                   pos != std::string::npos) {
+          line = std::atoi(warning.c_str() + pos + 6);
+        }
+        AddDiagnostic(report, "warning", res_path, line, msg);
       }
     } else if (extension == kInputActionsExtension) {
       ValidateInputActionsFile(report, project, res_path, document, all_files);
@@ -1090,10 +1119,13 @@ namespace {
 
 // Models, textures and audio clips: what the import keeps, without owning a
 // renderer or an audio device.
-bool InspectModel(const fs::path& file, const std::string& res_path,
-                  std::string* json_out, std::string* error) {
+bool InspectModel(const fs::path& file, const fs::path& project_root,
+                  const std::string& res_path, std::string* json_out,
+                  std::string* error) {
+  ModelImportSettings defaults;
+  defaults.allowed_root = project_root;
   const ModelImportSettings settings =
-      ModelImportSettings::ForFile(file.string(), ModelImportSettings{});
+      ModelImportSettings::ForFile(file.string(), defaults);
   std::string load_error;
   auto model = Model::Load(file.string(), settings, &load_error);
   if (!model) {
@@ -1354,7 +1386,8 @@ bool InspectAsset(const Project& project, std::string_view res_path,
   }
   const std::string type = AssetDatabase::TypeFromExtension(res_path);
   if (type == "Model") {
-    return InspectModel(file, std::string(res_path), json_out, error);
+    return InspectModel(file, project.GetRoot(), std::string(res_path),
+                        json_out, error);
   }
   if (type == "Texture") {
     return InspectTexture(file, std::string(res_path), json_out, error);

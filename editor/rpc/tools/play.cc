@@ -88,6 +88,7 @@ const char* StateName(PlaySession::State state) {
     case PlaySession::State::kIdle:
       return "idle";
     case PlaySession::State::kBuilding:
+    case PlaySession::State::kDumpingSchema:
       return "building";
     case PlaySession::State::kRunning:
       return "running";
@@ -1347,25 +1348,23 @@ void TickPlayArtifacts() {
   const bool exists = fs::exists(slot->file, ec) && !ec;
   const uintmax_t size = exists ? fs::file_size(slot->file, ec) : 0;
   if (exists && !ec && size > 0) {
-    if (slot->kind == ArtifactKind::kDump ||
-        slot->kind == ArtifactKind::kRecord) {
-      // Dumps and recorded clips are written atomically via temp file + rename.
-      std::unique_ptr<PlayArtifactJob> job = std::move(slot);
-      FinishPlayArtifact(std::move(job), "");
-      return;
-    }
-    // stbi writes the PNG directly; wait for its size to settle so the
-    // caller never reads a half-written file.
-    if (size == slot->last_size) {
-      if (++slot->stable_polls >= 1) {
-        std::unique_ptr<PlayArtifactJob> job = std::move(slot);
-        FinishPlayArtifact(std::move(job), "");
-        return;
-      }
-    } else {
-      slot->last_size = size;
-      slot->stable_polls = 0;
-    }
+    // Dumps, captures, and recorded clips are written atomically via temp file
+    // + rename, so a non-empty file is already complete.
+    std::unique_ptr<PlayArtifactJob> job = std::move(slot);
+    FinishPlayArtifact(std::move(job), "");
+    return;
+  }
+  if (slot->scene && !slot->scene->PlayRef().IsRunning()) {
+    const ArtifactKind kind = slot->kind;
+    std::unique_ptr<PlayArtifactJob> job = std::move(slot);
+    FinishPlayArtifact(
+        std::move(job),
+        kind == ArtifactKind::kDump
+            ? "the game exited before writing the dump"
+            : (kind == ArtifactKind::kRecord
+                   ? "the game exited before finishing the recording"
+                   : "the game exited before capturing a frame"));
+    return;
   }
   if (std::chrono::steady_clock::now() >= slot->deadline) {
     const ArtifactKind kind = slot->kind;

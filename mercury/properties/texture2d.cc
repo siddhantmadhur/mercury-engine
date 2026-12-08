@@ -51,21 +51,33 @@ stbi_uc* RasterizeSvg(std::vector<uint8_t> text, int* width, int* height,
     nsvgDelete(image);
     return nullptr;
   }
-  // The file chooses its own size ("width=60000", "1e10", "inf"), so bound the
-  // output: the longer side never exceeds kMaxSvgSide pixels.
-  constexpr float kMaxSvgSide = 8192.0f;
-  const float longest = std::max(image->width, image->height);
-  if (!std::isfinite(longest) || !std::isfinite(image->width) ||
-      !std::isfinite(image->height)) {
+  // The file chooses its own size ("width=60000", "1e10", "inf", "1e-39"),
+  // so bound both the scale and the output dimensions safely in double before
+  // converting to int.
+  constexpr double kMaxSvgSide = 8192.0;
+  constexpr double kMaxSvgScale = 1024.0;
+  constexpr double kMinSvgSide = 1e-3;
+  const double img_w = static_cast<double>(image->width);
+  const double img_h = static_cast<double>(image->height);
+  const double longest = std::max(img_w, img_h);
+  if (!std::isfinite(img_w) || !std::isfinite(img_h) ||
+      !std::isfinite(longest) || longest < kMinSvgSide) {
     nsvgDelete(image);
     return nullptr;
   }
-  const float scale =
-      std::min(std::max(1.0f, kSvgSize / longest), kMaxSvgSide / longest);
-  const int w = std::clamp(static_cast<int>(std::ceil(image->width * scale)), 1,
-                           static_cast<int>(kMaxSvgSide));
-  const int h = std::clamp(static_cast<int>(std::ceil(image->height * scale)),
-                           1, static_cast<int>(kMaxSvgSide));
+  const double scale_d =
+      std::min({std::max(1.0, static_cast<double>(kSvgSize) / longest),
+                kMaxSvgSide / longest, kMaxSvgScale});
+  const double wf = std::ceil(img_w * scale_d);
+  const double hf = std::ceil(img_h * scale_d);
+  if (!std::isfinite(scale_d) || scale_d <= 0.0 || !std::isfinite(wf) ||
+      !std::isfinite(hf)) {
+    nsvgDelete(image);
+    return nullptr;
+  }
+  const float scale = static_cast<float>(scale_d);
+  const int w = static_cast<int>(std::clamp(wf, 1.0, kMaxSvgSide));
+  const int h = static_cast<int>(std::clamp(hf, 1.0, kMaxSvgSide));
   // stbi_image_free() is free(), so allocate with malloc.
   auto* pixels =
       static_cast<stbi_uc*>(std::malloc(static_cast<size_t>(w) * h * 4));

@@ -57,6 +57,25 @@ std::optional<std::string> ReadText(const fs::path& path);
 bool WriteFileAtomic(const fs::path& path, std::string_view data);
 
 /**
+ * @brief Copies `source` to `dest` via an exclusive temp file + atomic rename
+ *
+ * Unlike `fs::copy_file(..., overwrite_existing)`, this never follows a
+ * symlink at `dest` (an existing symlink at `dest` is atomically replaced).
+ * Refuses to copy if `source` itself is a symlink or unreadable.
+ */
+bool CopyFileAtomic(const fs::path& source, const fs::path& dest,
+                    std::error_code& ec);
+
+/**
+ * @brief True when `candidate` resolves inside `root` without escaping via
+ * `..` or following any symlink (including dangling symlinks) below `root`.
+ *
+ * Works for both on-disk paths and virtual paths served from mounted `.mpack`
+ * archives.
+ */
+bool IsPathContainedIn(const fs::path& candidate, const fs::path& root);
+
+/**
  * @brief Copies `source` into `dest_dir` without touching anything already
  * there
  *

@@ -219,6 +219,117 @@ bool WriteFileAtomic(const fs::path& path, std::string_view data) {
   return true;
 }
 
+bool CopyFileAtomic(const fs::path& source, const fs::path& dest,
+                    std::error_code& ec) {
+  ec.clear();
+  if (source.empty() || dest.empty() || !dest.has_filename()) {
+    ec = std::make_error_code(std::errc::invalid_argument);
+    return false;
+  }
+  const fs::file_status src_st = fs::symlink_status(source, ec);
+  if (ec || !fs::is_regular_file(src_st)) {
+    if (!ec) ec = std::make_error_code(std::errc::invalid_argument);
+    return false;
+  }
+  if (dest.has_parent_path()) {
+    fs::create_directories(dest.parent_path(), ec);
+    if (ec) return false;
+  }
+  std::ifstream in(source, std::ios::binary);
+  if (!in) {
+    ec = std::make_error_code(std::errc::no_such_file_or_directory);
+    return false;
+  }
+  static std::atomic<uint64_t> counter{0};
+  std::random_device random;
+  const uint64_t nonce = (static_cast<uint64_t>(random()) << 32) ^ random();
+  fs::path temp;
+  FileHandle out = kInvalidFile;
+  for (int attempt = 0; attempt < 16 && out == kInvalidFile; attempt++) {
+    temp = dest;
+    temp += std::format(".{}.{}.tmp", nonce, counter.fetch_add(1));
+    out = OpenExclusive(temp);
+  }
+  if (out == kInvalidFile) {
+    ec = std::make_error_code(std::errc::permission_denied);
+    return false;
+  }
+  std::vector<char> buffer(64 * 1024);
+  bool ok = true;
+  while (ok && in) {
+    in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize got = in.gcount();
+    if (got > 0 && !WriteAll(out, std::string_view(buffer.data(),
+                                                   static_cast<size_t>(got)))) {
+      ok = false;
+    }
+  }
+  if (!in.eof() && in.fail()) ok = false;
+  const bool closed = CloseFile(out);
+  if (!ok || !closed) {
+    std::error_code rm_ec;
+    fs::remove(temp, rm_ec);
+    ec = std::make_error_code(std::errc::io_error);
+    return false;
+  }
+  // Preserve source permissions (e.g. executable bits) on the temp file before
+  // moving it into place, never touching any pre-existing symlink target.
+  std::error_code perm_ec;
+  fs::permissions(temp, src_st.permissions(), fs::perm_options::replace,
+                  perm_ec);
+  fs::rename(temp, dest, ec);
+  if (ec) {
+    std::error_code rm_ec;
+    fs::remove(temp, rm_ec);
+    return false;
+  }
+  return true;
+}
+
+bool IsPathContainedIn(const fs::path& candidate, const fs::path& root) {
+  if (candidate.empty() || root.empty()) return false;
+  const std::string cand_str = candidate.string();
+  if (cand_str.find('\0') != std::string::npos) return false;
+
+  const fs::path norm_root = root.lexically_normal();
+  fs::path norm_cand = candidate;
+  if (!norm_cand.is_absolute()) norm_cand = norm_root / norm_cand;
+  norm_cand = norm_cand.lexically_normal();
+
+  // For packed virtual entries (which may not exist on disk), check lexical
+  // containment directly against the normalized root.
+  if (IsPacked(norm_cand)) {
+    const fs::path rel = norm_cand.lexically_relative(norm_root);
+    return !rel.empty() && *rel.begin() != "..";
+  }
+
+  std::error_code ec;
+  const fs::path real_root = fs::weakly_canonical(norm_root, ec);
+  if (ec) return false;
+  const fs::path real_cand = fs::weakly_canonical(norm_cand, ec);
+  if (ec) return false;
+  const fs::path rel_real = real_cand.lexically_relative(real_root);
+  if (rel_real.empty() || *rel_real.begin() == "..") return false;
+
+  fs::path rel_from_root = norm_cand.lexically_relative(norm_root);
+  if (rel_from_root.empty() || *rel_from_root.begin() == "..") {
+    rel_from_root = norm_cand.lexically_relative(real_root);
+  }
+  if (rel_from_root.empty() || *rel_from_root.begin() == "..") return false;
+
+  fs::path cur = real_root;
+  for (const fs::path& part : rel_from_root) {
+    if (part.empty() || part == ".") continue;
+    cur /= part;
+    const fs::file_status st = fs::symlink_status(cur, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) return false;
+    if (st.type() != fs::file_type::not_found && fs::is_symlink(st)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Exists(const fs::path& path) {
   if (FindPacked(path)) return true;
   std::error_code ec;

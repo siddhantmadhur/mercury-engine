@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -115,4 +116,58 @@ speeed = 1.0
   EXPECT_NE(warnings[0].find("unknown key \"speeed\""), std::string::npos);
   // The section's line, so the author can jump to the table.
   EXPECT_NE(warnings[0].find("line 4"), std::string::npos) << warnings[0];
+}
+
+// Regression for #512 & #572: non-finite values are sanitized and malformed
+// transition condition operators / lengths emit clear warnings.
+TEST(AnimatorController, SanitizesNonFiniteValuesAndWarnsOnBadConditions) {
+  std::string error;
+  std::vector<std::string> warnings;
+  auto controller = AnimatorController::FromString(R"([manimator]
+format = 2
+
+[[parameter]]
+name = "Speed"
+type = "float"
+default = 0.0
+
+[[layer]]
+name = "Base"
+[layer.props]
+weight = 1e40
+
+[[state]]
+layer = "Base"
+name = "Idle"
+default = true
+speed = 1e40
+[state.props]
+clip = "Idle"
+
+[[transition]]
+layer = "Base"
+from = "Idle"
+to = "Idle"
+[transition.props]
+duration = 1e40
+conditions = [["Speed", ">", 0.5], ["Speed"], ["Speed", "greater"]]
+)",
+                                                   &error, &warnings);
+  ASSERT_NE(controller, nullptr) << error;
+  ASSERT_EQ(controller->Layers().size(), 1u);
+  EXPECT_TRUE(std::isfinite(controller->Layers()[0].weight));
+  EXPECT_TRUE(std::isfinite(controller->Layers()[0].states[0].speed));
+  EXPECT_TRUE(std::isfinite(controller->Layers()[0].transitions[0].duration));
+  bool saw_unknown_op = false;
+  bool saw_short = false;
+  bool saw_missing_threshold = false;
+  for (const auto& w : warnings) {
+    if (w.find("unknown operator") != std::string::npos) saw_unknown_op = true;
+    if (w.find("fewer than 2") != std::string::npos) saw_short = true;
+    if (w.find("missing a threshold") != std::string::npos)
+      saw_missing_threshold = true;
+  }
+  EXPECT_TRUE(saw_unknown_op);
+  EXPECT_TRUE(saw_short);
+  EXPECT_TRUE(saw_missing_threshold);
 }

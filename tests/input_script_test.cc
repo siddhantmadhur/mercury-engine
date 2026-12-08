@@ -11,6 +11,7 @@
 
 #include <GLFW/glfw3.h>
 
+#include "input/input_actions.h"
 #include "input/input_manager.h"
 #include "input/input_script.h"
 
@@ -114,4 +115,57 @@ TEST(InputScript, RejectsMalformedRecordCommands) {
   EXPECT_FALSE(script.LoadFromString("0 record start out.mp4 640\n", &error));
   EXPECT_FALSE(script.LoadFromString("0 record clip out.mp4 0\n", &error));
   EXPECT_FALSE(script.LoadFromString("0 record stop extra\n", &error));
+}
+
+// Regression for #575: tap <key> (and hold <key> 1) must stay pressed during
+// the frame it fires even after ApplyLiveFrame runs on that same frame, so
+// InputAction::WasPressedThisFrame() triggers inside Behaviour::OnFrame.
+TEST(InputScript, TapTriggersInputActionWasPressedThisFrame) {
+  InputActionAsset asset;
+  std::string error;
+  ASSERT_TRUE(asset.LoadFromString(R"([minput]
+format = 2
+
+[[map]]
+name = "Gameplay"
+
+[[action]]
+name = "Gameplay/Trigger"
+type = "button"
+[action.props]
+bindings = ["<Keyboard>/t"]
+)",
+                                   &error))
+      << error;
+
+  InputScript script;
+  ASSERT_TRUE(script.LoadFromString("2 tap t\n5 hold t 1\n", &error)) << error;
+
+  InputManager input;
+  InputScript::Hooks hooks;
+  asset.EnableMap();
+  const InputAction* trigger = asset.Find("Gameplay/Trigger");
+  ASSERT_NE(trigger, nullptr);
+
+  bool saw_tap = false;
+  bool saw_hold_one = false;
+  for (uint64_t frame = 0; frame < 8; ++frame) {
+    input.BeginFrameFreshPresses();
+    script.Apply(frame, input, nullptr, hooks);
+    script.ApplyLiveFrame(frame, input, nullptr, hooks);
+    asset.Update(input);
+    if (frame == 2) {
+      saw_tap = trigger->WasPressedThisFrame();
+      EXPECT_TRUE(trigger->IsPressed());
+    } else if (frame == 3) {
+      EXPECT_FALSE(trigger->IsPressed());
+    } else if (frame == 5) {
+      saw_hold_one = trigger->WasPressedThisFrame();
+      EXPECT_TRUE(trigger->IsPressed());
+    } else if (frame == 6) {
+      EXPECT_FALSE(trigger->IsPressed());
+    }
+  }
+  EXPECT_TRUE(saw_tap);
+  EXPECT_TRUE(saw_hold_one);
 }

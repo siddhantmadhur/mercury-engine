@@ -207,7 +207,9 @@ T SampleKeys(const std::vector<float>& times, const std::vector<T>& values,
       std::clamp<size_t>(static_cast<size_t>(it - times.begin()), 1, n - 1);
   const size_t prev = next - 1;
   const float span = times[next] - times[prev];
-  const float f = span > 0.0f ? (t - times[prev]) / span : 0.0f;
+  const float f = (std::isfinite(span) && span > 0.0f)
+                      ? std::clamp((t - times[prev]) / span, 0.0f, 1.0f)
+                      : 0.0f;
   return lerp(values[prev], values[next], f);
 }
 
@@ -360,25 +362,34 @@ fs::path FindInDirectory(const fs::path& dir, const fs::path& file) {
 }
 
 // Finds a texture a model refers to, the way Unity's importer searches:
-// next to the model, in a "Textures" folder, then in the folders above.
-std::string FindTexture(const fs::path& model_dir,
-                        const std::string& reference) {
+// next to the model, in a "Textures" folder, then in the folders above,
+// clamped inside `allowed_root` so embedded references cannot traverse out of
+// the project.
+std::string FindTexture(const fs::path& model_dir, const std::string& reference,
+                        const fs::path& allowed_root) {
+  const fs::path root = allowed_root.empty() ? model_dir : allowed_root;
   std::string name = reference;
   std::replace(name.begin(), name.end(), '\\', '/');
   const fs::path file = fs::path(name).filename();
-  if (file.empty()) return "";
-  // A relative path as written in the file.
+  if (file.empty() || file == "." || file == "..") return "";
+  // A relative path as written in the file, confined inside `root`.
   if (!fs::path(name).is_absolute()) {
-    const fs::path direct = model_dir / name;
-    if (auto found = FindInDirectory(direct.parent_path(), file);
-        !found.empty()) {
-      return found.string();
+    const fs::path direct = (model_dir / name).lexically_normal();
+    if (os::IsPathContainedIn(direct, root)) {
+      if (auto found = FindInDirectory(direct.parent_path(), file);
+          !found.empty() && os::IsPathContainedIn(found, root)) {
+        return found.string();
+      }
     }
   }
   fs::path dir = model_dir;
   for (int depth = 0; depth < 6 && !dir.empty(); depth++) {
+    if (!os::IsPathContainedIn(dir, root)) break;
     for (const char* sub : {"", "Textures", "textures", "Texture", "texture"}) {
-      if (auto found = FindInDirectory(dir / sub, file); !found.empty()) {
+      const fs::path candidate_dir = (dir / sub).lexically_normal();
+      if (!os::IsPathContainedIn(candidate_dir, root)) continue;
+      if (auto found = FindInDirectory(candidate_dir, file);
+          !found.empty() && os::IsPathContainedIn(found, root)) {
         return found.string();
       }
     }
@@ -495,8 +506,10 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
 std::shared_ptr<ImageData> Model::DecodeTexture(
     const std::string& model_path, const TextureSource& source,
     const ModelImportSettings& settings) {
-  const std::string file =
-      FindTexture(fs::path(model_path).parent_path(), source.reference);
+  const fs::path model_dir = fs::path(model_path).parent_path();
+  const fs::path root =
+      settings.allowed_root.empty() ? model_dir : settings.allowed_root;
+  const std::string file = FindTexture(model_dir, source.reference, root);
   std::shared_ptr<ImageData> image =
       file.empty() ? nullptr : ImageData::Load(file);
   if (!image) {
@@ -550,6 +563,9 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
 
   // A big .obj is read in pieces on every core; everything else (and small
   // or unsplittable .obj files) by one importer.
+  const fs::path effective_root = settings.allowed_root.empty()
+                                      ? fs::path(path).parent_path()
+                                      : settings.allowed_root;
   const std::string extension = Lower(fs::path(path).extension().string());
   report(0.0f);
   std::unique_ptr<aiScene> pieced_scene;
@@ -560,6 +576,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
     options.flags = kImportFlags;
     options.configure = configure;
     options.progress = [&report](float done) { report(done * 0.5f); };
+    options.allowed_root = effective_root;
     if (cancel) options.cancelled = cancelled;
     pieced_scene = ImportObjInParallel(path, options);
   }
@@ -569,7 +586,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
   Assimp::Importer importer;
   const aiScene* scene = pieced_scene.get();
   if (!scene) {
-    UseVfs(importer);
+    UseVfs(importer, effective_root);
     configure(importer);
     scene = importer.ReadFile(path, kImportFlags);
   }

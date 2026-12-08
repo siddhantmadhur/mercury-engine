@@ -5,7 +5,9 @@
 #include "video_recorder.h"
 
 #include <algorithm>
+#include <atomic>
 #include <format>
+#include <random>
 #include <string_view>
 
 #include "debugger/debugger.h"
@@ -60,6 +62,18 @@ bool VideoRecorder::Start(const std::filesystem::path& output_path,
   options.Sanitize();
 
   std::error_code ec;
+  const std::filesystem::file_status dst_st =
+      std::filesystem::symlink_status(output_path, ec);
+  if (!ec && dst_st.type() != std::filesystem::file_type::not_found &&
+      std::filesystem::is_symlink(dst_st)) {
+    const std::string msg =
+        "refusing to record over symlink " + output_path.string();
+    PDebug::error("{}", msg);
+    if (error) *error = msg;
+    return false;
+  }
+  ec.clear();
+
   const std::filesystem::path parent = output_path.parent_path();
   if (!parent.empty()) {
     std::filesystem::create_directories(parent, ec);
@@ -72,9 +86,12 @@ bool VideoRecorder::Start(const std::filesystem::path& output_path,
     }
   }
 
+  static std::atomic<uint64_t> counter{0};
+  std::random_device rng;
+  const uint64_t nonce = (static_cast<uint64_t>(rng()) << 32) ^ rng();
   output_path_ = output_path;
   part_path_ = output_path;
-  part_path_ += ".part";
+  part_path_ += std::format(".{}.{}.part", nonce, counter.fetch_add(1));
   CleanupPartFile();
 
   const std::string size_arg =

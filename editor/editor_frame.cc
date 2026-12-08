@@ -1604,7 +1604,8 @@ void EditorFrame::RefreshToolbarAndStatus() {
     if (pstate == PlaySession::State::kIdle) {
       play_btn_->SetLabel("Play (F5)");
       ApplyButtonIconAndPadding(play_btn_, EditorIcon::kPlay);
-    } else if (pstate == PlaySession::State::kBuilding) {
+    } else if (pstate == PlaySession::State::kBuilding ||
+               pstate == PlaySession::State::kDumpingSchema) {
       play_btn_->SetLabel("Building...");
       ApplyButtonIconAndPadding(play_btn_, EditorIcon::kBuilding);
     } else {
@@ -1613,9 +1614,11 @@ void EditorFrame::RefreshToolbarAndStatus() {
     }
     toolbar_->Layout();
   }
-  const bool play_enabled = (pstate == PlaySession::State::kIdle)
-                                ? (scene_.GetProject() != nullptr)
-                                : (pstate != PlaySession::State::kBuilding);
+  const bool play_enabled =
+      (pstate == PlaySession::State::kIdle)
+          ? (scene_.GetProject() != nullptr)
+          : (pstate != PlaySession::State::kBuilding &&
+             pstate != PlaySession::State::kDumpingSchema);
   const bool busy = play.IsBusy() || scene_.ReleaseRef().IsBusy();
   const bool build_enabled = !busy && scene_.GetProject() != nullptr;
   const bool save_enabled = scene_.HasUnsavedChanges();

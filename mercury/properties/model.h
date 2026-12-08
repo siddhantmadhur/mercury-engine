@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <map>
@@ -212,6 +213,9 @@ struct ModelImportSettings {
   size_t parallel_obj_min_bytes = 32 * 1024 * 1024;
   size_t parallel_obj_pieces =
       0;  // the most pieces; 0 picks from the core count
+  // Containment root for external references (textures, .mtl, .bin). When
+  // empty, falls back to the model file's own parent directory.
+  std::filesystem::path allowed_root;
 
   // Reads "<model path>.mimport" if it exists; otherwise `defaults`.
   static ModelImportSettings ForFile(const std::string& model_path,

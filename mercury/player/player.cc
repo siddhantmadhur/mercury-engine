@@ -166,6 +166,8 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
       args.headless = true;
     } else if (arg == "--metal-hud") {
       args.metal_hud = true;
+    } else if (arg == "--version" || arg == "-V") {
+      args.version = true;
     } else if (arg == "--help" || arg == "-h") {
       args.help = true;
     } else if (!arg.starts_with("--")) {
@@ -207,6 +209,11 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   }
   if (parsed.help) {
     PrintUsage(program);
+    return 0;
+  }
+  if (parsed.version) {
+    std::cout << "mercury_player " << MERCURY_VERSION_STRING << " ("
+              << MERCURY_GIT_COMMIT << ")\n";
     return 0;
   }
 #if defined(__APPLE__)

@@ -12,7 +12,7 @@ material {
     blending: transparent,
     culling: none,
     flipUV: false,
-    variantFilter: [shadowReceiver, skinning, vsm, fog, ssr, stereo],
+    variantFilter: [shadowReceiver, skinning, fog, ssr, stereo],
     requires: [
         position,
         uv0

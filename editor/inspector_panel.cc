@@ -126,6 +126,11 @@ void InspectorPanel::RebuildNow() {
 
   scroll_->Freeze();
   transform_bindings_.clear();
+  cached_node_paths_.clear();
+  cached_asset_files_.clear();
+  scene_.GetMap().Visit([&](const MapNode& n) {
+    cached_node_paths_.push_back(n.GetPath());
+  });
   content_sizer_->Clear(true /*delete_windows*/);
 
   if (!last_asset_.empty()) {
@@ -745,7 +750,7 @@ wxWindow* InspectorPanel::CreateValueEditor(wxWindow* parent,
     case FieldType::kList:
       return CreateListEditor(parent, field, current, write_fn);
     case FieldType::kEvent:
-      return CreateEventCallsEditor(parent, current, write_fn);
+      return CreateEventCallsEditor(parent, field, current, write_fn);
   }
   return new wxPanel(parent, wxID_ANY);
 }
@@ -753,18 +758,68 @@ wxWindow* InspectorPanel::CreateValueEditor(wxWindow* parent,
 wxWindow* InspectorPanel::CreateNodePicker(
     wxWindow* parent, const std::string& current_path,
     std::function<void(const std::string&)> on_pick) {
+  // For large maps, avoid populating a native wxChoice with thousands of node
+  // paths on every row; open a single-choice dialog lazily on click instead.
+  constexpr size_t kInlineNodePickerLimit = 64;
+  if (cached_node_paths_.size() > kInlineNodePickerLimit) {
+    const std::string label = current_path.empty() ? "(none)" : current_path;
+    auto* btn =
+        new wxButton(parent, wxID_ANY, wxString::FromUTF8(label),
+                     wxDefaultPosition, wxDefaultSize, wxBU_LEFT);
+    if (!current_path.empty()) {
+      btn->SetToolTip(wxString::FromUTF8(current_path));
+    }
+    btn->Bind(wxEVT_BUTTON, [this, current_path, on_pick](wxCommandEvent&) {
+      wxArrayString choices;
+      choices.Add("(none)");
+      int sel = 0;
+      for (size_t i = 0; i < cached_node_paths_.size(); ++i) {
+        if (cached_node_paths_[i] == current_path) {
+          sel = static_cast<int>(i + 1);
+        }
+        choices.Add(wxString::FromUTF8(cached_node_paths_[i]));
+      }
+      wxSingleChoiceDialog dlg(this, "Select target node:", "Node Picker",
+                               choices);
+      dlg.SetSelection(sel);
+      if (dlg.ShowModal() == wxID_OK) {
+        const int picked = dlg.GetSelection();
+        const std::string path =
+            picked > 0 && static_cast<size_t>(picked - 1) <
+                              cached_node_paths_.size()
+                ? cached_node_paths_[static_cast<size_t>(picked - 1)]
+                : std::string();
+        on_pick(path);
+        ScheduleRebuild();
+      }
+    });
+    btn->SetDropTarget(new CompositeDropTarget(
+        nullptr,
+        [this, on_pick](wxCoord, wxCoord, const wxString& text) -> bool {
+          if (auto uid = ExtractNodeUidPayload(text)) {
+            if (const MapNode* n = scene_.GetMap().FindByUid(*uid)) {
+              on_pick(n->GetPath());
+              ScheduleRebuild();
+              return true;
+            }
+          }
+          return false;
+        }));
+    return btn;
+  }
+
   auto paths = std::make_shared<std::vector<std::string>>();
+  paths->reserve(cached_node_paths_.size() + 2);
   paths->push_back("");
   wxArrayString labels;
   labels.Add("(none)");
   int sel = current_path.empty() ? 0 : wxNOT_FOUND;
 
-  scene_.GetMap().Visit([&](const MapNode& n) {
-    const std::string p = n.GetPath();
+  for (const std::string& p : cached_node_paths_) {
     if (p == current_path) sel = static_cast<int>(paths->size());
     paths->push_back(p);
     labels.Add(wxString::FromUTF8(p));
-  });
+  }
   if (sel == wxNOT_FOUND && !current_path.empty()) {
     sel = static_cast<int>(paths->size());
     paths->push_back(current_path);
@@ -816,20 +871,29 @@ wxWindow* InspectorPanel::CreateAssetPicker(
   const bool uss = asset_type == "StyleSheet";
   const bool plain = images || models || fonts || uxml || uss;
 
-  const auto found =
-      images   ? scene_.ListProjectFiles(kImageExtensions)
-      : models ? scene_.ListProjectFiles(kModelExtensions)
-      : fonts  ? scene_.ListProjectFiles(kFontExtensions)
-      : uxml   ? scene_.ListProjectFiles({std::string(kUxmlExtension)})
-      : uss    ? scene_.ListProjectFiles({std::string(kUssExtension)})
-               : scene_.ListProjectFiles({std::string(kAssetExtension)});
+  auto cache_it = cached_asset_files_.find(asset_type);
+  if (cache_it == cached_asset_files_.end()) {
+    const auto listed =
+        images   ? scene_.ListProjectFiles(kImageExtensions)
+        : models ? scene_.ListProjectFiles(kModelExtensions)
+        : fonts  ? scene_.ListProjectFiles(kFontExtensions)
+        : uxml   ? scene_.ListProjectFiles({std::string(kUxmlExtension)})
+        : uss    ? scene_.ListProjectFiles({std::string(kUssExtension)})
+                 : scene_.ListProjectFiles({std::string(kAssetExtension)});
+    std::vector<std::string> filtered;
+    for (const auto& f : listed) {
+      if (!plain && !asset_type.empty() &&
+          scene_.Assets().TypeOf(f) != asset_type) {
+        continue;
+      }
+      filtered.push_back(f);
+    }
+    cache_it = cached_asset_files_.emplace(asset_type, std::move(filtered)).first;
+  }
+  const auto& found = cache_it->second;
 
   int sel = current_path.empty() ? 0 : wxNOT_FOUND;
   for (const auto& f : found) {
-    if (!plain && !asset_type.empty() &&
-        scene_.Assets().TypeOf(f) != asset_type) {
-      continue;
-    }
     if (f == current_path) sel = static_cast<int>(files->size());
     files->push_back(f);
     labels.Add(wxString::FromUTF8(AssetLabel(f)));
@@ -914,7 +978,48 @@ wxPanel* InspectorPanel::CreateListEditor(wxWindow* parent,
   top->Add(add_btn, 0);
   sizer->Add(top, 0, wxEXPAND | wxBOTTOM, 4);
 
-  for (size_t i = 0; i < items->size(); ++i) {
+  constexpr size_t kPageSize = 32;
+  const std::string page_key =
+      "list:" + std::to_string(last_node_uid_) + ":" + field.name;
+  const size_t total = items->size();
+  const size_t total_pages = std::max<size_t>(1, (total + kPageSize - 1) / kPageSize);
+  size_t& page = list_pages_[page_key];
+  if (page >= total_pages) page = total_pages - 1;
+  const size_t start = page * kPageSize;
+  const size_t end = std::min(total, start + kPageSize);
+
+  if (total > kPageSize) {
+    auto* nav = new wxBoxSizer(wxHORIZONTAL);
+    auto* prev_btn = new wxButton(panel, wxID_ANY, "<", wxDefaultPosition,
+                                  wxSize(24, 22), wxBU_EXACTFIT);
+    prev_btn->Enable(page > 0);
+    prev_btn->Bind(wxEVT_BUTTON, [this, page_key](wxCommandEvent&) {
+      if (list_pages_[page_key] > 0) {
+        --list_pages_[page_key];
+        ScheduleRebuild();
+      }
+    });
+    auto* range_lbl = new wxStaticText(
+        panel, wxID_ANY,
+        wxString::Format("Showing %zu-%zu of %zu", start + 1, end, total));
+    range_lbl->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    auto* next_btn = new wxButton(panel, wxID_ANY, ">", wxDefaultPosition,
+                                  wxSize(24, 22), wxBU_EXACTFIT);
+    next_btn->Enable(page + 1 < total_pages);
+    next_btn->Bind(wxEVT_BUTTON, [this, page_key, total_pages](wxCommandEvent&) {
+      if (list_pages_[page_key] + 1 < total_pages) {
+        ++list_pages_[page_key];
+        ScheduleRebuild();
+      }
+    });
+    nav->Add(prev_btn, 0, wxRIGHT, 4);
+    nav->Add(range_lbl, 1, wxALIGN_CENTER_VERTICAL);
+    nav->Add(next_btn, 0, wxLEFT, 4);
+    sizer->Add(nav, 0, wxEXPAND | wxBOTTOM, 4);
+  }
+
+  for (size_t i = start; i < end; ++i) {
     auto* row = new wxBoxSizer(wxHORIZONTAL);
     auto* rem_btn = new wxButton(panel, wxID_ANY, "x", wxDefaultPosition,
                                  wxSize(22, 22), wxBU_EXACTFIT);
@@ -944,6 +1049,7 @@ wxPanel* InspectorPanel::CreateListEditor(wxWindow* parent,
 }
 
 wxPanel* InspectorPanel::CreateEventCallsEditor(wxWindow* parent,
+                                                const FieldInfo& field,
                                                 const mtext::Variant& current,
                                                 WriteVariantFn write_fn) {
   auto calls = std::make_shared<std::vector<EventCall>>(
@@ -973,7 +1079,48 @@ wxPanel* InspectorPanel::CreateEventCallsEditor(wxWindow* parent,
 
   const auto& registry = TypeRegistry::Instance();
 
-  for (size_t i = 0; i < calls->size(); ++i) {
+  constexpr size_t kPageSize = 32;
+  const std::string page_key =
+      "events:" + std::to_string(last_node_uid_) + ":" + field.name;
+  const size_t total = calls->size();
+  const size_t total_pages = std::max<size_t>(1, (total + kPageSize - 1) / kPageSize);
+  size_t& page = list_pages_[page_key];
+  if (page >= total_pages) page = total_pages - 1;
+  const size_t start = page * kPageSize;
+  const size_t end = std::min(total, start + kPageSize);
+
+  if (total > kPageSize) {
+    auto* nav = new wxBoxSizer(wxHORIZONTAL);
+    auto* prev_btn = new wxButton(panel, wxID_ANY, "<", wxDefaultPosition,
+                                  wxSize(24, 22), wxBU_EXACTFIT);
+    prev_btn->Enable(page > 0);
+    prev_btn->Bind(wxEVT_BUTTON, [this, page_key](wxCommandEvent&) {
+      if (list_pages_[page_key] > 0) {
+        --list_pages_[page_key];
+        ScheduleRebuild();
+      }
+    });
+    auto* range_lbl = new wxStaticText(
+        panel, wxID_ANY,
+        wxString::Format("Showing %zu-%zu of %zu", start + 1, end, total));
+    range_lbl->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    auto* next_btn = new wxButton(panel, wxID_ANY, ">", wxDefaultPosition,
+                                  wxSize(24, 22), wxBU_EXACTFIT);
+    next_btn->Enable(page + 1 < total_pages);
+    next_btn->Bind(wxEVT_BUTTON, [this, page_key, total_pages](wxCommandEvent&) {
+      if (list_pages_[page_key] + 1 < total_pages) {
+        ++list_pages_[page_key];
+        ScheduleRebuild();
+      }
+    });
+    nav->Add(prev_btn, 0, wxRIGHT, 4);
+    nav->Add(range_lbl, 1, wxALIGN_CENTER_VERTICAL);
+    nav->Add(next_btn, 0, wxLEFT, 4);
+    sizer->Add(nav, 0, wxEXPAND | wxBOTTOM, 4);
+  }
+
+  for (size_t i = start; i < end; ++i) {
     auto* box = new wxPanel(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                             wxBORDER_SIMPLE);
     auto* bs = new wxBoxSizer(wxVERTICAL);

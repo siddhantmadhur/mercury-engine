@@ -18,6 +18,7 @@
 #ifndef MERCURY_EDITOR_PLAY_SESSION_H
 #define MERCURY_EDITOR_PLAY_SESSION_H
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -33,10 +34,11 @@ struct EditorSettings;
 
 class PlaySession {
  public:
-  enum class State { kIdle, kBuilding, kRunning };
+  enum class State { kIdle, kBuilding, kDumpingSchema, kRunning };
 
   PlaySession(Console& console, const EditorSettings& settings)
       : console_(console), settings_(settings) {}
+  ~PlaySession() { Stop(); }
 
   void Play(const Project& project, const std::string& map_res_path);
   void Build(const Project& project);
@@ -79,7 +81,7 @@ class PlaySession {
   void Begin(const Project& project, bool run);
   bool StartBuild();
   bool StartGame();
-  bool DumpSchema();
+  bool StartSchemaDump();
   bool Launch(const std::vector<std::string>& args, Console::Source source,
               const std::vector<std::string>& environment = {});
   void Finish(const std::string& message, bool error);
@@ -108,6 +110,7 @@ class PlaySession {
   // The next process is `cmake -S ... -B ...` rather than `cmake --build`.
   bool configuring_ = false;
   bool holds_build_lock_ = false;
+  std::chrono::steady_clock::time_point schema_deadline_{};
 };
 
 }  // namespace Mercury

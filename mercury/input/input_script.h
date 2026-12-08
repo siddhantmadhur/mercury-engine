@@ -114,8 +114,8 @@ class InputScript {
 
   std::vector<Step> steps_;
   size_t next_ = 0;
-  std::vector<int> release_next_;  // keys tapped last frame
-  std::vector<std::pair<int, uint64_t>> timed_releases_;  // hold/key, frame
+  std::vector<std::pair<int, uint64_t>>
+      timed_releases_;  // tap/hold: key, frame
   bool wait_map_ = false;
   bool live_wait_map_ = false;
   std::vector<std::string> live_lines_;  // queued behind a live "wait map"

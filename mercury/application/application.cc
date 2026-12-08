@@ -257,23 +257,27 @@ void Application::StepFrame() {
   hooks.quit = [this] { quit_after_frame_ = true; };
   hooks.map_loading = [this] { return IsMapLoading(); };
   const bool map_loading = IsMapLoading();
+  const uint64_t current_script_frame = script_frame_;
   if (!input_script_.IsEmpty()) {
     // Script frames count from "map ready": a background model import must
     // not consume the --frames budget or the script's timeline.
     if (!map_loading) {
-      input_script_.Apply(script_frame_++, input_manager_, window_, hooks);
+      input_script_.Apply(current_script_frame, input_manager_, window_, hooks);
+      script_frame_++;
     }
   }
+  const uint64_t live_frame =
+      input_script_.IsEmpty() ? frame_index_ : current_script_frame;
   PollLiveInput();
   for (const std::string& line : stdin_lines_) {
     std::string error;
-    if (!input_script_.ApplyLiveLine(line, script_frame_, input_manager_,
-                                     window_, hooks, &error)) {
+    if (!input_script_.ApplyLiveLine(line, live_frame, input_manager_, window_,
+                                     hooks, &error)) {
       PDebug::warn("Live input: {}", error);
     }
   }
   stdin_lines_.clear();
-  input_script_.ApplyLiveFrame(script_frame_, input_manager_, window_, hooks);
+  input_script_.ApplyLiveFrame(live_frame, input_manager_, window_, hooks);
 
   {
     MERCURY_PROFILE_SCOPE("update");
@@ -332,8 +336,10 @@ void Application::StepFrame() {
 
   // The benchmark is done: a screenshot of this frame if asked for, then quit.
   if (Profiler::BenchFinished() && !quit_after_frame_) {
-    if (const char* capture = std::getenv("MERCURY_BENCH_CAPTURE"))
-      RequestCapture(capture);
+    if (!os::HasMounts()) {
+      if (const char* capture = std::getenv("MERCURY_BENCH_CAPTURE"))
+        RequestCapture(capture);
+    }
     quit_after_frame_ = true;
   }
   {
@@ -478,22 +484,44 @@ bool Application::StartHosted() {
     return false;
   }
   if (game_scene_) {
+    if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+      if (const auto project = map_scene->GetProject()) {
+        Profiler::SetProjectRoot(project->GetRoot());
+      }
+    }
     game_scene_->OnStart();
   }
 
-  if (const char* script = std::getenv("MERCURY_INPUT_SCRIPT")) {
-    std::string error;
-    if (input_script_.Load(script, &error)) {
-      PDebug::info("Replaying input from {}", script);
-    } else {
-      PDebug::error("Input script: {}", error);
+  // Debug/capture environment variables are disabled in shipped packed games
+  // so local env vars cannot redirect output to arbitrary paths.
+  if (!os::HasMounts()) {
+    if (const char* script = std::getenv("MERCURY_INPUT_SCRIPT")) {
+      std::string error;
+      if (input_script_.Load(script, &error)) {
+        PDebug::info("Replaying input from {}", script);
+      } else {
+        PDebug::error("Input script: {}", error);
+      }
     }
-  }
-  if (const char* status = std::getenv("MERCURY_STATUS_FILE")) {
-    status_path_ = status;
-  }
-  if (const char* live = std::getenv("MERCURY_INPUT_STDIN")) {
-    stdin_input_ = std::string_view(live) == "1";
+    if (const char* status = std::getenv("MERCURY_STATUS_FILE");
+        status && *status) {
+      std::filesystem::path resolved(status);
+      if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+        if (const auto project = map_scene->GetProject()) {
+          resolved = project->Resolve(status);
+        }
+      }
+      if (!resolved.empty()) {
+        status_path_ = resolved;
+      } else {
+        PDebug::error(
+            "MERCURY_STATUS_FILE skipped: path {} escapes the project root",
+            status);
+      }
+    }
+    if (const char* live = std::getenv("MERCURY_INPUT_STDIN")) {
+      stdin_input_ = std::string_view(live) == "1";
+    }
   }
   if (stdin_input_) {
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)

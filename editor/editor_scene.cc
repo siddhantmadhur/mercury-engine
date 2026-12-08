@@ -69,7 +69,11 @@ EditorScene::EditorScene(fs::path initial_project, std::string initial_map)
   };
 }
 
-EditorScene::~EditorScene() { PDebug::SetSink(nullptr); }
+EditorScene::~EditorScene() {
+  CancelScriptReconfigure();
+  play_.Stop();
+  PDebug::SetSink(nullptr);
+}
 
 void EditorScene::OnStart() {
   MapScene::OnStart();
@@ -335,9 +339,21 @@ bool EditorScene::OpenMap(const std::string& res_path) {
   CrashReporter::SetContext(project->GetName(), res_path);
   Map loaded;
   std::string error;
-  if (!loaded.Load(project->Resolve(res_path), &error)) {
-    console_.Error("Could not open map: " + error);
-    return false;
+  GetPrefabCache().Clear();
+  if (!loaded.Load(project->Resolve(res_path), &error,
+                   GetPrefabCache().Loader())) {
+    if (error.find("could not load prefab") != std::string::npos) {
+      console_.Warn("Opening map with missing prefab(s): " + error);
+      loaded = Map{};
+      std::string fallback_error;
+      if (!loaded.Load(project->Resolve(res_path), &fallback_error)) {
+        console_.Error("Could not open map: " + fallback_error);
+        return false;
+      }
+    } else {
+      console_.Error("Could not open map: " + error);
+      return false;
+    }
   }
   map_ = std::move(loaded);
   map_path_ = res_path;
@@ -670,19 +686,14 @@ MapNode* EditorScene::CreatePreset(MapNode* parent, Preset preset) {
   if (!parent) parent = map_.GetRoot();
   MapNode* node = map_.AddNode(parent, kNames[static_cast<int>(preset)]);
 
-  glm::vec3 world = camera_target_;
-  if (view_2d_) world.z = 0.0f;
-  glm::vec3 parent_world(0.0f);
-  if (auto transform =
-          Objects().GetProperty<Transform>(GetEntityForNode(parent->uid))) {
-    parent_world = transform->GetPosition();
-  }
-  glm::vec3 position = glm::round((world - parent_world) * 100.0f) / 100.0f;
+  // New objects always spawn at the local origin (world origin under root)
+  // rather than the viewport's current camera target.
+  glm::vec3 position(0.0f);
   glm::vec3 rotation(0.0f);
   float size = 1.0f;
   if (view_2d_) {
-    size =
-        std::pow(10.0f, std::round(std::log10(WorldPerPixel(world) * 80.0f)));
+    size = std::pow(
+        10.0f, std::round(std::log10(WorldPerPixel(glm::vec3(0.0f)) * 80.0f)));
   }
   glm::vec3 scale(size);
 
@@ -746,13 +757,9 @@ MapNode* EditorScene::CreatePreset(MapNode* parent, Preset preset) {
       ComponentData camera{"Camera", {}};
       scale = glm::vec3(1.0f);
       if (view_2d_) {
-        const float fit = WorldPerPixel(world) * scene_size_.y;
+        const float fit = WorldPerPixel(glm::vec3(0.0f)) * scene_size_.y;
         camera.properties.Set("fit_height",
                               static_cast<double>(std::round(fit)));
-      } else {
-        position =
-            glm::round((CameraPosition() - parent_world) * 100.0f) / 100.0f;
-        rotation = glm::round(glm::vec3(camera_pitch_, camera_yaw_, 0.0f));
       }
       bool has_camera = false;
       map_.Visit([&](const MapNode& other) {

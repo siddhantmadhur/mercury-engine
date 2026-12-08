@@ -693,9 +693,16 @@ void TestGameplayTool(EditorScene& scene, const json& args, ToolDone done) {
     return;
   }
 
-  const fs::path tmp_dir = project->GetRoot() / ".mercury" / "tmp";
-  std::error_code ec;
-  fs::create_directories(tmp_dir, ec);
+  std::string cache_error;
+  const fs::path cache_dir = project->EnsureCacheDir(&cache_error);
+  const fs::path tmp_dir =
+      cache_dir.empty()
+          ? fs::path()
+          : os::EnsureProjectCacheSubdir(cache_dir, "tmp", &cache_error);
+  if (tmp_dir.empty()) {
+    done(Error("Project cache: " + cache_error));
+    return;
+  }
   const std::string stamp = UniqueStamp();
 
   auto job = std::make_unique<SimJob>();
@@ -814,9 +821,16 @@ void ProfileSimulationFrameTool(EditorScene& scene, const json& args,
     return;
   }
 
-  const fs::path tmp_dir = project->GetRoot() / ".mercury" / "tmp";
-  std::error_code ec;
-  fs::create_directories(tmp_dir, ec);
+  std::string cache_error;
+  const fs::path cache_dir = project->EnsureCacheDir(&cache_error);
+  const fs::path tmp_dir =
+      cache_dir.empty()
+          ? fs::path()
+          : os::EnsureProjectCacheSubdir(cache_dir, "tmp", &cache_error);
+  if (tmp_dir.empty()) {
+    done(Error("Project cache: " + cache_error));
+    return;
+  }
 
   auto job = std::make_unique<SimJob>();
   job->kind = SimJobKind::kProfileSim;
@@ -1208,7 +1222,9 @@ void TickSimulationJobs() {
   const auto now = std::chrono::steady_clock::now();
   if (slot->waiting_for_build) {
     slot->scene->PlayRef().Update();
-    if (slot->scene->PlayRef().GetState() == PlaySession::State::kBuilding) {
+    const auto play_state = slot->scene->PlayRef().GetState();
+    if (play_state == PlaySession::State::kBuilding ||
+        play_state == PlaySession::State::kDumpingSchema) {
       if (now - slot->started_at > kBuildDeadline) {
         slot->scene->PlayRef().Stop();
         auto job = std::move(slot);

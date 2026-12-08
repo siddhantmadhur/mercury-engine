@@ -62,3 +62,16 @@ TEST(ImageLoad, SmallSvgStillScalesUp) {
   stbi_image_free(pixels);
   std::filesystem::remove_all(file.parent_path());
 }
+
+// Regression for #513: tiny positive intrinsic dimensions must not overflow
+// scale to +inf or invoke float-to-int UB.
+TEST(ImageLoad, TinySvgIntrinsicSizeRejectedSafely) {
+  const auto file = WriteSvg(
+      "tiny.svg",
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1e-38\" "
+      "height=\"1e-38\"><rect width=\"1\" height=\"1\" fill=\"#fff\"/></svg>");
+  int w = 0, h = 0, channels = 0;
+  stbi_uc* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
+  EXPECT_EQ(pixels, nullptr);
+  std::filesystem::remove_all(file.parent_path());
+}

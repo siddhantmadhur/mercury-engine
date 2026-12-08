@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "debugger/debugger.h"
+#include "os/filesystem.h"
 
 namespace Mercury::Profiler {
 
@@ -79,6 +80,7 @@ struct State {
   double smooth_frame_ms = 0.0;
   std::vector<double> bench_frame_ms;
   bool bench_done = false;
+  std::filesystem::path project_root;
   // Frames since the last map load finished, and when it started.
   bool loading = true;
   uint64_t ready_frames = 0;
@@ -236,11 +238,29 @@ void ReportBench(State& s) {
     out << std::format("count {:<26} {:.0f}\n", name, value);
   }
   PDebug::info("Benchmark:\n{}", out.str());
-  if (!config.bench_out.empty()) {
-    std::ofstream file(config.bench_out);
-    file << out.str();
+  auto resolve_bench_path = [&](const std::string& raw,
+                                const char* var_name) -> std::filesystem::path {
+    if (raw.empty() || os::HasMounts()) return {};
+    std::filesystem::path p(raw);
+    if (!s.project_root.empty()) {
+      if (!p.is_absolute()) p = s.project_root / p;
+      p = p.lexically_normal();
+      if (!os::IsPathContainedIn(p, s.project_root)) {
+        PDebug::error("{} skipped: path {} escapes the project root", var_name,
+                      raw);
+        return {};
+      }
+    }
+    return p;
+  };
+  if (const auto out_path =
+          resolve_bench_path(config.bench_out, "MERCURY_BENCH_OUT");
+      !out_path.empty()) {
+    os::WriteFileAtomic(out_path, out.str());
   }
-  if (!config.bench_json_out.empty()) {
+  if (const auto jout_path =
+          resolve_bench_path(config.bench_json_out, "MERCURY_BENCH_JSON_OUT");
+      !jout_path.empty()) {
     std::ostringstream jos;
     jos << '{' << "\"load_ms\":" << std::format("{:.3f}", s.last_load_ms)
         << ",\"frames\":" << frames.size()
@@ -281,8 +301,7 @@ void ReportBench(State& s) {
     jos << ",\"latest_frame\":";
     WriteFrameJson(jos, s.bench_latest_frame);
     jos << "}\n";
-    std::ofstream jfile(config.bench_json_out);
-    jfile << jos.str();
+    os::WriteFileAtomic(jout_path, jos.str());
   }
 }
 
@@ -412,6 +431,12 @@ uint64_t Frame() {
   State& s = GetState();
   std::lock_guard lock(s.mutex);
   return s.frame;
+}
+
+void SetProjectRoot(const std::filesystem::path& root) {
+  State& s = GetState();
+  std::lock_guard lock(s.mutex);
+  s.project_root = root;
 }
 
 void SetLoading(bool loading) {

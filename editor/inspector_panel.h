@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -61,7 +62,7 @@ class InspectorPanel : public wxPanel {
   wxPanel* CreateListEditor(wxWindow* parent, const FieldInfo& field,
                             const mtext::Variant& current,
                             WriteVariantFn write_fn);
-  wxPanel* CreateEventCallsEditor(wxWindow* parent,
+  wxPanel* CreateEventCallsEditor(wxWindow* parent, const FieldInfo& field,
                                   const mtext::Variant& current,
                                   WriteVariantFn write_fn);
   wxWindow* CreateNodePicker(wxWindow* parent, const std::string& current_path,
@@ -97,6 +98,12 @@ class InspectorPanel : public wxPanel {
 
   std::set<std::string> collapsed_sections_;
   std::vector<TransformBinding> transform_bindings_;
+  // Per-rebuild caches so node/asset pickers inside list/event fields do not
+  // traverse the whole map or project directory on every row.
+  std::vector<std::string> cached_node_paths_;
+  std::map<std::string, std::vector<std::string>> cached_asset_files_;
+  // Current page index per paginated list/event field.
+  std::map<std::string, size_t> list_pages_;
 };
 
 }  // namespace Mercury::EditorUI

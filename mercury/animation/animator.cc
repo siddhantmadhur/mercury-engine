@@ -41,20 +41,26 @@ AnimatorRuntime::AnimatorRuntime(
 // ------------------------------------------------------------ parameters --
 
 void AnimatorRuntime::SetFloat(std::string_view name, float value) {
+  if (!std::isfinite(value)) return;
   auto it = parameters_.find(name);
   if (it != parameters_.end()) it->second.value = value;
 }
 
 void AnimatorRuntime::SetFloat(std::string_view name, float value,
                                float damp_time, float delta_time) {
+  if (!std::isfinite(value) || !std::isfinite(damp_time) ||
+      !std::isfinite(delta_time)) {
+    return;
+  }
   auto it = parameters_.find(name);
   if (it == parameters_.end()) return;
   if (damp_time <= 0.0f || delta_time <= 0.0f) {
     it->second.value = value;
     return;
   }
-  it->second.value = Mathf::SmoothDamp(
+  const float damped = Mathf::SmoothDamp(
       it->second.value, value, it->second.velocity, damp_time, delta_time);
+  if (std::isfinite(damped)) it->second.value = damped;
 }
 
 void AnimatorRuntime::SetInteger(std::string_view name, int value) {
@@ -93,6 +99,7 @@ bool AnimatorRuntime::HasParameter(std::string_view name) const {
 
 void AnimatorRuntime::Play(std::string_view state, int layer,
                            float normalized_time) {
+  if (!std::isfinite(normalized_time)) normalized_time = 0.0f;
   const auto& layers = controller_->Layers();
   for (size_t l = 0; l < layers.size(); l++) {
     if (layer >= 0 && static_cast<int>(l) != layer) continue;
@@ -152,7 +159,13 @@ void AnimatorRuntime::StateWeights(const AnimatorState& state,
     std::vector<size_t> order(n);
     for (size_t i = 0; i < n; i++) order[i] = i;
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-      return state.motions[a].threshold < state.motions[b].threshold;
+      const float ta = std::isfinite(state.motions[a].threshold)
+                           ? state.motions[a].threshold
+                           : 0.0f;
+      const float tb = std::isfinite(state.motions[b].threshold)
+                           ? state.motions[b].threshold
+                           : 0.0f;
+      return ta < tb;
     });
     if (p <= state.motions[order.front()].threshold) {
       weights[order.front()] = 1.0f;
@@ -270,8 +283,11 @@ void AnimatorRuntime::SampleState(const AnimatorState& state,
     if (!clip || w <= 0.0f) return;
     const float duration = std::max(clip->duration, 1e-4f);
     float t = normalized_time * time_scale;
-    if (controller_->IsLooping(name)) {
+    if (!std::isfinite(t)) {
+      t = 0.0f;
+    } else if (controller_->IsLooping(name)) {
       t -= std::floor(t);
+      if (!std::isfinite(t)) t = 0.0f;
     } else {
       t = std::clamp(t, 0.0f, 1.0f);
     }
@@ -328,6 +344,7 @@ void AnimatorRuntime::ConsumeTriggers(const AnimatorTransition& transition) {
 }
 
 void AnimatorRuntime::Update(float dt, std::vector<glm::mat4>& locals) {
+  if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
   const auto& nodes = model_->Nodes();
   const auto& layers = controller_->Layers();
   ResetPose(final_pose_);
@@ -343,12 +360,22 @@ void AnimatorRuntime::Update(float dt, std::vector<glm::mat4>& locals) {
 
     // Advance time.
     const float length = StateLength(current);
-    run.time += dt * Speed(current) / std::max(length, 1e-4f);
+    const float speed = Speed(current);
+    const float delta =
+        std::isfinite(speed) ? dt * speed / std::max(length, 1e-4f) : 0.0f;
+    run.time += std::isfinite(delta) ? delta : 0.0f;
+    if (!std::isfinite(run.time)) run.time = 0.0f;
     if (run.next >= 0) {
       const AnimatorState& next = layer.states[run.next];
-      run.next_time += dt * Speed(next) / std::max(StateLength(next), 1e-4f);
+      const float next_speed = Speed(next);
+      const float next_delta =
+          std::isfinite(next_speed)
+              ? dt * next_speed / std::max(StateLength(next), 1e-4f)
+              : 0.0f;
+      run.next_time += std::isfinite(next_delta) ? next_delta : 0.0f;
+      if (!std::isfinite(run.next_time)) run.next_time = 0.0f;
       run.blend += run.blend_duration > 0.0f ? dt / run.blend_duration : 1.0f;
-      if (run.blend >= 1.0f) {
+      if (!std::isfinite(run.blend) || run.blend >= 1.0f) {
         run.state = run.next;
         run.time = run.next_time;
         run.next = -1;

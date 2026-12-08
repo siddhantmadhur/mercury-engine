@@ -13,10 +13,71 @@
 #include "os/filesystem.h"
 #include "project_scaffold.h"
 #include "scripting/type_registry.h"
+#include "version.h"
 
 namespace Mercury {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+bool CheckPlayerVersion(const fs::path& player_path, std::string* error) {
+  std::error_code ec;
+  const auto mtime = fs::last_write_time(player_path, ec);
+  if (ec) return true;
+
+  static fs::path cached_path;
+  static fs::file_time_type cached_mtime{};
+  static bool cached_ok = false;
+  static std::string cached_error;
+  if (cached_path == player_path && cached_mtime == mtime) {
+    if (!cached_ok && error) *error = cached_error;
+    return cached_ok;
+  }
+
+  os::Process proc;
+  std::string start_err;
+  if (!proc.Start({player_path.string(), "--version"}, {}, &start_err)) {
+    return true;
+  }
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  if (proc.IsRunning()) {
+    proc.Kill();
+    return true;
+  }
+  std::string output;
+  for (const auto& line : proc.TakeOutput()) {
+    if (!line.empty()) {
+      output = line;
+      break;
+    }
+  }
+  const int code = proc.GetExitCode().value_or(1);
+  const std::string expected = std::format(
+      "mercury_player {} ({})", MERCURY_VERSION_STRING, MERCURY_GIT_COMMIT);
+
+  cached_path = player_path;
+  cached_mtime = mtime;
+  if (code != 0 || output != expected) {
+    cached_ok = false;
+    cached_error = std::format(
+        "mercury_player ({}) does not match this editor (found \"{}\", "
+        "expected \"{}\"); rebuild mercury_player or reinstall the editor",
+        player_path.string(), output.empty() ? "no --version output" : output,
+        expected);
+    if (error) *error = cached_error;
+    return false;
+  }
+  cached_ok = true;
+  cached_error.clear();
+  return true;
+}
+
+}  // namespace
 
 fs::path PlaySession::SchemaPath(const Project& project) {
   const fs::path cache = project.EnsureCacheDir();
@@ -129,15 +190,13 @@ void PlaySession::Begin(const Project& project, bool run) {
         true);
     return;
   } else {
-    built_this_session_ = true;
-    last_build_succeeded_ = true;
-    DumpSchema();
-    if (run_after_build_) {
-      console_.Info("Starting the game");
-      StartGame();
-    } else {
-      Finish("No C++ [build] target configured; schema updated", false);
+    std::string version_error;
+    if (!CheckPlayerVersion(PlayerPath(), &version_error)) {
+      Finish(version_error, true);
+      return;
     }
+    built_this_session_ = true;
+    StartSchemaDump();
     return;
   }
   StartBuild();
@@ -177,11 +236,12 @@ bool PlaySession::StartBuild() {
   return true;
 }
 
-bool PlaySession::DumpSchema() {
+bool PlaySession::StartSchemaDump() {
   if (native_ && !built_this_session_) {
-    console_.Error(
+    Finish(
         "Refusing to run a game executable that this Play session did not "
-        "build.");
+        "build.",
+        true);
     return false;
   }
   std::vector<std::string> args;
@@ -193,26 +253,10 @@ bool PlaySession::DumpSchema() {
     args = {PlayerPath().string(), project_file_.string(), "--dump-schema",
             schema_path_.string()};
   }
-  os::Process dump;
-  std::string error;
-  if (!dump.Start(args, working_dir_, &error)) {
-    console_.Error("Could not read the game's scripts: " + error);
-    return false;
-  }
-  // Writing the schema takes milliseconds, but a cold `cmake --build` may
-  // compile the game. Wait at most 30 seconds.
-  for (int i = 0; i < 3000 && dump.IsRunning(); i++) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  if (dump.IsRunning()) dump.Kill();
-  for (auto& line : dump.TakeOutput()) {
-    console_.AddProcessOutput(Console::Source::kBuild, std::move(line));
-  }
-  if (dump.GetExitCode().value_or(1) != 0) {
-    console_.Error("The game could not write its script list");
-    return false;
-  }
-  schema_updated_ = true;
+  if (!Launch(args, Console::Source::kBuild)) return false;
+  state_ = State::kDumpingSchema;
+  schema_deadline_ =
+      std::chrono::steady_clock::now() + std::chrono::seconds(30);
   return true;
 }
 
@@ -309,7 +353,19 @@ void PlaySession::Update() {
   for (auto& line : process_->TakeOutput()) {
     console_.AddProcessOutput(source_, std::move(line));
   }
-  if (process_->IsRunning()) return;
+  if (process_->IsRunning()) {
+    if (state_ == State::kDumpingSchema &&
+        std::chrono::steady_clock::now() >= schema_deadline_) {
+      process_->Kill();
+      for (auto& line : process_->TakeOutput()) {
+        console_.AddProcessOutput(source_, std::move(line));
+      }
+      process_.reset();
+      last_build_succeeded_ = false;
+      Finish("Timed out while reading the game's script list", true);
+    }
+    return;
+  }
   for (auto& line : process_->TakeOutput()) {
     console_.AddProcessOutput(source_, std::move(line));
   }
@@ -336,13 +392,24 @@ void PlaySession::Update() {
         holds_build_lock_ = false;
       }
       built_this_session_ = true;
+      StartSchemaDump();
+      break;
+    case State::kDumpingSchema:
+      if (code != 0) {
+        last_build_succeeded_ = false;
+        Finish("The game could not write its script list", true);
+        break;
+      }
+      schema_updated_ = true;
       last_build_succeeded_ = true;
-      DumpSchema();
       if (run_after_build_) {
-        console_.Info("Build succeeded; starting the game");
+        console_.Info(native_ ? "Build succeeded; starting the game"
+                              : "Starting the game");
         StartGame();
       } else {
-        Finish("Build succeeded", false);
+        Finish(native_ ? "Build succeeded"
+                       : "No C++ [build] target configured; schema updated",
+               false);
       }
       break;
     case State::kRunning:
