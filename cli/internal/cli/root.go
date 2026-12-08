@@ -17,12 +17,14 @@ import (
 
 // App holds global flags and I/O streams for a CLI invocation.
 type App struct {
-	JSON     bool
-	Project  string
-	PID      int
-	Endpoint string
-	Token    string
-	Timeout  time.Duration
+	JSON           bool
+	Interactive    bool
+	NonInteractive bool
+	Project        string
+	PID            int
+	Endpoint       string
+	Token          string
+	Timeout        time.Duration
 
 	Stdout io.Writer
 	Stderr io.Writer
@@ -73,14 +75,25 @@ func NewRootCmd(app *App) *cobra.Command {
 	root.SetIn(app.Stdin)
 
 	pf := root.PersistentFlags()
-	pf.BoolVar(&app.JSON, "json", false, "Output raw JSON instead of human-readable text")
+	pf.BoolVar(&app.JSON, "json", app.JSON, "Output raw JSON instead of human-readable text")
+	pf.BoolVarP(&app.Interactive, "interactive", "i", app.Interactive, "Prompt interactively for options not supplied via flags")
+	pf.BoolVar(&app.NonInteractive, "non-interactive", app.NonInteractive, "Disable interactive prompts (useful in scripts and CI)")
+
+	rootPkgCmd := newPackageCmd(app)
+	rootPkgCmd.Flags().StringVar(&app.Project, "project", "", "Target running editor by project name or root path (or .mproj path with --packs)")
+	rootPkgCmd.Flags().IntVar(&app.PID, "pid", 0, "Target running editor by process ID")
+	rootPkgCmd.Flags().StringVar(&app.Endpoint, "endpoint", "", "Connect directly to an editor gRPC endpoint (e.g. http://127.0.0.1:54321)")
+	rootPkgCmd.Flags().StringVar(&app.Token, "token", "", "Bearer token when using --endpoint (or set MERCURY_TOKEN)")
+	rootPkgCmd.Flags().DurationVar(&app.Timeout, "timeout", 0, "Override the per-tool gRPC call deadline (e.g. 60s)")
 
 	root.AddCommand(
 		newEditorCmd(app),
+		rootPkgCmd,
 		newSetupCmd(app),
 		newDoctorCmd(app),
 		newSDKCmd(app),
 		newUpdateCmd(app),
+		newVersionsCmd(app),
 		newVersionCmd(app),
 	)
 

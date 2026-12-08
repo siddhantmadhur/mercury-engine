@@ -272,8 +272,18 @@ func InstallFromBuild(store, buildDir, versionName, prefix string, strip bool) (
 // InstallFromArchive installs an SDK from a local .tar.gz/.zip file or http(s)
 // URL, verifying SHA-256 when sha256Hex is provided.
 func InstallFromArchive(store, archivePathOrURL, versionName, sha256Hex, prefix string) (InstalledSDK, error) {
+	return InstallFromArchiveWithSource(store, archivePathOrURL, versionName, sha256Hex, prefix, "archive")
+}
+
+// InstallFromArchiveWithSource installs an SDK from a local .tar.gz/.zip file
+// or http(s) URL (including packaged editor archives that bundle an SDK),
+// recording sourceLabel in sdk-manifest.json.
+func InstallFromArchiveWithSource(store, archivePathOrURL, versionName, sha256Hex, prefix, sourceLabel string) (InstalledSDK, error) {
 	if archivePathOrURL == "" {
 		return InstalledSDK{}, errors.New("archive path or URL is required")
+	}
+	if sourceLabel == "" {
+		sourceLabel = "archive"
 	}
 
 	archiveFile := archivePathOrURL
@@ -313,9 +323,14 @@ func InstallFromArchive(store, archivePathOrURL, versionName, sha256Hex, prefix 
 		return InstalledSDK{}, err
 	}
 
+	// If the archive was a full editor bundle, also carry over mercury_player
+	// into sdk/bin/ when not already present inside sdkRoot.
+	copyPlayerIfPresent(stage, sdkRoot)
+
 	if versionName == "" {
 		versionName = strings.TrimSuffix(filepath.Base(archivePathOrURL), archiveExt(archivePathOrURL))
 		versionName = strings.TrimPrefix(versionName, "mercury-sdk-")
+		versionName = strings.TrimPrefix(versionName, "mercury-editor-")
 		if versionName == "" {
 			versionName = "archive"
 		}
@@ -324,7 +339,7 @@ func InstallFromArchive(store, archivePathOrURL, versionName, sha256Hex, prefix 
 	return finalizeInstall(store, sdkRoot, versionName, prefix, Manifest{
 		Version:     versionName,
 		InstalledAt: time.Now().UTC().Format(time.RFC3339),
-		Source:      "archive",
+		Source:      sourceLabel,
 		SourcePath:  archivePathOrURL,
 	})
 }
@@ -339,9 +354,21 @@ func LinkEditor(store, appPath, versionName string) (InstalledSDK, error) {
 		}
 	}
 	if appPath == "" {
-		candidates := []string{
-			"/Applications/Mercury Editor.app",
-			filepath.Join(os.Getenv("HOME"), "Applications", "Mercury Editor.app"),
+		var candidates []string
+		switch runtime.GOOS {
+		case "darwin":
+			candidates = append(candidates, "/Applications/Mercury Editor.app")
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				candidates = append(candidates, filepath.Join(home, "Applications", "Mercury Editor.app"))
+			}
+		case "windows":
+			if local := os.Getenv("LOCALAPPDATA"); local != "" {
+				candidates = append(candidates, filepath.Join(local, "Mercury", "Editor"))
+			}
+		default:
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				candidates = append(candidates, filepath.Join(home, ".local", "share", "mercury", "editor"))
+			}
 		}
 		for _, c := range candidates {
 			if _, err := os.Stat(c); err == nil {
@@ -351,7 +378,7 @@ func LinkEditor(store, appPath, versionName string) (InstalledSDK, error) {
 		}
 	}
 	if appPath == "" {
-		return InstalledSDK{}, errors.New("could not find Mercury Editor.app; pass --app <path>")
+		return InstalledSDK{}, errors.New("could not find installed Mercury Editor; pass --app <path>")
 	}
 	absApp, err := filepath.Abs(appPath)
 	if err != nil {
@@ -362,9 +389,10 @@ func LinkEditor(store, appPath, versionName string) (InstalledSDK, error) {
 	for _, sub := range []string{
 		filepath.Join("Contents", "Resources", "sdk"),
 		"sdk",
+		filepath.Join("sdk", "sdk"),
 	} {
 		candidate := filepath.Join(absApp, sub)
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+		if validateSDKDir(candidate) == nil {
 			sdkDir = candidate
 			break
 		}
@@ -836,11 +864,63 @@ func locateSDKRoot(stage string) (string, error) {
 		if validateSDKDir(sub) == nil {
 			return sub, nil
 		}
-		if nested := filepath.Join(sub, "sdk"); validateSDKDir(nested) == nil {
-			return nested, nil
+		for _, nestedRel := range []string{
+			"sdk",
+			filepath.Join("sdk", "sdk"),
+			filepath.Join("Contents", "Resources", "sdk"),
+		} {
+			if nested := filepath.Join(sub, nestedRel); validateSDKDir(nested) == nil {
+				return nested, nil
+			}
 		}
 	}
+
+	// Fallback: walk extracted tree to locate a nested SDK root (e.g. deeper
+	// editor bundle layouts).
+	var found string
+	_ = filepath.Walk(stage, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil || found != "" || !info.IsDir() {
+			return nil
+		}
+		if validateSDKDir(path) == nil {
+			found = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if found != "" {
+		return found, nil
+	}
 	return "", errors.New("archive does not contain a valid Mercury SDK layout")
+}
+
+func copyPlayerIfPresent(stage, sdkRoot string) {
+	playerName := "mercury_player"
+	if runtime.GOOS == "windows" {
+		playerName = "mercury_player.exe"
+	}
+	destPlayer := filepath.Join(sdkRoot, "bin", playerName)
+	if _, err := os.Stat(destPlayer); err == nil {
+		return
+	}
+	var srcPlayer string
+	_ = filepath.Walk(stage, func(path string, info os.FileInfo, err error) error {
+		if err != nil || srcPlayer != "" || info.IsDir() {
+			return nil
+		}
+		if info.Name() == playerName {
+			srcPlayer = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if srcPlayer == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(destPlayer), 0o755); err != nil {
+		return
+	}
+	_ = copyFile(srcPlayer, destPlayer, 0o755)
 }
 
 func archiveExt(p string) string {

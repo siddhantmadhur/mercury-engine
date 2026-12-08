@@ -7,10 +7,12 @@ package cli
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -65,6 +67,29 @@ func newSpatialBoxCmd(app *App) *cobra.Command {
 		Short: "Find nodes whose world AABB overlaps a box",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if (minStr == "" || maxStr == "") && app.canPrompt() {
+				p := app.prompter()
+				var err error
+				vec3Validator := func(s string) error {
+					_, e := parseFloatList(s, 3)
+					return e
+				}
+				if minStr == "" {
+					minStr, err = p.Input("Box minimum corner (x,y,z)", "-1,-1,-1", vec3Validator)
+					if err != nil {
+						return err
+					}
+				}
+				if maxStr == "" {
+					maxStr, err = p.Input("Box maximum corner (x,y,z)", "1,1,1", vec3Validator)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if minStr == "" || maxStr == "" {
+				return errors.New("--min and --max are required (e.g. --min -1,-1,-1 --max 1,1,1)")
+			}
 			minV, err := parseFloatList(minStr, 3)
 			if err != nil {
 				return fmt.Errorf("--min: %w", err)
@@ -93,8 +118,6 @@ func newSpatialBoxCmd(app *App) *cobra.Command {
 	cmd.Flags().StringVar(&minStr, "min", "", "Box minimum corner x,y,z")
 	cmd.Flags().StringVar(&maxStr, "max", "", "Box maximum corner x,y,z")
 	cmd.Flags().Uint32Var(&layerMask, "layer-mask", 0, "Layer bitmask")
-	_ = cmd.MarkFlagRequired("min")
-	_ = cmd.MarkFlagRequired("max")
 	return cmd
 }
 
@@ -117,6 +140,35 @@ func newSpatialRaycastCmd(app *App, ground bool) *cobra.Command {
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			setMaxDist := cmd.Flags().Changed("max-distance")
+			if originStr == "" && app.canPrompt() {
+				p := app.prompter()
+				var err error
+				vec3Validator := func(s string) error {
+					_, e := parseFloatList(s, 3)
+					return e
+				}
+				originStr, err = p.Input("Ray origin (x,y,z)", "0,10,0", vec3Validator)
+				if err != nil {
+					return err
+				}
+				if !ground && dirStr == "" {
+					dirStr, err = p.Input("Ray direction (x,y,z)", "0,-1,0", vec3Validator)
+					if err != nil {
+						return err
+					}
+				}
+				if !setMaxDist {
+					maxDist, err = p.Float("Maximum ray distance", maxDist, 0.01, -1)
+					if err != nil {
+						return err
+					}
+					setMaxDist = true
+				}
+			}
+			if originStr == "" {
+				return errors.New("--origin is required (e.g. --origin 0,10,0)")
+			}
 			origin, err := parseFloatList(originStr, 3)
 			if err != nil {
 				return fmt.Errorf("--origin: %w", err)
@@ -132,7 +184,7 @@ func newSpatialRaycastCmd(app *App, ground bool) *cobra.Command {
 				}
 				req["direction"] = dir
 			}
-			if cmd.Flags().Changed("max-distance") {
+			if setMaxDist {
 				req["max_distance"] = maxDist
 			}
 			if cmd.Flags().Changed("layer-mask") {
@@ -149,7 +201,6 @@ func newSpatialRaycastCmd(app *App, ground bool) *cobra.Command {
 	cmd.Flags().StringVar(&dirStr, "dir", "", "Ray direction x,y,z (default 0,-1,0)")
 	cmd.Flags().Float64Var(&maxDist, "max-distance", 10000, "Maximum ray distance")
 	cmd.Flags().Uint32Var(&layerMask, "layer-mask", 0, "Layer bitmask")
-	_ = cmd.MarkFlagRequired("origin")
 	return cmd
 }
 
@@ -164,6 +215,61 @@ func newCaptureCmd(app *App) *cobra.Command {
 		Short: "Capture the 3D scene viewport to a PNG file",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Capture Viewport")
+				var err error
+				if !cmd.Flags().Changed("preset") {
+					opt, err := p.Select("Camera preset", []prompt.Option{
+						{Value: "current", Label: "current", Description: "Current editor camera"},
+						{Value: "top_down", Label: "top_down", Description: "Overhead view"},
+						{Value: "isometric", Label: "isometric", Description: "Isometric 3/4 view"},
+						{Value: "front", Label: "front", Description: "Front view"},
+						{Value: "player_pov", Label: "player_pov", Description: "Main camera / player POV"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					preset = opt.Value
+				}
+				if !cmd.Flags().Changed("detail") {
+					opt, err := p.Select("Resolution detail", []prompt.Option{
+						{Value: "low", Label: "low", Description: "672px wide"},
+						{Value: "medium", Label: "medium", Description: "1008px wide"},
+						{Value: "high", Label: "high", Description: "1568px wide"},
+						{Value: "max", Label: "max", Description: "2576px wide"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					detail = opt.Value
+				}
+				if !cmd.Flags().Changed("frame") && !cmd.Flags().Changed("frame-uid") {
+					framePath, err = p.Input("Frame a specific node path (leave blank for full scene)", framePath, nil)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("colliders") {
+					colliders, err = p.Confirm("Overlay collider boxes?", colliders)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("offscreen") {
+					offscreen, err = p.Confirm("Render offscreen immediately?", offscreen)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("output") {
+					outputPath, err = p.Input("Output PNG file path (leave blank for temp file)", outputPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
 			req := map[string]any{
 				"preset":    preset,
 				"detail":    detail,

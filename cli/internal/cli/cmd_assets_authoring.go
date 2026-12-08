@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -108,10 +109,53 @@ func newAssetsWriteCmd(app *App) *cobra.Command {
 	var createOnly bool
 
 	cmd := &cobra.Command{
-		Use:   "write <res_path>",
+		Use:   "write [res_path]",
 		Short: "Create or update a .masset data asset",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			if (resPath == "" || (fieldsInline == "" && filePath == "" && len(setPairs) == 0)) && app.canPrompt() {
+				p := app.prompter()
+				var err error
+				if resPath == "" {
+					resPath, err = p.Input("Asset res:// path (e.g. res://materials/hero.masset)", "", prompt.NonEmpty("res_path"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("type") {
+					assetType, err = p.Input("Registered asset type (e.g. Material; optional when updating)", assetType, nil)
+					if err != nil {
+						return err
+					}
+				}
+				if fieldsInline == "" && filePath == "" && len(setPairs) == 0 {
+					p.Note("Enter field assignments as key=value (blank line when done):")
+					for {
+						entry, err := p.Input("  field (key=value)", "", nil)
+						if err != nil {
+							return err
+						}
+						if strings.TrimSpace(entry) == "" {
+							break
+						}
+						setPairs = append(setPairs, entry)
+					}
+				}
+				if !cmd.Flags().Changed("create-only") {
+					createOnly, err = p.Confirm("Refuse to overwrite if asset already exists?", createOnly)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if resPath == "" {
+				return errors.New("asset res:// path argument is required")
+			}
+
 			fields := map[string]any{}
 			if fieldsInline != "" || filePath != "" {
 				rawFields, err := readJSONInput(fieldsInline, filePath, app.Stdin)
@@ -132,7 +176,7 @@ func newAssetsWriteCmd(app *App) *cobra.Command {
 				}
 			}
 			req := map[string]any{
-				"path":        args[0],
+				"path":        resPath,
 				"fields":      fields,
 				"create_only": createOnly,
 			}
@@ -265,12 +309,46 @@ func newScriptCmd(app *App) *cobra.Command {
 	var kind string
 	var build bool
 	newCmd := &cobra.Command{
-		Use:   "new <ClassName>",
+		Use:   "new [ClassName]",
 		Short: "Create a new C++ script from the editor's template",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			className := ""
+			if len(args) == 1 {
+				className = args[0]
+			}
+			if (className == "" && app.canPrompt()) || (app.Interactive && app.canPrompt()) {
+				p := app.prompter()
+				var err error
+				if className == "" {
+					className, err = p.Input("C++ class name (e.g. PlayerController)", "", prompt.NonEmpty("class name"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("kind") {
+					opt, err := p.Select("Script template kind", []prompt.Option{
+						{Value: "cpp_behaviour", Label: "cpp_behaviour", Description: "Per-entity Behaviour component"},
+						{Value: "cpp_system", Label: "cpp_system", Description: "Scene-wide gameplay System"},
+						{Value: "cpp_editor_system", Label: "cpp_editor_system", Description: "Editor-only tool/panel System"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					kind = opt.Value
+				}
+				if !cmd.Flags().Changed("build") {
+					build, err = p.Confirm("Build the project after scaffolding?", build)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if className == "" {
+				return errors.New("ClassName argument is required")
+			}
 			req := map[string]any{
-				"name":  args[0],
+				"name":  className,
 				"kind":  kind,
 				"build": build,
 			}
@@ -483,13 +561,52 @@ func newMapCmd(app *App) *cobra.Command {
 	var template string
 	var openAfter, discard bool
 	createCmd := &cobra.Command{
-		Use:   "create <res_path>",
+		Use:   "create [res_path]",
 		Short: "Create a new .mmap from the editor's 2D or 3D template",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			if (resPath == "" && app.canPrompt()) || (app.Interactive && app.canPrompt()) {
+				p := app.prompter()
+				var err error
+				if resPath == "" {
+					resPath, err = p.Input("Map res:// path (e.g. res://maps/level1.mmap)", "", prompt.NonEmpty("res_path"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("template") {
+					opt, err := p.Select("Map template", []prompt.Option{
+						{Value: "3d", Label: "3d", Description: "3D scene with lighting & perspective camera"},
+						{Value: "2d", Label: "2d", Description: "2D scene with orthographic camera"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					template = opt.Value
+				}
+				if !cmd.Flags().Changed("open") {
+					openAfter, err = p.Confirm("Open the new map in the editor after creating?", true)
+					if err != nil {
+						return err
+					}
+				}
+				if openAfter && !cmd.Flags().Changed("discard") {
+					discard, err = p.Confirm("Discard unsaved changes on the current map if dirty?", discard)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if resPath == "" {
+				return errors.New("map res:// path argument is required")
+			}
 			req := map[string]any{
 				"action":   "create_map",
-				"path":     args[0],
+				"path":     resPath,
 				"template": template,
 				"open":     openAfter,
 				"discard":  discard,
@@ -508,13 +625,34 @@ func newMapCmd(app *App) *cobra.Command {
 
 	var openDiscard bool
 	openCmd := &cobra.Command{
-		Use:   "open <res_path>",
+		Use:   "open [res_path]",
 		Short: "Open an existing .mmap in the editor",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			if resPath == "" && app.canPrompt() {
+				p := app.prompter()
+				var err error
+				resPath, err = p.Input("Map res:// path to open", "", prompt.NonEmpty("res_path"))
+				if err != nil {
+					return err
+				}
+				if !cmd.Flags().Changed("discard") {
+					openDiscard, err = p.Confirm("Discard unsaved changes on the current map?", openDiscard)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if resPath == "" {
+				return errors.New("map res:// path argument is required")
+			}
 			req := map[string]any{
 				"action":  "open_map",
-				"path":    args[0],
+				"path":    resPath,
 				"discard": openDiscard,
 			}
 			raw, err := app.invokeAndDecode(cmd.Context(), "manage_maps_and_settings", req, nil)
@@ -528,13 +666,27 @@ func newMapCmd(app *App) *cobra.Command {
 	cmd.AddCommand(openCmd)
 
 	cmd.AddCommand(&cobra.Command{
-		Use:   "set-main <res_path>",
+		Use:   "set-main [res_path]",
 		Short: "Set the project's start/main map",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			if resPath == "" && app.canPrompt() {
+				var err error
+				resPath, err = app.prompter().Input("Main map res:// path", "", prompt.NonEmpty("res_path"))
+				if err != nil {
+					return err
+				}
+			}
+			if resPath == "" {
+				return errors.New("map res:// path argument is required")
+			}
 			raw, err := app.invokeAndDecode(cmd.Context(), "manage_maps_and_settings", map[string]any{
 				"action": "set_main_map",
-				"path":   args[0],
+				"path":   resPath,
 			}, nil)
 			if err != nil {
 				return err
@@ -558,6 +710,20 @@ func newSettingsCmd(app *App) *cobra.Command {
 		Short: "Update supported project settings",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if inlineJSON == "" && filePath == "" && len(setPairs) == 0 && app.canPrompt() {
+				p := app.prompter()
+				p.Note("Enter setting updates as key=value (blank line when done):")
+				for {
+					entry, err := p.Input("  setting (key=value)", "", nil)
+					if err != nil {
+						return err
+					}
+					if strings.TrimSpace(entry) == "" {
+						break
+					}
+					setPairs = append(setPairs, entry)
+				}
+			}
 			settings := map[string]any{}
 			if inlineJSON != "" || filePath != "" {
 				rawIn, err := readJSONInput(inlineJSON, filePath, app.Stdin)
@@ -578,7 +744,7 @@ func newSettingsCmd(app *App) *cobra.Command {
 				}
 			}
 			if len(settings) == 0 {
-				return errors.New("provide --json or --set key=value")
+				return errors.New("provide --data <json>, --file <path>, or --set key=value")
 			}
 			raw, err := app.invokeAndDecode(cmd.Context(), "manage_maps_and_settings", map[string]any{
 				"action":   "update_settings",
@@ -590,7 +756,7 @@ func newSettingsCmd(app *App) *cobra.Command {
 			return app.writeRawJSON(raw)
 		},
 	}
-	updateCmd.Flags().StringVar(&inlineJSON, "json", "", "JSON object of settings, @file, or -")
+	updateCmd.Flags().StringVar(&inlineJSON, "data", "", "JSON object of settings, @file, or -")
 	updateCmd.Flags().StringVar(&filePath, "file", "", "Path to JSON settings file")
 	updateCmd.Flags().StringArrayVar(&setPairs, "set", nil, "Setting assignment key=value")
 	cmd.AddCommand(updateCmd)

@@ -336,12 +336,52 @@ func newPlayRecordCmd(app *App) *cobra.Command {
 		Short: "Record a low-res 30 fps MP4 gameplay clip via ffmpeg from the running Play session",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			useFrames := cmd.Flags().Changed("frames")
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Record Play Clip")
+				var err error
+				if !useFrames && !cmd.Flags().Changed("duration") {
+					duration, err = p.Float("Clip duration in seconds (0.1..30)", duration, 0.1, 30.0)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("fps") {
+					v, err := p.Int("Output frame rate (1..60)", int(fps), 1, 60)
+					if err != nil {
+						return err
+					}
+					fps = uint32(v)
+				}
+				if !cmd.Flags().Changed("width") {
+					v, err := p.Int("Output width in pixels (64..1920)", int(width), 64, 1920)
+					if err != nil {
+						return err
+					}
+					width = uint32(v)
+				}
+				if !cmd.Flags().Changed("height") {
+					v, err := p.Int("Output height in pixels (64..1080)", int(height), 64, 1080)
+					if err != nil {
+						return err
+					}
+					height = uint32(v)
+				}
+				if !cmd.Flags().Changed("output") {
+					outputPath, err = p.Input("Output MP4 file path (optional)", outputPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
 			req := map[string]any{
 				"fps":    fps,
 				"width":  width,
 				"height": height,
 			}
-			if cmd.Flags().Changed("frames") {
+			if useFrames {
 				req["frames"] = frames
 			} else {
 				req["duration"] = duration

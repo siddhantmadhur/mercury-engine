@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -436,8 +437,8 @@ func buildCachedCheckResult(prev State, opts Options, components []string) Resul
 }
 
 func resolveSource(source string) (url, kind string, err error) {
-	switch strings.ToLower(source) {
-	case "", "gitlab":
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "", "gitlab", "gitlab-rss", "rss":
 		return DefaultGitLabAPI, "gitlab", nil
 	case "github":
 		return DefaultGitHubAPI, "github", nil
@@ -466,17 +467,37 @@ func FetchReleaseForChannel(source, wantedTag, channel string) (Release, string,
 }
 
 func fetchReleaseConditional(source, wantedTag, channel, ifNoneMatch string) (Release, string, string, bool, error) {
-	url, kind, err := resolveSource(source)
+	apiURL, kind, err := resolveSource(source)
 	if err != nil {
 		return Release{}, "", "", false, err
 	}
 
-	body, etag, status, err := httpGetBytesConditional(url, ifNoneMatch)
+	// For GitLab releases when a specific tag is requested, try the direct
+	// /releases/<tag> endpoint first so releases past page 1 are always found.
+	if kind == "gitlab" && wantedTag != "" {
+		directURL := strings.TrimRight(apiURL, "/") + "/" + url.PathEscape(wantedTag)
+		if body, etag, status, err := httpGetBytesConditional(directURL, ""); err == nil && status >= 200 && status < 300 {
+			if rel, perr := parseSingleGitLabRelease(body); perr == nil && rel.Tag != "" {
+				return rel, apiURL, etag, false, nil
+			}
+		}
+	}
+
+	reqURL := apiURL
+	if kind == "gitlab" && !strings.Contains(reqURL, "per_page=") {
+		sep := "?"
+		if strings.Contains(reqURL, "?") {
+			sep = "&"
+		}
+		reqURL += sep + "per_page=100"
+	}
+
+	body, etag, status, err := httpGetBytesConditional(reqURL, ifNoneMatch)
 	if err != nil {
-		return Release{}, url, "", false, err
+		return Release{}, apiURL, "", false, err
 	}
 	if status == http.StatusNotModified {
-		return Release{}, url, etag, true, nil
+		return Release{}, apiURL, etag, true, nil
 	}
 
 	var releases []Release
@@ -489,67 +510,81 @@ func fetchReleaseConditional(source, wantedTag, channel, ifNoneMatch string) (Re
 		releases, err = parseManifest(body)
 	}
 	if err != nil {
-		return Release{}, url, etag, false, err
+		return Release{}, apiURL, etag, false, err
 	}
 	if len(releases) == 0 {
-		return Release{}, url, etag, false, fmt.Errorf("no releases found at %s", url)
+		return Release{}, apiURL, etag, false, fmt.Errorf("no releases found at %s", apiURL)
 	}
 
 	if wantedTag != "" {
 		want := normalizeTag(wantedTag)
 		for _, r := range releases {
 			if r.Tag == wantedTag || normalizeTag(r.Tag) == want {
-				return r, url, etag, false, nil
+				return r, apiURL, etag, false, nil
 			}
 		}
-		return Release{}, url, etag, false, fmt.Errorf("release %q not found at %s", wantedTag, url)
+		return Release{}, apiURL, etag, false, fmt.Errorf("release %q not found at %s", wantedTag, apiURL)
 	}
 
 	if channel == ChannelStable {
 		for _, r := range releases {
 			if !r.Prerelease && !isPrereleaseTag(r.Tag) {
-				return r, url, etag, false, nil
+				return r, apiURL, etag, false, nil
 			}
 		}
-		return Release{}, url, etag, false, fmt.Errorf("%w at %s (try --channel rc)", errNoStableRelease, url)
+		return Release{}, apiURL, etag, false, fmt.Errorf("%w at %s (try --channel rc)", errNoStableRelease, apiURL)
 	}
 
-	return releases[0], url, etag, false, nil
+	return releases[0], apiURL, etag, false, nil
+}
+
+type rawGitLabRelease struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ReleasedAt  string `json:"released_at"`
+	Links       struct {
+		Self string `json:"self"`
+	} `json:"_links"`
+	Assets struct {
+		Links []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"links"`
+	} `json:"assets"`
+}
+
+func (r rawGitLabRelease) toRelease() Release {
+	rel := Release{
+		Tag:          r.TagName,
+		Name:         r.Name,
+		PublishedAt:  r.ReleasedAt,
+		ReleaseURL:   r.Links.Self,
+		ReleaseNotes: r.Description,
+		Prerelease:   isPrereleaseTag(r.TagName),
+	}
+	for _, l := range r.Assets.Links {
+		rel.Assets = append(rel.Assets, Asset{Name: l.Name, URL: l.URL})
+	}
+	return rel
+}
+
+func parseSingleGitLabRelease(body []byte) (Release, error) {
+	var raw rawGitLabRelease
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return Release{}, fmt.Errorf("parse GitLab release JSON: %w", err)
+	}
+	return raw.toRelease(), nil
 }
 
 func parseGitLabReleases(body []byte) ([]Release, error) {
-	var raw []struct {
-		TagName     string `json:"tag_name"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		ReleasedAt  string `json:"released_at"`
-		Links       struct {
-			Self string `json:"self"`
-		} `json:"_links"`
-		Assets struct {
-			Links []struct {
-				Name string `json:"name"`
-				URL  string `json:"url"`
-			} `json:"links"`
-		} `json:"assets"`
-	}
+	var raw []rawGitLabRelease
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("parse GitLab releases JSON: %w", err)
 	}
 	out := make([]Release, 0, len(raw))
 	for _, r := range raw {
-		rel := Release{
-			Tag:          r.TagName,
-			Name:         r.Name,
-			PublishedAt:  r.ReleasedAt,
-			ReleaseURL:   r.Links.Self,
-			ReleaseNotes: r.Description,
-			Prerelease:   isPrereleaseTag(r.TagName),
-		}
-		for _, l := range r.Assets.Links {
-			rel.Assets = append(rel.Assets, Asset{Name: l.Name, URL: l.URL})
-		}
-		out = append(out, rel)
+		out = append(out, r.toRelease())
 	}
 	return out, nil
 }
@@ -918,6 +953,126 @@ func handleCLI(rel Release, targetVer string, checksums map[string]string, opts 
 	return rep, nil
 }
 
+// SDKInstallOptions configures installing a Mercury SDK directly from a
+// published GitLab, GitHub, or custom manifest release.
+type SDKInstallOptions struct {
+	Source          string        // "gitlab" (default), "github", or a manifest URL
+	Version         string        // specific release tag; empty or "latest" picks latest for Channel
+	Channel         string        // "stable", "rc", or "" (auto)
+	SDKStore        string        // override SDK store dir
+	Prefix          string        // custom destination directory instead of SDK store
+	AllowUnverified bool
+	OS              string        // override runtime.GOOS (for tests)
+	Arch            string        // override runtime.GOARCH (for tests)
+	StatusFn        func(string)  // optional progress callback
+}
+
+// SDKInstallResult describes an SDK installed from a published release.
+type SDKInstallResult struct {
+	sdk.InstalledSDK
+	Tag                 string `json:"tag"`
+	ReleaseURL          string `json:"release_url,omitempty"`
+	AssetName           string `json:"asset_name"`
+	AssetURL            string `json:"asset_url"`
+	ExtractedFromEditor bool   `json:"extracted_from_editor,omitempty"`
+}
+
+// InstallSDK downloads, verifies, and installs a Mercury SDK from a GitLab,
+// GitHub, or manifest release. If the release does not publish a standalone
+// mercury-sdk archive, it automatically extracts the bundled SDK from the
+// matching mercury-editor release archive.
+func InstallSDK(opts SDKInstallOptions) (SDKInstallResult, error) {
+	if opts.Source == "" {
+		opts.Source = "gitlab"
+	}
+	if opts.OS == "" {
+		opts.OS = runtime.GOOS
+	}
+	if opts.Arch == "" {
+		opts.Arch = runtime.GOARCH
+	}
+	wantedTag := strings.TrimSpace(opts.Version)
+	if strings.EqualFold(wantedTag, "latest") {
+		wantedTag = ""
+	}
+	channel := opts.Channel
+	if strings.TrimSpace(channel) == "" {
+		channel = NormalizeChannel("")
+	} else {
+		channel = NormalizeChannel(channel)
+	}
+
+	_, kind, err := resolveSource(opts.Source)
+	if err != nil {
+		return SDKInstallResult{}, err
+	}
+
+	statusf := func(format string, args ...any) {
+		if opts.StatusFn != nil {
+			opts.StatusFn(fmt.Sprintf(format, args...))
+		}
+	}
+
+	if wantedTag != "" {
+		statusf("Resolving release %s...", wantedTag)
+	} else {
+		statusf("Resolving latest release (channel: %s)...", channel)
+	}
+
+	rel, _, _, _, err := fetchReleaseConditional(opts.Source, wantedTag, channel, "")
+	if err != nil {
+		// If the caller asked for latest without explicitly specifying a channel
+		// and no stable release has been published yet, fall back to the RC channel
+		// so `mercury sdk install --version latest` works during prerelease cycles.
+		if wantedTag == "" && strings.TrimSpace(opts.Channel) == "" && errors.Is(err, errNoStableRelease) {
+			rel, _, _, _, err = fetchReleaseConditional(opts.Source, "", ChannelRC, "")
+		}
+		if err != nil {
+			return SDKInstallResult{}, err
+		}
+	}
+
+	asset, fromEditor, ok := matchSDKAssetWithFallback(rel.Assets, opts.OS, opts.Arch)
+	if !ok {
+		return SDKInstallResult{}, fmt.Errorf("release %s has no SDK or Editor archive for %s/%s", rel.Tag, opts.OS, opts.Arch)
+	}
+
+	checksums := loadChecksums(rel, opts.AllowUnverified)
+	expectedSHA := checksums[asset.Name]
+	if expectedSHA == "" && !opts.AllowUnverified {
+		return SDKInstallResult{}, fmt.Errorf("no SHA-256 checksum found for %s (pass --allow-unverified to bypass)", asset.Name)
+	}
+
+	targetVer := normalizeTag(rel.Tag)
+	if targetVer == "" {
+		targetVer = rel.Tag
+	}
+	sourceLabel := kind
+	if sourceLabel == "" {
+		sourceLabel = "release"
+	}
+
+	if fromEditor {
+		statusf("Downloading %s (extracting bundled SDK)...", asset.Name)
+	} else {
+		statusf("Downloading %s...", asset.Name)
+	}
+
+	installed, err := sdk.InstallFromArchiveWithSource(opts.SDKStore, asset.URL, targetVer, expectedSHA, opts.Prefix, sourceLabel)
+	if err != nil {
+		return SDKInstallResult{}, err
+	}
+
+	return SDKInstallResult{
+		InstalledSDK:        installed,
+		Tag:                 rel.Tag,
+		ReleaseURL:          rel.ReleaseURL,
+		AssetName:           asset.Name,
+		AssetURL:            asset.URL,
+		ExtractedFromEditor: fromEditor,
+	}, nil
+}
+
 func handleSDK(rel Release, targetVer string, checksums map[string]string, opts Options) (ComponentReport, error) {
 	curVer := detectInstalledSDKVersion(opts.SDKStore)
 	needed := curVer == "" || needsUpdate(curVer, targetVer)
@@ -932,7 +1087,7 @@ func handleSDK(rel Release, targetVer string, checksums map[string]string, opts 
 		UpdateNeeded:   needed,
 	}
 
-	asset, ok := matchSDKAsset(rel.Assets, opts.OS, opts.Arch)
+	asset, _, ok := matchSDKAssetWithFallback(rel.Assets, opts.OS, opts.Arch)
 	if !ok {
 		rep.SkippedReason = fmt.Sprintf("no SDK release asset for %s/%s", opts.OS, opts.Arch)
 		return rep, nil
@@ -949,7 +1104,11 @@ func handleSDK(rel Release, targetVer string, checksums map[string]string, opts 
 		return rep, fmt.Errorf("no SHA-256 checksum found for %s (pass --allow-unverified to bypass)", asset.Name)
 	}
 
-	installed, err := sdk.InstallFromArchive(opts.SDKStore, asset.URL, targetVer, expectedSHA, "")
+	_, sourceKind, _ := resolveSource(opts.Source)
+	if sourceKind == "" {
+		sourceKind = "release"
+	}
+	installed, err := sdk.InstallFromArchiveWithSource(opts.SDKStore, asset.URL, targetVer, expectedSHA, "", sourceKind)
 	if err != nil {
 		return rep, err
 	}
@@ -1077,14 +1236,27 @@ func matchSDKAsset(assets []Asset, goos, goarch string) (Asset, bool) {
 	return matchAsset(assets, "mercury-sdk-", goos, goarch, nil)
 }
 
+func matchSDKAssetWithFallback(assets []Asset, goos, goarch string) (Asset, bool, bool) {
+	if a, ok := matchSDKAsset(assets, goos, goarch); ok {
+		return a, false, true
+	}
+	if a, ok := matchEditorAsset(assets, goos, goarch); ok {
+		return a, true, true
+	}
+	return Asset{}, false, false
+}
+
 func matchEditorAsset(assets []Asset, goos, goarch string) (Asset, bool) {
+	if a, ok := matchAsset(assets, "mercury-editor-", goos, goarch, nil); ok {
+		return a, true
+	}
 	for _, a := range assets {
 		low := strings.ToLower(a.Name)
 		if goos == "darwin" && strings.Contains(low, "mercury editor") && strings.HasSuffix(low, ".zip") {
 			return a, true
 		}
 	}
-	return matchAsset(assets, "mercury-editor-", goos, goarch, nil)
+	return Asset{}, false
 }
 
 func matchAsset(assets []Asset, prefix, goos, goarch string, extra func(string) bool) (Asset, bool) {
@@ -1096,6 +1268,9 @@ func matchAsset(assets []Asset, prefix, goos, goarch string, extra func(string) 
 	if goarch == "amd64" {
 		archAliases = append(archAliases, "x86_64")
 	}
+	otherArchTokens := []string{"amd64", "x86_64", "arm64", "aarch64"}
+
+	var darwinFallback *Asset
 	for _, a := range assets {
 		low := strings.ToLower(a.Name)
 		if !strings.HasPrefix(low, prefix) {
@@ -1121,9 +1296,27 @@ func matchAsset(assets []Asset, prefix, goos, goarch string, extra func(string) 
 				break
 			}
 		}
-		if archMatch || goos == "darwin" {
+		if archMatch {
 			return a, true
 		}
+		if goos == "darwin" && darwinFallback == nil {
+			// Only accept an arch-less macOS archive as fallback (do not pick an
+			// explicit wrong-arch binary like amd64 on arm64).
+			hasOtherArch := false
+			for _, tok := range otherArchTokens {
+				if strings.Contains(low, tok) {
+					hasOtherArch = true
+					break
+				}
+			}
+			if !hasOtherArch {
+				candidate := a
+				darwinFallback = &candidate
+			}
+		}
+	}
+	if darwinFallback != nil {
+		return *darwinFallback, true
 	}
 	return Asset{}, false
 }
@@ -1302,6 +1495,11 @@ func expandComponents(spec string) []string {
 	}
 }
 
+// NormalizeTag strips leading "release/" and "v" prefixes from a release tag.
+func NormalizeTag(tag string) string {
+	return normalizeTag(tag)
+}
+
 func normalizeTag(tag string) string {
 	t := strings.TrimSpace(tag)
 	t = strings.TrimPrefix(t, "release/")
@@ -1365,7 +1563,7 @@ func httpGetBytesConditional(rawURL, ifNoneMatch string) ([]byte, string, int, e
 		return nil, "", 0, err
 	}
 	req.Header.Set("User-Agent", sdk.UserAgent())
-	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept", "application/json, application/atom+xml, application/rss+xml, application/xml, text/plain, */*")
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}

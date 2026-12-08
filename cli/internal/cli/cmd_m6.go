@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,7 @@ import (
 )
 
 func newPlayTestCmd(app *App) *cobra.Command {
-	var mapPath, inputScript, assertionsInline, assertionsFile, outDir string
+	var mapPath, inputScript, inputsJSON, assertionsInline, assertionsFile, outDir string
 	var frames int
 	var captureAt []int
 	var validate, save bool
@@ -25,6 +26,48 @@ func newPlayTestCmd(app *App) *cobra.Command {
 		Short: "Run a headless gameplay verification test with scripted inputs and entity assertions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Gameplay Verification Test")
+				var err error
+				if !cmd.Flags().Changed("map") {
+					mapPath, err = p.Input("Map res:// path (leave blank for open/main map)", mapPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("frames") {
+					frames, err = p.Int("Frames to simulate", frames, 1, 3600)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("input-script") && !cmd.Flags().Changed("inputs-json") {
+					inputScript, err = p.Input("Inline input script (optional)", inputScript, nil)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("validate") {
+					validate, err = p.Confirm("Validate project files before simulating?", validate)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("save") {
+					save, err = p.Confirm("Save dirty open map before running?", save)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("output-dir") {
+					outDir, err = p.Input("Directory to save captured keyframe PNGs (optional)", outDir, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
 			req := map[string]any{
 				"frames":   frames,
 				"validate": validate,
@@ -35,6 +78,17 @@ func newPlayTestCmd(app *App) *cobra.Command {
 			}
 			if inputScript != "" {
 				req["input_script"] = inputScript
+			}
+			if inputsJSON != "" {
+				rawIn, err := readJSONInput(inputsJSON, "", app.Stdin)
+				if err != nil {
+					return err
+				}
+				var parsed []any
+				if err := json.Unmarshal([]byte(rawIn), &parsed); err != nil {
+					return fmt.Errorf("invalid --inputs-json: %w", err)
+				}
+				req["inputs"] = parsed
 			}
 			if len(captureAt) > 0 {
 				req["capture_at"] = captureAt
@@ -58,11 +112,13 @@ func newPlayTestCmd(app *App) *cobra.Command {
 			for idx, img := range resp.GetImages() {
 				outPath := ""
 				if outDir != "" {
-					label := img.GetLabel()
-					if label == "" {
+					label := filepath.Base(img.GetLabel())
+					if label == "" || label == "." || label == string(filepath.Separator) {
 						label = fmt.Sprintf("capture_%d.png", idx)
+					} else if !strings.HasSuffix(strings.ToLower(label), ".png") {
+						label += ".png"
 					}
-					outPath = outDir + "/" + label
+					outPath = filepath.Join(outDir, label)
 				}
 				p, err := saveReturnedPNG(img.GetData(), outPath, "mercury-gameplay-test")
 				if err != nil {
@@ -109,6 +165,7 @@ func newPlayTestCmd(app *App) *cobra.Command {
 	cmd.Flags().StringVar(&mapPath, "map", "", "res:// path to .mmap")
 	cmd.Flags().IntVar(&frames, "frames", 120, "Frames to simulate")
 	cmd.Flags().StringVar(&inputScript, "input-script", "", "Inline MERCURY_INPUT_SCRIPT text")
+	cmd.Flags().StringVar(&inputsJSON, "inputs-json", "", "JSON array of structured inputs [{frame,command,args}], @file, or -")
 	cmd.Flags().IntSliceVar(&captureAt, "capture-at", nil, "Frame number(s) to capture screenshots")
 	cmd.Flags().StringVar(&assertionsInline, "assertions", "", "Inline JSON array of entity assertions")
 	cmd.Flags().StringVar(&assertionsFile, "assertions-file", "", "File (or '-') containing JSON array of entity assertions")
@@ -128,6 +185,42 @@ func newPlayProfileCmd(app *App) *cobra.Command {
 		Short: "Run a headless simulation profiling burst and report per-phase timings and counters",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Simulation Profiler")
+				var err error
+				if !cmd.Flags().Changed("map") {
+					mapPath, err = p.Input("Map res:// path (leave blank for open/main map)", mapPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("warmup") {
+					warmup, err = p.Int("Warmup frames before measuring", warmup, 0, 600)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("frames") {
+					frames, err = p.Int("Measured frames", frames, 1, 1200)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("fixed-dt") {
+					fixedDT, err = p.Confirm("Use fixed 60 Hz delta time?", fixedDT)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("save") {
+					save, err = p.Confirm("Save dirty open map before running?", save)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
 			req := map[string]any{
 				"warmup_frames": warmup,
 				"frames":        frames,
@@ -190,6 +283,36 @@ func newLightProbesCmd(app *App) *cobra.Command {
 		Short: "Trigger an immediate multi-bounce cubemap capture on the active scene's LightProbeVolume",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Bake Light Probes")
+				var err error
+				if !cmd.Flags().Changed("bounces") {
+					bounces, err = p.Int("Bounce count (0 = volume default, 1..4)", bounces, 0, 4)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("size") {
+					captureSize, err = p.Int("Cubemap face size in px (0 = volume default, 64..1024)", captureSize, 0, 1024)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("before-after") {
+					beforeAfter, err = p.Confirm("Capture before/after viewport PNGs?", beforeAfter)
+					if err != nil {
+						return err
+					}
+				}
+				if beforeAfter && !cmd.Flags().Changed("output-dir") {
+					outDir, err = p.Input("Directory to save before/after PNGs (optional)", outDir, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
 			req := map[string]any{
 				"capture_before_after": beforeAfter,
 			}
@@ -204,10 +327,16 @@ func newLightProbesCmd(app *App) *cobra.Command {
 				return err
 			}
 			var saved []string
-			for _, img := range resp.GetImages() {
+			for idx, img := range resp.GetImages() {
 				outPath := ""
 				if outDir != "" {
-					outPath = outDir + "/" + img.GetLabel()
+					label := filepath.Base(img.GetLabel())
+					if label == "" || label == "." || label == string(filepath.Separator) {
+						label = fmt.Sprintf("probe_%d.png", idx)
+					} else if !strings.HasSuffix(strings.ToLower(label), ".png") {
+						label += ".png"
+					}
+					outPath = filepath.Join(outDir, label)
 				}
 				p, err := saveReturnedPNG(img.GetData(), outPath, "mercury-probe-bake")
 				if err != nil {

@@ -5,15 +5,24 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
+	"git.smadhur.dev/mercury/cli/internal/update"
 )
 
 type mockCLIServer struct {
@@ -41,6 +50,8 @@ func (m *mockCLIServer) Invoke(tool string, argsJSON string, replyCh chan<- rpcs
 		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"entries":[{"seq":1,"level":"info","source":"editor","text":"hello"}],"next_cursor":2,"truncated":false,"dropped":false}`}
 	case "package_project":
 		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"ok":true,"target":"web","output":"/tmp/tp/Builds/web","message":"Packaged web build to /tmp/tp/Builds/web"}`}
+	case "manage_maps_and_settings":
+		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"ok":true}`}
 	case "__resources/list":
 		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"resources":[{"uri":"mercury://project/structure","name":"project-structure","mimeType":"application/json","description":"files"}],"templates":[]}`}
 	case "__resources/read":
@@ -52,11 +63,17 @@ func (m *mockCLIServer) Invoke(tool string, argsJSON string, replyCh chan<- rpcs
 
 func runCLI(t *testing.T, instDir string, args ...string) (string, string, error) {
 	t.Helper()
+	return runCLIWithInput(t, instDir, "", false, args...)
+}
+
+func runCLIWithInput(t *testing.T, instDir, stdin string, interactive bool, args ...string) (string, string, error) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	app := &App{
 		Stdout:       &stdout,
 		Stderr:       &stderr,
-		Stdin:        strings.NewReader(""),
+		Stdin:        strings.NewReader(stdin),
+		Interactive:  interactive,
 		InstancesDir: instDir,
 	}
 	cmd := NewRootCmd(app)
@@ -213,5 +230,248 @@ func TestCLIEditorLaunchAndTypos(t *testing.T) {
 
 	if _, _, err := runCLI(t, dir, "editor", "nosuchcmd"); err == nil {
 		t.Fatal("expected unknown command error for non-project arg")
+	}
+}
+
+func TestCLIVersionsFromRSSFeed(t *testing.T) {
+	atomXML := `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>mercury releases</title>
+<entry>
+  <id>https://git.smadhur.dev/mercury/mercury/-/releases/1.0-rc.3</id>
+  <link href="https://git.smadhur.dev/mercury/mercury/-/releases/1.0-rc.3"/>
+  <title>1.0-rc.3</title>
+  <content type="html">&lt;p&gt;Mercury 1.0 RC 3&lt;/p&gt;</content>
+  <published>2026-12-08T04:04:11Z</published>
+</entry>
+<entry>
+  <id>https://git.smadhur.dev/mercury/mercury/-/releases/1.0.0</id>
+  <link href="https://git.smadhur.dev/mercury/mercury/-/releases/1.0.0"/>
+  <title>1.0.0</title>
+  <summary>Stable release</summary>
+  <published>2026-12-09T00:00:00Z</published>
+</entry>
+</feed>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(atomXML))
+	}))
+	defer srv.Close()
+
+	out, _, err := runCLI(t, t.TempDir(), "versions", "--source", srv.URL+"/releases.atom")
+	if err != nil {
+		t.Fatalf("mercury versions failed: %v", err)
+	}
+	if !strings.Contains(out, "1.0-rc.3") || !strings.Contains(out, "1.0.0") {
+		t.Fatalf("expected both RSS versions in output: %q", out)
+	}
+
+	out, _, err = runCLI(t, t.TempDir(), "sdk", "versions", "--source", srv.URL+"/releases.atom", "--channel", "stable", "--json")
+	if err != nil {
+		t.Fatalf("mercury sdk versions --json failed: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid JSON: %q (%v)", out, err)
+	}
+	if payload["available_count"] != float64(1) {
+		t.Fatalf("expected 1 stable release, got %+v", payload)
+	}
+}
+
+func TestCLIInteractivePackageWizardAndSettingsJSON(t *testing.T) {
+	host := &mockCLIServer{}
+	srv, err := rpcserver.Start(rpcserver.Config{
+		Token:         "cli-test-token",
+		EditorVersion: "1.0.0-test",
+		PID:           uint32(os.Getpid()),
+		ProjectName:   "TestProj",
+		ProjectRoot:   t.TempDir(),
+	}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	instBytes, _ := json.Marshal(discovery.Instance{
+		PID:           os.Getpid(),
+		Endpoint:      srv.Endpoint(),
+		Token:         "cli-test-token",
+		ProjectName:   "TestProj",
+		EditorVersion: "1.0.0-test",
+	})
+	if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Interactive `mercury package` (no flags) choosing web target step by step:
+	// 1. target = 3 (web)
+	// 2. output = Builds/web-out
+	// 3. name = MyGame
+	// 4. display name = My Awesome Game
+	// 5. publisher = Studio
+	// 6. bundle id = dev.studio.mygame
+	// 7. version = 2.1.0
+	// 8. description = Web build
+	// 9. icon = (blank)
+	// 10. compression = fast
+	// 11. pack size mb = 128
+	// 12. pack all files = y
+	// 13. zip = y
+	// 14. verbose = n
+	// 15. confirm = y
+	answers := strings.Join([]string{
+		"3",
+		"Builds/web-out",
+		"MyGame",
+		"My Awesome Game",
+		"Studio",
+		"dev.studio.mygame",
+		"2.1.0",
+		"Web build",
+		"",
+		"fast",
+		"128",
+		"y",
+		"y",
+		"n",
+		"y",
+	}, "\n") + "\n"
+
+	out, stderr, err := runCLIWithInput(t, instDir, answers, true, "package")
+	if err != nil {
+		t.Fatalf("interactive package failed: out=%q stderr=%q err=%v", out, stderr, err)
+	}
+	if host.lastTool != "package_project" {
+		t.Fatalf("expected package_project call, got %q", host.lastTool)
+	}
+	for _, want := range []string{
+		`"target":"web"`,
+		`"output":"Builds/web-out"`,
+		`"name":"MyGame"`,
+		`"display_name":"My Awesome Game"`,
+		`"version":"2.1.0"`,
+		`"compression":"fast"`,
+		`"pack_size_mb":128`,
+		`"pack_all_files":true`,
+		`"zip":true`,
+	} {
+		if !strings.Contains(host.lastArgs, want) {
+			t.Fatalf("expected %s in package_project args, got %s", want, host.lastArgs)
+		}
+	}
+
+	// Verify `settings update --set k=v --json` works (no flag collision with root --json).
+	out, _, err = runCLI(t, instDir, "editor", "settings", "update", "--set", "build.target=web", "--json")
+	if err != nil || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("settings update --json failed: out=%q err=%v", out, err)
+	}
+
+	// Interactive setup dry-run wizard.
+	setupAnswers := strings.Join([]string{
+		"n", // web
+		"n", // skip system packages -> installSys=n
+		"y", // dry-run
+		"",  // repo root
+		"y", // proceed
+	}, "\n") + "\n"
+	out, _, err = runCLIWithInput(t, instDir, setupAnswers, true, "setup")
+	if err != nil || !strings.Contains(out, "[dry-run]") {
+		t.Fatalf("interactive setup dry-run failed: out=%q err=%v", out, err)
+	}
+}
+
+func TestCLIInteractiveSDKInstallUseUninstall(t *testing.T) {
+	sdkStore := t.TempDir()
+	t.Setenv("MERCURY_SDK_HOME", sdkStore)
+
+	// Build a minimal tar.gz archive containing a valid Mercury SDK layout.
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	files := map[string]string{
+		"sdk/include/mercury/scripting/behaviour.h": "// h",
+		"sdk/cmake/MercuryConfig.cmake":             "# cfg",
+	}
+	for name, body := range files {
+		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	archiveBytes := buf.Bytes()
+	sum := sha256.Sum256(archiveBytes)
+	archiveSHA := hex.EncodeToString(sum[:])
+
+	assetName := fmt.Sprintf("mercury-sdk-1.0-rc.3-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]update.Release{
+			{
+				Tag:        "1.0-rc.3",
+				Name:       "1.0-rc.3",
+				Prerelease: true,
+				Assets: []update.Asset{
+					{Name: assetName, URL: srvURL + "/" + assetName},
+					{Name: "SHA256SUMS", URL: srvURL + "/SHA256SUMS"},
+				},
+			},
+			{
+				Tag:        "1.0-rc.2",
+				Name:       "1.0-rc.2",
+				Prerelease: true,
+				Assets: []update.Asset{
+					{Name: assetName, URL: srvURL + "/" + assetName},
+					{Name: "SHA256SUMS", URL: srvURL + "/SHA256SUMS"},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/"+assetName, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archiveBytes)
+	})
+	mux.HandleFunc("/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s  %s\n", archiveSHA, assetName)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	// Interactive `mercury sdk install`:
+	// 1) source = 1 (GitLab Releases)
+	// 2) version = 2 (1.0-rc.2)
+	// 3) custom prefix = blank (default store)
+	installAnswers := "1\n2\n\n"
+	out, stderr, err := runCLIWithInput(t, t.TempDir(), installAnswers, true, "sdk", "install", "--source", srvURL+"/releases.json")
+	if err != nil {
+		t.Fatalf("interactive sdk install failed: out=%q stderr=%q err=%v", out, stderr, err)
+	}
+	if !strings.Contains(out, "Installed Mercury SDK 1.0-rc.2") {
+		t.Fatalf("unexpected sdk install output: %q", out)
+	}
+
+	// Non-interactive positional install of 1.0-rc.3
+	out, _, err = runCLI(t, t.TempDir(), "sdk", "install", "1.0-rc.3", "--source", srvURL+"/releases.json")
+	if err != nil || !strings.Contains(out, "Installed Mercury SDK 1.0-rc.3") {
+		t.Fatalf("positional sdk install failed: out=%q err=%v", out, err)
+	}
+
+	// Interactive `mercury sdk use` picking option 1 (1.0-rc.2)
+	out, _, err = runCLIWithInput(t, t.TempDir(), "1\n", true, "sdk", "use")
+	if err != nil || !strings.Contains(out, "Active Mercury SDK -> 1.0-rc.2") {
+		t.Fatalf("interactive sdk use failed: out=%q err=%v", out, err)
+	}
+
+	// Interactive `mercury sdk uninstall` picking option 2 (1.0-rc.3) and confirming "y"
+	out, _, err = runCLIWithInput(t, t.TempDir(), "2\ny\n", true, "sdk", "uninstall")
+	if err != nil || !strings.Contains(out, "Uninstalled Mercury SDK 1.0-rc.3") {
+		t.Fatalf("interactive sdk uninstall failed: out=%q err=%v", out, err)
 	}
 }

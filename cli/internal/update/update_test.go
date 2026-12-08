@@ -370,3 +370,160 @@ func TestChannelFilteringETagAndEditorGuard(t *testing.T) {
 		t.Fatal("expected insecure remote http:// URL to be rejected")
 	}
 }
+
+func TestParseGitLabAtomAndRSSFeeds(t *testing.T) {
+	atomXML := `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>mercury releases</title>
+<entry>
+  <id>https://git.smadhur.dev/mercury/mercury/-/releases/1.0-rc.3</id>
+  <link href="https://git.smadhur.dev/mercury/mercury/-/releases/1.0-rc.3"/>
+  <title>1.0-rc.3</title>
+  <content type="html">&lt;p&gt;Mercury 1.0 RC 3&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Added CLI updater&lt;/li&gt;&lt;/ul&gt;</content>
+  <published>2026-12-08T04:04:11Z</published>
+</entry>
+<entry>
+  <id>https://git.smadhur.dev/mercury/mercury/-/releases/1.0.0</id>
+  <link href="https://git.smadhur.dev/mercury/mercury/-/releases/1.0.0"/>
+  <title>Mercury 1.0.0</title>
+  <summary>First stable release</summary>
+  <published>2026-12-09T12:00:00Z</published>
+</entry>
+</feed>`
+
+	rels, err := ParseRSSFeed([]byte(atomXML))
+	if err != nil {
+		t.Fatalf("ParseRSSFeed Atom failed: %v", err)
+	}
+	if len(rels) != 2 {
+		t.Fatalf("expected 2 Atom entries, got %d", len(rels))
+	}
+	if rels[0].Tag != "1.0-rc.3" || !rels[0].Prerelease {
+		t.Fatalf("unexpected first release: %+v", rels[0])
+	}
+	if !strings.Contains(rels[0].ReleaseNotes, "Mercury 1.0 RC 3") || strings.Contains(rels[0].ReleaseNotes, "<p>") {
+		t.Fatalf("expected stripped plain-text notes, got %q", rels[0].ReleaseNotes)
+	}
+	if rels[1].Tag != "1.0.0" || rels[1].Prerelease {
+		t.Fatalf("unexpected second release: %+v", rels[1])
+	}
+
+	rssXML := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Mercury</title>
+<item>
+  <title>v1.1.0</title>
+  <link>https://git.smadhur.dev/mercury/mercury/-/releases/v1.1.0</link>
+  <description>Bug fixes</description>
+  <pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate>
+</item>
+</channel></rss>`
+	rssRels, err := ParseRSSFeed([]byte(rssXML))
+	if err != nil || len(rssRels) != 1 || rssRels[0].Tag != "v1.1.0" {
+		t.Fatalf("ParseRSSFeed RSS 2.0 failed: %+v err=%v", rssRels, err)
+	}
+}
+
+func TestListVersionsFromRSSAndChannelFilter(t *testing.T) {
+	atomXML := `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<entry>
+  <id>https://git.smadhur.dev/mercury/mercury/-/releases/2.0-rc.1</id>
+  <link href="https://git.smadhur.dev/mercury/mercury/-/releases/2.0-rc.1"/>
+  <title>2.0-rc.1</title>
+  <published>2026-12-08T04:04:11Z</published>
+</entry>
+<entry>
+  <id>https://git.smadhur.dev/mercury/mercury/-/releases/1.0.0</id>
+  <link href="https://git.smadhur.dev/mercury/mercury/-/releases/1.0.0"/>
+  <title>1.0.0</title>
+  <published>2026-12-01T00:00:00Z</published>
+</entry>
+</feed>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/atom+xml")
+		_, _ = w.Write([]byte(atomXML))
+	}))
+	defer srv.Close()
+
+	all, _, err := ListVersions(srv.URL+"/releases.atom", ChannelAll)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("ListVersions all: %+v err=%v", all, err)
+	}
+	stable, _, err := ListVersions(srv.URL+"/releases.atom", ChannelStable)
+	if err != nil || len(stable) != 1 || stable[0].Tag != "1.0.0" {
+		t.Fatalf("ListVersions stable: %+v err=%v", stable, err)
+	}
+}
+
+func TestInstallSDKFromEditorBundleFallback(t *testing.T) {
+	editorAsset := "mercury-editor-1.0-rc.3-linux-amd64.tar.gz"
+	editorBytes, editorSHA := buildTarGz(t, map[string]struct {
+		content []byte
+		mode    int64
+	}{
+		"mercury-editor/mercury_player":                              {content: []byte("#!/bin/sh\n"), mode: 0o755},
+		"mercury-editor/sdk/include/mercury/scripting/behaviour.h":   {content: []byte("// h"), mode: 0o644},
+		"mercury-editor/sdk/cmake/MercuryConfig.cmake":               {content: []byte("# cfg"), mode: 0o644},
+	})
+
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]Release{
+			{
+				Tag:        "1.0-rc.3",
+				Name:       "1.0-rc.3",
+				Prerelease: true,
+				Assets: []Asset{
+					{Name: editorAsset, URL: srvURL + "/" + editorAsset},
+					{Name: "SHA256SUMS", URL: srvURL + "/SHA256SUMS"},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/"+editorAsset, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(editorBytes)
+	})
+	mux.HandleFunc("/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s  %s\n", editorSHA, editorAsset)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	store := t.TempDir()
+	res, err := InstallSDK(SDKInstallOptions{
+		Source:   srvURL + "/releases.json",
+		Version:  "1.0-rc.3",
+		SDKStore: store,
+		OS:       "linux",
+		Arch:     "amd64",
+	})
+	if err != nil {
+		t.Fatalf("InstallSDK fallback failed: %v", err)
+	}
+	if !res.ExtractedFromEditor || res.Version != "1.0-rc.3" || !res.Active {
+		t.Fatalf("unexpected SDKInstallResult: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(res.Path, "bin", "mercury_player")); err != nil {
+		t.Fatalf("expected mercury_player copied into installed SDK: %v", err)
+	}
+}
+
+func TestMatchAssetArchPriority(t *testing.T) {
+	assets := []Asset{
+		{Name: "mercury-editor-1.0.0-macos-amd64.zip", URL: "https://example/amd64"},
+		{Name: "mercury-editor-1.0.0-macos-arm64.zip", URL: "https://example/arm64"},
+	}
+	got, ok := matchEditorAsset(assets, "darwin", "arm64")
+	if !ok || got.Name != "mercury-editor-1.0.0-macos-arm64.zip" {
+		t.Fatalf("expected arm64 asset, got %+v ok=%v", got, ok)
+	}
+	// Do not select amd64 asset when arm64 is requested and only amd64 exists.
+	_, ok = matchEditorAsset(assets[:1], "darwin", "arm64")
+	if ok {
+		t.Fatal("should not match amd64 archive on darwin/arm64")
+	}
+}

@@ -6,6 +6,7 @@ package sdk
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -116,5 +117,73 @@ func TestExtractArchiveRejectsPathTraversal(t *testing.T) {
 	dest := t.TempDir()
 	if err := ExtractArchive(archPath, archPath, dest); err == nil {
 		t.Fatal("expected path traversal rejection")
+	}
+}
+
+func createTestZipArchive(t *testing.T, zipPath string, files map[string]string) string {
+	t.Helper()
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestInstallSDKFromEditorBundleLayouts(t *testing.T) {
+	// 1. macOS Mercury Editor.app zip layout (Contents/Resources/sdk + Contents/MacOS/mercury_player)
+	store := t.TempDir()
+	macZip := filepath.Join(t.TempDir(), "mercury-editor-1.0-rc.3-macos-arm64.zip")
+	macSHA := createTestZipArchive(t, macZip, map[string]string{
+		"Mercury Editor.app/Contents/MacOS/mercury_player":                        "#!/bin/sh\n",
+		"Mercury Editor.app/Contents/Resources/sdk/include/mercury/scripting/behaviour.h": "// h",
+		"Mercury Editor.app/Contents/Resources/sdk/cmake/MercuryConfig.cmake":     "# cfg",
+		"Mercury Editor.app/Contents/Resources/sdk/lib/libmercury.a":              "lib",
+	})
+	installed, err := InstallFromArchiveWithSource(store, macZip, "1.0-rc.3", macSHA, "", "gitlab")
+	if err != nil {
+		t.Fatalf("macOS editor bundle SDK install failed: %v", err)
+	}
+	if installed.Meta.Source != "gitlab" || installed.Version != "1.0-rc.3" {
+		t.Fatalf("unexpected metadata: %+v", installed)
+	}
+	if _, err := os.Stat(filepath.Join(installed.Path, "bin", "mercury_player")); err != nil {
+		t.Fatalf("expected mercury_player copied into sdk/bin: %v", err)
+	}
+
+	// 2. Linux editor tarball with legacy double-nested sdk/sdk layout
+	linuxTar := filepath.Join(t.TempDir(), "mercury-editor-1.0-rc.2-linux-amd64.tar.gz")
+	linuxSHA := createTestSDKArchive(t, linuxTar, map[string]string{
+		"mercury-editor/mercury_player":                            "#!/bin/sh\n",
+		"mercury-editor/sdk/sdk/include/mercury/scripting/behaviour.h": "// h",
+		"mercury-editor/sdk/sdk/cmake/MercuryConfig.cmake":         "# cfg",
+	})
+	customPrefix := filepath.Join(t.TempDir(), "custom-sdk")
+	installedLinux, err := InstallFromArchiveWithSource(store, linuxTar, "1.0-rc.2", linuxSHA, customPrefix, "gitlab")
+	if err != nil {
+		t.Fatalf("Linux nested editor bundle SDK install failed: %v", err)
+	}
+	if installedLinux.Path != customPrefix || installedLinux.Active {
+		t.Fatalf("expected custom prefix non-store install, got %+v", installedLinux)
 	}
 }

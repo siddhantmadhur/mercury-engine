@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"git.smadhur.dev/mercury/cli/internal/sdk"
 	"git.smadhur.dev/mercury/cli/internal/setup"
 	"git.smadhur.dev/mercury/cli/internal/update"
@@ -27,6 +29,45 @@ func newSetupCmd(app *App) *cobra.Command {
 		Short: "Install and configure Mercury Engine build tools, Vulkan/DXC, and Rust/cxxbridge",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Mercury Engine Environment Setup")
+				var err error
+				if !cmd.Flags().Changed("web") {
+					web, err = p.Confirm("Include WebAssembly (Emscripten) build support?", web)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("skip-system-packages") {
+					installSys, err := p.Confirm("Install OS system packages (Homebrew/apt/pacman)?", !skipSys)
+					if err != nil {
+						return err
+					}
+					skipSys = !installSys
+				}
+				if !cmd.Flags().Changed("dry-run") {
+					dryRun, err = p.Confirm("Dry-run only (preview commands without modifying the system)?", dryRun)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("repo-root") {
+					detected := setup.FindRepoRoot("")
+					repoRoot, err = p.Input("Mercury Engine checkout path (leave blank if outside repo)", detected, nil)
+					if err != nil {
+						return err
+					}
+				}
+				ok, err := p.Confirm("Proceed with setup?", true)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return prompt.ErrCancelled
+				}
+			}
+
 			setupOut := app.Stdout
 			if app.JSON {
 				setupOut = io.Discard
@@ -90,19 +131,181 @@ func newDoctorCmd(app *App) *cobra.Command {
 	return cmd
 }
 
+func installedSDKSet() (map[string]bool, string) {
+	list, err := sdk.List("")
+	if err != nil {
+		return map[string]bool{}, ""
+	}
+	installed := make(map[string]bool, len(list))
+	activeVer := ""
+	for _, item := range list {
+		installed[item.Version] = true
+		if item.Meta.Version != "" {
+			installed[item.Meta.Version] = true
+		}
+		if item.Active {
+			activeVer = item.Version
+		}
+	}
+	return installed, activeVer
+}
+
 func newSDKCmd(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sdk",
 		Short: "Install and manage Mercury Engine SDK library files and headers",
 	}
 
-	var fromBuild, fromArchive, ver, sha256Hex, prefix, source string
-	var strip bool
+	var fromBuild, fromArchive, ver, sha256Hex, prefix, source, channel string
+	var strip, allowUnverified bool
 	installCmd := &cobra.Command{
-		Use:   "install",
-		Short: "Install Mercury SDK files from a CMake build, archive, or release tag",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:   "install [version]",
+		Short: "Install Mercury SDK from GitLab releases, a local CMake build, or an archive",
+		Long: `Install a Mercury Engine SDK into the local SDK store (or --prefix).
+
+With no flags in an interactive terminal, lets you pick an installation source
+and select any available version from the GitLab releases RSS feed.
+
+Examples:
+  mercury sdk install                             # interactive wizard (pick version from GitLab RSS)
+  mercury sdk install 1.0-rc.3                    # install a specific version from GitLab
+  mercury sdk install --version latest            # install the latest release from GitLab
+  mercury sdk install --from-build build/release  # install from a local CMake build
+  mercury sdk install --from-archive sdk.tar.gz   # install from a local archive or URL`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 && ver == "" {
+				ver = args[0]
+			}
+
+			// Interactive wizard when no install source/version was specified
+			// (or -i/--interactive was explicitly passed).
+			noSourceChosen := fromBuild == "" && fromArchive == "" && ver == "" && !cmd.Flags().Changed("channel")
+			if (noSourceChosen && app.canPrompt()) || (app.Interactive && app.canPrompt()) {
+				p := app.prompter()
+				p.Header("Install Mercury SDK")
+
+				mode := ""
+				switch {
+				case fromBuild != "":
+					mode = "build"
+				case fromArchive != "":
+					mode = "archive"
+				case ver != "" || cmd.Flags().Changed("channel"):
+					mode = "release"
+				default:
+					opt, err := p.Select("Installation source", []prompt.Option{
+						{Value: "release", Label: "GitLab Releases", Description: "Browse versions via GitLab RSS and download"},
+						{Value: "build", Label: "Local CMake build", Description: "Install from a local build directory (e.g. build/release)"},
+						{Value: "archive", Label: "Archive file or URL", Description: "Install from a .tar.gz / .zip file or HTTPS URL"},
+						{Value: "link-editor", Label: "Link installed Editor", Description: "Symlink the SDK bundled inside Mercury Editor"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					mode = opt.Value
+				}
+
+				switch mode {
+				case "release":
+					if ver == "" {
+						installed, activeVer := installedSDKSet()
+						feedChannel := channel
+						if feedChannel == "" {
+							feedChannel = update.ChannelAll
+						}
+						picked, err := app.pickReleaseVersion(p, source, feedChannel, false, installed, activeVer)
+						if err != nil {
+							return err
+						}
+						ver = picked
+					}
+					if !cmd.Flags().Changed("prefix") {
+						customPrefix, err := p.Input("Custom install directory (leave blank for default SDK store)", prefix, nil)
+						if err != nil {
+							return err
+						}
+						prefix = customPrefix
+					}
+				case "build":
+					if fromBuild == "" {
+						var err error
+						fromBuild, err = p.Input("CMake build directory", "build/release", prompt.NonEmpty("build directory"))
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("version") {
+						var err error
+						ver, err = p.Input("SDK version label (leave blank to auto-detect)", ver, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("strip") {
+						var err error
+						strip, err = p.Confirm("Strip debug symbols from static archives?", strip)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("prefix") {
+						var err error
+						prefix, err = p.Input("Custom install directory (leave blank for default SDK store)", prefix, nil)
+						if err != nil {
+							return err
+						}
+					}
+				case "archive":
+					if fromArchive == "" {
+						var err error
+						fromArchive, err = p.Input("Archive file path or HTTPS URL", "", prompt.NonEmpty("archive path or URL"))
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("version") {
+						var err error
+						ver, err = p.Input("SDK version label (leave blank to derive from filename)", ver, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("sha256") {
+						var err error
+						sha256Hex, err = p.Input("Expected SHA-256 hex digest (optional)", sha256Hex, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("prefix") {
+						var err error
+						prefix, err = p.Input("Custom install directory (leave blank for default SDK store)", prefix, nil)
+						if err != nil {
+							return err
+						}
+					}
+				case "link-editor":
+					appPath, err := p.Input("Path to Mercury Editor (leave blank to auto-detect)", "", nil)
+					if err != nil {
+						return err
+					}
+					linkVer, err := p.Input("Version label in SDK store", "editor", prompt.NonEmpty("version label"))
+					if err != nil {
+						return err
+					}
+					installed, err := sdk.LinkEditor("", appPath, linkVer)
+					if err != nil {
+						return err
+					}
+					if app.JSON {
+						return app.writeJSON(installed)
+					}
+					fmt.Fprintf(app.Stdout, "Linked editor SDK %s -> %s\n", installed.Version, installed.Path)
+					return nil
+				}
+			}
+
 			var installed sdk.InstalledSDK
 			var err error
 			switch {
@@ -110,11 +313,20 @@ func newSDKCmd(app *App) *cobra.Command {
 				installed, err = sdk.InstallFromBuild("", fromBuild, ver, prefix, strip)
 			case fromArchive != "":
 				installed, err = sdk.InstallFromArchive("", fromArchive, ver, sha256Hex, prefix)
-			case ver != "":
-				res, uErr := update.Run(update.Options{
-					Source:    source,
-					Version:   ver,
-					Component: "sdk",
+			case ver != "" || cmd.Flags().Changed("channel"):
+				var statusFn func(string)
+				if !app.JSON {
+					statusFn = func(msg string) {
+						fmt.Fprintln(app.Stderr, msg)
+					}
+				}
+				res, uErr := update.InstallSDK(update.SDKInstallOptions{
+					Source:          source,
+					Version:         ver,
+					Channel:         channel,
+					Prefix:          prefix,
+					AllowUnverified: allowUnverified,
+					StatusFn:        statusFn,
 				})
 				if uErr != nil {
 					return uErr
@@ -122,12 +334,14 @@ func newSDKCmd(app *App) *cobra.Command {
 				if app.JSON {
 					return app.writeJSON(res)
 				}
-				for _, c := range res.Components {
-					fmt.Fprintf(app.Stdout, "Installed SDK %s -> %s\n", c.LatestVersion, c.TargetPath)
+				extra := ""
+				if res.ExtractedFromEditor {
+					extra = fmt.Sprintf(" (extracted from %s)", res.AssetName)
 				}
+				fmt.Fprintf(app.Stdout, "Installed Mercury SDK %s at %s%s\n", res.Version, res.Path, extra)
 				return nil
 			default:
-				return fmt.Errorf("specify --from-build <dir>, --from-archive <path-or-url>, or --version <tag>")
+				return fmt.Errorf("specify a version (e.g. `mercury sdk install 1.0-rc.3`), --from-build <dir>, or --from-archive <path-or-url> (or run in a terminal for interactive selection)")
 			}
 			if err != nil {
 				return err
@@ -141,12 +355,47 @@ func newSDKCmd(app *App) *cobra.Command {
 	}
 	installCmd.Flags().StringVar(&fromBuild, "from-build", "", "Install SDK from a configured CMake build directory")
 	installCmd.Flags().StringVar(&fromArchive, "from-archive", "", "Install SDK from a local archive or http(s) URL")
-	installCmd.Flags().StringVar(&ver, "version", "", "SDK version label (or release tag to download)")
+	installCmd.Flags().StringVar(&ver, "version", "", "SDK version label or GitLab release tag to download (use 'latest' for newest)")
+	installCmd.Flags().StringVar(&channel, "channel", "", "Release channel when selecting latest: stable or rc")
 	installCmd.Flags().StringVar(&sha256Hex, "sha256", "", "Expected SHA-256 hex digest for --from-archive")
 	installCmd.Flags().StringVar(&prefix, "prefix", "", "Custom destination directory instead of the SDK store")
 	installCmd.Flags().BoolVar(&strip, "strip", false, "Strip debug symbols from static archives (--from-build)")
-	installCmd.Flags().StringVar(&source, "source", "gitlab", "Release source for --version: gitlab, github, or manifest URL")
+	installCmd.Flags().StringVar(&source, "source", "gitlab", "Release source: gitlab (default), github, or manifest URL")
+	installCmd.Flags().BoolVar(&allowUnverified, "allow-unverified", false, "Allow installing a release asset without SHA-256 verification")
 	cmd.AddCommand(installCmd)
+
+	var listRemoteChannel, listRemoteSource string
+	versionsCmd := &cobra.Command{
+		Use:     "versions",
+		Aliases: []string{"available", "releases"},
+		Short:   "List available Mercury SDK versions from the GitLab releases RSS feed",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			releases, feedURL, err := update.ListVersions(listRemoteSource, listRemoteChannel)
+			if err != nil {
+				return err
+			}
+			installed, activeVer := installedSDKSet()
+			if app.JSON {
+				return app.writeJSON(map[string]any{
+					"source":           feedURL,
+					"channel":          listRemoteChannel,
+					"active_sdk":       activeVer,
+					"installed_sdks":   installed,
+					"available_count":  len(releases),
+					"releases":         releases,
+				})
+			}
+			if len(releases) == 0 {
+				fmt.Fprintf(app.Stdout, "No releases found at %s.\n", feedURL)
+				return nil
+			}
+			return writeReleasesTable(app.Stdout, releases, installed, activeVer)
+		},
+	}
+	versionsCmd.Flags().StringVar(&listRemoteChannel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, or rc")
+	versionsCmd.Flags().StringVar(&listRemoteSource, "source", "gitlab", "Release feed source: gitlab (default, RSS), github, or custom RSS/manifest URL")
+	cmd.AddCommand(versionsCmd)
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "list",
@@ -161,7 +410,7 @@ func newSDKCmd(app *App) *cobra.Command {
 				return app.writeJSON(list)
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(app.Stdout, "No installed SDK versions found.")
+				fmt.Fprintln(app.Stdout, "No installed SDK versions found. Run `mercury sdk install` to download one from GitLab.")
 				return nil
 			}
 			tw := newTabWriter(app.Stdout)
@@ -212,34 +461,108 @@ func newSDKCmd(app *App) *cobra.Command {
 	})
 
 	cmd.AddCommand(&cobra.Command{
-		Use:   "use <version>",
+		Use:   "use [version]",
 		Short: "Switch the active Mercury SDK version",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := sdk.Use("", args[0])
+			targetVer := ""
+			if len(args) == 1 {
+				targetVer = args[0]
+			} else if app.canPrompt() {
+				list, err := sdk.List("")
+				if err != nil {
+					return err
+				}
+				if len(list) == 0 {
+					return errors.New("no installed SDK versions found; run `mercury sdk install` first")
+				}
+				opts := make([]prompt.Option, 0, len(list))
+				defaultIdx := 0
+				for i, item := range list {
+					desc := item.Meta.Source
+					if item.Active {
+						desc += " (currently active)"
+						defaultIdx = i
+					}
+					opts = append(opts, prompt.Option{
+						Value:       item.Version,
+						Label:       item.Version,
+						Description: desc,
+					})
+				}
+				choice, err := app.prompter().Select("Select active SDK version", opts, defaultIdx)
+				if err != nil {
+					return err
+				}
+				targetVer = choice.Value
+			} else {
+				return errors.New("SDK version argument is required (e.g. `mercury sdk use <version>`)")
+			}
+
+			p, err := sdk.Use("", targetVer)
 			if err != nil {
 				return err
 			}
 			if app.JSON {
-				return app.writeJSON(map[string]string{"version": args[0], "path": p})
+				return app.writeJSON(map[string]string{"version": targetVer, "path": p})
 			}
-			fmt.Fprintf(app.Stdout, "Active Mercury SDK -> %s (%s)\n", args[0], p)
+			fmt.Fprintf(app.Stdout, "Active Mercury SDK -> %s (%s)\n", targetVer, p)
 			return nil
 		},
 	})
 
 	cmd.AddCommand(&cobra.Command{
-		Use:   "uninstall <version>",
+		Use:   "uninstall [version]",
 		Short: "Remove an installed Mercury SDK version",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := sdk.Uninstall("", args[0]); err != nil {
+			targetVer := ""
+			if len(args) == 1 {
+				targetVer = args[0]
+			} else if app.canPrompt() {
+				list, err := sdk.List("")
+				if err != nil {
+					return err
+				}
+				if len(list) == 0 {
+					return errors.New("no installed SDK versions to uninstall")
+				}
+				opts := make([]prompt.Option, 0, len(list))
+				for _, item := range list {
+					desc := item.Path
+					if item.Active {
+						desc = "[active] " + desc
+					}
+					opts = append(opts, prompt.Option{
+						Value:       item.Version,
+						Label:       item.Version,
+						Description: desc,
+					})
+				}
+				p := app.prompter()
+				choice, err := p.Select("Select SDK version to uninstall", opts, 0)
+				if err != nil {
+					return err
+				}
+				confirm, err := p.Confirm(fmt.Sprintf("Remove Mercury SDK %s?", choice.Value), false)
+				if err != nil {
+					return err
+				}
+				if !confirm {
+					return prompt.ErrCancelled
+				}
+				targetVer = choice.Value
+			} else {
+				return errors.New("SDK version argument is required (e.g. `mercury sdk uninstall <version>`)")
+			}
+
+			if err := sdk.Uninstall("", targetVer); err != nil {
 				return err
 			}
 			if app.JSON {
-				return app.writeJSON(map[string]string{"uninstalled": args[0]})
+				return app.writeJSON(map[string]string{"uninstalled": targetVer})
 			}
-			fmt.Fprintf(app.Stdout, "Uninstalled Mercury SDK %s\n", args[0])
+			fmt.Fprintf(app.Stdout, "Uninstalled Mercury SDK %s\n", targetVer)
 			return nil
 		},
 	})
@@ -247,9 +570,25 @@ func newSDKCmd(app *App) *cobra.Command {
 	var appPath, linkVer string
 	linkCmd := &cobra.Command{
 		Use:   "link-editor",
-		Short: "Register the SDK bundled inside a packaged Mercury Editor.app",
+		Short: "Register the SDK bundled inside an installed Mercury Editor",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.Interactive && app.canPrompt() {
+				p := app.prompter()
+				var err error
+				if !cmd.Flags().Changed("app") {
+					appPath, err = p.Input("Path to Mercury Editor (leave blank to auto-detect)", appPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("version") {
+					linkVer, err = p.Input("Version label in SDK store", linkVer, prompt.NonEmpty("version label"))
+					if err != nil {
+						return err
+					}
+				}
+			}
 			installed, err := sdk.LinkEditor("", appPath, linkVer)
 			if err != nil {
 				return err
@@ -261,7 +600,7 @@ func newSDKCmd(app *App) *cobra.Command {
 			return nil
 		},
 	}
-	linkCmd.Flags().StringVar(&appPath, "app", "", "Path to Mercury Editor.app")
+	linkCmd.Flags().StringVar(&appPath, "app", "", "Path to Mercury Editor.app or Linux/Windows editor install directory")
 	linkCmd.Flags().StringVar(&linkVer, "version", "editor", "Version label in SDK store")
 	cmd.AddCommand(linkCmd)
 
@@ -277,6 +616,63 @@ func newUpdateCmd(app *App) *cobra.Command {
 		Short: "Check for and install Mercury CLI, SDK, and Editor updates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Mercury Update")
+				if !cmd.Flags().Changed("component") {
+					opt, err := p.Select("Component to update", []prompt.Option{
+						{Value: "all", Label: "all", Description: "CLI, SDK, and Mercury Editor"},
+						{Value: "cli", Label: "cli", Description: "mercury CLI binary only"},
+						{Value: "sdk", Label: "sdk", Description: "Mercury C++ SDK only"},
+						{Value: "editor", Label: "editor", Description: "Mercury Editor application only"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					component = opt.Value
+				}
+				if !cmd.Flags().Changed("version") {
+					feedChannel := channel
+					if feedChannel == "" {
+						feedChannel = update.ChannelAll
+					}
+					picked, err := app.pickReleaseVersion(p, source, feedChannel, true, nil, "")
+					if err != nil {
+						return err
+					}
+					ver = picked
+				}
+				if ver == "" && !cmd.Flags().Changed("channel") {
+					defCh := update.NormalizeChannel("")
+					defIdx := 0
+					if defCh == update.ChannelRC {
+						defIdx = 1
+					}
+					opt, err := p.Select("Release channel", []prompt.Option{
+						{Value: update.ChannelStable, Label: "stable", Description: "Stable releases only"},
+						{Value: update.ChannelRC, Label: "rc", Description: "Include release candidates and prereleases"},
+					}, defIdx)
+					if err != nil {
+						return err
+					}
+					channel = opt.Value
+				}
+				if !cmd.Flags().Changed("check") {
+					applyNow, err := p.Confirm("Download and install update now? (choose No to check only)", true)
+					if err != nil {
+						return err
+					}
+					checkOnly = !applyNow
+				}
+				if !checkOnly && (component == "all" || component == "editor") && !cmd.Flags().Changed("app-dir") {
+					var err error
+					appDir, err = p.Input("Mercury Editor install directory (leave blank for default)", appDir, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
 			var relaunchArgs []string
 			if relaunchProject != "" {
 				relaunchArgs = append(relaunchArgs, relaunchProject)
@@ -381,6 +777,59 @@ func newUpdateCmd(app *App) *cobra.Command {
 			return nil
 		},
 	})
+
+	cmd.AddCommand(newVersionsSubcmd(app, "versions", []string{"releases"}))
+	return cmd
+}
+
+func newVersionsCmd(app *App) *cobra.Command {
+	return newVersionsSubcmd(app, "versions", []string{"releases"})
+}
+
+func newVersionsSubcmd(app *App, use string, aliases []string) *cobra.Command {
+	var channel, source string
+	var showNotes bool
+	cmd := &cobra.Command{
+		Use:     use,
+		Aliases: aliases,
+		Short:   "List all published Mercury versions via the GitLab releases RSS feed",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			releases, feedURL, err := update.ListVersions(source, channel)
+			if err != nil {
+				return err
+			}
+			installedSDKs, activeSDK := installedSDKSet()
+			if app.JSON {
+				return app.writeJSON(map[string]any{
+					"source":      feedURL,
+					"channel":     channel,
+					"cli_version": version.Version,
+					"active_sdk":  activeSDK,
+					"releases":    releases,
+				})
+			}
+			if len(releases) == 0 {
+				fmt.Fprintf(app.Stdout, "No releases found at %s.\n", feedURL)
+				return nil
+			}
+			if err := writeReleasesTable(app.Stdout, releases, installedSDKs, activeSDK); err != nil {
+				return err
+			}
+			if showNotes {
+				for _, r := range releases {
+					if r.ReleaseNotes == "" {
+						continue
+					}
+					fmt.Fprintf(app.Stdout, "\n=== %s (%s) ===\n%s\n", r.Tag, shortDate(r.PublishedAt), r.ReleaseNotes)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&channel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, or rc")
+	cmd.Flags().StringVar(&source, "source", "gitlab", "Release feed source: gitlab (default, RSS), github, or custom RSS/manifest URL")
+	cmd.Flags().BoolVar(&showNotes, "notes", false, "Print full release notes for each version")
 	return cmd
 }
 
@@ -402,7 +851,6 @@ func newVersionCmd(app *App) *cobra.Command {
 				}
 				cancel()
 			}
-			_ = os.Stdout // keeps os import intentional if unused elsewhere
 
 			if app.JSON {
 				return app.writeJSON(map[string]any{

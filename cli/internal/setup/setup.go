@@ -200,7 +200,7 @@ func Doctor(repoRoot string) DoctorReport {
 	}
 
 	if sdkPath, err := sdk.CurrentPath(""); err != nil {
-		add("mercury-sdk", "warn", "no active installed SDK", "Run `mercury sdk install --from-build build/release` or `mercury sdk link-editor`.")
+		add("mercury-sdk", "warn", "no active installed SDK", "Run `mercury sdk install`, `mercury sdk install --from-build build/release`, or `mercury sdk link-editor`.")
 	} else {
 		add("mercury-sdk", "ok", sdkPath, "")
 	}

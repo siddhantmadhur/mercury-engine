@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"git.smadhur.dev/mercury/cli/internal/macospack"
+	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -53,6 +54,9 @@ func newPackageCmd(app *App) *cobra.Command {
 		Short: "Package a game or the Mercury Editor for distribution",
 		Long: `Package a game or the Mercury Editor for distribution.
 
+When run without flags in an interactive terminal, prompts one by one for the
+target platform, metadata, packing options, signing, and archive settings.
+
 When packaging a project for release (--target macos, linux, or web), mercury
 invokes package_project over gRPC so the running editor packs .mpack/.mindex
 archives and builds/bundles via C++ ReleaseBuild and the shared macOS packager.
@@ -61,6 +65,302 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 (--packs DIR on macOS), mercury editor package assembles the .app directly.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Track values explicitly set by flags OR chosen interactively.
+			setIdentity := cmd.Flags().Changed("identity")
+			setNoSign := cmd.Flags().Changed("no-sign")
+			setPackSize := cmd.Flags().Changed("pack-size-mb")
+			setCompression := cmd.Flags().Changed("compression")
+			setPackAll := cmd.Flags().Changed("pack-all-files")
+
+			if app.shouldPromptAll(cmd) {
+				p := app.prompter()
+				p.Header("Mercury Package Wizard")
+
+				if !cmd.Flags().Changed("target") {
+					targetOpts := []prompt.Option{
+						{Value: "macos", Label: "macOS", Description: "Self-contained .app game bundle"},
+						{Value: "linux", Label: "Linux", Description: "Linux release build directory"},
+						{Value: "web", Label: "WebAssembly", Description: "Browser / WebGL2 export (Emscripten)"},
+						{Value: "editor", Label: "Mercury Editor", Description: "Package Mercury Editor itself (.app on macOS)"},
+					}
+					defIdx := 0
+					if runtime.GOOS != "darwin" {
+						defIdx = 1
+					}
+					opt, err := p.Select("Release target", targetOpts, defIdx)
+					if err != nil {
+						return err
+					}
+					target = opt.Value
+				}
+
+				t := strings.ToLower(strings.TrimSpace(target))
+				if t == "" {
+					t = defaultPackageTarget()
+				}
+
+				if t == "editor" {
+					var err error
+					if !cmd.Flags().Changed("name") {
+						name, err = p.Input("Bundle name", "Mercury Editor", nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("version") {
+						version, err = p.Input("Version string", "1.0.0", nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("output") {
+						outputDir, err = p.Input("Output directory (leave blank for Builds/)", outputDir, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("skip-build") {
+						skipBuild, err = p.Confirm("Reuse existing compiled binaries (--skip-build)?", skipBuild)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("build-dir") {
+						buildDir, err = p.Input("CMake build directory", "build/release", nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("min-macos") {
+						minMacOS, err = p.Input("Minimum macOS version", "26.0", nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("no-sign") {
+						doSign, err := p.Confirm("Codesign macOS .app bundle?", !noSign)
+						if err != nil {
+							return err
+						}
+						noSign = !doSign
+						setNoSign = true
+					}
+					if !noSign && !cmd.Flags().Changed("identity") {
+						identity, err = p.Input("Codesign identity ('-' for ad-hoc)", identity, nil)
+						if err != nil {
+							return err
+						}
+						setIdentity = true
+					}
+					if !cmd.Flags().Changed("no-engine-libs") {
+						noEngineLibs, err = p.Confirm("Omit static SDK libraries from the .app bundle?", noEngineLibs)
+						if err != nil {
+							return err
+						}
+					}
+					if !noEngineLibs && !cmd.Flags().Changed("strip-sdk") {
+						stripSDK, err = p.Confirm("Strip debug symbols from bundled SDK archives?", stripSDK)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("zip") {
+						zipOut, err = p.Confirm("Also create a distribution .zip archive?", zipOut)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("verbose") {
+						verbose, err = p.Confirm("Enable verbose packaging output?", verbose)
+						if err != nil {
+							return err
+						}
+					}
+				} else {
+					var err error
+					if (t == "macos" || t == "player") && !cmd.Flags().Changed("packs") {
+						modeOpt, err := p.Select("Packaging mode", []prompt.Option{
+							{Value: "editor", Label: "Open project via running Editor", Description: "Build scripts, pack .mpack archives, and create bundle"},
+							{Value: "packs", Label: "Wrap prebuilt .mpack folder", Description: "Standalone macOS .app from an existing --packs directory"},
+						}, 0)
+						if err != nil {
+							return err
+						}
+						if modeOpt.Value == "packs" {
+							packsDir, err = p.Input("Packs directory (.mpack / .mindex folder)", "", prompt.NonEmpty("packs directory"))
+							if err != nil {
+								return err
+							}
+							if strings.TrimSpace(app.Project) == "" {
+								app.Project, err = p.Input("Path to project .mproj file", "", prompt.NonEmpty("project .mproj path"))
+								if err != nil {
+									return err
+								}
+							}
+							if !cmd.Flags().Changed("skip-build") {
+								skipBuild, err = p.Confirm("Reuse existing compiled binaries (--skip-build)?", skipBuild)
+								if err != nil {
+									return err
+								}
+							}
+							if !cmd.Flags().Changed("build-dir") {
+								buildDir, err = p.Input("CMake build directory (optional)", buildDir, nil)
+								if err != nil {
+									return err
+								}
+							}
+						}
+					}
+
+					if !cmd.Flags().Changed("output") {
+						outputDir, err = p.Input("Output directory (leave blank for project default)", outputDir, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("name") {
+						name, err = p.Input("Bundle / executable name (leave blank for project name)", name, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("display-name") {
+						displayName, err = p.Input("Display name (leave blank for default)", displayName, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("publisher") {
+						publisher, err = p.Input("Publisher / copyright (optional)", publisher, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("bundle-id") {
+						bundleID, err = p.Input("Bundle ID / Application ID (optional)", bundleID, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("version") {
+						version, err = p.Input("Package version (leave blank for project default)", version, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if (t == "web" || t == "linux") && !cmd.Flags().Changed("description") {
+						description, err = p.Input("Package description (optional)", description, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("icon") {
+						iconPath, err = p.Input("Icon path (.icns, .png, or res://..., optional)", iconPath, nil)
+						if err != nil {
+							return err
+						}
+					}
+
+					if t == "macos" || t == "player" {
+						if !cmd.Flags().Changed("min-macos") {
+							minMacOS, err = p.Input("Minimum macOS version", "26.0", nil)
+							if err != nil {
+								return err
+							}
+						}
+						if !cmd.Flags().Changed("no-sign") {
+							doSign, err := p.Confirm("Codesign macOS .app bundle?", !noSign)
+							if err != nil {
+								return err
+							}
+							noSign = !doSign
+							setNoSign = true
+						}
+						if !noSign && !cmd.Flags().Changed("identity") {
+							identity, err = p.Input("Codesign identity ('-' for ad-hoc)", identity, nil)
+							if err != nil {
+								return err
+							}
+							setIdentity = true
+						}
+					}
+
+					// Asset packing options apply when delegating to the running editor.
+					if packsDir == "" {
+						if !cmd.Flags().Changed("compression") {
+							compOpt, err := p.Select("Asset .mpack compression preset", []prompt.Option{
+								{Value: "balanced", Label: "balanced", Description: "zstd level 3 (good size & fast load)"},
+								{Value: "fast", Label: "fast", Description: "zstd level 1 (fastest packaging)"},
+								{Value: "max", Label: "max", Description: "zstd level 19 (smallest download)"},
+								{Value: "none", Label: "none", Description: "Uncompressed"},
+							}, 0)
+							if err != nil {
+								return err
+							}
+							compression = compOpt.Value
+							setCompression = true
+						}
+						if !cmd.Flags().Changed("pack-size-mb") {
+							packSizeMB, err = p.Int("Max .mpack split size in MiB (0 = single archive)", packSizeMB, 0, -1)
+							if err != nil {
+								return err
+							}
+							setPackSize = true
+						}
+						if !cmd.Flags().Changed("pack-all-files") {
+							packAllFiles, err = p.Confirm("Pack all non-source project files (instead of only referenced assets)?", packAllFiles)
+							if err != nil {
+								return err
+							}
+							setPackAll = true
+						}
+					}
+
+					if !cmd.Flags().Changed("zip") {
+						archiveExt := ".zip"
+						if t == "linux" {
+							archiveExt = ".tar.gz"
+						}
+						zipOut, err = p.Confirm(fmt.Sprintf("Also create a distribution archive (%s)?", archiveExt), zipOut)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("verbose") {
+						verbose, err = p.Confirm("Enable verbose packaging output?", verbose)
+						if err != nil {
+							return err
+						}
+					}
+				}
+
+				p.Header("Packaging Summary")
+				p.Note("  Target:      %s", target)
+				if name != "" {
+					p.Note("  Name:        %s", name)
+				}
+				if version != "" {
+					p.Note("  Version:     %s", version)
+				}
+				if outputDir != "" {
+					p.Note("  Output:      %s", outputDir)
+				}
+				if packsDir != "" {
+					p.Note("  Packs:       %s", packsDir)
+				} else if target != "editor" {
+					p.Note("  Compression: %s (split=%d MiB, pack_all=%v)", compression, packSizeMB, packAllFiles)
+				}
+				p.Note("  Archive:     %v", zipOut)
+
+				ok, err := p.Confirm("Start packaging?", true)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return prompt.ErrCancelled
+				}
+			}
+
 			t := strings.ToLower(strings.TrimSpace(target))
 			if t == "" {
 				t = defaultPackageTarget()
@@ -134,19 +434,19 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 			setStr("description", description)
 			setStr("icon", iconPath)
 			setStr("min_macos", minMacOS)
-			if cmd.Flags().Changed("identity") {
+			if setIdentity {
 				setStr("identity", identity)
 			}
-			if cmd.Flags().Changed("no-sign") {
+			if setNoSign {
 				args["no_sign"] = noSign
 			}
-			if cmd.Flags().Changed("pack-size-mb") {
+			if setPackSize {
 				if packSizeMB < 0 {
 					return errors.New("--pack-size-mb must be >= 0")
 				}
 				args["pack_size_mb"] = packSizeMB
 			}
-			if cmd.Flags().Changed("compression") {
+			if setCompression {
 				c := strings.ToLower(strings.TrimSpace(compression))
 				switch c {
 				case "none", "fast", "balanced", "max":
@@ -155,7 +455,7 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 				}
 				args["compression"] = c
 			}
-			if cmd.Flags().Changed("pack-all-files") {
+			if setPackAll {
 				args["pack_all_files"] = packAllFiles
 			}
 			if zipOut {
@@ -209,9 +509,9 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 	f.StringVar(&displayName, "display-name", "", "Display name shown in Finder / desktop entry")
 	f.StringVar(&publisher, "publisher", "", "Publisher / copyright holder")
 	f.StringVar(&bundleID, "bundle-id", "", "CFBundleIdentifier / application ID")
-	f.StringVar(&version, "version", "1.0.0", "Package version string (default: 1.0.0)")
+	f.StringVar(&version, "version", "", "Package version string (default: project setting or 1.0.0)")
 	f.StringVar(&description, "description", "", "Package description (Web/Linux metadata)")
-	f.StringVar(&minMacOS, "min-macos", "26.0", "LSMinimumSystemVersion for macOS bundles")
+	f.StringVar(&minMacOS, "min-macos", "", "LSMinimumSystemVersion for macOS bundles (default: 26.0)")
 	f.StringVar(&outputDir, "output", "", "Output directory (default: project Builds/ or repo Builds/ for editor)")
 	f.StringVar(&iconPath, "icon", "", "Path or res:// path to .icns or .png icon")
 	f.StringVar(&executable, "executable", "", "Custom player/editor executable (with --packs or --target editor --skip-build)")

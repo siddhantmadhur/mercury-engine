@@ -103,7 +103,8 @@ func findEditorBinary(explicitPath string) (string, error) {
 		}
 	}
 
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		candidates = append(candidates,
 			"/Applications/Mercury.app/Contents/MacOS/mercury_editor",
 			"/Applications/Mercury Editor.app/Contents/MacOS/mercury_editor",
@@ -114,6 +115,18 @@ func findEditorBinary(explicitPath string) (string, error) {
 				filepath.Join(home, "Applications", "Mercury.app", "Contents", "MacOS", "mercury_editor"),
 				filepath.Join(home, "Applications", "Mercury Editor.app", "Contents", "MacOS", "mercury_editor"),
 				filepath.Join(home, "Applications", "Mercury Editor.app", "Contents", "MacOS", "mercury-editor"),
+			)
+		}
+	case "windows":
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			candidates = append(candidates,
+				filepath.Join(local, "Mercury", "Editor", exeName),
+			)
+		}
+	default:
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "share", "mercury", "editor", exeName),
 			)
 		}
 	}

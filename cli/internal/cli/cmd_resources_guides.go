@@ -214,13 +214,23 @@ func newProjectCmd(app *App) *cobra.Command {
 		Use:   "project",
 		Short: "Inspect project-level resources",
 	}
-	cmd.AddCommand(&cobra.Command{
-		Use:   "structure",
-		Short: "Show the open project's files grouped by kind (mercury://project/structure)",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return readAndPrintResource(app, cmd, "mercury://project/structure")
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "structure",
+			Short: "Show the open project's files grouped by kind (mercury://project/structure)",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return readAndPrintResource(app, cmd, "mercury://project/structure")
+			},
 		},
-	})
+		&cobra.Command{
+			Use:   "schema",
+			Short: "Show the open project's full component and asset schema (mercury://project/schema)",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return readAndPrintResource(app, cmd, "mercury://project/schema")
+			},
+		},
+	)
 	return cmd
 }

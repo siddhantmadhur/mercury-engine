@@ -7,10 +7,12 @@ package cli
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -52,6 +54,70 @@ func newWireEventCmd(app *App) *cobra.Command {
 		Short: "Wire, remove, replace, or clear a reflected Event callback on a node component",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if (srcComp == "" || eventField == "" || (srcPath == "" && !cmd.Flags().Changed("source-uid"))) && app.canPrompt() {
+				p := app.prompter()
+				p.Header("Wire Event Callback")
+				var err error
+				if srcPath == "" && !cmd.Flags().Changed("source-uid") {
+					srcPath, err = p.Input("Source node path", "", prompt.NonEmpty("source node"))
+					if err != nil {
+						return err
+					}
+				}
+				if srcComp == "" {
+					srcComp, err = p.Input("Source component owning the Event", "", prompt.NonEmpty("source component"))
+					if err != nil {
+						return err
+					}
+				}
+				if eventField == "" {
+					eventField, err = p.Input("Event field name", "", prompt.NonEmpty("event field"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("action") {
+					opt, err := p.Select("Action", []prompt.Option{
+						{Value: "add", Label: "add", Description: "Add a callback"},
+						{Value: "replace", Label: "replace", Description: "Replace existing callbacks"},
+						{Value: "remove", Label: "remove", Description: "Remove a matching callback"},
+						{Value: "clear", Label: "clear", Description: "Clear all callbacks"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					action = opt.Value
+				}
+				if action != "clear" {
+					if tgtPath == "" && !cmd.Flags().Changed("target-uid") {
+						tgtPath, err = p.Input("Target node path", "", prompt.NonEmpty("target node"))
+						if err != nil {
+							return err
+						}
+					}
+					if tgtComp == "" {
+						tgtComp, err = p.Input("Target component (or GameObject)", "", prompt.NonEmpty("target component"))
+						if err != nil {
+							return err
+						}
+					}
+					if method == "" {
+						method, err = p.Input("Target callable method name", "", prompt.NonEmpty("method"))
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("arg") {
+						argJSON, err = p.Input("Optional JSON argument value", argJSON, nil)
+						if err != nil {
+							return err
+						}
+					}
+				}
+			}
+			if srcComp == "" || eventField == "" {
+				return errors.New("--source-component and --event are required")
+			}
 			srcSel, err := parseNodeSelector(srcPath, srcUID, cmd.Flags().Changed("source-uid"))
 			if err != nil {
 				return fmt.Errorf("source node: %w", err)
@@ -100,8 +166,6 @@ func newWireEventCmd(app *App) *cobra.Command {
 	cmd.Flags().StringVar(&tgtComp, "target-component", "", "Target component name (or GameObject)")
 	cmd.Flags().StringVar(&method, "method", "", "Callable method name")
 	cmd.Flags().StringVar(&argJSON, "arg", "", "Optional JSON argument value")
-	_ = cmd.MarkFlagRequired("source-component")
-	_ = cmd.MarkFlagRequired("event")
 	return cmd
 }
 
@@ -116,12 +180,49 @@ func newPrefabCmd(app *App) *cobra.Command {
 	var replace, overwrite bool
 
 	createCmd := &cobra.Command{
-		Use:   "create <res_path>",
+		Use:   "create [res_path]",
 		Short: "Create a .mprefab from a scene node subtree or a JSON node spec",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			missingSource := specInline == "" && specFile == "" && nodePath == "" && !cmd.Flags().Changed("uid")
+			if (resPath == "" || missingSource) && app.canPrompt() {
+				p := app.prompter()
+				p.Header("Create Prefab")
+				var err error
+				if resPath == "" {
+					resPath, err = p.Input("Destination .mprefab res:// path", "", prompt.NonEmpty("res_path"))
+					if err != nil {
+						return err
+					}
+				}
+				if missingSource {
+					nodePath, err = p.Input("Scene node path to extract", "", prompt.NonEmpty("node path"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("replace") {
+					replace, err = p.Confirm("Replace source node with a prefab instance?", replace)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("overwrite") {
+					overwrite, err = p.Confirm("Overwrite existing .mprefab if it already exists?", overwrite)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if resPath == "" {
+				return errors.New("destination .mprefab res:// path argument is required")
+			}
 			req := map[string]any{
-				"path":                  args[0],
+				"path":                  resPath,
 				"replace_with_instance": replace,
 				"overwrite":             overwrite,
 			}
@@ -176,19 +277,60 @@ func newUICmd(app *App) *cobra.Command {
 		Short: "Preview .uxml UI documents and inspect Yoga layout bounds",
 	}
 
-	var outputPath string
+	var outputPath, backgroundStr string
 	var stylesheets []string
 	var width, height int
 	var scale float64
 	var namedOnly, includeBase64 bool
 
 	previewCmd := &cobra.Command{
-		Use:   "preview <res_path>",
+		Use:   "preview [res_path]",
 		Short: "Render a .uxml document offscreen and report element Yoga bounds",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			if (resPath == "" && app.canPrompt()) || (app.Interactive && app.canPrompt()) {
+				p := app.prompter()
+				var err error
+				if resPath == "" {
+					resPath, err = p.Input("UXML res:// path (e.g. res://ui/hud.uxml)", "", prompt.NonEmpty("res_path"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("width") {
+					width, err = p.Int("Canvas width (px)", width, 64, 4096)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("height") {
+					height, err = p.Int("Canvas height (px)", height, 64, 4096)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("scale") {
+					scale, err = p.Float("UI panel scale factor", scale, 0.25, 4.0)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("output") {
+					outputPath, err = p.Input("Output PNG file path (leave blank for temp file)", outputPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if resPath == "" {
+				return errors.New("UXML res:// path argument is required")
+			}
 			req := map[string]any{
-				"path":       args[0],
+				"path":       resPath,
 				"width":      width,
 				"height":     height,
 				"scale":      scale,
@@ -196,6 +338,13 @@ func newUICmd(app *App) *cobra.Command {
 			}
 			if len(stylesheets) > 0 {
 				req["stylesheets"] = stylesheets
+			}
+			if backgroundStr != "" {
+				bg, err := parseFloatList(backgroundStr, 4)
+				if err != nil {
+					return fmt.Errorf("--background: %w", err)
+				}
+				req["background"] = bg
 			}
 			resp, err := app.invokeTool(cmd.Context(), "preview_ui_document", req)
 			if err != nil {
@@ -244,6 +393,7 @@ func newUICmd(app *App) *cobra.Command {
 	previewCmd.Flags().IntVar(&width, "width", 1280, "Canvas width in pixels")
 	previewCmd.Flags().IntVar(&height, "height", 720, "Canvas height in pixels")
 	previewCmd.Flags().Float64Var(&scale, "scale", 1.0, "UI panel scale factor")
+	previewCmd.Flags().StringVar(&backgroundStr, "background", "", "Optional RGBA background color as r,g,b,a (0..1)")
 	previewCmd.Flags().BoolVar(&namedOnly, "named-only", false, "Only include named elements in tree output")
 	previewCmd.Flags().BoolVar(&includeBase64, "base64", false, "Include base64 PNG in --json output")
 
@@ -333,12 +483,60 @@ func newAssetsPreviewCmd(app *App) *cobra.Command {
 	var includeBase64 bool
 
 	cmd := &cobra.Command{
-		Use:   "preview <res_path>",
+		Use:   "preview [res_path]",
 		Short: "Render a standalone model, .mprefab, or .masset Material preview to PNG",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			resPath := ""
+			if len(args) == 1 {
+				resPath = args[0]
+			}
+			if (resPath == "" && app.canPrompt()) || (app.Interactive && app.canPrompt()) {
+				p := app.prompter()
+				var err error
+				if resPath == "" {
+					resPath, err = p.Input("Asset res:// path (model, .mprefab, or .masset Material)", "", prompt.NonEmpty("res_path"))
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("shape") {
+					opt, err := p.Select("Preview shape (for Material assets)", []prompt.Option{
+						{Value: "sphere", Label: "sphere"},
+						{Value: "cube", Label: "cube"},
+						{Value: "capsule", Label: "capsule"},
+						{Value: "cylinder", Label: "cylinder"},
+						{Value: "plane", Label: "plane"},
+					}, 0)
+					if err != nil {
+						return err
+					}
+					shape = opt.Value
+				}
+				if !cmd.Flags().Changed("width") {
+					width, err = p.Int("Image width (px)", width, 64, 2048)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("height") {
+					height, err = p.Int("Image height (px)", height, 64, 2048)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("output") {
+					outputPath, err = p.Input("Output PNG file path (leave blank for temp file)", outputPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if resPath == "" {
+				return errors.New("asset res:// path argument is required")
+			}
 			req := map[string]any{
-				"res_path": args[0],
+				"res_path": resPath,
 				"width":    width,
 				"height":   height,
 				"yaw":      yaw,

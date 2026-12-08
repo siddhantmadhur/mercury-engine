@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 
@@ -313,13 +314,68 @@ func newSceneCreateCmd(app *App) *cobra.Command {
 	var dryRun bool
 
 	cmd := &cobra.Command{
-		Use:   "create <name>",
+		Use:   "create [name]",
 		Short: "Create a new node in the open map",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			nodeName := ""
+			if len(args) == 1 {
+				nodeName = args[0]
+			}
+			if (nodeName == "" && app.canPrompt()) || (app.Interactive && app.canPrompt()) {
+				p := app.prompter()
+				p.Header("Create Scene Node")
+				var err error
+				if nodeName == "" {
+					nodeName, err = p.Input("Node name", "", prompt.NonEmpty("node name"))
+					if err != nil {
+						return err
+					}
+				}
+				if parentPath == "" && !cmd.Flags().Changed("parent-uid") {
+					parentPath, err = p.Input("Parent node path (leave blank for root)", parentPath, nil)
+					if err != nil {
+						return err
+					}
+				}
+				optVec3 := func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return nil
+					}
+					_, e := parseFloatList(s, 3)
+					return e
+				}
+				if !cmd.Flags().Changed("pos") {
+					posStr, err = p.Input("Local position x,y,z (leave blank for 0,0,0)", posStr, optVec3)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("rot") && !cmd.Flags().Changed("quat") {
+					rotStr, err = p.Input("Local Euler rotation x,y,z degrees (optional)", rotStr, optVec3)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("scale") {
+					scaleStr, err = p.Input("Local scale x,y,z (leave blank for 1,1,1)", scaleStr, optVec3)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("dry-run") {
+					dryRun, err = p.Confirm("Dry-run only (validate without modifying the map)?", dryRun)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if nodeName == "" {
+				return errors.New("node name argument is required")
+			}
 			op := map[string]any{
 				"op":   "create",
-				"name": args[0],
+				"name": nodeName,
 			}
 			if parentPath != "" || cmd.Flags().Changed("parent-uid") {
 				p, err := parseNodeSelector(parentPath, parentUID, cmd.Flags().Changed("parent-uid"))
@@ -507,6 +563,42 @@ func newSceneTransformCmd(app *App) *cobra.Command {
 			pathArg := ""
 			if len(args) == 1 {
 				pathArg = args[0]
+			}
+			noTransformFlags := posStr == "" && rotStr == "" && quatStr == "" && scaleStr == ""
+			if ((pathArg == "" && !cmd.Flags().Changed("uid")) || noTransformFlags || app.Interactive) && app.canPrompt() {
+				p := app.prompter()
+				var err error
+				if pathArg == "" && !cmd.Flags().Changed("uid") {
+					pathArg, err = p.Input("Node path", "", prompt.NonEmpty("node path"))
+					if err != nil {
+						return err
+					}
+				}
+				optVec3 := func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return nil
+					}
+					_, e := parseFloatList(s, 3)
+					return e
+				}
+				if !cmd.Flags().Changed("pos") {
+					posStr, err = p.Input("Local position x,y,z (blank to keep)", posStr, optVec3)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("rot") && !cmd.Flags().Changed("quat") {
+					rotStr, err = p.Input("Local Euler rotation x,y,z degrees (blank to keep)", rotStr, optVec3)
+					if err != nil {
+						return err
+					}
+				}
+				if !cmd.Flags().Changed("scale") {
+					scaleStr, err = p.Input("Local scale x,y,z (blank to keep)", scaleStr, optVec3)
+					if err != nil {
+						return err
+					}
+				}
 			}
 			sel, err := parseNodeSelector(pathArg, uid, cmd.Flags().Changed("uid"))
 			if err != nil {
