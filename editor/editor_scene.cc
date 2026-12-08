@@ -191,6 +191,7 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   EditorUI::ScaffoldProject(*project);
   ui_builder_.SetProject(project);
   input_actions_.SetProject(project);
+  animator_.SetProject(project);
   lore_.SetProject(project);
   // Ensure the local gRPC server and its instance descriptor match the new
   // project root.
@@ -236,6 +237,7 @@ void EditorScene::CloseProject() {
   rpc_.ApplySettings();
   ui_builder_.SetProject(nullptr);
   input_actions_.SetProject(nullptr);
+  animator_.SetProject(nullptr);
   lore_.SetProject(nullptr);
   map_ = Map();
   map_path_.clear();
@@ -255,7 +257,8 @@ void EditorScene::CloseProject() {
 }
 
 bool EditorScene::HasUnsavedChanges() const {
-  return dirty_ || ui_builder_.IsDirty() || input_actions_.IsDirty();
+  return dirty_ || ui_builder_.IsDirty() || input_actions_.IsDirty() ||
+         animator_.IsDirty();
 }
 
 void EditorScene::RequestViewRedraw() { ++view_revision_; }
@@ -270,6 +273,7 @@ void EditorScene::DiscardAllChanges() {
   dirty_ = false;
   ui_builder_.Close();
   input_actions_.Close();
+  animator_.Close();
   ++map_revision_;
 }
 
@@ -277,7 +281,8 @@ bool EditorScene::SaveAllDirty() {
   const bool map_ok = !dirty_ || SaveMap();
   const bool ui_ok = !ui_builder_.IsDirty() || ui_builder_.Save();
   const bool input_ok = !input_actions_.IsDirty() || input_actions_.Save();
-  return map_ok && ui_ok && input_ok;
+  const bool anim_ok = !animator_.IsDirty() || animator_.Save();
+  return map_ok && ui_ok && input_ok && anim_ok;
 }
 
 void EditorScene::LoadScriptSchema() {
@@ -1095,6 +1100,18 @@ void EditorScene::OpenInInputActions(const std::string& res_path) {
   focus_input_actions_ = true;
 }
 
+void EditorScene::OpenInAnimator(const std::string& res_path) {
+  if (animator_.path() != res_path) {
+    if (animator_.IsDirty()) animator_.Save();
+    if (!animator_.Open(res_path)) return;
+  }
+  if (!settings_.show_animator) {
+    settings_.show_animator = true;
+    settings_.Save();
+  }
+  focus_animator_ = true;
+}
+
 bool EditorScene::ConsumeUIBuilderFocusRequest() {
   const bool v = focus_ui_builder_;
   focus_ui_builder_ = false;
@@ -1105,6 +1122,31 @@ bool EditorScene::ConsumeInputActionsFocusRequest() {
   const bool v = focus_input_actions_;
   focus_input_actions_ = false;
   return v;
+}
+
+bool EditorScene::ConsumeAnimatorFocusRequest() {
+  const bool v = focus_animator_;
+  focus_animator_ = false;
+  return v;
+}
+
+void EditorScene::CreateAnimatorFile(const fs::path& dir) {
+  auto project = GetProject();
+  if (!project) return;
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  fs::path file = dir / ("animator" + std::string(kAnimatorExtension));
+  for (int i = 2; fs::exists(file); i++) {
+    file = dir / ("animator" + std::to_string(i) +
+                  std::string(kAnimatorExtension));
+  }
+  if (!Templates::CreateAnimatorController(file)) {
+    console_.Error("Could not create " + file.string());
+    return;
+  }
+  const std::string res_path = project->ToResPath(file);
+  console_.Info("Created " + res_path);
+  OpenInAnimator(res_path);
 }
 
 void EditorScene::CreateInputActionsFile(const fs::path& dir) {

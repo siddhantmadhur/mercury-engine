@@ -114,11 +114,13 @@ struct EditorSettings {
   bool show_lore = true;
   bool show_ui_builder = false;
   bool show_input_actions = false;
+  bool show_animator = false;
   bool show_flamegraph = false;
   // Detached popout window open/closed state.
   bool popout_camera_preview = false;
   bool popout_ui_builder = false;
   bool popout_input_actions = false;
+  bool popout_animator = false;
   // Docked wxAuiManager layout perspective string.
   std::string aui_perspective;
   // Top-level window positions, sizes, and maximized states.
@@ -127,6 +129,7 @@ struct EditorSettings {
   WindowGeometry camera_preview_window;
   WindowGeometry ui_builder_window;
   WindowGeometry input_actions_window;
+  WindowGeometry animator_window;
   // The Lore command line tool; empty means "lore" from PATH.
   std::string lore_executable;
   // Server new Lore repositories are created on.

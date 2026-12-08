@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 
+#include "animation/animator_controller.h"
 #include "input/input_actions.h"
 #include "os/filesystem.h"
 #include "project/asset_database.h"
@@ -585,6 +586,24 @@ bool CreateInputActions(const fs::path& file) {
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
   return SaveInputActions(file, desc);
+}
+
+bool CreateAnimatorController(const fs::path& file) {
+  AnimatorController controller;
+  AnimatorLayer base;
+  base.name = "Base";
+  base.weight = 1.0f;
+  base.entry_pos = glm::vec2(60.0f, 120.0f);
+  base.any_state_pos = glm::vec2(60.0f, 260.0f);
+  AnimatorState idle;
+  idle.name = "Idle";
+  idle.editor_pos = glm::vec2(300.0f, 120.0f);
+  base.states.push_back(std::move(idle));
+  base.default_state = 0;
+  controller.MutableLayers().push_back(std::move(base));
+  std::error_code ec;
+  fs::create_directories(file.parent_path(), ec);
+  return controller.Save(file);
 }
 
 bool CreateAsset(const fs::path& file, const std::string& type) {

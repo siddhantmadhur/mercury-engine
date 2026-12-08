@@ -716,6 +716,7 @@ if (MERCURY_BUILD_TESTS)
                 about_dialog_smoke)
 
         mercury_add_test(editor_test EDITOR DISCOVER
+                tests/animator_window_test.cc
                 tests/editor_settings_test.cc
                 tests/editor_templates_test.cc
                 tests/editor_version_test.cc

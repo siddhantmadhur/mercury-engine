@@ -75,6 +75,9 @@ bool CreateUss(const std::filesystem::path& file);
 // Unity's default actions: a Player map with Move, Look, Jump and Fire.
 bool CreateInputActions(const std::filesystem::path& file);
 
+// A starter animator controller (.manim) with a Base layer and an Idle state.
+bool CreateAnimatorController(const std::filesystem::path& file);
+
 // Writes a .masset of `type` with every field at its default value.
 bool CreateAsset(const std::filesystem::path& file, const std::string& type);
 

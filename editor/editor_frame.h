@@ -30,6 +30,7 @@
 #include "flamegraph_panel.h"
 #include "extension.h"
 #include "hierarchy_panel.h"
+#include "animator_panel.h"
 #include "input_actions_panel.h"
 #include "inspector_panel.h"
 #include "lore_panel.h"
@@ -110,8 +111,10 @@ class EditorFrame : public wxFrame {
   void ShowCameraPreviewPopout(bool show);
   void ShowUIBuilderPopout(bool show);
   void ShowInputActionsPopout(bool show);
+  void ShowAnimatorPopout(bool show);
   void RevealUIBuilder();
   void RevealInputActions();
+  void RevealAnimator();
   void HandleTogglePlay();
   void HandleBuildProject();
   void HandleNewMap();
@@ -196,12 +199,14 @@ class EditorFrame : public wxFrame {
   LorePanel* lore_panel_ = nullptr;
   UIBuilderPanel* ui_builder_panel_ = nullptr;
   InputActionsPanel* input_actions_panel_ = nullptr;
+  AnimatorPanel* animator_panel_ = nullptr;
   FlamegraphPanel* flamegraph_panel_ = nullptr;
 
   // Pop-out OS frames
   CameraPreviewFrame* camera_preview_frame_ = nullptr;
   UIBuilderFrame* ui_builder_frame_ = nullptr;
   InputActionsFrame* input_actions_frame_ = nullptr;
+  AnimatorFrame* animator_frame_ = nullptr;
 
   // Window menu check items
   wxMenu* window_menu_ = nullptr;
@@ -213,6 +218,7 @@ class EditorFrame : public wxFrame {
   wxMenuItem* mi_lore_ = nullptr;
   wxMenuItem* mi_uibuilder_ = nullptr;
   wxMenuItem* mi_input_actions_ = nullptr;
+  wxMenuItem* mi_animator_ = nullptr;
   wxMenuItem* mi_flamegraph_ = nullptr;
   wxMenuItem* mi_cam_preview_ = nullptr;
 #if defined(__APPLE__)

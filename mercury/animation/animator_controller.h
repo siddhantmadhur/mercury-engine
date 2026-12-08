@@ -68,6 +68,7 @@
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -99,6 +100,8 @@ struct AnimatorState {
   std::string parameter;
   std::string parameter_y;
   std::vector<BlendMotion> motions;
+  // Optional visual editor position in graph-space coordinates.
+  std::optional<glm::vec2> editor_pos;
 };
 
 struct AnimatorCondition {
@@ -126,6 +129,9 @@ struct AnimatorLayer {
   std::vector<AnimatorState> states;
   int default_state = 0;
   std::vector<AnimatorTransition> transitions;
+  // Optional visual editor positions for the Entry and Any State nodes.
+  std::optional<glm::vec2> entry_pos;
+  std::optional<glm::vec2> any_state_pos;
 };
 
 class AnimatorController {

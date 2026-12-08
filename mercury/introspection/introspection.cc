@@ -446,12 +446,13 @@ const mtext::KeySpec kManimModelKeys{
     "model", {}, {"model", "loop_clips", "root_motion_node"}};
 const mtext::KeySpec kManimParameterKeys{
     "parameter", {"name", "type", "default"}, {}};
-const mtext::KeySpec kManimLayerKeys{"layer", {"name"}, {"weight", "blending"}};
+const mtext::KeySpec kManimLayerKeys{
+    "layer", {"name"}, {"weight", "blending", "entry_pos", "any_state_pos"}};
 const mtext::KeySpec kManimStateKeys{
     "state",
     {"layer", "name", "speed", "default"},
-    {"clip", "blend", "parameter", "parameter_y", "motions",
-     "speed_parameter"}};
+    {"clip", "blend", "parameter", "parameter_y", "motions", "speed_parameter",
+     "editor_pos"}};
 const mtext::KeySpec kManimTransitionKeys{
     "transition",
     {"layer", "from", "to"},

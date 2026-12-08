@@ -201,6 +201,8 @@ ProjectBrowserPanel::ProjectBrowserPanel(wxWindow* parent, EditorScene& scene)
       scene_.OpenInUIBuilder(res_path);
     } else if (ext == kInputActionsExtension) {
       scene_.OpenInInputActions(res_path);
+    } else if (ext == kAnimatorExtension) {
+      scene_.OpenInAnimator(res_path);
     } else if (ext != kAssetExtension) {
       scene_.OpenInExternalEditor(p);
     }
@@ -562,6 +564,11 @@ void ProjectBrowserPanel::ShowCreateMenu(const fs::path& target_dir,
     scene_.CreateInputActionsFile(input_dir);
     RefreshAll(true);
   });
+  const fs::path anim_dir = project->GetRoot() / "animations";
+  bind("Animator Controller", [this, anim_dir]() {
+    scene_.CreateAnimatorFile(anim_dir);
+    RefreshAll(true);
+  });
   menu.AppendSeparator();
   auto* ui_sub = new wxMenu();
   auto bind_sub = [&](const char* label, std::function<void()> fn) {
@@ -611,6 +618,10 @@ void ProjectBrowserPanel::ShowFolderContextMenu(const fs::path& dir,
   });
   bind("New Input Actions", [this, dir]() {
     scene_.CreateInputActionsFile(dir);
+    RefreshAll(true);
+  });
+  bind("New Animator Controller", [this, dir]() {
+    scene_.CreateAnimatorFile(dir);
     RefreshAll(true);
   });
   bind("New UI Document", [this, dir]() {
@@ -665,6 +676,10 @@ void ProjectBrowserPanel::ShowFileContextMenu(const fs::path& file,
   if (ext == kInputActionsExtension) {
     bind("Open in Input Actions",
          [this, res_path]() { scene_.OpenInInputActions(res_path); });
+  }
+  if (ext == kAnimatorExtension) {
+    bind("Open in Animator",
+         [this, res_path]() { scene_.OpenInAnimator(res_path); });
   }
   if (ext == ".obj") {
     bind(

@@ -100,12 +100,14 @@ void EditorSettings::Load() {
     show_lore = windows->properties.GetBool("lore", true);
     show_ui_builder = windows->properties.GetBool("ui_builder", false);
     show_input_actions = windows->properties.GetBool("input_actions", false);
+    show_animator = windows->properties.GetBool("animator", false);
     show_flamegraph = windows->properties.GetBool("flamegraph", false);
     popout_camera_preview =
         windows->properties.GetBool("popout_camera_preview", false);
     popout_ui_builder = windows->properties.GetBool("popout_ui_builder", false);
     popout_input_actions =
         windows->properties.GetBool("popout_input_actions", false);
+    popout_animator = windows->properties.GetBool("popout_animator", false);
     aui_perspective = windows->properties.GetString("aui_perspective");
   }
   auto target_geometry = [&](std::string_view id) -> WindowGeometry* {
@@ -114,6 +116,7 @@ void EditorSettings::Load() {
     if (id == "camera_preview") return &camera_preview_window;
     if (id == "ui_builder") return &ui_builder_window;
     if (id == "input_actions") return &input_actions_window;
+    if (id == "animator") return &animator_window;
     return nullptr;
   };
   for (const auto* sec : document.FindAll("window_geometry")) {
@@ -197,10 +200,12 @@ bool EditorSettings::Save() const {
   windows.Set("lore", show_lore);
   windows.Set("ui_builder", show_ui_builder);
   windows.Set("input_actions", show_input_actions);
+  windows.Set("animator", show_animator);
   windows.Set("flamegraph", show_flamegraph);
   windows.Set("popout_camera_preview", popout_camera_preview);
   windows.Set("popout_ui_builder", popout_ui_builder);
   windows.Set("popout_input_actions", popout_input_actions);
+  windows.Set("popout_animator", popout_animator);
   windows.Set("aui_perspective", aui_perspective);
   auto write_geometry = [&](const char* id, const WindowGeometry& geom) {
     if (!geom.has_geometry || geom.width <= 0 || geom.height <= 0) return;
@@ -217,6 +222,7 @@ bool EditorSettings::Save() const {
   write_geometry("camera_preview", camera_preview_window);
   write_geometry("ui_builder", ui_builder_window);
   write_geometry("input_actions", input_actions_window);
+  write_geometry("animator", animator_window);
   auto& lore = document.Add("lore").properties;
   lore.Set("executable", lore_executable);
   lore.Set("server", lore_server);

@@ -869,7 +869,9 @@ wxWindow* InspectorPanel::CreateAssetPicker(
   const bool fonts = asset_type == "Font";
   const bool uxml = asset_type == "UXML";
   const bool uss = asset_type == "StyleSheet";
-  const bool plain = images || models || fonts || uxml || uss;
+  const bool animator = asset_type == "AnimatorController";
+  const bool audio = asset_type == "AudioClip";
+  const bool plain = images || models || fonts || uxml || uss || animator || audio;
 
   auto cache_it = cached_asset_files_.find(asset_type);
   if (cache_it == cached_asset_files_.end()) {
@@ -879,6 +881,9 @@ wxWindow* InspectorPanel::CreateAssetPicker(
         : fonts  ? scene_.ListProjectFiles(kFontExtensions)
         : uxml   ? scene_.ListProjectFiles({std::string(kUxmlExtension)})
         : uss    ? scene_.ListProjectFiles({std::string(kUssExtension)})
+        : animator ? scene_.ListProjectFiles({std::string(kAnimatorExtension)})
+        : audio  ? scene_.ListProjectFiles(
+                       {".wav", ".ogg", ".mp3", ".flac"})
                  : scene_.ListProjectFiles({std::string(kAssetExtension)});
     std::vector<std::string> filtered;
     for (const auto& f : listed) {

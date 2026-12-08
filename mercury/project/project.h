@@ -47,6 +47,7 @@ constexpr std::string_view kUxmlExtension = ".uxml";
 constexpr std::string_view kUssExtension = ".uss";
 // Input actions, edited in the Input Actions window (input/input_actions.h).
 constexpr std::string_view kInputActionsExtension = ".minput";
+constexpr std::string_view kAnimatorExtension = ".manim";
 // Generated per-project data (build info, script schema); never committed.
 constexpr std::string_view kProjectCacheDir = ".mercury";
 

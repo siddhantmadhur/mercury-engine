@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "animator_window.h"
 #include "console.h"
 #include "editor_settings.h"
 #include "input_actions_window.h"
@@ -284,9 +285,12 @@ class EditorScene : public MapScene {
   static std::string DetectDefaultIdeCommand();
   void OpenInUIBuilder(const std::string& res_path);
   void OpenInInputActions(const std::string& res_path);
+  void OpenInAnimator(const std::string& res_path);
   bool ConsumeUIBuilderFocusRequest();
   bool ConsumeInputActionsFocusRequest();
+  bool ConsumeAnimatorFocusRequest();
   void CreateInputActionsFile(const std::filesystem::path& dir);
+  void CreateAnimatorFile(const std::filesystem::path& dir);
   void CreateUIFile(const std::filesystem::path& dir, const std::string& kind);
   bool BuildGame(const std::string& output_str);
   bool BuildGame(const std::string& output_str,
@@ -300,6 +304,7 @@ class EditorScene : public MapScene {
   ReleaseBuild& ReleaseRef() { return release_; }
   UIBuilder& UIBuilderRef() { return ui_builder_; }
   InputActionsWindow& InputActionsRef() { return input_actions_; }
+  AnimatorWindow& AnimatorRef() { return animator_; }
   LoreVcs& LoreRef() { return lore_; }
   // The local gRPC server; see rpc/rpc_host.h.
   RpcHost& Rpc() { return rpc_; }
@@ -470,6 +475,7 @@ class EditorScene : public MapScene {
   std::filesystem::path reconfigure_root_;
   UIBuilder ui_builder_{console_};
   InputActionsWindow input_actions_{console_};
+  AnimatorWindow animator_{console_};
   LoreVcs lore_{console_, settings_};
   // The local gRPC server host; declared after console_ so its reference is
   // valid.
@@ -507,6 +513,7 @@ class EditorScene : public MapScene {
 
   bool focus_ui_builder_ = false;
   bool focus_input_actions_ = false;
+  bool focus_animator_ = false;
 
   // Scene view state
   bool view_2d_ = true;

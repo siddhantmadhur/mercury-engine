@@ -47,17 +47,39 @@ std::shared_ptr<AnimatorController> AnimatorController::Load(
 
 namespace {
 
+std::optional<glm::vec2> ReadPos(const mtext::Section& section,
+                                 std::string_view key) {
+  const mtext::Variant* val = mtext::FindKey(section, key);
+  if (!val) return std::nullopt;
+  if (const auto* v = val->Get<glm::vec2>()) {
+    if (std::isfinite(v->x) && std::isfinite(v->y)) return *v;
+    return std::nullopt;
+  }
+  if (const auto* arr = val->Get<mtext::Array>(); arr && arr->size() >= 2) {
+    return glm::vec2(ToFloat(&(*arr)[0]), ToFloat(&(*arr)[1]));
+  }
+  return std::nullopt;
+}
+
+mtext::Array WritePos(const glm::vec2& p) {
+  mtext::Array arr;
+  arr.push_back(mtext::Variant(static_cast<double>(p.x)));
+  arr.push_back(mtext::Variant(static_cast<double>(p.y)));
+  return arr;
+}
+
 const mtext::KeySpec kModelKeys{
     "model", {}, {"model", "loop_clips", "root_motion_node"}};
 const mtext::KeySpec kParameterKeys{
     "parameter", {"name", "type", "default"}, {}};
-const mtext::KeySpec kLayerKeys{"layer",
-                                {"name"},  // weight/blending are props
-                                {"weight", "blending"}};
+const mtext::KeySpec kLayerKeys{
+    "layer",
+    {"name"},  // weight/blending are props
+    {"weight", "blending", "entry_pos", "any_state_pos"}};
 const mtext::KeySpec kStateKeys{"state",
                                 {"layer", "name", "speed", "default"},
                                 {"clip", "blend", "parameter", "parameter_y",
-                                 "motions", "speed_parameter"}};
+                                 "motions", "speed_parameter", "editor_pos"}};
 const mtext::KeySpec kTransitionKeys{
     "transition",
     {"layer", "from", "to"},
@@ -109,9 +131,10 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
       controller->layers_.push_back(AnimatorLayer{name});
     }
     AnimatorLayer* layer = &controller->layers_[layer_index[name]];
-    layer->weight =
-        FiniteOr(mtext::GetFloatKey(section, "weight", 1.0), 1.0f);
+    layer->weight = FiniteOr(mtext::GetFloatKey(section, "weight", 1.0), 1.0f);
     layer->additive = mtext::GetStringKey(section, "blending") == "additive";
+    layer->entry_pos = ReadPos(section, "entry_pos");
+    layer->any_state_pos = ReadPos(section, "any_state_pos");
   }
 
   for (const auto& section : document.sections) {
@@ -147,8 +170,7 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
       AnimatorLayer* layer = layer_of(section);
       AnimatorState state;
       state.name = mtext::GetStringKey(section, "name");
-      state.speed =
-          FiniteOr(mtext::GetFloatKey(section, "speed", 1.0), 1.0f);
+      state.speed = FiniteOr(mtext::GetFloatKey(section, "speed", 1.0), 1.0f);
       state.speed_parameter = mtext::GetStringKey(section, "speed_parameter");
       state.clip = mtext::GetStringKey(section, "clip");
       const std::string blend = mtext::GetStringKey(section, "blend");
@@ -178,6 +200,7 @@ std::shared_ptr<AnimatorController> AnimatorController::FromString(
           }
         }
       }
+      state.editor_pos = ReadPos(section, "editor_pos");
       if (mtext::GetBoolKey(section, "default", false))
         layer->default_state = static_cast<int>(layer->states.size());
       layer->states.push_back(std::move(state));
@@ -415,6 +438,12 @@ std::string AnimatorController::SaveToString() const {
       section.properties.Set("weight", static_cast<double>(layer.weight));
       section.properties.Set(
           "blending", std::string(layer.additive ? "additive" : "override"));
+      if (layer.entry_pos) {
+        section.properties.Set("entry_pos", WritePos(*layer.entry_pos));
+      }
+      if (layer.any_state_pos) {
+        section.properties.Set("any_state_pos", WritePos(*layer.any_state_pos));
+      }
     }
 
     for (size_t i = 0; i < layer.states.size(); ++i) {
@@ -452,6 +481,9 @@ std::string AnimatorController::SaveToString() const {
         section.properties.Set("motions", std::move(motions));
       } else if (!state.clip.empty()) {
         section.properties.Set("clip", state.clip);
+      }
+      if (state.editor_pos) {
+        section.properties.Set("editor_pos", WritePos(*state.editor_pos));
       }
     }
 
