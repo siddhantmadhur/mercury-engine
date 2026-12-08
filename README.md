@@ -189,7 +189,7 @@ a [git patch](https://git-scm.com/book/en/v2/Distributed-Git-Contributing-to-a-P
 
 Official repositories for the code:
 
-- https://git.smadhur.dev/mercury-engine.git [main]
+- https://git.smadhur.dev/mercury/mercury [main]
 - https://github.com/siddhantmadhur/mercury-engine [mirror]
 
 ## Documentation

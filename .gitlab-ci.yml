@@ -29,7 +29,15 @@ variables:
 
 # Rebuilds the toolchain image and pushes it to the GitLab container registry.
 # Uses kaniko so the runner needs neither privileged mode nor a Docker socket.
-# Runs when docker/ changes on an MR, or manually from an MR pipeline.
+# build-image-job runs automatically when docker/ changes on an MR;
+# build-image-manual-job is the on-demand rebuild for any other MR.
+#
+# The two are separate jobs on purpose: the format and build jobs list
+# build-image-job under `needs: optional: true`. `optional` only helps when the
+# needed job is absent from the pipeline. A job that is present but `manual`
+# blocks everything that needs it, so those jobs would show as skipped until
+# someone clicked the manual job. Keeping the manual rebuild in its own job
+# that nothing depends on avoids that.
 #
 # Pushing through the public (Cloudflare) registry URL fails with 413 because
 # image layers are larger than Cloudflare's request size limit. Set the CI/CD
@@ -38,7 +46,7 @@ variables:
 # serves plain HTTP or a self-signed certificate, also set KANIKO_PUSH_ARGS to
 # "--insecure --skip-tls-verify". The pushed image is the same one that jobs pull
 # as $BUILD_IMAGE; only the route taken by the upload differs.
-build-image-job:
+.build-image:
   tags: ['us-east-2b']
   stage: image
   image:
@@ -48,13 +56,6 @@ build-image-job:
     GIT_SUBMODULE_STRATEGY: none
     REGISTRY_PUSH_HOST: "$CI_REGISTRY"
     KANIKO_PUSH_ARGS: "--insecure --skip-tls-verify"
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - docker/**/*
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      when: manual
-      allow_failure: true
   script:
     - 'PUSH_REPO="${REGISTRY_PUSH_HOST}${CI_REGISTRY_IMAGE#$CI_REGISTRY}"'
     - 'AUTH="$(printf "%s:%s" "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d "\n")"'
@@ -68,6 +69,24 @@ build-image-job:
       --cache=true
       --cache-repo "$PUSH_REPO/build-env/cache"
       $KANIKO_PUSH_ARGS
+
+build-image-job:
+  extends: .build-image
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - docker/**/*
+
+build-image-manual-job:
+  extends: .build-image
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - docker/**/*
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      allow_failure: true
 
 clangformat-job:
   tags: ['us-east-2b']
