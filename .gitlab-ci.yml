@@ -232,15 +232,20 @@ package-macos-job:
     - cmake --build build/release --target mercury_cli mercury_editor mercury_player
     - mkdir -p dist
     - tar -C build/release/bin -czf "dist/mercury-${VERSION}-macos-${ARCH}.tar.gz" mercury
-    - ./build/release/bin/mercury editor package --target editor --version "${VERSION}" --output dist/macos-editor --build-dir build/release --skip-build --strip-sdk --zip
-    - mv "dist/macos-editor/Mercury Editor-${VERSION}-macos.zip" "dist/mercury-editor-${VERSION}-macos-${ARCH}.zip"
+    - |
+      AVATAR_URL="$(curl -fsSL "https://git.smadhur.dev/api/v4/projects/mercury%2Fmercury" | python3 -c "import json, sys, urllib.parse; u = json.load(sys.stdin).get('avatar_url') or ''; print(urllib.parse.urljoin('https://git.smadhur.dev/', u) if u else '')")"
+      test -n "$AVATAR_URL"
+      curl -fsSL "$AVATAR_URL" -o dist/mercury-icon.png
+      test -s dist/mercury-icon.png
+    - ./build/release/bin/mercury editor package --target editor --name "Mercury" --publisher "Copyright © 2026 Siddhant Madhur" --icon dist/mercury-icon.png --version "${VERSION}" --output dist/macos-editor --build-dir build/release --skip-build --strip-sdk --zip
+    - mv "dist/macos-editor/Mercury-${VERSION}-macos.zip" "dist/mercury-editor-${VERSION}-macos-${ARCH}.zip"
     - rm -rf dist/sdk-stage
     - cmake --install build/release --prefix dist/sdk-stage --component sdk
     - mkdir -p dist/sdk-stage/sdk/bin
     - cp build/release/bin/mercury_player dist/sdk-stage/sdk/bin/mercury_player
     - find dist/sdk-stage/sdk/lib -name '*.a' -exec strip -S {} +
     - tar -C dist/sdk-stage -czf "dist/mercury-sdk-${VERSION}-macos-${ARCH}.tar.gz" sdk
-    - rm -rf dist/macos-editor dist/sdk-stage
+    - rm -rf dist/macos-editor dist/sdk-stage dist/mercury-icon.png
     - ls -lh dist/
   artifacts:
     expire_in: 1 week

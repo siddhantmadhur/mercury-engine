@@ -81,7 +81,7 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 						{Value: "macos", Label: "macOS", Description: "Self-contained .app game bundle"},
 						{Value: "linux", Label: "Linux", Description: "Linux release build directory"},
 						{Value: "web", Label: "WebAssembly", Description: "Browser / WebGL2 export (Emscripten)"},
-						{Value: "editor", Label: "Mercury Editor", Description: "Package Mercury Editor itself (.app on macOS)"},
+						{Value: "editor", Label: "Mercury", Description: "Package Mercury itself (.app on macOS)"},
 					}
 					defIdx := 0
 					if runtime.GOOS != "darwin" {
@@ -102,7 +102,7 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 				if t == "editor" {
 					var err error
 					if !cmd.Flags().Changed("name") {
-						name, err = p.Input("Bundle name", "Mercury Editor", nil)
+						name, err = p.Input("Bundle name", macospack.DefaultEditorName, nil)
 						if err != nil {
 							return err
 						}

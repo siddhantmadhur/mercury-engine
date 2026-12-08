@@ -378,12 +378,12 @@ Examples:
 			installed, activeVer := installedSDKSet()
 			if app.JSON {
 				return app.writeJSON(map[string]any{
-					"source":           feedURL,
-					"channel":          listRemoteChannel,
-					"active_sdk":       activeVer,
-					"installed_sdks":   installed,
-					"available_count":  len(releases),
-					"releases":         releases,
+					"source":          feedURL,
+					"channel":         listRemoteChannel,
+					"active_sdk":      activeVer,
+					"installed_sdks":  installed,
+					"available_count": len(releases),
+					"releases":        releases,
 				})
 			}
 			if len(releases) == 0 {
@@ -600,7 +600,7 @@ Examples:
 			return nil
 		},
 	}
-	linkCmd.Flags().StringVar(&appPath, "app", "", "Path to Mercury Editor.app or Linux/Windows editor install directory")
+	linkCmd.Flags().StringVar(&appPath, "app", "", "Path to Mercury.app or Linux/Windows editor install directory")
 	linkCmd.Flags().StringVar(&linkVer, "version", "editor", "Version label in SDK store")
 	cmd.AddCommand(linkCmd)
 
