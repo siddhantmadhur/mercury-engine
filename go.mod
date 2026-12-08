@@ -1,4 +1,4 @@
-module git.smadhur.dev/mercury/cli
+module mercury.smadhur.dev/mercury
 
 go 1.26.0
 

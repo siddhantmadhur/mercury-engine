@@ -18,8 +18,8 @@ import (
 	"runtime"
 	"strings"
 
-	"git.smadhur.dev/mercury/cli/internal/discovery"
-	"git.smadhur.dev/mercury/cli/internal/sdk"
+	"mercury.smadhur.dev/mercury/cli/internal/discovery"
+	"mercury.smadhur.dev/mercury/cli/internal/sdk"
 )
 
 const (

@@ -4,26 +4,8 @@
 
 package main
 
-import (
-	"errors"
-	"fmt"
-	"os"
-
-	"git.smadhur.dev/mercury/cli/internal/cli"
-)
+import "mercury.smadhur.dev/mercury/cli"
 
 func main() {
-	app := &cli.App{}
-	cmd := cli.NewRootCmd(app)
-	if err := cmd.Execute(); err != nil {
-		var toolErr *cli.ToolError
-		if errors.As(err, &toolErr) {
-			if !toolErr.AlreadyJSON {
-				fmt.Fprintln(os.Stderr, "error:", toolErr.Error())
-			}
-		} else {
-			fmt.Fprintln(os.Stderr, "error:", err)
-		}
-		os.Exit(1)
-	}
+	cli.Main()
 }

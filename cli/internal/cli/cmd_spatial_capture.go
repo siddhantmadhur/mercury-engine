@@ -12,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"git.smadhur.dev/mercury/cli/internal/prompt"
+	"mercury.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 

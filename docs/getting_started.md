@@ -9,10 +9,16 @@ C++20 component script.
 
 ## 1\. Install or Build %Mercury {#gs_install}
 
-**Option A — Prebuilt binaries (recommended):**
-Download the latest CLI, Editor, and SDK from
-[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest),
-then install system build dependencies (CMake, Ninja, Vulkan/MoltenVK, DXC)
+**Option A — Install the CLI with Go or prebuilt binaries (recommended):**
+Install `mercury` directly with Go:
+
+```sh
+go install mercury.smadhur.dev/mercury@latest
+```
+
+Or download prebuilt CLI, Editor, and SDK archives from
+[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest).
+Then install system build dependencies (CMake, Ninja, Vulkan/MoltenVK, DXC)
 with:
 
 ```sh

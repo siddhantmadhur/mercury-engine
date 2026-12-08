@@ -155,7 +155,7 @@ ctest-build-job:
     - mkdir -p "$CARGO_HOME" "$MERCURY_CARGO_TARGET_DIR" "$GOCACHE" "$GOMODCACHE"
     - ccache --zero-stats
     - cargo fetch --manifest-path Cargo.toml --locked
-    - go -C cli mod download
+    - go mod download
     - cmake --preset release
     - cmake --build --preset check
     - ccache --show-stats
@@ -185,7 +185,7 @@ package-linux-job:
     - ARCH="$(go env GOARCH)"
     - ccache --zero-stats
     - cargo fetch --manifest-path Cargo.toml --locked
-    - go -C cli mod download
+    - go mod download
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
     - cmake --build build/release --target mercury_cli mercury_editor mercury_player
     - mkdir -p dist
@@ -226,7 +226,7 @@ package-macos-job:
     - VERSION="${VERSION#v}"
     - ARCH="$(go env GOARCH)"
     - cargo fetch --manifest-path Cargo.toml --locked
-    - go -C cli mod download
+    - go mod download
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
     - cmake --build build/release --target mercury_cli mercury_editor mercury_player
     - mkdir -p dist
@@ -283,6 +283,13 @@ pages:
       rm -rf public docs/doxygen
       (cat Doxyfile; printf '\nPROJECT_NUMBER = "%s"\nOUTPUT_DIRECTORY = .\nHTML_OUTPUT = public\n' "$VERSION") | doxygen -
       test -f public/index.html
+      # Publish Go vanity import metadata at https://mercury.smadhur.dev/mercury
+      # so `go install mercury.smadhur.dev/mercury@latest` resolves to GitLab.
+      mkdir -p public/mercury public/mercury/cli public/mercury/cli/cmd/mercury
+      cp docs/vanity/mercury/index.html public/mercury/index.html
+      cp docs/vanity/mercury/index.html public/mercury/cli/index.html
+      cp docs/vanity/mercury/index.html public/mercury/cli/cmd/mercury/index.html
+      test -f public/mercury/index.html
   artifacts:
     expire_in: 1 week
     paths:

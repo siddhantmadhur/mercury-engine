@@ -14,7 +14,13 @@
 
 ## Install {#cli_install}
 
-Download `mercury` from
+Install `mercury` with Go:
+
+```sh
+go install mercury.smadhur.dev/mercury@latest
+```
+
+Or download a prebuilt binary from
 [Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest)
 and put it on your `PATH`. Then run:
 

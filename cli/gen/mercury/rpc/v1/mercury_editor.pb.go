@@ -1175,7 +1175,7 @@ const file_mercury_editor_proto_rawDesc = "" +
 	"\rListResources\x12$.mercury.rpc.v1.ListResourcesRequest\x1a%.mercury.rpc.v1.ListResourcesResponse\x12Y\n" +
 	"\fReadResource\x12#.mercury.rpc.v1.ReadResourceRequest\x1a$.mercury.rpc.v1.ReadResourceResponse\x12U\n" +
 	"\rStreamConsole\x12$.mercury.rpc.v1.StreamConsoleRequest\x1a\x1c.mercury.rpc.v1.ConsoleEntry0\x01\x12W\n" +
-	"\x0eStreamPlayLogs\x12%.mercury.rpc.v1.StreamPlayLogsRequest\x1a\x1c.mercury.rpc.v1.ConsoleEntry0\x01B6Z4git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1;rpcv1b\x06proto3"
+	"\x0eStreamPlayLogs\x12%.mercury.rpc.v1.StreamPlayLogsRequest\x1a\x1c.mercury.rpc.v1.ConsoleEntry0\x01B:Z8mercury.smadhur.dev/mercury/cli/gen/mercury/rpc/v1;rpcv1b\x06proto3"
 
 var (
 	file_mercury_editor_proto_rawDescOnce sync.Once

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	rpcv1 "mercury.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"

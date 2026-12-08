@@ -45,6 +45,7 @@ connection. Everything you can do in the editor (editing scenes, building
 scripts, playtesting, capturing screenshots, packaging) can be scripted:
 
 ```sh
+go install mercury.smadhur.dev/mercury@latest   # install the CLI via Go
 mercury setup                                   # install the build toolchain
 mercury editor examples/pong/pong.mproj -d      # open a project in the editor
 mercury editor scene find --name 'Ball*'       # inspect the open scene
