@@ -262,9 +262,9 @@ release-job:
   script:
     - bash scripts/create_gitlab_release.sh dist
 
-# Builds Doxygen API documentation on tag releases and publishes it (along with
-# the CLI installer script) to GitLab Pages. Generated HTML stays purely in CI
-# artifacts (`public/`) and is never committed to the repository.
+# Builds Doxygen API documentation on tag releases and publishes it to GitLab
+# Pages. Generated HTML stays purely in CI artifacts (`public/`) and is never
+# committed to the repository.
 pages:
   tags: ['linux']
   stage: release
@@ -284,9 +284,6 @@ pages:
       rm -rf public docs/doxygen
       (cat Doxyfile; printf '\nPROJECT_NUMBER = "%s"\nOUTPUT_DIRECTORY = .\nHTML_OUTPUT = public\n' "$VERSION") | doxygen -
       test -f public/index.html
-      # Publish the CLI installer script at https://mercury.smadhur.dev/install.sh
-      cp scripts/install.sh public/install.sh
-      test -f public/install.sh
   artifacts:
     expire_in: 1 week
     paths:

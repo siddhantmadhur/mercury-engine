@@ -6,9 +6,9 @@
 # Installs the Mercury Engine CLI (`mercury`) from GitLab releases.
 #
 # Usage:
-#   curl -fsSL https://mercury.smadhur.dev/install.sh | bash
-#   curl -fsSL https://mercury.smadhur.dev/install.sh | bash -s -- 1.0-rc.3
-#   curl -fsSL https://mercury.smadhur.dev/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | bash
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
 
 set -euo pipefail
 

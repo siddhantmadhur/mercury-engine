@@ -13,7 +13,7 @@ C++20 component script.
 Install the `mercury` CLI on macOS (Apple Silicon) or Linux (`x86_64`):
 
 ```sh
-curl -fsSL https://mercury.smadhur.dev/install.sh | bash
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
 Or download prebuilt CLI, Editor, and SDK archives directly from

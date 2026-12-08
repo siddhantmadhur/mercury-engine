@@ -105,7 +105,7 @@ a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 Install the `mercury` CLI on macOS (Apple Silicon) or Linux (`x86_64`):
 
 ```sh
-curl -fsSL https://mercury.smadhur.dev/install.sh | bash
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
 The installer downloads the latest release archive from GitLab, verifies its
@@ -116,10 +116,10 @@ Optional overrides:
 
 ```sh
 # Install a specific release tag
-curl -fsSL https://mercury.smadhur.dev/install.sh | bash -s -- 1.0-rc.3
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
 
 # Install to a user-writable directory (no sudo)
-curl -fsSL https://mercury.smadhur.dev/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
 ```
 
 You can also download prebuilt CLI, Editor, and SDK archives manually from
@@ -148,7 +148,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 `CMAKE_OSX_DEPLOYMENT_TARGET` in `CMakeLists.txt`.
 
 ```sh
-curl -fsSL https://mercury.smadhur.dev/install.sh | bash  # install the mercury CLI
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
 mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Rust, Go, MoltenVK, Vulkan, DXC
 cmake --preset release
 cmake --build --preset release
@@ -180,7 +180,7 @@ mercury editor package --target editor --name "Mercury Editor" --zip
 ### Linux (X11 and Wayland)
 
 ```sh
-curl -fsSL https://mercury.smadhur.dev/install.sh | bash  # install the mercury CLI
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
 mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Rust, Go
 cmake --preset release
 cmake --build --preset release

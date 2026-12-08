@@ -45,7 +45,7 @@ connection. Everything you can do in the editor (editing scenes, building
 scripts, playtesting, capturing screenshots, packaging) can be scripted:
 
 ```sh
-curl -fsSL https://mercury.smadhur.dev/install.sh | bash  # install the CLI
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the CLI
 mercury setup                                   # install the build toolchain
 mercury editor examples/pong/pong.mproj -d      # open a project in the editor
 mercury editor scene find --name 'Ball*'       # inspect the open scene
