@@ -658,9 +658,21 @@ struct AudioSource {
   bool loop = false;
   bool play_on_awake = true;
   bool mute = false;
-  float spatial_blend = 0.0f;  // 0 = 2D, 1 = 3D
+  float spatial_blend = 0.0f;  // 0 = 2D, 1 = 3D (continuous)
   float min_distance = 1.0f;
   float max_distance = 500.0f;
+  std::string attenuation_model =
+      "inverse";  // none, inverse, linear, exponential
+  float rolloff_factor = 1.0f;
+  float min_gain = 0.0f;
+  float max_gain = 1.0f;
+  float pan = 0.0f;  // -1 left .. +1 right (2D)
+  float cone_inner_angle = 360.0f;
+  float cone_outer_angle = 360.0f;
+  float cone_outer_gain = 1.0f;
+  float doppler_factor = 1.0f;
+  bool stream = false;
+  std::string bus = "Master";
 
   void Reflect(Reflector& r) {
     r.Field("enabled", enabled);
@@ -673,11 +685,33 @@ struct AudioSource {
         .Tooltip("Play the clip when the scene starts");
     r.Field("mute", mute);
     r.Field("spatial_blend", spatial_blend)
-        .Tooltip("0 = 2D, 1 = 3D (fades with distance)");
+        .Tooltip("0 = 2D, 1 = 3D (continuous blend)");
     r.Field("min_distance", min_distance)
         .Tooltip("3D: full volume within this distance");
     r.Field("max_distance", max_distance)
         .Tooltip("3D: no more fading beyond this distance");
+    r.Field("attenuation_model", attenuation_model)
+        .Tooltip(
+            "3D distance attenuation curve (none, inverse, linear, "
+            "exponential)");
+    r.Field("rolloff_factor", rolloff_factor)
+        .Tooltip("3D attenuation rolloff multiplier");
+    r.Field("min_gain", min_gain).Tooltip("Minimum attenuation gain (0..1)");
+    r.Field("max_gain", max_gain).Tooltip("Maximum attenuation gain (0..1)");
+    r.Field("pan", pan).Tooltip("2D stereo pan (-1 left to +1 right)");
+    r.Field("cone_inner_angle", cone_inner_angle)
+        .Tooltip("Directional inner cone angle in degrees (360 = omni)");
+    r.Field("cone_outer_angle", cone_outer_angle)
+        .Tooltip("Directional outer cone angle in degrees");
+    r.Field("cone_outer_gain", cone_outer_gain)
+        .Tooltip("Gain outside the outer directional cone (0..1)");
+    r.Field("doppler_factor", doppler_factor)
+        .Tooltip("Doppler pitch shift strength (0 disables)");
+    r.Field("stream", stream)
+        .Tooltip(
+            "Stream long tracks from disk/pack instead of decoding to RAM");
+    r.Field("bus", bus)
+        .Tooltip("Mix bus (Master, Music, SFX, Ambience, UI, Voice, ...)");
   }
 
   // Runtime (play mode).
@@ -687,14 +721,26 @@ struct AudioSource {
   void UnPause();
   void PlayOneShot(const AssetRef& one_shot_clip, float volume_scale = 1.0f);
   bool IsPlaying() const;
+  float GetTime() const;
+  void SetTime(float seconds);
   void SetClip(const AssetRef& new_clip);
   void SetVolume(float new_volume);
+  void FadeVolume(float target_volume, float duration_seconds);
   void SetPitch(float new_pitch);
   void SetLoop(bool new_loop);
   void SetMute(bool new_mute);
+  void SetSpatialBlend(float blend);
+  void SetMinMaxDistance(float min_dist, float max_dist);
+  void SetAttenuationModel(const std::string& model);
+  void SetCone(float inner_deg, float outer_deg, float outer_gain);
+  void SetDopplerFactor(float factor);
+  void SetPan(float new_pan);
+  void SetBus(const std::string& bus_name);
 
   AudioSystem* audio_ = nullptr;
   uint32_t source_ = 0;
+  glm::vec3 last_world_pos_ = glm::vec3(0.0f);
+  bool has_last_pos_ = false;
 };
 
 class MapScene;
@@ -822,8 +868,17 @@ struct Animator {
  */
 struct AudioListener {
   bool enabled = true;
+  float volume = 1.0f;
+  bool paused = false;
+  float doppler_scale = 1.0f;
 
-  void Reflect(Reflector& r) { r.Field("enabled", enabled); }
+  void Reflect(Reflector& r) {
+    r.Field("enabled", enabled);
+    r.Field("volume", volume).Tooltip("Master listener volume multiplier");
+    r.Field("paused", paused).Tooltip("Pause all audio playback");
+    r.Field("doppler_scale", doppler_scale)
+        .Tooltip("Global Doppler velocity multiplier");
+  }
 };
 
 /**

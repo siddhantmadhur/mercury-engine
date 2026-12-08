@@ -239,6 +239,9 @@ void EditorScene::CloseProject() {
   input_actions_.SetProject(nullptr);
   animator_.SetProject(nullptr);
   lore_.SetProject(nullptr);
+  StopAudioPreview();
+  preview_audio_.reset();
+  preview_audio_source_ = 0;
   map_ = Map();
   map_path_.clear();
   undo_.clear();
@@ -1137,8 +1140,8 @@ void EditorScene::CreateAnimatorFile(const fs::path& dir) {
   fs::create_directories(dir, ec);
   fs::path file = dir / ("animator" + std::string(kAnimatorExtension));
   for (int i = 2; fs::exists(file); i++) {
-    file = dir / ("animator" + std::to_string(i) +
-                  std::string(kAnimatorExtension));
+    file = dir /
+           ("animator" + std::to_string(i) + std::string(kAnimatorExtension));
   }
   if (!Templates::CreateAnimatorController(file)) {
     console_.Error("Could not create " + file.string());
@@ -1147,6 +1150,64 @@ void EditorScene::CreateAnimatorFile(const fs::path& dir) {
   const std::string res_path = project->ToResPath(file);
   console_.Info("Created " + res_path);
   OpenInAnimator(res_path);
+}
+
+void EditorScene::PreviewAudioClip(const std::string& res_path, float volume,
+                                   float pitch) {
+  auto project = GetProject();
+  if (!project || res_path.empty()) return;
+  if (!preview_audio_) {
+    preview_audio_ = std::make_unique<AudioSystem>();
+    const bool no_device =
+        std::getenv("MERCURY_AUDIO") != nullptr &&
+        std::string_view(std::getenv("MERCURY_AUDIO")) == "none";
+    if (!preview_audio_->Initialize(
+            [project](std::string_view p) {
+              return project->Resolve(p).string();
+            },
+            no_device)) {
+      preview_audio_.reset();
+      return;
+    }
+    preview_audio_source_ = preview_audio_->CreateSource();
+  }
+  preview_audio_->Stop(preview_audio_source_);
+  preview_audio_->SetVolume(preview_audio_source_, volume);
+  preview_audio_->SetPitch(preview_audio_source_, pitch);
+  preview_audio_->SetClip(preview_audio_source_, res_path);
+  preview_audio_->Play(preview_audio_source_);
+}
+
+void EditorScene::StopAudioPreview() {
+  if (preview_audio_ && preview_audio_source_ != 0) {
+    preview_audio_->Stop(preview_audio_source_);
+  }
+}
+
+bool EditorScene::IsAudioPreviewPlaying() const {
+  return preview_audio_ && preview_audio_source_ != 0 &&
+         preview_audio_->IsPlaying(preview_audio_source_);
+}
+
+float EditorScene::GetAudioClipLength(const std::string& res_path) {
+  auto project = GetProject();
+  if (!project || res_path.empty()) return 0.0f;
+  if (!preview_audio_) {
+    preview_audio_ = std::make_unique<AudioSystem>();
+    const bool no_device =
+        std::getenv("MERCURY_AUDIO") != nullptr &&
+        std::string_view(std::getenv("MERCURY_AUDIO")) == "none";
+    if (!preview_audio_->Initialize(
+            [project](std::string_view p) {
+              return project->Resolve(p).string();
+            },
+            no_device)) {
+      preview_audio_.reset();
+      return 0.0f;
+    }
+    preview_audio_source_ = preview_audio_->CreateSource();
+  }
+  return preview_audio_->GetClipLength(res_path);
 }
 
 void EditorScene::CreateInputActionsFile(const fs::path& dir) {

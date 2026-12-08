@@ -171,6 +171,7 @@ class Behaviour {
   }
   PhysicsEngine& Physics() const { return scene_->Physics(); }
   AssetDatabase& Assets() const { return scene_->Assets(); }
+  AudioSystem* Audio() const { return scene_->GetAudio(); }
   void Quit() const { scene_->QuitScene(); }
   // Replaces the scene with another map at the start of the next frame,
   // e.g. LoadMap("res://maps/level2.mmap").

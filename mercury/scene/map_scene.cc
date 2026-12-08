@@ -1362,24 +1362,46 @@ void MapScene::UpdateFrameSystems(float dt) {
   }
 
   if (AudioSystem* audio = GetAudio()) {
+    const float inv_dt = dt > 1e-5f ? (1.0f / dt) : 0.0f;
+    float doppler_scale = 1.0f;
     // The listener follows the first enabled AudioListener.
     for (kEntityId entity : entities_) {
       auto listener = object_manager_->GetProperty<AudioListener>(entity);
       if (!listener || !listener->enabled || !IsActiveInHierarchy(entity))
         continue;
       auto transform = object_manager_->GetProperty<Transform>(entity);
+      const glm::vec3 pos = transform->GetPosition();
       const glm::quat rotation = transform->GetRotationQuat();
-      audio->SetListener(transform->GetPosition(),
-                         rotation * glm::vec3(0, 0, -1),
-                         rotation * glm::vec3(0, 1, 0));
+      const glm::vec3 vel =
+          has_last_listener_pos_
+              ? (pos - last_listener_pos_) * inv_dt * listener->doppler_scale
+              : glm::vec3(0.0f);
+      last_listener_pos_ = pos;
+      has_last_listener_pos_ = true;
+      doppler_scale = listener->doppler_scale;
+      audio->SetMasterVolume(listener->volume);
+      audio->SetPaused(listener->paused);
+      audio->SetListener(pos, rotation * glm::vec3(0, 0, -1),
+                         rotation * glm::vec3(0, 1, 0), vel);
       break;
     }
     auto view = GetRegistry().view<AudioSource, Transform>();
     for (auto [entity, source, transform] : view.each()) {
-      if (source.spatial_blend > 0.5f)
-        audio->SetPosition(source.source_, transform.GetPosition());
+      if (source.spatial_blend > 0.001f) {
+        const glm::vec3 pos = transform.GetPosition();
+        const glm::quat rot = transform.GetRotationQuat();
+        const glm::vec3 vel =
+            source.has_last_pos_
+                ? (pos - source.last_world_pos_) * inv_dt * doppler_scale
+                : glm::vec3(0.0f);
+        source.last_world_pos_ = pos;
+        source.has_last_pos_ = true;
+        audio->SetPosition(source.source_, pos);
+        audio->SetDirection(source.source_, rot * glm::vec3(0, 0, -1));
+        audio->SetVelocity(source.source_, vel);
+      }
     }
-    audio->Update();
+    audio->Update(dt);
   }
 }
 

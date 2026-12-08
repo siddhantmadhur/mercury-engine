@@ -518,6 +518,8 @@ class MapScene : public GameScene {
   UI::UISystem ui_;
   std::unique_ptr<InputActionAsset> input_actions_;
   std::unique_ptr<AudioSystem> audio_;
+  glm::vec3 last_listener_pos_{0.0f};
+  bool has_last_listener_pos_ = false;
   void OnAudioSourceDestroyed(entt::registry& registry, kEntityId entity);
   // Connects an Animator to the model it animates.
   void SetupAnimator(kEntityId entity);

@@ -292,6 +292,13 @@ class EditorScene : public MapScene {
   void CreateInputActionsFile(const std::filesystem::path& dir);
   void CreateAnimatorFile(const std::filesystem::path& dir);
   void CreateUIFile(const std::filesystem::path& dir, const std::string& kind);
+
+  // Editor-side audio clip auditioning (lazily initializes a miniaudio device).
+  void PreviewAudioClip(const std::string& res_path, float volume = 1.0f,
+                        float pitch = 1.0f);
+  void StopAudioPreview();
+  bool IsAudioPreviewPlaying() const;
+  float GetAudioClipLength(const std::string& res_path);
   bool BuildGame(const std::string& output_str);
   bool BuildGame(const std::string& output_str,
                  const ReleaseBuild::Options& options);
@@ -477,6 +484,9 @@ class EditorScene : public MapScene {
   InputActionsWindow input_actions_{console_};
   AnimatorWindow animator_{console_};
   LoreVcs lore_{console_, settings_};
+  // Lazily initialized editor-side audio engine for clip auditioning.
+  std::unique_ptr<AudioSystem> preview_audio_;
+  AudioSystem::SourceId preview_audio_source_ = 0;
   // The local gRPC server host; declared after console_ so its reference is
   // valid.
   RpcHost rpc_{*this, console_};

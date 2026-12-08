@@ -5,410 +5,649 @@
 #include "audio_system.h"
 
 #include <algorithm>
-#include <cstddef>
-#include <cstring>
-#include <vector>
+#include <cmath>
+#include <cstdlib>
 
 #include "debugger/debugger.h"
-#include "miniaudio/miniaudio.h"
 #include "os/filesystem.h"
+#include "serialization/mtext.h"
 
 namespace Mercury {
 
-namespace {
+// ------------------------------------------------ AudioParameterMapping ---
 
-// miniaudio's VFS over os::ReadBytes: files are read whole into memory.
-struct MemoryFile {
-  std::vector<uint8_t> data;
-  size_t cursor = 0;
-};
-
-struct Vfs {
-  ma_vfs_callbacks callbacks;
-};
-// miniaudio recovers the ma_vfs pointer as if the callbacks were the whole
-// object, so this layout is part of the ABI.
-static_assert(offsetof(Vfs, callbacks) == 0,
-              "ma_vfs_callbacks must be the first member of AudioSystem::Vfs");
-
-ma_result VfsOpen(ma_vfs*, const char* path, ma_uint32 mode,
-                  ma_vfs_file* file) {
-  if (mode & MA_OPEN_MODE_WRITE) return MA_ACCESS_DENIED;
-  auto bytes = os::ReadBytes(path);
-  if (!bytes) return MA_DOES_NOT_EXIST;
-  auto* memory = new MemoryFile{std::move(*bytes), 0};
-  *file = memory;
-  return MA_SUCCESS;
-}
-
-ma_result VfsOpenW(ma_vfs*, const wchar_t*, ma_uint32, ma_vfs_file*) {
-  return MA_NOT_IMPLEMENTED;
-}
-
-ma_result VfsClose(ma_vfs*, ma_vfs_file file) {
-  delete static_cast<MemoryFile*>(file);
-  return MA_SUCCESS;
-}
-
-ma_result VfsRead(ma_vfs*, ma_vfs_file file, void* dst, size_t bytes,
-                  size_t* read) {
-  auto* memory = static_cast<MemoryFile*>(file);
-  // The cursor never passes the end (Seek refuses), but a subtraction that
-  // wrapped would turn into an unbounded memcpy, so don't rely on it.
-  const size_t available = memory->cursor <= memory->data.size()
-                               ? memory->data.size() - memory->cursor
-                               : 0;
-  const size_t count = std::min(bytes, available);
-  if (count > 0) {
-    std::memcpy(dst, memory->data.data() + memory->cursor, count);
+float AudioParameterMapping::Evaluate(float value) const {
+  if (curve.empty()) return value;
+  if (curve.size() == 1 || value <= curve.front().first) {
+    return curve.front().second;
   }
-  memory->cursor += count;
-  if (read) *read = count;
-  return count == 0 && bytes > 0 ? MA_AT_END : MA_SUCCESS;
+  if (value >= curve.back().first) return curve.back().second;
+  for (size_t i = 0; i + 1 < curve.size(); ++i) {
+    const auto [x0, y0] = curve[i];
+    const auto [x1, y1] = curve[i + 1];
+    if (value >= x0 && value <= x1) {
+      const float span = x1 - x0;
+      const float t = span > 1e-6f ? (value - x0) / span : 0.0f;
+      return y0 + (y1 - y0) * std::clamp(t, 0.0f, 1.0f);
+    }
+  }
+  return curve.back().second;
 }
 
-ma_result VfsWrite(ma_vfs*, ma_vfs_file, const void*, size_t, size_t*) {
-  return MA_ACCESS_DENIED;
+// ------------------------------------------------- AudioBackendRegistry ---
+
+AudioBackendRegistry::AudioBackendRegistry() {
+  factories_["miniaudio"] = &CreateMiniaudioBackend;
+  factories_["null"] = &CreateNullAudioBackend;
 }
 
-ma_result VfsSeek(ma_vfs*, ma_vfs_file file, ma_int64 offset,
-                  ma_seek_origin origin) {
-  auto* memory = static_cast<MemoryFile*>(file);
-  ma_int64 target = offset;
-  if (origin == ma_seek_origin_current)
-    target = static_cast<ma_int64>(memory->cursor) + offset;
-  if (origin == ma_seek_origin_end)
-    target = static_cast<ma_int64>(memory->data.size()) + offset;
-  if (target < 0 || target > static_cast<ma_int64>(memory->data.size()))
-    return MA_BAD_SEEK;
-  memory->cursor = static_cast<size_t>(target);
-  return MA_SUCCESS;
+AudioBackendRegistry& AudioBackendRegistry::Instance() {
+  static AudioBackendRegistry registry;
+  return registry;
 }
 
-ma_result VfsTell(ma_vfs*, ma_vfs_file file, ma_int64* cursor) {
-  *cursor = static_cast<ma_int64>(static_cast<MemoryFile*>(file)->cursor);
-  return MA_SUCCESS;
+void AudioBackendRegistry::Register(std::string name, Factory factory) {
+  if (name.empty() || !factory) return;
+  factories_[std::move(name)] = std::move(factory);
 }
 
-ma_result VfsInfo(ma_vfs*, ma_vfs_file file, ma_file_info* info) {
-  info->sizeInBytes = static_cast<MemoryFile*>(file)->data.size();
-  return MA_SUCCESS;
+void AudioBackendRegistry::SetPreferred(std::string name) {
+  if (!name.empty()) preferred_ = std::move(name);
 }
 
-}  // namespace
+std::unique_ptr<IAudioBackend> AudioBackendRegistry::Create(
+    std::string_view name) const {
+  std::string chosen(name);
+  if (chosen.empty()) {
+    if (const char* env = std::getenv("MERCURY_AUDIO_BACKEND"); env && *env) {
+      chosen = env;
+    } else {
+      chosen = preferred_;
+    }
+  }
+  if (auto it = factories_.find(chosen); it != factories_.end()) {
+    return it->second();
+  }
+  if (auto it = factories_.find("miniaudio"); it != factories_.end()) {
+    return it->second();
+  }
+  return CreateNullAudioBackend();
+}
 
-struct AudioSystem::Engine {
-  Vfs vfs;
-  ma_resource_manager resource_manager;
-  ma_engine engine;
-  bool resource_manager_ready = false;
-};
+std::vector<std::string> AudioBackendRegistry::AvailableBackends() const {
+  std::vector<std::string> names;
+  names.reserve(factories_.size());
+  for (const auto& [k, _] : factories_) names.push_back(k);
+  return names;
+}
 
-struct AudioSystem::Sound {
-  ma_sound sound;
-};
-
-struct AudioSystem::Source {
-  std::string clip;
-  std::unique_ptr<Sound> main;
-  std::list<std::unique_ptr<Sound>> one_shots;
-  float volume = 1.0f;
-  float pitch = 1.0f;
-  bool loop = false;
-  bool mute = false;
-  float spatial_blend = 0.0f;
-  float min_distance = 1.0f;
-  float max_distance = 500.0f;
-  glm::vec3 position = glm::vec3(0.0f);
-};
+// ---------------------------------------------------------- AudioSystem ---
 
 AudioSystem::AudioSystem() = default;
 
-AudioSystem::~AudioSystem() {
-  for (auto& [id, source] : sources_) {
-    if (source->main) ma_sound_uninit(&source->main->sound);
-    for (auto& shot : source->one_shots) ma_sound_uninit(&shot->sound);
-  }
-  sources_.clear();
-  if (engine_) {
-    ma_engine_uninit(&engine_->engine);
-    if (engine_->resource_manager_ready)
-      ma_resource_manager_uninit(&engine_->resource_manager);
-  }
-}
+AudioSystem::AudioSystem(std::unique_ptr<IAudioBackend> backend)
+    : backend_(std::move(backend)) {}
 
-bool AudioSystem::Initialize(Resolver resolver, bool no_device) {
+AudioSystem::~AudioSystem() = default;
+
+bool AudioSystem::Initialize(Resolver resolver, bool no_device,
+                             std::string_view backend_name) {
   resolver_ = std::move(resolver);
-  auto engine = std::make_unique<Engine>();
-  engine->vfs.callbacks = {VfsOpen,  VfsOpenW, VfsClose, VfsRead,
-                           VfsWrite, VfsSeek,  VfsTell,  VfsInfo};
-
-  ma_resource_manager_config rm_config = ma_resource_manager_config_init();
-  rm_config.pVFS = &engine->vfs;
-  rm_config.decodedFormat = ma_format_f32;
-  // Decoding happens on the calling thread; clips here are short.
-  rm_config.jobThreadCount = 0;
-  rm_config.flags = MA_RESOURCE_MANAGER_FLAG_NO_THREADING;
-  if (ma_resource_manager_init(&rm_config, &engine->resource_manager) !=
-      MA_SUCCESS) {
-    PDebug::warn("Audio: could not create the resource manager; sound is off");
+  if (!backend_) {
+    backend_ = AudioBackendRegistry::Instance().Create(backend_name);
+  }
+  if (!backend_ || !backend_->Initialize(resolver_, no_device)) {
+    backend_.reset();
     return false;
   }
-  engine->resource_manager_ready = true;
-
-  ma_engine_config config = ma_engine_config_init();
-  config.pResourceManager = &engine->resource_manager;
-  if (no_device) {
-    config.noDevice = MA_TRUE;
-    config.channels = 2;
-    config.sampleRate = 48000;
+  buses_.clear();
+  EnsureBusRecord("Master", "");
+  for (const char* b : {"Music", "SFX", "Ambience", "UI", "Voice"}) {
+    EnsureBusRecord(b, "Master");
   }
-  if (ma_engine_init(&config, &engine->engine) != MA_SUCCESS) {
-    PDebug::warn("Audio: no playback device; sound is off");
-    ma_resource_manager_uninit(&engine->resource_manager);
-    return false;
-  }
-  ma_engine_listener_set_world_up(&engine->engine, 0, 0.0f, 1.0f, 0.0f);
-  engine_ = std::move(engine);
   return true;
 }
 
 AudioSystem::SourceId AudioSystem::CreateSource() {
-  const SourceId id = next_id_++;
-  sources_[id] = std::make_unique<Source>();
+  if (!backend_) return 0;
+  const SourceId id = backend_->CreateSource();
+  source_spatial_[id] = AudioSpatialConfig{};
   return id;
 }
 
 void AudioSystem::DestroySource(SourceId id) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  if (it->second->main) ma_sound_uninit(&it->second->main->sound);
-  for (auto& shot : it->second->one_shots) ma_sound_uninit(&shot->sound);
-  sources_.erase(it);
-}
-
-AudioSystem::Sound* AudioSystem::NewSound(std::string_view res_path) {
-  if (!engine_ || res_path.empty()) return nullptr;
-  const std::string file =
-      resolver_ ? resolver_(res_path) : std::string(res_path);
-  auto sound = std::make_unique<Sound>();
-  const ma_uint32 flags = MA_SOUND_FLAG_DECODE;
-  if (ma_sound_init_from_file(&engine_->engine, file.c_str(), flags, nullptr,
-                              nullptr, &sound->sound) != MA_SUCCESS) {
-    PDebug::warn("Audio: could not load {}", res_path);
-    return nullptr;
-  }
-  return sound.release();
-}
-
-void AudioSystem::Apply(Source& source, Sound& sound) const {
-  ma_sound_set_volume(&sound.sound, source.mute ? 0.0f : source.volume);
-  ma_sound_set_pitch(&sound.sound, std::max(source.pitch, 0.01f));
-  const bool spatial = source.spatial_blend > 0.5f;
-  ma_sound_set_spatialization_enabled(&sound.sound,
-                                      spatial ? MA_TRUE : MA_FALSE);
-  if (spatial) {
-    // Unity's default rolloff is logarithmic between min and max distance.
-    ma_sound_set_attenuation_model(&sound.sound, ma_attenuation_model_inverse);
-    ma_sound_set_min_distance(&sound.sound, source.min_distance);
-    ma_sound_set_max_distance(&sound.sound, source.max_distance);
-    ma_sound_set_position(&sound.sound, source.position.x, source.position.y,
-                          source.position.z);
-  }
+  source_spatial_.erase(id);
+  if (backend_) backend_->DestroySource(id);
 }
 
 void AudioSystem::SetClip(SourceId id, std::string_view res_path) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  Source& source = *it->second;
-  if (source.clip == res_path && source.main) return;
-  if (source.main) ma_sound_uninit(&source.main->sound);
-  source.main.reset();
-  source.clip = std::string(res_path);
-  if (Sound* sound = NewSound(res_path)) {
-    source.main.reset(sound);
-    ma_sound_set_looping(&sound->sound, source.loop ? MA_TRUE : MA_FALSE);
-    Apply(source, *sound);
-  }
+  if (backend_) backend_->SetClip(id, res_path);
+}
+
+void AudioSystem::SetStream(SourceId id, bool stream) {
+  if (backend_) backend_->SetStream(id, stream);
+}
+
+void AudioSystem::SetBus(SourceId id, std::string_view bus_name) {
+  if (!backend_) return;
+  const std::string target =
+      bus_name.empty() ? "Master" : std::string(bus_name);
+  if (!buses_.contains(target)) CreateBus(target, "Master");
+  backend_->SetBus(id, target);
 }
 
 void AudioSystem::Play(SourceId id) {
-  auto it = sources_.find(id);
-  if (it == sources_.end() || !it->second->main) return;
-  ma_sound& sound = it->second->main->sound;
-  ma_sound_seek_to_pcm_frame(&sound, 0);
-  ma_sound_start(&sound);
+  if (backend_) backend_->Play(id);
 }
 
 void AudioSystem::Stop(SourceId id) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  if (it->second->main) {
-    ma_sound_stop(&it->second->main->sound);
-    ma_sound_seek_to_pcm_frame(&it->second->main->sound, 0);
-  }
-  // Unity's Stop also cuts one-shots short.
-  for (auto& shot : it->second->one_shots) ma_sound_stop(&shot->sound);
+  if (backend_) backend_->Stop(id);
 }
 
 void AudioSystem::Pause(SourceId id) {
-  auto it = sources_.find(id);
-  if (it != sources_.end() && it->second->main)
-    ma_sound_stop(&it->second->main->sound);
+  if (backend_) backend_->Pause(id);
 }
 
 void AudioSystem::UnPause(SourceId id) {
-  auto it = sources_.find(id);
-  if (it != sources_.end() && it->second->main)
-    ma_sound_start(&it->second->main->sound);
+  if (backend_) backend_->UnPause(id);
 }
 
 void AudioSystem::PlayOneShot(SourceId id, std::string_view res_path,
                               float volume_scale) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  Source& source = *it->second;
-  std::unique_ptr<Sound> owned(NewSound(res_path));
-  if (!owned) return;
-  Sound* sound = owned.get();
-  // Track it before it starts so the list owns it from here on. Sound has no
-  // destructor, so a failed push_back must tear the sound down by hand.
-  try {
-    source.one_shots.push_back(std::move(owned));
-  } catch (...) {
-    ma_sound_uninit(&sound->sound);
-    throw;
-  }
-  Apply(source, *sound);
-  ma_sound_set_volume(&sound->sound,
-                      source.mute ? 0.0f : source.volume * volume_scale);
-  ma_sound_start(&sound->sound);
+  if (backend_) backend_->PlayOneShot(id, res_path, volume_scale);
 }
 
 bool AudioSystem::IsPlaying(SourceId id) const {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return false;
-  const Source& source = *it->second;
-  if (source.main && ma_sound_is_playing(&source.main->sound)) return true;
-  for (const auto& shot : source.one_shots) {
-    if (ma_sound_is_playing(&shot->sound) && !ma_sound_at_end(&shot->sound))
-      return true;
-  }
-  return false;
+  return backend_ && backend_->IsPlaying(id);
 }
 
 float AudioSystem::GetTime(SourceId id) const {
-  auto it = sources_.find(id);
-  if (it == sources_.end() || !it->second->main) return 0.0f;
-  float cursor = 0.0f;
-  ma_sound_get_cursor_in_seconds(&it->second->main->sound, &cursor);
-  return cursor;
+  return backend_ ? backend_->GetTime(id) : 0.0f;
+}
+
+void AudioSystem::SetTime(SourceId id, float seconds) {
+  if (backend_) backend_->SetTime(id, seconds);
 }
 
 void AudioSystem::SetVolume(SourceId id, float volume) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  it->second->volume = volume;
-  if (it->second->main) Apply(*it->second, *it->second->main);
+  if (backend_) backend_->SetVolume(id, volume);
+}
+
+void AudioSystem::FadeVolume(SourceId id, float target_volume,
+                             float duration_seconds) {
+  if (backend_) backend_->FadeVolume(id, target_volume, duration_seconds);
+}
+
+void AudioSystem::Crossfade(SourceId from, SourceId to, float duration_seconds,
+                            float target_volume) {
+  if (!backend_) return;
+  backend_->FadeVolume(from, 0.0f, duration_seconds);
+  backend_->SetVolume(to, 0.0f);
+  if (!backend_->IsPlaying(to)) backend_->Play(to);
+  backend_->FadeVolume(to, target_volume, duration_seconds);
 }
 
 void AudioSystem::SetPitch(SourceId id, float pitch) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  it->second->pitch = pitch;
-  if (it->second->main) Apply(*it->second, *it->second->main);
-  for (auto& shot : it->second->one_shots) {
-    ma_sound_set_pitch(&shot->sound, std::max(pitch, 0.01f));
-  }
+  if (backend_) backend_->SetPitch(id, pitch);
 }
 
 void AudioSystem::SetLoop(SourceId id, bool loop) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  it->second->loop = loop;
-  if (it->second->main) {
-    ma_sound_set_looping(&it->second->main->sound, loop ? MA_TRUE : MA_FALSE);
-  }
+  if (backend_) backend_->SetLoop(id, loop);
 }
 
 void AudioSystem::SetMute(SourceId id, bool mute) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  it->second->mute = mute;
-  if (it->second->main) Apply(*it->second, *it->second->main);
+  if (backend_) backend_->SetMute(id, mute);
 }
 
 void AudioSystem::SetSpatial(SourceId id, float spatial_blend,
                              float min_distance, float max_distance) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  Source& source = *it->second;
-  source.spatial_blend = spatial_blend;
-  source.min_distance = std::max(min_distance, 0.01f);
-  source.max_distance = std::max(max_distance, source.min_distance);
-  if (source.main) Apply(source, *source.main);
+  AudioSpatialConfig& cfg = source_spatial_[id];
+  cfg.spatial_blend = spatial_blend;
+  cfg.min_distance = min_distance;
+  cfg.max_distance = max_distance;
+  if (backend_) backend_->SetSpatialConfig(id, cfg);
+}
+
+void AudioSystem::SetSpatialConfig(SourceId id,
+                                   const AudioSpatialConfig& config) {
+  source_spatial_[id] = config;
+  if (backend_) backend_->SetSpatialConfig(id, config);
 }
 
 void AudioSystem::SetPosition(SourceId id, glm::vec3 position) {
-  auto it = sources_.find(id);
-  if (it == sources_.end()) return;
-  Source& source = *it->second;
-  source.position = position;
-  if (source.spatial_blend <= 0.5f) return;
-  if (source.main)
-    ma_sound_set_position(&source.main->sound, position.x, position.y,
-                          position.z);
-  for (auto& shot : source.one_shots) {
-    ma_sound_set_position(&shot->sound, position.x, position.y, position.z);
-  }
+  if (backend_) backend_->SetPosition(id, position);
+}
+
+void AudioSystem::SetDirection(SourceId id, glm::vec3 direction) {
+  if (backend_) backend_->SetDirection(id, direction);
+}
+
+void AudioSystem::SetVelocity(SourceId id, glm::vec3 velocity) {
+  if (backend_) backend_->SetVelocity(id, velocity);
 }
 
 void AudioSystem::SetListener(glm::vec3 position, glm::vec3 forward,
-                              glm::vec3 up) {
-  if (!engine_) return;
-  ma_engine_listener_set_position(&engine_->engine, 0, position.x, position.y,
-                                  position.z);
-  ma_engine_listener_set_direction(&engine_->engine, 0, forward.x, forward.y,
-                                   forward.z);
-  ma_engine_listener_set_world_up(&engine_->engine, 0, up.x, up.y, up.z);
+                              glm::vec3 up, glm::vec3 velocity) {
+  if (backend_) backend_->SetListener(position, forward, up, velocity);
+}
+
+void AudioSystem::SetListenerCone(float inner_deg, float outer_deg,
+                                  float outer_gain) {
+  if (backend_) backend_->SetListenerCone(inner_deg, outer_deg, outer_gain);
 }
 
 void AudioSystem::SetPaused(bool paused) {
-  if (!engine_ || paused == paused_) return;
-  paused_ = paused;
-  if (paused) {
-    ma_engine_stop(&engine_->engine);
-  } else {
-    ma_engine_start(&engine_->engine);
-  }
+  if (backend_) backend_->SetPaused(paused);
 }
 
 void AudioSystem::SetMasterVolume(float volume) {
-  if (engine_) ma_engine_set_volume(&engine_->engine, volume);
+  if (backend_) backend_->SetMasterVolume(volume);
 }
 
-void AudioSystem::Update() {
-  for (auto& [id, source] : sources_) {
-    for (auto it = source->one_shots.begin(); it != source->one_shots.end();) {
-      if (ma_sound_at_end(&(*it)->sound) ||
-          !ma_sound_is_playing(&(*it)->sound)) {
-        ma_sound_uninit(&(*it)->sound);
-        it = source->one_shots.erase(it);
-      } else {
-        ++it;
-      }
+// ----------------------------------------------------------------- Buses ---
+
+AudioBusState& AudioSystem::EnsureBusRecord(std::string_view name,
+                                            std::string_view parent) {
+  const std::string key(name);
+  auto it = buses_.find(key);
+  if (it != buses_.end()) return it->second;
+  AudioBusState state;
+  state.name = key;
+  state.parent = std::string(parent);
+  auto [inserted, _] = buses_.emplace(key, std::move(state));
+  return inserted->second;
+}
+
+void AudioSystem::PushBusToBackend(const AudioBusState& state) {
+  if (backend_) backend_->ApplyBusState(state);
+}
+
+bool AudioSystem::CreateBus(std::string_view name, std::string_view parent) {
+  if (name.empty()) return false;
+  const std::string p = (name == "Master")
+                            ? ""
+                            : (parent.empty() ? "Master" : std::string(parent));
+  if (!p.empty() && !buses_.contains(p)) CreateBus(p, "Master");
+  auto& bus = EnsureBusRecord(name, p);
+  if (backend_ && !backend_->CreateBus(bus.name, bus.parent)) return false;
+  PushBusToBackend(bus);
+  return true;
+}
+
+std::vector<std::string> AudioSystem::BusNames() const {
+  std::vector<std::string> names;
+  names.reserve(buses_.size());
+  for (const auto& [k, _] : buses_) names.push_back(k);
+  return names;
+}
+
+const AudioBusState* AudioSystem::GetBus(std::string_view name) const {
+  auto it = buses_.find(name);
+  return it != buses_.end() ? &it->second : nullptr;
+}
+
+void AudioSystem::SetBusVolume(std::string_view bus_name, float volume,
+                               float fade_seconds) {
+  if (bus_name.empty() || !std::isfinite(volume)) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  const float target = std::max(0.0f, volume);
+  if (fade_seconds > 1e-4f) {
+    bus_fades_[bus.name] = BusFade{bus.volume, target, 0.0f, fade_seconds};
+  } else {
+    bus_fades_.erase(bus.name);
+    bus.volume = target;
+    PushBusToBackend(bus);
+  }
+}
+
+float AudioSystem::GetBusVolume(std::string_view bus_name) const {
+  if (const auto* b = GetBus(bus_name)) return b->volume;
+  return 1.0f;
+}
+
+void AudioSystem::SetBusPitch(std::string_view bus_name, float pitch) {
+  if (bus_name.empty() || !std::isfinite(pitch)) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.pitch = std::max(0.01f, pitch);
+  PushBusToBackend(bus);
+}
+
+void AudioSystem::SetBusPan(std::string_view bus_name, float pan) {
+  if (bus_name.empty() || !std::isfinite(pan)) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.pan = std::clamp(pan, -1.0f, 1.0f);
+  PushBusToBackend(bus);
+}
+
+void AudioSystem::SetBusMute(std::string_view bus_name, bool mute) {
+  if (bus_name.empty()) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.mute = mute;
+  PushBusToBackend(bus);
+}
+
+void AudioSystem::SetBusPaused(std::string_view bus_name, bool paused) {
+  if (bus_name.empty()) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.paused = paused;
+  PushBusToBackend(bus);
+}
+
+void AudioSystem::SetBusLowPass(std::string_view bus_name, float cutoff_hz) {
+  if (bus_name.empty() || !std::isfinite(cutoff_hz)) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.lowpass_hz = std::max(0.0f, cutoff_hz);
+  PushBusToBackend(bus);
+}
+
+void AudioSystem::SetBusHighPass(std::string_view bus_name, float cutoff_hz) {
+  if (bus_name.empty() || !std::isfinite(cutoff_hz)) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.highpass_hz = std::max(0.0f, cutoff_hz);
+  PushBusToBackend(bus);
+}
+
+void AudioSystem::SetBusReverb(std::string_view bus_name, float wet,
+                               float room_size, float damping) {
+  if (bus_name.empty() || !std::isfinite(wet)) return;
+  if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+  AudioBusState& bus = EnsureBusRecord(bus_name);
+  bus.reverb_wet = std::clamp(wet, 0.0f, 1.0f);
+  if (std::isfinite(room_size)) {
+    bus.reverb_room_size = std::clamp(room_size, 0.0f, 1.0f);
+  }
+  if (std::isfinite(damping)) {
+    bus.reverb_damping = std::clamp(damping, 0.0f, 1.0f);
+  }
+  PushBusToBackend(bus);
+}
+
+// ------------------------------------------------------------- Snapshots ---
+
+void AudioSystem::DefineSnapshot(AudioSnapshot snapshot) {
+  if (snapshot.name.empty()) return;
+  snapshots_[snapshot.name] = std::move(snapshot);
+}
+
+bool AudioSystem::TransitionToSnapshot(std::string_view name,
+                                       float duration_seconds) {
+  auto it = snapshots_.find(name);
+  if (it == snapshots_.end()) return false;
+  active_snapshot_ = std::string(name);
+  const AudioSnapshot& target = it->second;
+  if (duration_seconds <= 1e-4f) {
+    active_blend_.reset();
+    for (const auto& [bus_name, bt] : target.buses) {
+      if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+      AudioBusState& b = EnsureBusRecord(bus_name);
+      if (bt.set_volume) b.volume = std::max(0.0f, bt.volume);
+      if (bt.set_pitch) b.pitch = std::max(0.01f, bt.pitch);
+      if (bt.set_lowpass_hz) b.lowpass_hz = std::max(0.0f, bt.lowpass_hz);
+      if (bt.set_highpass_hz) b.highpass_hz = std::max(0.0f, bt.highpass_hz);
+      if (bt.set_reverb_wet)
+        b.reverb_wet = std::clamp(bt.reverb_wet, 0.0f, 1.0f);
+      PushBusToBackend(b);
+    }
+    return true;
+  }
+  auto blend = std::make_unique<SnapshotBlend>();
+  blend->target_name = active_snapshot_;
+  blend->duration = duration_seconds;
+  blend->target = target;
+  for (const auto& [bus_name, _] : target.buses) {
+    if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
+    blend->start_states[bus_name] = EnsureBusRecord(bus_name);
+  }
+  active_blend_ = std::move(blend);
+  return true;
+}
+
+// ------------------------------------------------------------ Parameters ---
+
+void AudioSystem::AddParameterMapping(AudioParameterMapping mapping) {
+  if (mapping.parameter.empty() || mapping.bus.empty()) return;
+  std::sort(mapping.curve.begin(), mapping.curve.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  mappings_.push_back(std::move(mapping));
+}
+
+void AudioSystem::SetParameter(std::string_view name, float value) {
+  if (name.empty() || !std::isfinite(value)) return;
+  parameters_[std::string(name)] = value;
+  ApplyParameterMappings(name);
+}
+
+float AudioSystem::GetParameter(std::string_view name) const {
+  auto it = parameters_.find(name);
+  return it != parameters_.end() ? it->second : 0.0f;
+}
+
+void AudioSystem::ApplyParameterMappings(std::string_view parameter_name) {
+  const float val = GetParameter(parameter_name);
+  for (const auto& m : mappings_) {
+    if (m.parameter != parameter_name) continue;
+    const float out = m.Evaluate(val);
+    switch (m.target) {
+      case AudioParameterTarget::kBusVolume:
+        SetBusVolume(m.bus, out);
+        break;
+      case AudioParameterTarget::kBusPitch:
+        SetBusPitch(m.bus, out);
+        break;
+      case AudioParameterTarget::kBusLowPassHz:
+        SetBusLowPass(m.bus, out);
+        break;
+      case AudioParameterTarget::kBusHighPassHz:
+        SetBusHighPass(m.bus, out);
+        break;
+      case AudioParameterTarget::kBusReverbWet:
+        SetBusReverb(m.bus, out);
+        break;
     }
   }
 }
 
+// ----------------------------------------------------------- Mixer asset ---
+
+bool AudioSystem::LoadMixerFromString(std::string_view text,
+                                      std::string* error) {
+  mtext::Document doc;
+  mtext::ParseError perr;
+  if (!mtext::Parse(text, doc, &perr)) {
+    if (error) *error = perr.ToString();
+    return false;
+  }
+  for (const auto& section : doc.sections) {
+    if (section.tag == "bus") {
+      const std::string name = mtext::GetStringKey(section, "name");
+      if (name.empty()) continue;
+      const std::string parent =
+          mtext::GetStringKey(section, "parent", "Master");
+      CreateBus(name, name == "Master" ? "" : parent);
+      SetBusVolume(
+          name, static_cast<float>(mtext::GetFloatKey(section, "volume", 1.0)));
+      SetBusPitch(
+          name, static_cast<float>(mtext::GetFloatKey(section, "pitch", 1.0)));
+      SetBusPan(name,
+                static_cast<float>(mtext::GetFloatKey(section, "pan", 0.0)));
+      SetBusMute(name, mtext::GetBoolKey(section, "mute", false));
+      SetBusLowPass(name, static_cast<float>(
+                              mtext::GetFloatKey(section, "lowpass_hz", 0.0)));
+      SetBusHighPass(name, static_cast<float>(mtext::GetFloatKey(
+                               section, "highpass_hz", 0.0)));
+      const float rwet =
+          static_cast<float>(mtext::GetFloatKey(section, "reverb_wet", 0.0));
+      if (rwet > 0.0f) {
+        SetBusReverb(name, rwet,
+                     static_cast<float>(
+                         mtext::GetFloatKey(section, "reverb_room_size", 0.5)),
+                     static_cast<float>(
+                         mtext::GetFloatKey(section, "reverb_damping", 0.5)));
+      }
+    } else if (section.tag == "snapshot") {
+      const std::string name = mtext::GetStringKey(section, "name");
+      const std::string bus = mtext::GetStringKey(section, "bus");
+      if (name.empty() || bus.empty()) continue;
+      AudioSnapshot& snap = snapshots_[name];
+      snap.name = name;
+      AudioBusTarget& bt = snap.buses[bus];
+      if (const auto* v = mtext::FindKey(section, "volume")) {
+        if (auto f = v->ToFloat()) {
+          bt.set_volume = true;
+          bt.volume = static_cast<float>(*f);
+        }
+      }
+      if (const auto* v = mtext::FindKey(section, "pitch")) {
+        if (auto f = v->ToFloat()) {
+          bt.set_pitch = true;
+          bt.pitch = static_cast<float>(*f);
+        }
+      }
+      if (const auto* v = mtext::FindKey(section, "lowpass_hz")) {
+        if (auto f = v->ToFloat()) {
+          bt.set_lowpass_hz = true;
+          bt.lowpass_hz = static_cast<float>(*f);
+        }
+      }
+      if (const auto* v = mtext::FindKey(section, "highpass_hz")) {
+        if (auto f = v->ToFloat()) {
+          bt.set_highpass_hz = true;
+          bt.highpass_hz = static_cast<float>(*f);
+        }
+      }
+      if (const auto* v = mtext::FindKey(section, "reverb_wet")) {
+        if (auto f = v->ToFloat()) {
+          bt.set_reverb_wet = true;
+          bt.reverb_wet = static_cast<float>(*f);
+        }
+      }
+    } else if (section.tag == "parameter") {
+      AudioParameterMapping m;
+      m.parameter = mtext::GetStringKey(section, "name");
+      m.bus = mtext::GetStringKey(section, "bus", "Master");
+      const std::string target =
+          mtext::GetStringKey(section, "target", "volume");
+      if (target == "pitch") {
+        m.target = AudioParameterTarget::kBusPitch;
+      } else if (target == "lowpass_hz") {
+        m.target = AudioParameterTarget::kBusLowPassHz;
+      } else if (target == "highpass_hz") {
+        m.target = AudioParameterTarget::kBusHighPassHz;
+      } else if (target == "reverb_wet") {
+        m.target = AudioParameterTarget::kBusReverbWet;
+      } else {
+        m.target = AudioParameterTarget::kBusVolume;
+      }
+      if (const auto* pts = mtext::FindKey(section, "curve")) {
+        if (const auto* arr = pts->Get<mtext::Array>()) {
+          for (const auto& item : *arr) {
+            if (const auto* pair = item.Get<mtext::Array>();
+                pair && pair->size() >= 2) {
+              const float x =
+                  static_cast<float>((*pair)[0].ToFloat().value_or(0.0));
+              const float y =
+                  static_cast<float>((*pair)[1].ToFloat().value_or(0.0));
+              m.curve.emplace_back(x, y);
+            }
+          }
+        }
+      }
+      AddParameterMapping(std::move(m));
+    }
+  }
+  return true;
+}
+
+bool AudioSystem::LoadMixer(std::string_view res_path, std::string* error) {
+  if (res_path.empty()) return false;
+  const std::string file =
+      resolver_ ? resolver_(res_path) : std::string(res_path);
+  auto text = os::ReadText(file);
+  if (!text) {
+    if (error) *error = "could not read audio mixer " + std::string(res_path);
+    return false;
+  }
+  return LoadMixerFromString(*text, error);
+}
+
+// ---------------------------------------------------------------- Update ---
+
+void AudioSystem::Update(float dt) {
+  const float safe_dt = (std::isfinite(dt) && dt > 0.0f) ? dt : 0.0f;
+
+  // Advance smooth per-bus volume fades.
+  for (auto it = bus_fades_.begin(); it != bus_fades_.end();) {
+    BusFade& f = it->second;
+    f.elapsed += safe_dt;
+    const float t = f.duration > 1e-6f
+                        ? std::clamp(f.elapsed / f.duration, 0.0f, 1.0f)
+                        : 1.0f;
+    AudioBusState& b = EnsureBusRecord(it->first);
+    b.volume = f.start_volume + (f.target_volume - f.start_volume) * t;
+    PushBusToBackend(b);
+    if (t >= 1.0f) {
+      it = bus_fades_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  // Advance active snapshot blend.
+  if (active_blend_) {
+    active_blend_->elapsed += safe_dt;
+    const float t =
+        active_blend_->duration > 1e-6f
+            ? std::clamp(active_blend_->elapsed / active_blend_->duration, 0.0f,
+                         1.0f)
+            : 1.0f;
+    for (const auto& [bus_name, bt] : active_blend_->target.buses) {
+      AudioBusState& b = EnsureBusRecord(bus_name);
+      const AudioBusState& s = active_blend_->start_states[bus_name];
+      if (bt.set_volume) {
+        b.volume = s.volume + (std::max(0.0f, bt.volume) - s.volume) * t;
+      }
+      if (bt.set_pitch) {
+        b.pitch = s.pitch + (std::max(0.01f, bt.pitch) - s.pitch) * t;
+      }
+      if (bt.set_lowpass_hz) {
+        const float start_lp = s.lowpass_hz > 0.0f ? s.lowpass_hz : 22000.0f;
+        const float end_lp = bt.lowpass_hz > 0.0f ? bt.lowpass_hz : 22000.0f;
+        const float val = start_lp + (end_lp - start_lp) * t;
+        b.lowpass_hz = (t >= 1.0f && bt.lowpass_hz <= 0.0f) ? 0.0f : val;
+      }
+      if (bt.set_highpass_hz) {
+        const float start_hp = s.highpass_hz;
+        const float end_hp = bt.highpass_hz;
+        b.highpass_hz = start_hp + (end_hp - start_hp) * t;
+      }
+      if (bt.set_reverb_wet) {
+        b.reverb_wet =
+            s.reverb_wet +
+            (std::clamp(bt.reverb_wet, 0.0f, 1.0f) - s.reverb_wet) * t;
+      }
+      PushBusToBackend(b);
+    }
+    if (t >= 1.0f) active_blend_.reset();
+  }
+
+  if (backend_) backend_->Update(safe_dt);
+}
+
 float AudioSystem::GetClipLength(std::string_view res_path) {
-  Sound* sound = NewSound(res_path);
-  if (!sound) return 0.0f;
-  float length = 0.0f;
-  ma_sound_get_length_in_seconds(&sound->sound, &length);
-  ma_sound_uninit(&sound->sound);
-  delete sound;
-  return length;
+  return backend_ ? backend_->GetClipLength(res_path) : 0.0f;
+}
+
+uint64_t AudioSystem::ReadPcmFrames(float* out_interleaved_stereo,
+                                    uint64_t frame_count) {
+  return backend_ ? backend_->ReadPcmFrames(out_interleaved_stereo, frame_count)
+                  : 0;
 }
 
 }  // namespace Mercury

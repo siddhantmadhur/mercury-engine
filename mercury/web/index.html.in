@@ -539,6 +539,26 @@
       }
 
       start();
+
+      // Resume WebAudio contexts on the first user gesture so autoplay-blocked
+      // browsers start play_on_awake audio immediately upon interaction.
+      (function setupWebAudioUnlock() {
+        const unlock = () => {
+          const ctxs = [];
+          if (window.miniaudio && window.miniaudio.devices) {
+            for (const dev of Object.values(window.miniaudio.devices)) {
+              if (dev && dev.webaudio && dev.webaudio.state === 'suspended') {
+                ctxs.push(dev.webaudio);
+              }
+            }
+          }
+          for (const ctx of ctxs) {
+            try { ctx.resume(); } catch (_) {}
+          }
+        };
+        window.addEventListener('pointerdown', unlock, { passive: true });
+        window.addEventListener('keydown', unlock, { passive: true });
+      })();
     })();
   </script>
 </body>

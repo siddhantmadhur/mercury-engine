@@ -569,6 +569,7 @@ if (MERCURY_BUILD_TESTS)
 
     mercury_add_test(mercury_test
             tests/animator_controller_test.cc
+            tests/audio_system_test.cc
             tests/gameplay_test.cc
             tests/hierarchy_test.cc
             tests/image_load_test.cc

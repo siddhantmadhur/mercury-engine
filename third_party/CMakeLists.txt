@@ -95,7 +95,8 @@ target_include_directories(mercury_meshoptimizer PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_library(mercury_miniaudio STATIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/miniaudio/miniaudio.c")
+        "${CMAKE_CURRENT_SOURCE_DIR}/miniaudio/miniaudio.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/miniaudio/extras/nodes/ma_reverb_node/ma_reverb_node.c")
 target_compile_definitions(mercury_miniaudio PRIVATE
         MA_NO_ENCODING
         MA_NO_GENERATION)

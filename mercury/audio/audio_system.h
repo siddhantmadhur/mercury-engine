@@ -5,14 +5,19 @@
 /*
  * audio_system.h
  *
- * Plays sounds through miniaudio, the backend of Unity-style AudioSource
- * and AudioListener components. Clips are .wav, .ogg, .mp3 or .flac files,
- * read through os::ReadBytes (so packed release builds work) and decoded
- * once. Sources are referred to by id; MapScene keeps their positions and
- * the listener's in step with the scene.
+ * 3D spatial & dynamic mixing audio system behind Mercury's AudioSource and
+ * AudioListener components. Delegates playback to a pluggable IAudioBackend
+ * (miniaudio by default; null or optional FMOD via AudioBackendRegistry /
+ * #523).
  *
- * Without a sound device the system is "unavailable": every call is a
- * no-op, so games still run (headless tests, machines without audio).
+ * Capabilities:
+ *   - 3D directional audio: continuous spatial_blend (0..1), attenuation models
+ *     (none, inverse, linear, exponential), rolloff, min/max gain, directional
+ *     cones, and Doppler velocity.
+ *   - Dynamic mixing: hierarchical mix buses (Master -> Music, SFX, Ambience,
+ *     UI, Voice, plus custom buses), per-bus LPF/HPF DSP filters, smooth volume
+ *     fades, audio snapshots, and named runtime RTPC parameters with curves.
+ *   - .maudio mixer asset loading (TOML format 2).
  */
 #ifndef MERCURY_AUDIO_AUDIO_SYSTEM_H
 #define MERCURY_AUDIO_AUDIO_SYSTEM_H
@@ -20,81 +25,152 @@
 #include <cstdint>
 #include <functional>
 #include <glm/glm.hpp>
-#include <list>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "audio/audio_backend.h"
+#include "audio/audio_types.h"
 
 namespace Mercury {
 
 class AudioSystem {
  public:
-  using SourceId = uint32_t;
+  using SourceId = AudioSourceId;
   // res:// path -> file path for the VFS.
-  using Resolver = std::function<std::string(std::string_view)>;
+  using Resolver = IAudioBackend::Resolver;
 
   AudioSystem();
+  explicit AudioSystem(std::unique_ptr<IAudioBackend> backend);
   ~AudioSystem();
   AudioSystem(const AudioSystem&) = delete;
   AudioSystem& operator=(const AudioSystem&) = delete;
 
-  // Opens the default playback device (or, with `no_device`, mixes without
-  // one, for tests). False if audio is unavailable.
-  bool Initialize(Resolver resolver, bool no_device = false);
-  bool IsAvailable() const { return engine_ != nullptr; }
+  // Opens the default playback device (or, with `no_device`, mixes offline
+  // without one, for headless tests). `backend_name` overrides the preferred
+  // registered backend when non-empty.
+  bool Initialize(Resolver resolver, bool no_device = false,
+                  std::string_view backend_name = "");
+  bool IsAvailable() const { return backend_ && backend_->IsAvailable(); }
+  const char* BackendName() const {
+    return backend_ ? backend_->Name() : "none";
+  }
 
+  // --- Sources ---
   SourceId CreateSource();
   void DestroySource(SourceId id);
 
-  // The source's main clip (AudioSource.clip); "" clears it.
   void SetClip(SourceId id, std::string_view res_path);
+  void SetStream(SourceId id, bool stream);
+  void SetBus(SourceId id, std::string_view bus_name);
+
   void Play(SourceId id);
   void Stop(SourceId id);
   void Pause(SourceId id);
   void UnPause(SourceId id);
-  // Plays a clip once over whatever the source plays, with the source's
-  // pitch and volume times `volume_scale` (AudioSource.PlayOneShot).
   void PlayOneShot(SourceId id, std::string_view res_path,
                    float volume_scale = 1.0f);
-  // The main clip or a one-shot is playing (AudioSource.isPlaying).
   bool IsPlaying(SourceId id) const;
-  // Seconds into the main clip.
   float GetTime(SourceId id) const;
+  void SetTime(SourceId id, float seconds);
 
   void SetVolume(SourceId id, float volume);
+  void FadeVolume(SourceId id, float target_volume, float duration_seconds);
+  void Crossfade(SourceId from, SourceId to, float duration_seconds,
+                 float target_volume = 1.0f);
   void SetPitch(SourceId id, float pitch);
   void SetLoop(SourceId id, bool loop);
   void SetMute(SourceId id, bool mute);
-  // spatial_blend 0 is 2D (no panning or fading), 1 is fully 3D.
+
+  // Backwards-compatible convenience setter; preserves other spatial fields.
   void SetSpatial(SourceId id, float spatial_blend, float min_distance,
                   float max_distance);
+  void SetSpatialConfig(SourceId id, const AudioSpatialConfig& config);
   void SetPosition(SourceId id, glm::vec3 position);
+  void SetDirection(SourceId id, glm::vec3 direction);
+  void SetVelocity(SourceId id, glm::vec3 velocity);
 
-  void SetListener(glm::vec3 position, glm::vec3 forward, glm::vec3 up);
-  // Pauses everything (AudioListener.pause).
+  // --- Listener ---
+  void SetListener(glm::vec3 position, glm::vec3 forward, glm::vec3 up,
+                   glm::vec3 velocity = glm::vec3(0.0f));
+  void SetListenerCone(float inner_deg, float outer_deg, float outer_gain);
   void SetPaused(bool paused);
   void SetMasterVolume(float volume);
 
-  // Frees finished one-shots; call once per frame.
-  void Update();
+  // --- Dynamic mixing: buses & per-bus DSP ---
+  bool CreateBus(std::string_view name, std::string_view parent = "Master");
+  std::vector<std::string> BusNames() const;
+  const AudioBusState* GetBus(std::string_view name) const;
+  void SetBusVolume(std::string_view bus, float volume,
+                    float fade_seconds = 0.0f);
+  float GetBusVolume(std::string_view bus) const;
+  void SetBusPitch(std::string_view bus, float pitch);
+  void SetBusPan(std::string_view bus, float pan);
+  void SetBusMute(std::string_view bus, bool mute);
+  void SetBusPaused(std::string_view bus, bool paused);
+  // Per-bus low-pass / high-pass filter cutoff in Hz (0 disables the filter).
+  void SetBusLowPass(std::string_view bus, float cutoff_hz);
+  void SetBusHighPass(std::string_view bus, float cutoff_hz);
+  // Per-bus reverb (verblib via miniaudio ma_reverb_node); wet=0 bypasses.
+  void SetBusReverb(std::string_view bus, float wet, float room_size = 0.5f,
+                    float damping = 0.5f);
 
-  // Length of a clip in seconds (0 if it cannot be read).
+  // --- Snapshots ---
+  void DefineSnapshot(AudioSnapshot snapshot);
+  bool TransitionToSnapshot(std::string_view name,
+                            float duration_seconds = 0.0f);
+  const std::string& ActiveSnapshot() const { return active_snapshot_; }
+
+  // --- Named runtime parameters (RTPC) ---
+  void AddParameterMapping(AudioParameterMapping mapping);
+  void SetParameter(std::string_view name, float value);
+  float GetParameter(std::string_view name) const;
+
+  // --- Mixer asset (.maudio TOML format 2) ---
+  bool LoadMixerFromString(std::string_view text, std::string* error = nullptr);
+  bool LoadMixer(std::string_view res_path, std::string* error = nullptr);
+
+  // Advances fades, snapshot transitions, and reaps finished one-shots.
+  void Update(float dt = 0.0f);
+
   float GetClipLength(std::string_view res_path);
 
+  // Headless offline PCM mix readback (when initialized with no_device=true).
+  uint64_t ReadPcmFrames(float* out_interleaved_stereo, uint64_t frame_count);
+
  private:
-  struct Sound;
-  struct Source;
+  struct BusFade {
+    float start_volume = 1.0f;
+    float target_volume = 1.0f;
+    float elapsed = 0.0f;
+    float duration = 0.0f;
+  };
 
-  Sound* NewSound(std::string_view res_path);
-  void Apply(Source& source, Sound& sound) const;
+  struct SnapshotBlend {
+    std::string target_name;
+    float elapsed = 0.0f;
+    float duration = 0.0f;
+    std::map<std::string, AudioBusState> start_states;
+    AudioSnapshot target;
+  };
 
-  struct Engine;
-  std::unique_ptr<Engine> engine_;
+  AudioBusState& EnsureBusRecord(std::string_view name,
+                                 std::string_view parent = "Master");
+  void PushBusToBackend(const AudioBusState& state);
+  void ApplyParameterMappings(std::string_view parameter_name);
+
+  std::unique_ptr<IAudioBackend> backend_;
   Resolver resolver_;
-  std::map<SourceId, std::unique_ptr<Source>> sources_;
-  SourceId next_id_ = 1;
-  bool paused_ = false;
+  std::map<SourceId, AudioSpatialConfig> source_spatial_;
+  std::map<std::string, AudioBusState, std::less<>> buses_;
+  std::map<std::string, BusFade, std::less<>> bus_fades_;
+  std::map<std::string, AudioSnapshot, std::less<>> snapshots_;
+  std::unique_ptr<SnapshotBlend> active_blend_;
+  std::string active_snapshot_;
+  std::map<std::string, float, std::less<>> parameters_;
+  std::vector<AudioParameterMapping> mappings_;
 };
 
 }  // namespace Mercury

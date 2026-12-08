@@ -128,9 +128,8 @@ void InspectorPanel::RebuildNow() {
   transform_bindings_.clear();
   cached_node_paths_.clear();
   cached_asset_files_.clear();
-  scene_.GetMap().Visit([&](const MapNode& n) {
-    cached_node_paths_.push_back(n.GetPath());
-  });
+  scene_.GetMap().Visit(
+      [&](const MapNode& n) { cached_node_paths_.push_back(n.GetPath()); });
   content_sizer_->Clear(true /*delete_windows*/);
 
   if (!last_asset_.empty()) {
@@ -174,6 +173,33 @@ void InspectorPanel::BuildAssetInspector(const std::string& res_path) {
   content_sizer_->Add(header, 0, wxEXPAND | wxBOTTOM, 6);
 
   if (!res_path.ends_with(kAssetExtension)) {
+    const std::string ext = fs::path(res_path).extension().string();
+    const bool is_audio =
+        (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac" ||
+         ext == ".WAV" || ext == ".OGG" || ext == ".MP3" || ext == ".FLAC");
+    if (is_audio) {
+      const float len = scene_.GetAudioClipLength(res_path);
+      if (len > 0.0f) {
+        auto* dur = new wxStaticText(scroll_, wxID_ANY,
+                                     wxString::Format("Duration: %.2f s", len));
+        dur->SetForegroundColour(
+            wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+        content_sizer_->Add(dur, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+      }
+      auto* row = new wxBoxSizer(wxHORIZONTAL);
+      auto* play_btn = new wxButton(scroll_, wxID_ANY, "Play Preview");
+      ApplyButtonIconAndPadding(play_btn, EditorIcon::kPlay);
+      play_btn->Bind(wxEVT_BUTTON, [this, res_path](wxCommandEvent&) {
+        scene_.PreviewAudioClip(res_path);
+      });
+      auto* stop_btn = new wxButton(scroll_, wxID_ANY, "Stop");
+      ApplyButtonIconAndPadding(stop_btn, EditorIcon::kStop);
+      stop_btn->Bind(wxEVT_BUTTON,
+                     [this](wxCommandEvent&) { scene_.StopAudioPreview(); });
+      row->Add(play_btn, 0, wxRIGHT, 6);
+      row->Add(stop_btn, 0);
+      content_sizer_->Add(row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    }
     auto* open_btn = new wxButton(scroll_, wxID_ANY, "Open in External Editor");
     ApplyButtonIconAndPadding(open_btn, EditorIcon::kPopOut);
     open_btn->Bind(wxEVT_BUTTON, [this, project, res_path](wxCommandEvent&) {
@@ -408,6 +434,32 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
     };
 
     wxButton* uidoc_btn = nullptr;
+    if (component.type == "AudioSource") {
+      auto* preview_row = new wxBoxSizer(wxHORIZONTAL);
+      auto* play_btn = new wxButton(body, wxID_ANY, "Preview Clip");
+      ApplyButtonIconAndPadding(play_btn, EditorIcon::kPlay);
+      play_btn->Bind(wxEVT_BUTTON, [this, get_comp_props](wxCommandEvent&) {
+        if (auto* props = get_comp_props()) {
+          std::string clip_path;
+          if (const auto* v = props->Get("clip")) {
+            if (const auto* r = v->Get<mtext::Resource>())
+              clip_path = r->path;
+            else if (auto s = v->ToString())
+              clip_path = *s;
+          }
+          const float vol = static_cast<float>(props->GetFloat("volume", 1.0));
+          const float pit = static_cast<float>(props->GetFloat("pitch", 1.0));
+          if (!clip_path.empty()) scene_.PreviewAudioClip(clip_path, vol, pit);
+        }
+      });
+      auto* stop_btn = new wxButton(body, wxID_ANY, "Stop");
+      ApplyButtonIconAndPadding(stop_btn, EditorIcon::kStop);
+      stop_btn->Bind(wxEVT_BUTTON,
+                     [this](wxCommandEvent&) { scene_.StopAudioPreview(); });
+      preview_row->Add(play_btn, 0, wxRIGHT, 6);
+      preview_row->Add(stop_btn, 0);
+      bs->Add(preview_row, 0, wxEXPAND | wxBOTTOM, 6);
+    }
     if (info) {
       for (const auto& field : info->fields) {
         if (component.type == "Rigidbody") {
@@ -763,9 +815,8 @@ wxWindow* InspectorPanel::CreateNodePicker(
   constexpr size_t kInlineNodePickerLimit = 64;
   if (cached_node_paths_.size() > kInlineNodePickerLimit) {
     const std::string label = current_path.empty() ? "(none)" : current_path;
-    auto* btn =
-        new wxButton(parent, wxID_ANY, wxString::FromUTF8(label),
-                     wxDefaultPosition, wxDefaultSize, wxBU_LEFT);
+    auto* btn = new wxButton(parent, wxID_ANY, wxString::FromUTF8(label),
+                             wxDefaultPosition, wxDefaultSize, wxBU_LEFT);
     if (!current_path.empty()) {
       btn->SetToolTip(wxString::FromUTF8(current_path));
     }
@@ -785,8 +836,8 @@ wxWindow* InspectorPanel::CreateNodePicker(
       if (dlg.ShowModal() == wxID_OK) {
         const int picked = dlg.GetSelection();
         const std::string path =
-            picked > 0 && static_cast<size_t>(picked - 1) <
-                              cached_node_paths_.size()
+            picked > 0 &&
+                    static_cast<size_t>(picked - 1) < cached_node_paths_.size()
                 ? cached_node_paths_[static_cast<size_t>(picked - 1)]
                 : std::string();
         on_pick(path);
@@ -871,20 +922,20 @@ wxWindow* InspectorPanel::CreateAssetPicker(
   const bool uss = asset_type == "StyleSheet";
   const bool animator = asset_type == "AnimatorController";
   const bool audio = asset_type == "AudioClip";
-  const bool plain = images || models || fonts || uxml || uss || animator || audio;
+  const bool plain =
+      images || models || fonts || uxml || uss || animator || audio;
 
   auto cache_it = cached_asset_files_.find(asset_type);
   if (cache_it == cached_asset_files_.end()) {
     const auto listed =
-        images   ? scene_.ListProjectFiles(kImageExtensions)
-        : models ? scene_.ListProjectFiles(kModelExtensions)
-        : fonts  ? scene_.ListProjectFiles(kFontExtensions)
-        : uxml   ? scene_.ListProjectFiles({std::string(kUxmlExtension)})
-        : uss    ? scene_.ListProjectFiles({std::string(kUssExtension)})
+        images     ? scene_.ListProjectFiles(kImageExtensions)
+        : models   ? scene_.ListProjectFiles(kModelExtensions)
+        : fonts    ? scene_.ListProjectFiles(kFontExtensions)
+        : uxml     ? scene_.ListProjectFiles({std::string(kUxmlExtension)})
+        : uss      ? scene_.ListProjectFiles({std::string(kUssExtension)})
         : animator ? scene_.ListProjectFiles({std::string(kAnimatorExtension)})
-        : audio  ? scene_.ListProjectFiles(
-                       {".wav", ".ogg", ".mp3", ".flac"})
-                 : scene_.ListProjectFiles({std::string(kAssetExtension)});
+        : audio    ? scene_.ListProjectFiles({".wav", ".ogg", ".mp3", ".flac"})
+                   : scene_.ListProjectFiles({std::string(kAssetExtension)});
     std::vector<std::string> filtered;
     for (const auto& f : listed) {
       if (!plain && !asset_type.empty() &&
@@ -893,7 +944,8 @@ wxWindow* InspectorPanel::CreateAssetPicker(
       }
       filtered.push_back(f);
     }
-    cache_it = cached_asset_files_.emplace(asset_type, std::move(filtered)).first;
+    cache_it =
+        cached_asset_files_.emplace(asset_type, std::move(filtered)).first;
   }
   const auto& found = cache_it->second;
 
@@ -987,7 +1039,8 @@ wxPanel* InspectorPanel::CreateListEditor(wxWindow* parent,
   const std::string page_key =
       "list:" + std::to_string(last_node_uid_) + ":" + field.name;
   const size_t total = items->size();
-  const size_t total_pages = std::max<size_t>(1, (total + kPageSize - 1) / kPageSize);
+  const size_t total_pages =
+      std::max<size_t>(1, (total + kPageSize - 1) / kPageSize);
   size_t& page = list_pages_[page_key];
   if (page >= total_pages) page = total_pages - 1;
   const size_t start = page * kPageSize;
@@ -1012,12 +1065,13 @@ wxPanel* InspectorPanel::CreateListEditor(wxWindow* parent,
     auto* next_btn = new wxButton(panel, wxID_ANY, ">", wxDefaultPosition,
                                   wxSize(24, 22), wxBU_EXACTFIT);
     next_btn->Enable(page + 1 < total_pages);
-    next_btn->Bind(wxEVT_BUTTON, [this, page_key, total_pages](wxCommandEvent&) {
-      if (list_pages_[page_key] + 1 < total_pages) {
-        ++list_pages_[page_key];
-        ScheduleRebuild();
-      }
-    });
+    next_btn->Bind(wxEVT_BUTTON,
+                   [this, page_key, total_pages](wxCommandEvent&) {
+                     if (list_pages_[page_key] + 1 < total_pages) {
+                       ++list_pages_[page_key];
+                       ScheduleRebuild();
+                     }
+                   });
     nav->Add(prev_btn, 0, wxRIGHT, 4);
     nav->Add(range_lbl, 1, wxALIGN_CENTER_VERTICAL);
     nav->Add(next_btn, 0, wxLEFT, 4);
@@ -1088,7 +1142,8 @@ wxPanel* InspectorPanel::CreateEventCallsEditor(wxWindow* parent,
   const std::string page_key =
       "events:" + std::to_string(last_node_uid_) + ":" + field.name;
   const size_t total = calls->size();
-  const size_t total_pages = std::max<size_t>(1, (total + kPageSize - 1) / kPageSize);
+  const size_t total_pages =
+      std::max<size_t>(1, (total + kPageSize - 1) / kPageSize);
   size_t& page = list_pages_[page_key];
   if (page >= total_pages) page = total_pages - 1;
   const size_t start = page * kPageSize;
@@ -1113,12 +1168,13 @@ wxPanel* InspectorPanel::CreateEventCallsEditor(wxWindow* parent,
     auto* next_btn = new wxButton(panel, wxID_ANY, ">", wxDefaultPosition,
                                   wxSize(24, 22), wxBU_EXACTFIT);
     next_btn->Enable(page + 1 < total_pages);
-    next_btn->Bind(wxEVT_BUTTON, [this, page_key, total_pages](wxCommandEvent&) {
-      if (list_pages_[page_key] + 1 < total_pages) {
-        ++list_pages_[page_key];
-        ScheduleRebuild();
-      }
-    });
+    next_btn->Bind(wxEVT_BUTTON,
+                   [this, page_key, total_pages](wxCommandEvent&) {
+                     if (list_pages_[page_key] + 1 < total_pages) {
+                       ++list_pages_[page_key];
+                       ScheduleRebuild();
+                     }
+                   });
     nav->Add(prev_btn, 0, wxRIGHT, 4);
     nav->Add(range_lbl, 1, wxALIGN_CENTER_VERTICAL);
     nav->Add(next_btn, 0, wxLEFT, 4);

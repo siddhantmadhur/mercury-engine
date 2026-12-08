@@ -502,6 +502,27 @@ void AttachUIDocument(MapScene& scene, kEntityId entity,
 
 }  // namespace
 
+namespace {
+
+AudioSpatialConfig BuildSpatialConfig(const AudioSource& s) {
+  AudioSpatialConfig cfg;
+  cfg.spatial_blend = s.spatial_blend;
+  cfg.min_distance = s.min_distance;
+  cfg.max_distance = s.max_distance;
+  cfg.rolloff_factor = s.rolloff_factor;
+  cfg.min_gain = s.min_gain;
+  cfg.max_gain = s.max_gain;
+  cfg.attenuation = ParseAudioAttenuationModel(s.attenuation_model);
+  cfg.pan = s.pan;
+  cfg.cone_inner_angle = s.cone_inner_angle;
+  cfg.cone_outer_angle = s.cone_outer_angle;
+  cfg.cone_outer_gain = s.cone_outer_gain;
+  cfg.doppler_factor = s.doppler_factor;
+  return cfg;
+}
+
+}  // namespace
+
 void AttachAudioSource(MapScene& scene, kEntityId entity,
                        const mtext::PropertyList& properties) {
   auto source = ReadFields<AudioSource>(
@@ -509,12 +530,13 @@ void AttachAudioSource(MapScene& scene, kEntityId entity,
   if (AudioSystem* audio = scene.GetAudio()) {
     source.audio_ = audio;
     source.source_ = audio->CreateSource();
+    audio->SetBus(source.source_, source.bus);
+    audio->SetStream(source.source_, source.stream);
     audio->SetVolume(source.source_, source.volume);
     audio->SetPitch(source.source_, source.pitch);
     audio->SetLoop(source.source_, source.loop);
     audio->SetMute(source.source_, source.mute);
-    audio->SetSpatial(source.source_, source.spatial_blend, source.min_distance,
-                      source.max_distance);
+    audio->SetSpatialConfig(source.source_, BuildSpatialConfig(source));
     if (source.clip.IsSet()) audio->SetClip(source.source_, source.clip.path);
   }
   scene.Objects().AddProperty(entity, source);
@@ -601,6 +623,12 @@ void AudioSource::PlayOneShot(const AssetRef& one_shot_clip,
 bool AudioSource::IsPlaying() const {
   return audio_ && audio_->IsPlaying(source_);
 }
+float AudioSource::GetTime() const {
+  return audio_ ? audio_->GetTime(source_) : 0.0f;
+}
+void AudioSource::SetTime(float seconds) {
+  if (audio_) audio_->SetTime(source_, seconds);
+}
 void AudioSource::SetClip(const AssetRef& new_clip) {
   clip = new_clip;
   if (audio_) audio_->SetClip(source_, clip.path);
@@ -608,6 +636,10 @@ void AudioSource::SetClip(const AssetRef& new_clip) {
 void AudioSource::SetVolume(float new_volume) {
   volume = new_volume;
   if (audio_) audio_->SetVolume(source_, volume);
+}
+void AudioSource::FadeVolume(float target_volume, float duration_seconds) {
+  volume = target_volume;
+  if (audio_) audio_->FadeVolume(source_, target_volume, duration_seconds);
 }
 void AudioSource::SetPitch(float new_pitch) {
   pitch = new_pitch;
@@ -620,6 +652,37 @@ void AudioSource::SetLoop(bool new_loop) {
 void AudioSource::SetMute(bool new_mute) {
   mute = new_mute;
   if (audio_) audio_->SetMute(source_, mute);
+}
+void AudioSource::SetSpatialBlend(float blend) {
+  spatial_blend = blend;
+  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+}
+void AudioSource::SetMinMaxDistance(float min_dist, float max_dist) {
+  min_distance = min_dist;
+  max_distance = max_dist;
+  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+}
+void AudioSource::SetAttenuationModel(const std::string& model) {
+  attenuation_model = model;
+  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+}
+void AudioSource::SetCone(float inner_deg, float outer_deg, float outer_gain) {
+  cone_inner_angle = inner_deg;
+  cone_outer_angle = outer_deg;
+  cone_outer_gain = outer_gain;
+  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+}
+void AudioSource::SetDopplerFactor(float factor) {
+  doppler_factor = factor;
+  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+}
+void AudioSource::SetPan(float new_pan) {
+  pan = new_pan;
+  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+}
+void AudioSource::SetBus(const std::string& bus_name) {
+  bus = bus_name;
+  if (audio_) audio_->SetBus(source_, bus);
 }
 
 // ------------------------------------------------- CharacterController ---

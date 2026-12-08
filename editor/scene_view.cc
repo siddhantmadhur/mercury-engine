@@ -1326,6 +1326,65 @@ void EditorScene::DrawNodeGizmos(OverlayCanvas& draw, kEntityId entity,
     drew_something = true;
   }
 
+  if (auto* audio_src = Objects().GetProperty<AudioSource>(entity)) {
+    const OverlayColor audio_color = selected
+                                         ? Rgba(0.32f, 0.86f, 0.96f, 0.95f)
+                                         : Rgba(0.32f, 0.86f, 0.96f, 0.55f);
+    const OverlayColor outer_color = Rgba(0.32f, 0.86f, 0.96f, 0.35f);
+    glm::vec2 at;
+    if (WorldToScreen(position, at)) {
+      draw.AddCircleFilled(at, 4.5f, audio_color);
+      draw.AddCircle(at, 8.5f, audio_color, 1.5f);
+    }
+    if (selected && audio_src->spatial_blend > 0.001f) {
+      auto draw_sphere = [&](float radius, OverlayColor col) {
+        if (radius <= 0.01f) return;
+        for (int axis = 0; axis < 3; axis++) {
+          glm::vec3 prev(0.0f);
+          for (int i = 0; i <= 32; i++) {
+            const float angle = i * 2.0f * kPi / 32.0f;
+            glm::vec3 offset(0.0f);
+            offset[(axis + 1) % 3] = std::cos(angle) * radius;
+            offset[(axis + 2) % 3] = std::sin(angle) * radius;
+            if (i > 0)
+              DrawLine3D(draw, position + prev, position + offset, col, 1.0f);
+            prev = offset;
+          }
+        }
+      };
+      draw_sphere(audio_src->min_distance, audio_color);
+      draw_sphere(std::min(audio_src->max_distance, 100.0f), outer_color);
+      // Directional cone rays when narrower than omnidirectional.
+      if (audio_src->cone_outer_angle < 359.0f) {
+        const float cone_len = std::max(audio_src->min_distance * 2.0f, 3.0f);
+        const glm::vec3 fwd = rotation * glm::vec3(0.0f, 0.0f, -1.0f);
+        const glm::vec3 right = rotation * glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 up = rotation * glm::vec3(0.0f, 1.0f, 0.0f);
+        auto draw_cone = [&](float deg, OverlayColor col) {
+          const float half_rad =
+              std::clamp(deg * 0.5f, 1.0f, 179.0f) * kPi / 180.0f;
+          const float r = std::sin(half_rad) * cone_len;
+          const float d = std::cos(half_rad) * cone_len;
+          const glm::vec3 center = position + fwd * d;
+          glm::vec3 prev(0.0f);
+          for (int i = 0; i <= 24; ++i) {
+            const float a = i * 2.0f * kPi / 24.0f;
+            const glm::vec3 pt =
+                center + (right * std::cos(a) + up * std::sin(a)) * r;
+            if (i > 0) DrawLine3D(draw, prev, pt, col, 1.0f);
+            if (i % 6 == 0) DrawLine3D(draw, position, pt, col, 1.0f);
+            prev = pt;
+          }
+        };
+        draw_cone(audio_src->cone_inner_angle, audio_color);
+        if (audio_src->cone_outer_angle > audio_src->cone_inner_angle + 1.0f) {
+          draw_cone(audio_src->cone_outer_angle, outer_color);
+        }
+      }
+    }
+    drew_something = true;
+  }
+
   glm::mat4 model;
   glm::vec3 min, max;
   if (selected && GetNodeBounds(entity, model, min, max)) {
