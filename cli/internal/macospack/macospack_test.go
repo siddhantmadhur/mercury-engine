@@ -5,7 +5,13 @@
 package macospack
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -257,22 +263,55 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	}
 	t.Setenv("VULKAN_SDK", vkDir)
 
+	// Serve a mock GitLab project API + PNG avatar to verify default icon fetching.
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.Set(x, y, color.RGBA{R: 0x33, G: 0x66, B: 0xcc, A: 0xff})
+		}
+	}
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v4/projects/mercury/mercury":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"avatar_url":"/uploads/mercury-logo.png"}`))
+		case "/uploads/mercury-logo.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBuf.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
 	res, err := Package(Options{
-		Target:       "editor",
-		Name:         "Mercury",
-		DisplayName:  "Mercury",
-		BundleID:     "dev.smadhur.mercury.test",
-		RepoRoot:     repoRoot,
-		BuildDir:     buildDir,
-		OutputDir:    outDir,
-		SkipBuild:    true,
-		NoEngineLibs: true,
-		NoSign:       true,
+		Target:           "editor",
+		RepoRoot:         repoRoot,
+		BuildDir:         buildDir,
+		OutputDir:        outDir,
+		SkipBuild:        true,
+		NoEngineLibs:     true,
+		NoSign:           true,
+		GitLabProjectAPI: srv.URL + "/api/v4/projects/mercury/mercury",
 	})
 	if err != nil {
 		t.Fatalf("Package(editor) failed: %v", err)
 	}
 
+	if res.BundleName != "Mercury" || filepath.Base(res.AppDir) != "Mercury.app" {
+		t.Fatalf("expected default editor bundle Mercury.app, got name=%q dir=%q", res.BundleName, res.AppDir)
+	}
+	if res.BundleID != "dev.smadhur.mercury" {
+		t.Fatalf("expected default editor bundle ID dev.smadhur.mercury, got %q", res.BundleID)
+	}
+	iconPath := filepath.Join(res.AppDir, "Contents", "Resources", "AppIcon.icns")
+	if st, err := os.Stat(iconPath); err != nil || st.Size() == 0 {
+		t.Fatalf("expected non-empty AppIcon.icns fetched from GitLab, err=%v", err)
+	}
 	macosDir := filepath.Join(res.AppDir, "Contents", "MacOS")
 	if _, err := os.Stat(filepath.Join(macosDir, "mercury_editor")); err != nil {
 		t.Fatalf("missing mercury_editor: %v", err)
@@ -287,8 +326,18 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(plistBytes), "<string>mercury_editor</string>") {
-		t.Fatalf("Info.plist missing CFBundleExecutable mercury_editor:\n%s", string(plistBytes))
+	plistStr := string(plistBytes)
+	for _, want := range []string{
+		"<key>CFBundleExecutable</key>\n    <string>mercury_editor</string>",
+		"<key>CFBundleName</key>\n    <string>Mercury</string>",
+		"<key>CFBundleDisplayName</key>\n    <string>Mercury</string>",
+		"<key>CFBundleIdentifier</key>\n    <string>dev.smadhur.mercury</string>",
+		"<key>NSHumanReadableCopyright</key>\n    <string>Copyright © 2026 Siddhant Madhur</string>",
+		"<key>CFBundleIconFile</key>\n    <string>AppIcon</string>",
+	} {
+		if !strings.Contains(plistStr, want) {
+			t.Fatalf("Info.plist missing %q:\n%s", want, plistStr)
+		}
 	}
 }
 

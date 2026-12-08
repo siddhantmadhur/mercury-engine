@@ -174,7 +174,7 @@ archives; it does not read anything from this checkout. See
 To publish the editor itself (Play and Build Game work without this checkout):
 
 ```sh
-mercury editor package --target editor --name "Mercury Editor" --zip
+mercury editor package --target editor --name "Mercury" --zip
 ```
 
 ### Linux (X11 and Wayland)

@@ -357,9 +357,15 @@ func LinkEditor(store, appPath, versionName string) (InstalledSDK, error) {
 		var candidates []string
 		switch runtime.GOOS {
 		case "darwin":
-			candidates = append(candidates, "/Applications/Mercury Editor.app")
+			candidates = append(candidates,
+				"/Applications/Mercury.app",
+				"/Applications/Mercury Editor.app",
+			)
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				candidates = append(candidates, filepath.Join(home, "Applications", "Mercury Editor.app"))
+				candidates = append(candidates,
+					filepath.Join(home, "Applications", "Mercury.app"),
+					filepath.Join(home, "Applications", "Mercury Editor.app"),
+				)
 			}
 		case "windows":
 			if local := os.Getenv("LOCALAPPDATA"); local != "" {

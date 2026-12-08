@@ -62,24 +62,24 @@ type Release struct {
 
 // Options controls update checking and installation.
 type Options struct {
-	Source              string        // "gitlab" (default), "github", or a manifest URL
-	Version             string        // specific tag; empty picks latest matching Channel
-	Channel             string        // "stable" (default) or "rc"
-	Component           string        // "all", "cli", "editor", "sdk"
-	CheckOnly           bool
-	AllowUnverified     bool
-	Force               bool          // bypass running-editor guard
-	AppDir              string        // target dir for Mercury Editor.app / editor install
-	SDKStore            string        // override SDK store dir
-	StatePath           string        // override updater state.json path (empty = default)
-	InstancesDir        string        // override editor instances dir (for tests)
-	WaitPID             int           // wait for this PID to exit before replacing editor
-	WaitTimeout         time.Duration // timeout for WaitPID (default 30s)
-	RelaunchPath        string        // app bundle or executable to launch after updating
-	RelaunchArgs        []string      // optional args passed when relaunching
-	ExePath             string        // override current CLI path (primarily for tests)
-	OS                  string        // override runtime.GOOS (for tests)
-	Arch                string        // override runtime.GOARCH (for tests)
+	Source          string // "gitlab" (default), "github", or a manifest URL
+	Version         string // specific tag; empty picks latest matching Channel
+	Channel         string // "stable" (default) or "rc"
+	Component       string // "all", "cli", "editor", "sdk"
+	CheckOnly       bool
+	AllowUnverified bool
+	Force           bool          // bypass running-editor guard
+	AppDir          string        // target dir for Mercury Editor.app / editor install
+	SDKStore        string        // override SDK store dir
+	StatePath       string        // override updater state.json path (empty = default)
+	InstancesDir    string        // override editor instances dir (for tests)
+	WaitPID         int           // wait for this PID to exit before replacing editor
+	WaitTimeout     time.Duration // timeout for WaitPID (default 30s)
+	RelaunchPath    string        // app bundle or executable to launch after updating
+	RelaunchArgs    []string      // optional args passed when relaunching
+	ExePath         string        // override current CLI path (primarily for tests)
+	OS              string        // override runtime.GOOS (for tests)
+	Arch            string        // override runtime.GOARCH (for tests)
 }
 
 // ComponentReport describes the check/update status of one component.
@@ -705,12 +705,21 @@ func DetectInstalledEditorVersion(goos, appDir string) (string, string) {
 			if strings.HasSuffix(appDir, ".app") {
 				candidates = append(candidates, appDir)
 			} else {
-				candidates = append(candidates, filepath.Join(appDir, "Mercury Editor.app"))
+				candidates = append(candidates,
+					filepath.Join(appDir, "Mercury.app"),
+					filepath.Join(appDir, "Mercury Editor.app"),
+				)
 			}
 		} else {
-			candidates = append(candidates, "/Applications/Mercury Editor.app")
+			candidates = append(candidates,
+				"/Applications/Mercury.app",
+				"/Applications/Mercury Editor.app",
+			)
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				candidates = append(candidates, filepath.Join(home, "Applications", "Mercury Editor.app"))
+				candidates = append(candidates,
+					filepath.Join(home, "Applications", "Mercury.app"),
+					filepath.Join(home, "Applications", "Mercury Editor.app"),
+				)
 			}
 		}
 		for _, bundle := range candidates {
@@ -956,15 +965,15 @@ func handleCLI(rel Release, targetVer string, checksums map[string]string, opts 
 // SDKInstallOptions configures installing a Mercury SDK directly from a
 // published GitLab, GitHub, or custom manifest release.
 type SDKInstallOptions struct {
-	Source          string        // "gitlab" (default), "github", or a manifest URL
-	Version         string        // specific release tag; empty or "latest" picks latest for Channel
-	Channel         string        // "stable", "rc", or "" (auto)
-	SDKStore        string        // override SDK store dir
-	Prefix          string        // custom destination directory instead of SDK store
+	Source          string // "gitlab" (default), "github", or a manifest URL
+	Version         string // specific release tag; empty or "latest" picks latest for Channel
+	Channel         string // "stable", "rc", or "" (auto)
+	SDKStore        string // override SDK store dir
+	Prefix          string // custom destination directory instead of SDK store
 	AllowUnverified bool
-	OS              string        // override runtime.GOOS (for tests)
-	Arch            string        // override runtime.GOARCH (for tests)
-	StatusFn        func(string)  // optional progress callback
+	OS              string       // override runtime.GOOS (for tests)
+	Arch            string       // override runtime.GOARCH (for tests)
+	StatusFn        func(string) // optional progress callback
 }
 
 // SDKInstallResult describes an SDK installed from a published release.
@@ -1187,13 +1196,16 @@ func handleEditor(rel Release, targetVer string, checksums map[string]string, op
 				appDir = "/Applications"
 			}
 		}
-		srcApp, err := findDirByName(extractDir, "Mercury Editor.app")
+		srcApp, err := findDirByName(extractDir, "Mercury.app")
 		if err != nil {
-			return rep, err
+			srcApp, err = findDirByName(extractDir, "Mercury Editor.app")
+			if err != nil {
+				return rep, err
+			}
 		}
 		destApp := appDir
 		if !strings.HasSuffix(destApp, ".app") {
-			destApp = filepath.Join(appDir, "Mercury Editor.app")
+			destApp = filepath.Join(appDir, filepath.Base(srcApp))
 		}
 		if err := replaceDirAtomically(destApp, srcApp); err != nil {
 			return rep, err

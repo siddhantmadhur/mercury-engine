@@ -181,9 +181,9 @@ func TestUpdateCheckAndVerifiedInstall(t *testing.T) {
 }
 
 func TestDetectInstalledEditorVersion(t *testing.T) {
-	// macOS Info.plist
+	// macOS Info.plist (current Mercury.app name)
 	macDir := t.TempDir()
-	plistDir := filepath.Join(macDir, "Mercury Editor.app", "Contents")
+	plistDir := filepath.Join(macDir, "Mercury.app", "Contents")
 	if err := os.MkdirAll(plistDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -196,8 +196,22 @@ func TestDetectInstalledEditorVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	ver, bundlePath := DetectInstalledEditorVersion("darwin", macDir)
-	if ver != "1.2.3" || !strings.HasSuffix(bundlePath, "Mercury Editor.app") {
+	if ver != "1.2.3" || !strings.HasSuffix(bundlePath, "Mercury.app") {
 		t.Fatalf("macOS version detection got ver=%q path=%q", ver, bundlePath)
+	}
+
+	// macOS legacy Mercury Editor.app fallback
+	legacyMacDir := t.TempDir()
+	legacyPlistDir := filepath.Join(legacyMacDir, "Mercury Editor.app", "Contents")
+	if err := os.MkdirAll(legacyPlistDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyPlistDir, "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ver, bundlePath = DetectInstalledEditorVersion("darwin", legacyMacDir)
+	if ver != "1.2.3" || !strings.HasSuffix(bundlePath, "Mercury Editor.app") {
+		t.Fatalf("macOS legacy version detection got ver=%q path=%q", ver, bundlePath)
 	}
 
 	// Linux version.json
@@ -462,9 +476,9 @@ func TestInstallSDKFromEditorBundleFallback(t *testing.T) {
 		content []byte
 		mode    int64
 	}{
-		"mercury-editor/mercury_player":                              {content: []byte("#!/bin/sh\n"), mode: 0o755},
-		"mercury-editor/sdk/include/mercury/scripting/behaviour.h":   {content: []byte("// h"), mode: 0o644},
-		"mercury-editor/sdk/cmake/MercuryConfig.cmake":               {content: []byte("# cfg"), mode: 0o644},
+		"mercury-editor/mercury_player":                            {content: []byte("#!/bin/sh\n"), mode: 0o755},
+		"mercury-editor/sdk/include/mercury/scripting/behaviour.h": {content: []byte("// h"), mode: 0o644},
+		"mercury-editor/sdk/cmake/MercuryConfig.cmake":             {content: []byte("# cfg"), mode: 0o644},
 	})
 
 	var srvURL string
