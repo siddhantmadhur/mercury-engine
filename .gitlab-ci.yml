@@ -153,9 +153,10 @@ ctest-build-job:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - mkdir -p "$CARGO_HOME" "$MERCURY_CARGO_TARGET_DIR" "$GOCACHE" "$GOMODCACHE"
+    - bash -n scripts/install.sh
     - ccache --zero-stats
     - cargo fetch --manifest-path Cargo.toml --locked
-    - go mod download
+    - go -C cli mod download
     - cmake --preset release
     - cmake --build --preset check
     - ccache --show-stats
@@ -185,7 +186,7 @@ package-linux-job:
     - ARCH="$(go env GOARCH)"
     - ccache --zero-stats
     - cargo fetch --manifest-path Cargo.toml --locked
-    - go mod download
+    - go -C cli mod download
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
     - cmake --build build/release --target mercury_cli mercury_editor mercury_player
     - mkdir -p dist
@@ -226,7 +227,7 @@ package-macos-job:
     - VERSION="${VERSION#v}"
     - ARCH="$(go env GOARCH)"
     - cargo fetch --manifest-path Cargo.toml --locked
-    - go mod download
+    - go -C cli mod download
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
     - cmake --build build/release --target mercury_cli mercury_editor mercury_player
     - mkdir -p dist
@@ -261,9 +262,9 @@ release-job:
   script:
     - bash scripts/create_gitlab_release.sh dist
 
-# Builds Doxygen API documentation on tag releases and publishes it to GitLab
-# Pages. Generated HTML stays purely in CI artifacts (`public/`) and is never
-# committed to the repository.
+# Builds Doxygen API documentation on tag releases and publishes it (along with
+# the CLI installer script) to GitLab Pages. Generated HTML stays purely in CI
+# artifacts (`public/`) and is never committed to the repository.
 pages:
   tags: ['linux']
   stage: release
@@ -283,14 +284,9 @@ pages:
       rm -rf public docs/doxygen
       (cat Doxyfile; printf '\nPROJECT_NUMBER = "%s"\nOUTPUT_DIRECTORY = .\nHTML_OUTPUT = public\n' "$VERSION") | doxygen -
       test -f public/index.html
-      # Publish Go vanity import metadata at https://mercury.smadhur.dev/mercury
-      # (redirected/proxied from https://smadhur.dev/mercury) so
-      # `go install smadhur.dev/mercury@latest` resolves to GitLab.
-      mkdir -p public/mercury public/mercury/cli public/mercury/cli/cmd/mercury
-      cp docs/vanity/mercury/index.html public/mercury/index.html
-      cp docs/vanity/mercury/index.html public/mercury/cli/index.html
-      cp docs/vanity/mercury/index.html public/mercury/cli/cmd/mercury/index.html
-      test -f public/mercury/index.html
+      # Publish the CLI installer script at https://mercury.smadhur.dev/install.sh
+      cp scripts/install.sh public/install.sh
+      test -f public/install.sh
   artifacts:
     expire_in: 1 week
     paths:

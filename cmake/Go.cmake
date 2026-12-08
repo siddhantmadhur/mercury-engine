@@ -1,8 +1,7 @@
 # Go support (the editor's gRPC c-archive + the `mercury` CLI binary).
 #
-# Both artifacts come from the single Go module rooted at the repository root
-# (module smadhur.dev/mercury, packages under cli/). Neither is built
-# for Emscripten targets, and neither is linked into mercury_player or SDK games.
+# Both artifacts come from the single Go module at cli/. Neither is built for
+# Emscripten targets, and neither is linked into mercury_player or SDK games.
 
 if (EMSCRIPTEN)
     return()
@@ -22,10 +21,9 @@ set(MERCURY_CLI_EXECUTABLE "${CMAKE_BINARY_DIR}/bin/mercury${CMAKE_EXECUTABLE_SU
 file(GLOB_RECURSE MERCURY_GO_SOURCES CONFIGURE_DEPENDS
         "${MERCURY_CLI_SOURCE_DIR}/*.go")
 set(MERCURY_GO_DEPS
-        "${MERCURY_ENGINE_SOURCE_DIR}/main.go"
         ${MERCURY_GO_SOURCES}
-        "${MERCURY_ENGINE_SOURCE_DIR}/go.mod"
-        "${MERCURY_ENGINE_SOURCE_DIR}/go.sum")
+        "${MERCURY_CLI_SOURCE_DIR}/go.mod"
+        "${MERCURY_CLI_SOURCE_DIR}/go.sum")
 
 set(MERCURY_GO_CGO_ENV "CGO_ENABLED=1" "CC=${CMAKE_C_COMPILER}")
 if (APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
@@ -44,11 +42,11 @@ add_custom_command(
                 ${MERCURY_GO_CGO_ENV}
                 "${GO_EXECUTABLE}" build -buildvcs=false -buildmode=c-archive
                 -o "${MERCURY_RPC_STATICLIB}"
-                ./cli/internal/cbridge
+                ./internal/cbridge
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "${MERCURY_RPC_STAGED_HEADER}"
                 "${MERCURY_RPC_GENERATED_HEADER}"
-        WORKING_DIRECTORY "${MERCURY_ENGINE_SOURCE_DIR}"
+        WORKING_DIRECTORY "${MERCURY_CLI_SOURCE_DIR}"
         DEPENDS ${MERCURY_GO_DEPS}
         COMMENT "Building the Mercury Go gRPC server archive"
         VERBATIM)
@@ -69,7 +67,7 @@ endif ()
 
 # 2. Standalone `mercury` CLI binary.
 set(MERCURY_CLI_LDFLAGS
-        "-X smadhur.dev/mercury/cli/internal/version.Version=${MERCURY_VERSION_STRING} -X smadhur.dev/mercury/cli/internal/version.Commit=${MERCURY_GIT_COMMIT}")
+        "-X git.smadhur.dev/mercury/cli/internal/version.Version=${MERCURY_VERSION_STRING} -X git.smadhur.dev/mercury/cli/internal/version.Commit=${MERCURY_GIT_COMMIT}")
 
 add_custom_command(
         OUTPUT "${MERCURY_CLI_EXECUTABLE}"
@@ -77,8 +75,8 @@ add_custom_command(
         COMMAND "${GO_EXECUTABLE}" build -buildvcs=false
                 -ldflags "${MERCURY_CLI_LDFLAGS}"
                 -o "${MERCURY_CLI_EXECUTABLE}"
-                .
-        WORKING_DIRECTORY "${MERCURY_ENGINE_SOURCE_DIR}"
+                ./cmd/mercury
+        WORKING_DIRECTORY "${MERCURY_CLI_SOURCE_DIR}"
         DEPENDS ${MERCURY_GO_DEPS}
         COMMENT "Building the mercury CLI"
         VERBATIM)

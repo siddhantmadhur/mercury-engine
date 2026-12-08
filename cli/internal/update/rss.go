@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"strings"
 
-	"smadhur.dev/mercury/cli/internal/sdk"
+	"git.smadhur.dev/mercury/cli/internal/sdk"
 )
 
 // DefaultGitLabRSS is the Atom/RSS feed of Mercury releases published on GitLab.

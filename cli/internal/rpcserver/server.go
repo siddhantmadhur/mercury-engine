@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	rpcv1 "smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
-	"smadhur.dev/mercury/cli/internal/catalogue"
+	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	"git.smadhur.dev/mercury/cli/internal/catalogue"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"

@@ -12,6 +12,7 @@ Mercury is a game-engine built with C++ for performant games
   - [Goal](#goal)
   - [Support](#support)
   - [Architecture](#architecture)
+  - [Installing the CLI](#installing-the-cli)
   - [Building](#building)
     - [macOS (Apple Silicon)](#macos-apple-silicon)
     - [Linux (X11 and Wayland)](#linux-x11-and-wayland)
@@ -99,6 +100,32 @@ a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 | Editor | [wxWidgets](https://www.wxwidgets.org) (wxAUI), [Dear ImGui](https://github.com/ocornut/imgui) | Editor panels; Dear ImGui for debug overlays |
 | Build | [CMake](https://cmake.org) + [Ninja](https://ninja-build.org) | Builds everything, runs the tests; ccache caches compiles |
 
+## Installing the CLI
+
+Install the `mercury` CLI on macOS (Apple Silicon) or Linux (`x86_64`):
+
+```sh
+curl -fsSL https://mercury.smadhur.dev/install.sh | bash
+```
+
+The installer downloads the latest release archive from GitLab, verifies its
+SHA-256 checksum against `SHA256SUMS`, and installs `mercury` to
+`/usr/local/bin` (prompting for `sudo` only if needed).
+
+Optional overrides:
+
+```sh
+# Install a specific release tag
+curl -fsSL https://mercury.smadhur.dev/install.sh | bash -s -- 1.0-rc.3
+
+# Install to a user-writable directory (no sudo)
+curl -fsSL https://mercury.smadhur.dev/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+```
+
+You can also download prebuilt CLI, Editor, and SDK archives manually from
+[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest).
+Once installed, run `mercury update` to keep the CLI, Editor, and SDK up to date.
+
 ## Building
 
 Game scripts are C++ (`src/*.cc`, `src/*.h`) linked into the game executable via `mercury_add_game`.
@@ -121,7 +148,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 `CMAKE_OSX_DEPLOYMENT_TARGET` in `CMakeLists.txt`.
 
 ```sh
-go install smadhur.dev/mercury@latest   # install the mercury CLI
+curl -fsSL https://mercury.smadhur.dev/install.sh | bash  # install the mercury CLI
 mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Rust, Go, MoltenVK, Vulkan, DXC
 cmake --preset release
 cmake --build --preset release
@@ -153,7 +180,7 @@ mercury editor package --target editor --name "Mercury Editor" --zip
 ### Linux (X11 and Wayland)
 
 ```sh
-go install smadhur.dev/mercury@latest   # install the mercury CLI
+curl -fsSL https://mercury.smadhur.dev/install.sh | bash  # install the mercury CLI
 mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Rust, Go
 cmake --preset release
 cmake --build --preset release

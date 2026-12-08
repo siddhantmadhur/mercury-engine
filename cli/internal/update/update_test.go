@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"smadhur.dev/mercury/cli/internal/sdk"
+	"git.smadhur.dev/mercury/cli/internal/sdk"
 )
 
 func buildTarGz(t *testing.T, files map[string]struct {

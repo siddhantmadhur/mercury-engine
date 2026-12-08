@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	rpcv1 "smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
 	"github.com/spf13/cobra"
 )
 

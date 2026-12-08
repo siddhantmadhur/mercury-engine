@@ -826,11 +826,11 @@ if (MERCURY_BUILD_TESTS)
     # The headless player CTest runs the whole mercury_player executable.
     add_dependencies(check mercury_player)
 
-    # Run the Go unit & gRPC server tests.
+    # Run the Go unit & gRPC server tests inside cli/.
     if (NOT EMSCRIPTEN)
         add_test(NAME mercury_go_test
-                COMMAND "${GO_EXECUTABLE}" test -v . ./cli/...
-                WORKING_DIRECTORY "${MERCURY_ENGINE_SOURCE_DIR}")
+                COMMAND "${GO_EXECUTABLE}" test -v ./...
+                WORKING_DIRECTORY "${MERCURY_ENGINE_SOURCE_DIR}/cli")
     endif ()
 endif ()
 
