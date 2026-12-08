@@ -284,7 +284,8 @@ pages:
       (cat Doxyfile; printf '\nPROJECT_NUMBER = "%s"\nOUTPUT_DIRECTORY = .\nHTML_OUTPUT = public\n' "$VERSION") | doxygen -
       test -f public/index.html
       # Publish Go vanity import metadata at https://mercury.smadhur.dev/mercury
-      # so `go install mercury.smadhur.dev/mercury@latest` resolves to GitLab.
+      # (redirected/proxied from https://smadhur.dev/mercury) so
+      # `go install smadhur.dev/mercury@latest` resolves to GitLab.
       mkdir -p public/mercury public/mercury/cli public/mercury/cli/cmd/mercury
       cp docs/vanity/mercury/index.html public/mercury/index.html
       cp docs/vanity/mercury/index.html public/mercury/cli/index.html

@@ -27,9 +27,9 @@ import (
 	"strings"
 	"time"
 
-	"mercury.smadhur.dev/mercury/cli/internal/discovery"
-	"mercury.smadhur.dev/mercury/cli/internal/sdk"
-	"mercury.smadhur.dev/mercury/cli/internal/version"
+	"smadhur.dev/mercury/cli/internal/discovery"
+	"smadhur.dev/mercury/cli/internal/sdk"
+	"smadhur.dev/mercury/cli/internal/version"
 )
 
 const (

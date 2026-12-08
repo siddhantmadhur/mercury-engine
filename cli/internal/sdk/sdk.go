@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"mercury.smadhur.dev/mercury/cli/internal/version"
+	"smadhur.dev/mercury/cli/internal/version"
 )
 
 // Manifest records metadata about an installed SDK directory.

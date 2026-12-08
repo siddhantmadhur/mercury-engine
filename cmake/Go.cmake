@@ -1,7 +1,7 @@
 # Go support (the editor's gRPC c-archive + the `mercury` CLI binary).
 #
 # Both artifacts come from the single Go module rooted at the repository root
-# (module mercury.smadhur.dev/mercury, packages under cli/). Neither is built
+# (module smadhur.dev/mercury, packages under cli/). Neither is built
 # for Emscripten targets, and neither is linked into mercury_player or SDK games.
 
 if (EMSCRIPTEN)
@@ -69,7 +69,7 @@ endif ()
 
 # 2. Standalone `mercury` CLI binary.
 set(MERCURY_CLI_LDFLAGS
-        "-X mercury.smadhur.dev/mercury/cli/internal/version.Version=${MERCURY_VERSION_STRING} -X mercury.smadhur.dev/mercury/cli/internal/version.Commit=${MERCURY_GIT_COMMIT}")
+        "-X smadhur.dev/mercury/cli/internal/version.Version=${MERCURY_VERSION_STRING} -X smadhur.dev/mercury/cli/internal/version.Commit=${MERCURY_GIT_COMMIT}")
 
 add_custom_command(
         OUTPUT "${MERCURY_CLI_EXECUTABLE}"

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	icli "mercury.smadhur.dev/mercury/cli/internal/cli"
+	icli "smadhur.dev/mercury/cli/internal/cli"
 )
 
 // Main runs the Mercury CLI command tree and exits non-zero on error.

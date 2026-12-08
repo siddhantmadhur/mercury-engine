@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"mercury.smadhur.dev/mercury/cli/internal/prompt"
+	"smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 

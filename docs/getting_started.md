@@ -13,7 +13,7 @@ C++20 component script.
 Install `mercury` directly with Go:
 
 ```sh
-go install mercury.smadhur.dev/mercury@latest
+go install smadhur.dev/mercury@latest
 ```
 
 Or download prebuilt CLI, Editor, and SDK archives from

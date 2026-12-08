@@ -1,4 +1,4 @@
-module mercury.smadhur.dev/mercury
+module smadhur.dev/mercury
 
 go 1.26.0
 

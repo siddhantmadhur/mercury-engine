@@ -121,7 +121,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 `CMAKE_OSX_DEPLOYMENT_TARGET` in `CMakeLists.txt`.
 
 ```sh
-go install mercury.smadhur.dev/mercury@latest   # install the mercury CLI
+go install smadhur.dev/mercury@latest   # install the mercury CLI
 mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Rust, Go, MoltenVK, Vulkan, DXC
 cmake --preset release
 cmake --build --preset release
@@ -153,7 +153,7 @@ mercury editor package --target editor --name "Mercury Editor" --zip
 ### Linux (X11 and Wayland)
 
 ```sh
-go install mercury.smadhur.dev/mercury@latest   # install the mercury CLI
+go install smadhur.dev/mercury@latest   # install the mercury CLI
 mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Rust, Go
 cmake --preset release
 cmake --build --preset release

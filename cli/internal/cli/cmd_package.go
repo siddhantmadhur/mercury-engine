@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strings"
 
-	"mercury.smadhur.dev/mercury/cli/internal/macospack"
-	"mercury.smadhur.dev/mercury/cli/internal/prompt"
+	"smadhur.dev/mercury/cli/internal/macospack"
+	"smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/spf13/cobra"
 )
 

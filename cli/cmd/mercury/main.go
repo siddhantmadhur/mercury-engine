@@ -4,7 +4,7 @@
 
 package main
 
-import "mercury.smadhur.dev/mercury/cli"
+import "smadhur.dev/mercury/cli"
 
 func main() {
 	cli.Main()

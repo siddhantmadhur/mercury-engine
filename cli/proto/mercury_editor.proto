@@ -6,7 +6,7 @@ syntax = "proto3";
 
 package mercury.rpc.v1;
 
-option go_package = "mercury.smadhur.dev/mercury/cli/gen/mercury/rpc/v1;rpcv1";
+option go_package = "smadhur.dev/mercury/cli/gen/mercury/rpc/v1;rpcv1";
 
 service EditorService {
   rpc Ping(PingRequest) returns (PingResponse);

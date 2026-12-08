@@ -17,7 +17,7 @@
 Install `mercury` with Go:
 
 ```sh
-go install mercury.smadhur.dev/mercury@latest
+go install smadhur.dev/mercury@latest
 ```
 
 Or download a prebuilt binary from

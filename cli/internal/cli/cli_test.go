@@ -20,9 +20,9 @@ import (
 	"strings"
 	"testing"
 
-	"mercury.smadhur.dev/mercury/cli/internal/discovery"
-	"mercury.smadhur.dev/mercury/cli/internal/rpcserver"
-	"mercury.smadhur.dev/mercury/cli/internal/update"
+	"smadhur.dev/mercury/cli/internal/discovery"
+	"smadhur.dev/mercury/cli/internal/rpcserver"
+	"smadhur.dev/mercury/cli/internal/update"
 )
 
 type mockCLIServer struct {

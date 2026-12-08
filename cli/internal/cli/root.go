@@ -11,7 +11,7 @@ import (
 	"os"
 	"time"
 
-	"mercury.smadhur.dev/mercury/cli/internal/discovery"
+	"smadhur.dev/mercury/cli/internal/discovery"
 	"github.com/spf13/cobra"
 )
 

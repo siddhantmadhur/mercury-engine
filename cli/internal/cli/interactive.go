@@ -9,8 +9,8 @@ import (
 	"io"
 	"strings"
 
-	"mercury.smadhur.dev/mercury/cli/internal/prompt"
-	"mercury.smadhur.dev/mercury/cli/internal/update"
+	"smadhur.dev/mercury/cli/internal/prompt"
+	"smadhur.dev/mercury/cli/internal/update"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
