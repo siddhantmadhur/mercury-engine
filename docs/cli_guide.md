@@ -48,6 +48,20 @@ mercury update                 # interactively choose component and version to u
 mercury update --check         # check for updates non-interactively
 ```
 
+### Installing from a local dev branch {#cli_update_local}
+
+When developing on an untagged branch (such as `release/1.0.1` or a feature
+branch), you can build, package (full `Mercury.app` bundle on macOS or staged
+directory on Linux), and install locally without tagging a release:
+
+```sh
+mercury update --local                                             # build, package, and install CLI, SDK, and Editor
+mercury update --local --component editor                          # package and install only Mercury Editor
+mercury update --local --component editor --app-dir ~/Applications/Mercury-Dev.app  # install side-by-side
+mercury update --local --skip-build                                # re-package & install from existing build/release binaries
+mercury update --local --check                                     # preview resolved dev version and install paths
+```
+
 ## Interactive mode {#cli_interactive}
 
 When you run a command with many options (such as `mercury editor package`,

@@ -95,6 +95,16 @@ func TestRenderInfoPlistEscaping(t *testing.T) {
 			t.Fatalf("plist missing %q:\n%s", want, plist)
 		}
 	}
+
+	devPlist := RenderInfoPlist("editor", "mercury_editor", "dev.smadhur.mercury", "Mercury", "1.0.1-dev.6136307", "26.0", "", "")
+	for _, want := range []string{
+		"<key>CFBundleShortVersionString</key>\n    <string>1.0.1-dev.6136307</string>",
+		"<key>CFBundleVersion</key>\n    <string>1.0.1</string>",
+	} {
+		if !strings.Contains(devPlist, want) {
+			t.Fatalf("dev plist missing %q:\n%s", want, devPlist)
+		}
+	}
 }
 
 func TestRewriteMoltenVKManifest(t *testing.T) {

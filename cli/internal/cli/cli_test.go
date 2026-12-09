@@ -475,3 +475,42 @@ func TestCLIInteractiveSDKInstallUseUninstall(t *testing.T) {
 		t.Fatalf("interactive sdk uninstall failed: out=%q err=%v", out, err)
 	}
 }
+
+func TestUpdateLocalFlagValidationAndCheck(t *testing.T) {
+	// Local-only flag without --local must fail clearly.
+	_, _, err := runCLI(t, t.TempDir(), "update", "--skip-build")
+	if err == nil || !strings.Contains(err.Error(), "requires --local") {
+		t.Fatalf("expected --skip-build without --local error, got: %v", err)
+	}
+
+	// Remote-only flag combined with --local must fail clearly.
+	_, _, err = runCLI(t, t.TempDir(), "update", "--local", "--channel", "rc")
+	if err == nil || !strings.Contains(err.Error(), "cannot be used with --local") {
+		t.Fatalf("expected --channel with --local error, got: %v", err)
+	}
+
+	// Valid --local --check --json inside a fake checkout.
+	repo := t.TempDir()
+	for _, rel := range []string{"CMakeLists.txt", "mercury/placeholder", "editor/placeholder"} {
+		full := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "project(MercuryEngine VERSION 1.0.0 LANGUAGES C CXX)\n"
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, _, err := runCLI(t, t.TempDir(), "update", "--local", "--check", "--repo-root", repo, "--component", "editor", "--version", "1.0.1-dev.test", "--json")
+	if err != nil {
+		t.Fatalf("mercury update --local --check --json failed: %v\nout=%s", err, out)
+	}
+	var res update.Result
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out)
+	}
+	if res.Channel != "local" || !res.CheckOnly || res.Tag != "1.0.1-dev.test" || len(res.Components) != 1 || res.Components[0].Component != "editor" {
+		t.Fatalf("unexpected local check result: %+v", res)
+	}
+}

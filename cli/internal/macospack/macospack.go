@@ -90,7 +90,7 @@ type Result struct {
 
 var (
 	versionRe  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]*$`)
-	bundleVRe  = regexp.MustCompile(`^(\d+(?:\.\d+)*)$`)
+	bundleVRe  = regexp.MustCompile(`^(\d+(?:\.\d+)*)(?:$|[+-])`)
 	dotsOnlyRe = regexp.MustCompile(`^\.+$`)
 	slugRe     = regexp.MustCompile(`[^a-z0-9]+`)
 	rpathRe    = regexp.MustCompile(`(?s)cmd LC_RPATH.*?\n\s*cmdsize \d+\n\s*path (.+?) \(offset`)

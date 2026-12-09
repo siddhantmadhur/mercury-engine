@@ -609,16 +609,44 @@ Examples:
 
 func newUpdateCmd(app *App) *cobra.Command {
 	var checkOnly, allowUnverified, quiet, force bool
+	var localMode, skipBuild, stripSDK, noSign, noDefaultIcon, verbose bool
 	var waitPID int
 	var ver, component, source, appDir, channel, relaunch, relaunchProject string
+	var repoRoot, preset, buildDir, identity, iconPath, minMacOS string
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Check for and install Mercury CLI, SDK, and Editor updates",
-		Args:  cobra.NoArgs,
+		Long: `Check for and install Mercury CLI, SDK, and Editor updates.
+
+By default downloads verified releases from GitLab. Pass --local inside a
+Mercury Engine git checkout (including untagged dev branches) to build,
+package, and install Mercury directly from local sources.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			localOnlyFlags := []string{
+				"repo-root", "preset", "build-dir", "skip-build", "strip-sdk",
+				"no-sign", "identity", "icon", "no-default-icon", "min-macos",
+			}
+			remoteOnlyFlags := []string{"source", "channel", "allow-unverified"}
+
 			if app.shouldPromptAll(cmd) {
 				p := app.prompter()
 				p.Header("Mercury Update")
+				if !cmd.Flags().Changed("local") {
+					if detectedRepo := update.FindRepoRoot(""); detectedRepo != "" {
+						opt, err := p.Select("Update source", []prompt.Option{
+							{Value: "remote", Label: "GitLab Releases", Description: "Download and install a published release"},
+							{Value: "local", Label: "Local checkout", Description: "Build, package, and install from " + detectedRepo},
+						}, 0)
+						if err != nil {
+							return err
+						}
+						if opt.Value == "local" {
+							localMode = true
+							repoRoot = detectedRepo
+						}
+					}
+				}
 				if !cmd.Flags().Changed("component") {
 					opt, err := p.Select("Component to update", []prompt.Option{
 						{Value: "all", Label: "all", Description: "CLI, SDK, and Mercury Editor"},
@@ -631,44 +659,100 @@ func newUpdateCmd(app *App) *cobra.Command {
 					}
 					component = opt.Value
 				}
-				if !cmd.Flags().Changed("version") {
-					feedChannel := channel
-					if feedChannel == "" {
-						feedChannel = update.ChannelAll
+				if localMode {
+					if !cmd.Flags().Changed("preset") && !cmd.Flags().Changed("build-dir") {
+						opt, err := p.Select("CMake build preset", []prompt.Option{
+							{Value: "release", Label: "release", Description: "Optimized Release build (recommended)"},
+							{Value: "relwithdebinfo", Label: "relwithdebinfo", Description: "Optimized build with debug info"},
+							{Value: "debug", Label: "debug", Description: "Unoptimized Debug build"},
+						}, 0)
+						if err != nil {
+							return err
+						}
+						preset = opt.Value
 					}
-					picked, err := app.pickReleaseVersion(p, source, feedChannel, true, nil, "")
-					if err != nil {
-						return err
+					if !cmd.Flags().Changed("skip-build") {
+						var err error
+						skipBuild, err = p.Confirm("Reuse existing compiled binaries (--skip-build)?", skipBuild)
+						if err != nil {
+							return err
+						}
 					}
-					ver = picked
+					if !cmd.Flags().Changed("version") {
+						var err error
+						ver, err = p.Input("Version label override (leave blank to auto-derive from git)", ver, nil)
+						if err != nil {
+							return err
+						}
+					}
+					if !cmd.Flags().Changed("check") {
+						applyNow, err := p.Confirm("Build, package, and install now? (choose No to preview only)", true)
+						if err != nil {
+							return err
+						}
+						checkOnly = !applyNow
+					}
+					if !checkOnly && (component == "all" || component == "editor") && !cmd.Flags().Changed("app-dir") {
+						var err error
+						appDir, err = p.Input("Mercury Editor install directory or .app path (leave blank for default)", appDir, nil)
+						if err != nil {
+							return err
+						}
+					}
+				} else {
+					if !cmd.Flags().Changed("version") {
+						feedChannel := channel
+						if feedChannel == "" {
+							feedChannel = update.ChannelAll
+						}
+						picked, err := app.pickReleaseVersion(p, source, feedChannel, true, nil, "")
+						if err != nil {
+							return err
+						}
+						ver = picked
+					}
+					if ver == "" && !cmd.Flags().Changed("channel") {
+						defCh := update.NormalizeChannel("")
+						defIdx := 0
+						if defCh == update.ChannelRC {
+							defIdx = 1
+						}
+						opt, err := p.Select("Release channel", []prompt.Option{
+							{Value: update.ChannelStable, Label: "stable", Description: "Stable releases only"},
+							{Value: update.ChannelRC, Label: "rc", Description: "Include release candidates and prereleases"},
+						}, defIdx)
+						if err != nil {
+							return err
+						}
+						channel = opt.Value
+					}
+					if !cmd.Flags().Changed("check") {
+						applyNow, err := p.Confirm("Download and install update now? (choose No to check only)", true)
+						if err != nil {
+							return err
+						}
+						checkOnly = !applyNow
+					}
+					if !checkOnly && (component == "all" || component == "editor") && !cmd.Flags().Changed("app-dir") {
+						var err error
+						appDir, err = p.Input("Mercury Editor install directory (leave blank for default)", appDir, nil)
+						if err != nil {
+							return err
+						}
+					}
 				}
-				if ver == "" && !cmd.Flags().Changed("channel") {
-					defCh := update.NormalizeChannel("")
-					defIdx := 0
-					if defCh == update.ChannelRC {
-						defIdx = 1
+			}
+
+			if localMode {
+				for _, name := range remoteOnlyFlags {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--%s cannot be used with --local", name)
 					}
-					opt, err := p.Select("Release channel", []prompt.Option{
-						{Value: update.ChannelStable, Label: "stable", Description: "Stable releases only"},
-						{Value: update.ChannelRC, Label: "rc", Description: "Include release candidates and prereleases"},
-					}, defIdx)
-					if err != nil {
-						return err
-					}
-					channel = opt.Value
 				}
-				if !cmd.Flags().Changed("check") {
-					applyNow, err := p.Confirm("Download and install update now? (choose No to check only)", true)
-					if err != nil {
-						return err
-					}
-					checkOnly = !applyNow
-				}
-				if !checkOnly && (component == "all" || component == "editor") && !cmd.Flags().Changed("app-dir") {
-					var err error
-					appDir, err = p.Input("Mercury Editor install directory (leave blank for default)", appDir, nil)
-					if err != nil {
-						return err
+			} else {
+				for _, name := range localOnlyFlags {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--%s requires --local", name)
 					}
 				}
 			}
@@ -677,19 +761,54 @@ func newUpdateCmd(app *App) *cobra.Command {
 			if relaunchProject != "" {
 				relaunchArgs = append(relaunchArgs, relaunchProject)
 			}
-			res, err := update.Run(update.Options{
-				Source:          source,
-				Version:         ver,
-				Channel:         channel,
-				Component:       component,
-				CheckOnly:       checkOnly,
-				AllowUnverified: allowUnverified,
-				Force:           force,
-				AppDir:          appDir,
-				WaitPID:         waitPID,
-				RelaunchPath:    relaunch,
-				RelaunchArgs:    relaunchArgs,
-			})
+
+			var res update.Result
+			var err error
+			if localMode {
+				localOpts := update.LocalOptions{
+					RepoRoot:      repoRoot,
+					BuildDir:      buildDir,
+					Preset:        preset,
+					Version:       ver,
+					Component:     component,
+					CheckOnly:     checkOnly,
+					SkipBuild:     skipBuild,
+					StripSDK:      stripSDK,
+					NoSign:        noSign,
+					Identity:      identity,
+					IconPath:      iconPath,
+					NoDefaultIcon: noDefaultIcon,
+					MinMacOS:      minMacOS,
+					Force:         force,
+					AppDir:        appDir,
+					WaitPID:       waitPID,
+					RelaunchPath:  relaunch,
+					RelaunchArgs:  relaunchArgs,
+					Verbose:       verbose,
+				}
+				if !app.JSON && !quiet {
+					localOpts.LogFn = func(line string) {
+						fmt.Fprintln(app.Stderr, line)
+					}
+					localOpts.BuildStdout = app.Stderr
+					localOpts.BuildStderr = app.Stderr
+				}
+				res, err = update.RunLocal(localOpts)
+			} else {
+				res, err = update.Run(update.Options{
+					Source:          source,
+					Version:         ver,
+					Channel:         channel,
+					Component:       component,
+					CheckOnly:       checkOnly,
+					AllowUnverified: allowUnverified,
+					Force:           force,
+					AppDir:          appDir,
+					WaitPID:         waitPID,
+					RelaunchPath:    relaunch,
+					RelaunchArgs:    relaunchArgs,
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -721,8 +840,16 @@ func newUpdateCmd(app *App) *cobra.Command {
 					status = "updated"
 					detail = c.TargetPath
 				case c.UpdateNeeded && res.CheckOnly:
-					status = "available"
-					detail = c.AssetName
+					if res.Channel == "local" {
+						status = "planned"
+						detail = c.TargetPath
+						if detail == "" {
+							detail = c.AssetName
+						}
+					} else {
+						status = "available"
+						detail = c.AssetName
+					}
 				}
 				cur := c.CurrentVersion
 				if cur == "" {
@@ -734,17 +861,29 @@ func newUpdateCmd(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "Check for updates without downloading or installing")
-	cmd.Flags().StringVar(&ver, "version", "", "Specific release tag to install")
+	cmd.Flags().StringVar(&ver, "version", "", "Specific release tag or local dev version label to install")
 	cmd.Flags().StringVar(&channel, "channel", "", "Release channel: stable (default) or rc")
 	cmd.Flags().StringVar(&component, "component", "all", "Component to update: all, cli, editor, or sdk")
 	cmd.Flags().StringVar(&source, "source", "gitlab", "Release source: gitlab (default), github, or custom manifest URL")
-	cmd.Flags().StringVar(&appDir, "app-dir", "", "Target installation directory for Mercury Editor")
+	cmd.Flags().StringVar(&appDir, "app-dir", "", "Target installation directory (or .app path on macOS) for Mercury Editor")
 	cmd.Flags().IntVar(&waitPID, "wait-pid", 0, "Wait for the given editor PID to exit before applying an editor update")
 	cmd.Flags().StringVar(&relaunch, "relaunch", "", "Path to Mercury Editor app/binary to relaunch after applying an update")
 	cmd.Flags().StringVar(&relaunchProject, "relaunch-project", "", "Optional .mproj path to pass when relaunching Mercury Editor")
 	cmd.Flags().BoolVar(&force, "force", false, "Apply editor updates even if a running Mercury Editor instance is detected")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Suppress non-error output (still updates cached updater state)")
 	cmd.Flags().BoolVar(&allowUnverified, "allow-unverified", false, "Allow updates without SHA-256 verification")
+	cmd.Flags().BoolVar(&localMode, "local", false, "Build, package, and install directly from a local Mercury Engine checkout (no tag required)")
+	cmd.Flags().StringVar(&repoRoot, "repo-root", "", "Path to local Mercury Engine checkout for --local (auto-detected from CWD)")
+	cmd.Flags().StringVar(&preset, "preset", "release", "CMake configure preset for --local (release, relwithdebinfo, debug)")
+	cmd.Flags().StringVar(&buildDir, "build-dir", "", "CMake build directory for --local (default: <repo>/build/<preset>)")
+	cmd.Flags().BoolVar(&skipBuild, "skip-build", false, "Reuse binaries already compiled in --build-dir (--local)")
+	cmd.Flags().BoolVar(&stripSDK, "strip-sdk", true, "Strip debug symbols from bundled/installed SDK archives (--local)")
+	cmd.Flags().BoolVar(&noSign, "no-sign", false, "Do not codesign macOS .app bundle (--local)")
+	cmd.Flags().StringVar(&identity, "identity", "-", "macOS codesign identity for --local (\"-\" signs ad-hoc)")
+	cmd.Flags().StringVar(&iconPath, "icon", "", "Custom .icns or .png icon path for macOS editor bundle (--local)")
+	cmd.Flags().BoolVar(&noDefaultIcon, "no-default-icon", false, "Skip fetching default GitLab project icon for macOS bundle (--local)")
+	cmd.Flags().StringVar(&minMacOS, "min-macos", "", "Minimum macOS version for --local builds/bundles (default: 26.0)")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show verbose build and packaging output (--local)")
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
