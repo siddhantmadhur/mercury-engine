@@ -104,17 +104,20 @@ void Transform::SetWorldScaleInternal(glm::vec3 scale) {
   dirty_ = true;
 }
 
-void Transform::SetInterpolatedTransformInternal(glm::vec3 pos, glm::vec3 rot,
+void Transform::SetInterpolatedTransformInternal(glm::vec3 pos, glm::quat rot,
                                                  glm::vec3 scale) {
   at_rest_ = false;
   interpolated_position_ = pos;
-  interpolated_rotation_ = rot;
+  interpolated_rotation_quat_ = rot;
   interpolated_scale_ = scale;
-  if (rot == glm::vec3(0.0f)) {
+  if (rot == glm::quat(1.0f, 0.0f, 0.0f, 0.0f)) {
+    interpolated_rotation_ = glm::vec3(0.0f);
     rotation_matrix_ = glm::mat4(1.0f);
   } else {
-    rotation_matrix_ = glm::mat4_cast(EulerToQuat(rot));
+    interpolated_rotation_ = QuatToEuler(rot);
+    rotation_matrix_ = glm::mat4_cast(rot);
   }
+  matrix_alpha_ = -1.0f;
   dirty_ = true;
 }
 
@@ -149,6 +152,9 @@ glm::vec3 Transform::GetScale() const { return this->scale_; }
 glm::vec3 Transform::GetInterpolatedRotation() const {
   return this->interpolated_rotation_;
 }
+glm::quat Transform::GetInterpolatedRotationQuat() const {
+  return this->interpolated_rotation_quat_;
+}
 glm::mat4 Transform::GetRotationMatrix() const { return rotation_matrix_; }
 void Transform::SetVelocityMagnitude(float) {
   MarkTransformation(kTransformLinearMagnitude);
@@ -174,9 +180,9 @@ void Transform::Interpolate(float alpha) {
   if (at_rest_) return;
   float a = glm::clamp(alpha, 0.0f, 1.0f);
   interpolated_position_ = glm::mix(previous_position_, position_, a);
-  interpolated_rotation_ = glm::mix(previous_rotation_, rotation_, a);
   interpolated_scale_ = glm::mix(previous_scale_, scale_, a);
-  // Rebuild the matrix only when what it is built from changed.
+  // Rebuild the rotation quat and matrix only when what they are built from
+  // changed.
   const float matrix_alpha = previous_rotation_ == rotation_ ? 1.0f : a;
   if (previous_rotation_ != matrix_previous_ || rotation_ != matrix_current_ ||
       matrix_alpha != matrix_alpha_) {
@@ -184,17 +190,25 @@ void Transform::Interpolate(float alpha) {
     matrix_current_ = rotation_;
     matrix_alpha_ = matrix_alpha;
     if (previous_rotation_ == glm::vec3(0.0f) && rotation_ == glm::vec3(0.0f)) {
+      interpolated_rotation_quat_ = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+      interpolated_rotation_ = glm::vec3(0.0f);
       rotation_matrix_ = glm::mat4(1.0f);  // most entities never rotate
+    } else if (previous_rotation_ == rotation_) {
+      interpolated_rotation_quat_ = EulerToQuat(rotation_);
+      interpolated_rotation_ = rotation_;
+      rotation_matrix_ = glm::mat4_cast(interpolated_rotation_quat_);
     } else {
       // Slerp rather than mixing angles, so a body whose angle wraps from
       // 179 to -179 degrees turns 2 degrees instead of spinning back.
-      rotation_matrix_ =
-          glm::mat4_cast(glm::slerp(EulerToQuat(previous_rotation_),
+      interpolated_rotation_quat_ =
+          glm::normalize(glm::slerp(EulerToQuat(previous_rotation_),
                                     EulerToQuat(rotation_), matrix_alpha));
+      interpolated_rotation_ = QuatToEuler(interpolated_rotation_quat_);
+      rotation_matrix_ = glm::mat4_cast(interpolated_rotation_quat_);
     }
   }
   if (interpolated_position_ != last_built_position_ ||
-      interpolated_rotation_ != last_built_rotation_ ||
+      interpolated_rotation_quat_ != last_built_rotation_ ||
       interpolated_scale_ != last_built_scale_) {
     dirty_ = true;
   }

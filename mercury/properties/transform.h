@@ -59,7 +59,7 @@ class Transform {
   void SetWorldPositionInternal(glm::vec3 pos);
   void SetWorldRotationInternal(glm::vec3 rot);
   void SetWorldScaleInternal(glm::vec3 scale);
-  void SetInterpolatedTransformInternal(glm::vec3 pos, glm::vec3 rot,
+  void SetInterpolatedTransformInternal(glm::vec3 pos, glm::quat rot,
                                         glm::vec3 scale);
 
   glm::vec3 GetVelocity() const;
@@ -72,6 +72,7 @@ class Transform {
   void ChangeRotate(glm::vec3);
   glm::vec3 GetRotate() const;
   glm::vec3 GetInterpolatedRotation() const;
+  glm::quat GetInterpolatedRotationQuat() const;
   glm::vec3 GetInterpolatedScale() const;
   glm::mat4 GetRotationMatrix() const;
   glm::quat GetRotationQuat() const { return EulerToQuat(rotation_); }
@@ -107,12 +108,12 @@ class Transform {
 
   // The parent's interpolated values the interpolated state was last
   // derived from (MapScene's hierarchy); changing a local value forgets them.
-  bool MatchesParentInputs(glm::vec3 position, glm::vec3 rotation,
+  bool MatchesParentInputs(glm::vec3 position, glm::quat rotation,
                            glm::vec3 scale) const {
     return parent_inputs_valid_ && position == parent_position_ &&
            rotation == parent_rotation_ && scale == parent_scale_;
   }
-  void SetParentInputs(glm::vec3 position, glm::vec3 rotation,
+  void SetParentInputs(glm::vec3 position, glm::quat rotation,
                        glm::vec3 scale) {
     parent_position_ = position;
     parent_rotation_ = rotation;
@@ -124,7 +125,7 @@ class Transform {
   void ClearDirty() {
     dirty_ = false;
     last_built_position_ = interpolated_position_;
-    last_built_rotation_ = interpolated_rotation_;
+    last_built_rotation_ = interpolated_rotation_quat_;
     last_built_scale_ = interpolated_scale_;
   }
   void MarkDirty() { dirty_ = true; }
@@ -151,6 +152,7 @@ class Transform {
   glm::vec3 interpolated_scale_{};
   glm::vec3 previous_scale_{};
 
+  glm::quat interpolated_rotation_quat_{1.0f, 0.0f, 0.0f, 0.0f};
   glm::mat4 rotation_matrix_ = glm::mat4(1.0f);
   // What rotation_matrix_ was built from.
   glm::vec3 matrix_previous_{};
@@ -174,10 +176,10 @@ class Transform {
   bool at_rest_ = false;
   bool parent_inputs_valid_ = false;
   glm::vec3 parent_position_{};
-  glm::vec3 parent_rotation_{};
+  glm::quat parent_rotation_{1.0f, 0.0f, 0.0f, 0.0f};
   glm::vec3 parent_scale_{};
   glm::vec3 last_built_position_{};
-  glm::vec3 last_built_rotation_{};
+  glm::quat last_built_rotation_{1.0f, 0.0f, 0.0f, 0.0f};
   glm::vec3 last_built_scale_{};
 };
 }  // namespace Mercury

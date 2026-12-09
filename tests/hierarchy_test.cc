@@ -579,6 +579,126 @@ parent = "Parent"
             glm::vec3(5.0f, 10.0f, 0.0f));
 }
 
+// Regression test for #577: when a parent's Euler rotation wraps across ±180°
+// between ticks, children must follow the parent's slerped orientation rather
+// than flipping ~180° backwards during fractional-tick render frames.
+TEST(Hierarchy, InterpolatedChildDoesNotFlipAcrossParentEulerWrap) {
+  std::string error;
+  auto project = Project::Load(kPong / "pong.mproj", &error);
+  ASSERT_TRUE(project) << error;
+
+  Map map;
+  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+format = 2
+
+[[component]]
+node = "Player"
+type = "Transform"
+[component.props]
+position = { vec3 = [0.0, 0.0, 0.0] }
+
+[[component]]
+node = "Player/Visual"
+type = "Transform"
+[component.props]
+position = { vec3 = [0.0, 0.0, -2.0] }
+rotation = { vec3 = [0.0, 180.0, 0.0] }
+
+[[component]]
+node = "Player/Visual/Hat"
+type = "Transform"
+[component.props]
+position = { vec3 = [0.0, 1.0, 0.0] }
+rotation = { vec3 = [0.0, 15.0, 0.0] }
+
+[[node]]
+name = "Root"
+
+[[node]]
+name = "Player"
+parent = "."
+
+[[node]]
+name = "Visual"
+parent = "Player"
+
+[[node]]
+name = "Hat"
+parent = "Player/Visual"
+)",
+                                 &error))
+      << error;
+
+  MapScene scene(project, MapScene::Mode::kPlay);
+  scene.Instantiate(map);
+
+  auto player = scene.Find("Player");
+  auto visual = scene.Find("Player/Visual");
+  auto hat = scene.Find("Player/Visual/Hat");
+  ASSERT_TRUE(player.IsValid());
+  ASSERT_TRUE(visual.IsValid());
+  ASSERT_TRUE(hat.IsValid());
+
+  auto check_wrap = [&](float from_yaw, float to_yaw, float expected_mid_yaw) {
+    player.GetTransform()->SetRotate(glm::vec3(0.0f, from_yaw, 0.0f));
+    player.GetTransform()->SnapInterpolation();
+    visual.GetTransform()->SnapInterpolation();
+    hat.GetTransform()->SnapInterpolation();
+    scene.ProcessOnFrame(1.0f);
+
+    scene.OnTickBegin();
+    player.GetTransform()->SetRotate(glm::vec3(0.0f, to_yaw, 0.0f));
+
+    for (float alpha : {0.25f, 0.5f, 0.75f}) {
+      scene.ProcessOnFrame(alpha);
+
+      const glm::quat expected_parent = glm::slerp(
+          Transform::EulerToQuat(glm::vec3(0.0f, from_yaw, 0.0f)),
+          Transform::EulerToQuat(glm::vec3(0.0f, to_yaw, 0.0f)), alpha);
+      const glm::quat expected_visual =
+          expected_parent *
+          Transform::EulerToQuat(glm::vec3(0.0f, 180.0f, 0.0f));
+      const glm::quat expected_hat =
+          expected_visual *
+          Transform::EulerToQuat(glm::vec3(0.0f, 15.0f, 0.0f));
+
+      const glm::vec3 expected_visual_fwd =
+          expected_visual * glm::vec3(0.0f, 0.0f, -1.0f);
+      const glm::vec3 actual_visual_fwd =
+          glm::mat3(visual.GetTransform()->GetRotationMatrix()) *
+          glm::vec3(0.0f, 0.0f, -1.0f);
+      EXPECT_GT(glm::dot(actual_visual_fwd, expected_visual_fwd), 0.9999f)
+          << "from=" << from_yaw << " to=" << to_yaw << " alpha=" << alpha;
+
+      const glm::vec3 expected_visual_pos =
+          expected_parent * glm::vec3(0.0f, 0.0f, -2.0f);
+      const glm::vec3 actual_visual_pos =
+          visual.GetTransform()->GetInterpolatedPosition();
+      EXPECT_NEAR(actual_visual_pos.x, expected_visual_pos.x, 1e-3f);
+      EXPECT_NEAR(actual_visual_pos.y, expected_visual_pos.y, 1e-3f);
+      EXPECT_NEAR(actual_visual_pos.z, expected_visual_pos.z, 1e-3f);
+
+      EXPECT_NEAR(
+          std::abs(glm::dot(hat.GetTransform()->GetInterpolatedRotationQuat(),
+                            expected_hat)),
+          1.0f, 1e-4f);
+    }
+
+    // Spot-check midpoint orientation explicitly at alpha = 0.5.
+    scene.ProcessOnFrame(0.5f);
+    const glm::quat expected_mid_visual =
+        Transform::EulerToQuat(glm::vec3(0.0f, expected_mid_yaw, 0.0f)) *
+        Transform::EulerToQuat(glm::vec3(0.0f, 180.0f, 0.0f));
+    EXPECT_NEAR(
+        std::abs(glm::dot(visual.GetTransform()->GetInterpolatedRotationQuat(),
+                          expected_mid_visual)),
+        1.0f, 1e-4f);
+  };
+
+  check_wrap(179.0f, -179.0f, 180.0f);
+  check_wrap(215.0f, -135.0f, -140.0f);
+}
+
 // The editor moves one node this way while a handle is dragged, instead of
 // rebuilding the scene every frame: the result must match a rebuild.
 TEST(Hierarchy, SyncNodeTransformMatchesRebuild) {

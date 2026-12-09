@@ -1950,23 +1950,22 @@ void MapScene::UpdateInterpolatedHierarchy() {
     if (!parent_transform || !child_transform) continue;
 
     const glm::vec3 p_pos = parent_transform->GetInterpolatedPosition();
-    const glm::vec3 p_euler = parent_transform->GetInterpolatedRotation();
+    const glm::quat p_rot = parent_transform->GetInterpolatedRotationQuat();
     const glm::vec3 p_scale = parent_transform->GetInterpolatedScale();
     // Nothing it depends on changed (most of a level stands still).
-    if (child_transform->MatchesParentInputs(p_pos, p_euler, p_scale)) continue;
-    child_transform->SetParentInputs(p_pos, p_euler, p_scale);
-    const glm::quat p_rot = Transform::EulerToQuat(p_euler);
+    if (child_transform->MatchesParentInputs(p_pos, p_rot, p_scale)) continue;
+    child_transform->SetParentInputs(p_pos, p_rot, p_scale);
 
     const glm::vec3 child_local_pos = child_transform->GetLocalPosition();
     const glm::quat child_local_rot = child_transform->GetLocalRotationQuat();
     const glm::vec3 child_local_scale = child_transform->GetLocalScale();
 
     const glm::vec3 interp_pos = p_pos + p_rot * (p_scale * child_local_pos);
-    const glm::quat interp_rot = p_rot * child_local_rot;
+    const glm::quat interp_rot = glm::normalize(p_rot * child_local_rot);
     const glm::vec3 interp_scale = p_scale * child_local_scale;
 
-    child_transform->SetInterpolatedTransformInternal(
-        interp_pos, Transform::QuatToEuler(interp_rot), interp_scale);
+    child_transform->SetInterpolatedTransformInternal(interp_pos, interp_rot,
+                                                      interp_scale);
   }
 }
 

@@ -119,3 +119,34 @@ TEST(Transform, RotationMatrixFollowsChanges) {
   EXPECT_NEAR(forward.x, -1.0f, 1e-5f);
   EXPECT_NEAR(forward.z, 0.0f, 1e-5f);
 }
+
+TEST(Transform, InterpolateSlerpsAcrossWraparound) {
+  auto check_wrap = [](glm::vec3 from_deg, glm::vec3 to_deg,
+                       glm::vec3 expected_mid_deg) {
+    Transform t;
+    t.SetRotate(from_deg);
+    t.SnapInterpolation();
+    t.CaptureTickSnapshot();
+    t.SetRotate(to_deg);
+    t.Interpolate(0.5f);
+
+    const glm::quat expected = Transform::EulerToQuat(expected_mid_deg);
+    EXPECT_NEAR(std::abs(glm::dot(t.GetInterpolatedRotationQuat(), expected)),
+                1.0f, 1e-4f);
+    EXPECT_NEAR(
+        std::abs(glm::dot(Transform::EulerToQuat(t.GetInterpolatedRotation()),
+                          expected)),
+        1.0f, 1e-4f);
+    const glm::vec3 expected_fwd = expected * glm::vec3(0, 0, -1);
+    const glm::vec3 actual_fwd =
+        glm::mat3(t.GetRotationMatrix()) * glm::vec3(0, 0, -1);
+    EXPECT_NEAR(actual_fwd.x, expected_fwd.x, 1e-4f);
+    EXPECT_NEAR(actual_fwd.y, expected_fwd.y, 1e-4f);
+    EXPECT_NEAR(actual_fwd.z, expected_fwd.z, 1e-4f);
+  };
+
+  // +179 -> -179 is a +2 deg turn through 180 deg, not a spin through 0 deg.
+  check_wrap({0, 179, 0}, {0, -179, 0}, {0, 180, 0});
+  // +215 (= -145) -> -135 is a +10 deg turn through -140 deg, not +40 deg.
+  check_wrap({0, 215, 0}, {0, -135, 0}, {0, -140, 0});
+}
