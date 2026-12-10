@@ -35,10 +35,8 @@ maps/main.mmap          the map: nodes and their components
 assets/*.masset         materials and physics materials
 src/*.cc, src/*.h       C++ gameplay and runtime systems (optional)
 system/*.cc, *.h        editor extension modules (optional, loaded by the editor)
-CMakeLists.txt          generated once by the editor, then owned by the project
-CMakePresets.json       generated once by the editor, then owned by the project
 .clangd                 generated on every project open
-.mercury/               generated: schema, stamp, build trees (not committed)
+.mercury/               generated: managed CMakeLists.txt, schema, stamp, build trees (not committed)
 ```
 
 Projects without C++ gameplay can run with the shared executable,
@@ -311,20 +309,26 @@ The lifecycle hooks (`Awake`, `OnStart`, `OnFrame`, `OnLateFrame`, `OnTick`,
 the editor never loads game code, and instead runs the built executable with
 `--dump-schema .mercury/scripts.mschema` to inspect components and fields.
 
-A project with C++ gameplay names its executable target:
+A project with C++ gameplay names its executable target (and optional
+declarative build settings):
 
-```ini
-[build]
+```toml
+[[build]]
+[build.props]
 target = "my_game"
+# defines = ["ENABLE_DEBUG_HUD=1"]
+# include_dirs = ["third_party/enet/include"]
+# libraries = ["enet"]
 ```
 
-The editor generates a `CMakeLists.txt` on first open (only if missing) with
-`mercury_add_game` and `mercury_add_editor_system`, plus a `CMakePresets.json`.
-Play/Build configure and build the project's own tree in
-`.mercury/build/debug` against the editor's SDK (`-DMercury_DIR=...`), and
-configure again only when the cache is missing or the CMake files changed.
-C++ sources must be under `src/`; files left under `scripts/` are not compiled.
-Projects without `[build] target` keep using `mercury_player`.
+The editor manages `.mercury/cmake/CMakeLists.txt` automatically from `.mproj`
+(calling `mercury_add_game` and `mercury_add_editor_system`) so game projects do
+not carry their own `CMakeLists.txt` or preset files and automatically inherit
+build-pipeline updates when the editor upgrades. Play/Build configure and build
+into `.mercury/build/<config>` against the editor's SDK (`-DMercury_DIR=...`),
+and from a terminal you can run `mercury build [project]`. C++ sources must be
+under `src/`; files left under `scripts/` are not compiled. Projects without
+`[build] target` keep using `mercury_player`.
 
 **New Script.** The Project Browser's **Create > Script...** dialog creates
 one of four kinds, previews the exact files, validates the class name and

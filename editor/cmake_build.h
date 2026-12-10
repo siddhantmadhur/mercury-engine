@@ -13,13 +13,15 @@
  *    mercury_player (and for Build Game's Release player).
  *
  * Play and the extension loader always use the project tree. A project's
- * CMakeLists.txt and CMakePresets.json are written by project_scaffold.h.
+ * editor-managed CMakeLists.txt lives in <project>/.mercury/cmake and is
+ * written by project_scaffold.h.
  */
 #ifndef MERCURY_EDITOR_CMAKE_BUILD_H
 #define MERCURY_EDITOR_CMAKE_BUILD_H
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -151,15 +153,80 @@ inline std::vector<std::string> ConfigureArguments(
   return args;
 }
 
-// True when there is no completed Ninja cache yet, or
-// CMakeLists.txt/CMakePresets.json changed since the last configure.
+inline std::filesystem::path ProjectCmakeDir(
+    const std::filesystem::path& project_root) {
+  return project_root / ".mercury" / "cmake";
+}
+
+inline std::string ReadCMakeCacheValue(const std::filesystem::path& cache_file,
+                                       std::string_view key) {
+  std::ifstream in(cache_file);
+  if (!in) return {};
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#' || line[0] == '/') continue;
+    const size_t colon = line.find(':');
+    const size_t eq = line.find('=');
+    if (colon == std::string::npos || eq == std::string::npos || eq < colon) {
+      continue;
+    }
+    if (std::string_view(line).substr(0, colon) != key) continue;
+    std::string val = line.substr(eq + 1);
+    while (!val.empty() && (val.back() == '\r' || val.back() == '\n')) {
+      val.pop_back();
+    }
+    return val;
+  }
+  return {};
+}
+
+inline bool SameNormalizedPath(const std::filesystem::path& a,
+                               const std::filesystem::path& b) {
+  std::error_code ec_a;
+  std::error_code ec_b;
+  const auto ca = std::filesystem::weakly_canonical(a, ec_a);
+  const auto cb = std::filesystem::weakly_canonical(b, ec_b);
+  if (!ec_a && !ec_b) return ca == cb;
+  return a.lexically_normal() == b.lexically_normal();
+}
+
+// True when CMakeCache.txt was generated from a different source directory
+// (e.g. migrating from a legacy root CMakeLists.txt to .mercury/cmake) or a
+// different Mercury SDK directory (e.g. upgrading/switching the editor).
+inline bool CacheSourceOrSdkChanged(
+    const std::filesystem::path& source_dir,
+    const std::filesystem::path& build_dir,
+    const std::filesystem::path& sdk_cmake_dir = {}) {
+  const std::filesystem::path cache = build_dir / "CMakeCache.txt";
+  const std::string cached_home =
+      ReadCMakeCacheValue(cache, "CMAKE_HOME_DIRECTORY");
+  if (!cached_home.empty() &&
+      !SameNormalizedPath(std::filesystem::path(cached_home), source_dir)) {
+    return true;
+  }
+  if (!sdk_cmake_dir.empty()) {
+    const std::string cached_sdk = ReadCMakeCacheValue(cache, "Mercury_DIR");
+    if (!cached_sdk.empty() &&
+        !SameNormalizedPath(std::filesystem::path(cached_sdk), sdk_cmake_dir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when there is no completed Ninja cache yet, CMakeLists.txt/SDK files
+// changed since the last configure, or the source/SDK paths moved.
 inline bool NeedsConfigure(const std::filesystem::path& source_dir,
-                           const std::filesystem::path& build_dir) {
+                           const std::filesystem::path& build_dir,
+                           const std::filesystem::path& sdk_cmake_dir = {}) {
   std::error_code ec;
   const std::filesystem::path cache = build_dir / "CMakeCache.txt";
   const std::filesystem::path ninja = build_dir / "build.ninja";
   if (!std::filesystem::exists(cache, ec) ||
       !std::filesystem::exists(ninja, ec)) {
+    return true;
+  }
+  if (CacheSourceOrSdkChanged(source_dir, build_dir, sdk_cmake_dir)) {
     return true;
   }
   const auto cache_time = std::filesystem::last_write_time(cache, ec);
@@ -169,6 +236,14 @@ inline bool NeedsConfigure(const std::filesystem::path& source_dir,
     if (!std::filesystem::exists(file, ec)) continue;
     const auto file_time = std::filesystem::last_write_time(file, ec);
     if (!ec && file_time > cache_time) return true;
+  }
+  if (!sdk_cmake_dir.empty()) {
+    for (const char* name : {"MercuryConfig.cmake", "MercuryGame.cmake"}) {
+      const std::filesystem::path file = sdk_cmake_dir / name;
+      if (!std::filesystem::exists(file, ec)) continue;
+      const auto file_time = std::filesystem::last_write_time(file, ec);
+      if (!ec && file_time > cache_time) return true;
+    }
   }
   return false;
 }
@@ -181,6 +256,22 @@ inline void CleanIncompleteConfigure(const std::filesystem::path& build_dir) {
   if (std::filesystem::exists(build_dir / "build.ninja", ec)) return;
   std::filesystem::remove(build_dir / "CMakeCache.txt", ec);
   std::filesystem::remove_all(build_dir / "CMakeFiles", ec);
+}
+
+// Removes an incomplete configure OR a cache whose source dir / SDK dir no
+// longer matches (CMake refuses in-place reconfigures when CMAKE_HOME_DIRECTORY
+// changes).
+inline void CleanStaleConfigure(
+    const std::filesystem::path& source_dir,
+    const std::filesystem::path& build_dir,
+    const std::filesystem::path& sdk_cmake_dir = {}) {
+  CleanIncompleteConfigure(build_dir);
+  if (CacheSourceOrSdkChanged(source_dir, build_dir, sdk_cmake_dir)) {
+    std::error_code ec;
+    std::filesystem::remove(build_dir / "CMakeCache.txt", ec);
+    std::filesystem::remove(build_dir / "build.ninja", ec);
+    std::filesystem::remove_all(build_dir / "CMakeFiles", ec);
+  }
 }
 
 // `cmake --build <build-dir> --target <target>`.

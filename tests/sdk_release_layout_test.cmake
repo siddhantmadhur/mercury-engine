@@ -91,7 +91,8 @@ endif ()
 # 2. Configure, compile, and link a standalone native game against the SDK.
 # ---------------------------------------------------------------------------
 set(TINY_GAME "${WORK}/tiny_game")
-file(MAKE_DIRECTORY "${TINY_GAME}/src")
+set(TINY_GAME_CMAKE "${TINY_GAME}/.mercury/cmake")
+file(MAKE_DIRECTORY "${TINY_GAME}/src" "${TINY_GAME_CMAKE}")
 file(WRITE "${TINY_GAME}/tiny_game.mproj"
         "[project]\nname = \"Tiny Game\"\n[build]\ntarget = \"tiny_game\"\n")
 file(WRITE "${TINY_GAME}/src/spin.cc" [=[
@@ -104,7 +105,7 @@ class TinySpin : public Mercury::Behaviour {
 
 MERCURY_SCRIPT(TinySpin);
 ]=])
-file(WRITE "${TINY_GAME}/CMakeLists.txt" [=[
+file(WRITE "${TINY_GAME_CMAKE}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
 project(tiny_game LANGUAGES C CXX)
 find_package(Mercury CONFIG REQUIRED)
@@ -121,8 +122,12 @@ endif ()
 if (NOT Mercury_LIBRARIES)
     message(FATAL_ERROR "Mercury_LIBRARIES is empty")
 endif ()
-mercury_add_game(tiny_game PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
+mercury_add_game(tiny_game PROJECT "@TINY_GAME@")
 ]=])
+configure_file("${TINY_GAME_CMAKE}/CMakeLists.txt" "${TINY_GAME_CMAKE}/CMakeLists.txt" @ONLY)
+if (EXISTS "${TINY_GAME}/CMakeLists.txt")
+    message(FATAL_ERROR "tiny_game root must not contain CMakeLists.txt")
+endif ()
 
 set(NATIVE_BUILD "${WORK}/build-native")
 set(NATIVE_EXTRA "")
@@ -130,7 +135,7 @@ if (CMAKE_HOST_APPLE)
     list(APPEND NATIVE_EXTRA "-DCMAKE_OSX_DEPLOYMENT_TARGET=26.0")
 endif ()
 run_checked("configure tiny_game against installed native SDK"
-        "${CMAKE_COMMAND}" -S "${TINY_GAME}" -B "${NATIVE_BUILD}"
+        "${CMAKE_COMMAND}" -S "${TINY_GAME_CMAKE}" -B "${NATIVE_BUILD}"
         -G "${MERCURY_GENERATOR}"
         -DCMAKE_BUILD_TYPE=Release
         "-DMercury_DIR=${SDK_DIR}/cmake"
@@ -227,7 +232,7 @@ if (EXISTS "${WEB_ENGINE_BUILD}/CMakeCache.txt" AND NOT "${EM_TOOLCHAIN}" STREQU
 
     set(WEB_BUILD "${WORK}/build-web-real")
     run_checked("configure tiny_game against deduplicated sdk-web"
-            "${CMAKE_COMMAND}" -S "${TINY_GAME}" -B "${WEB_BUILD}"
+            "${CMAKE_COMMAND}" -S "${TINY_GAME_CMAKE}" -B "${WEB_BUILD}"
             -G "${MERCURY_GENERATOR}"
             -DCMAKE_BUILD_TYPE=Release
             "-DCMAKE_TOOLCHAIN_FILE=${EM_TOOLCHAIN}"

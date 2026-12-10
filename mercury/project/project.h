@@ -155,6 +155,24 @@ class Project {
    * written into a CMake command.
    */
   static bool IsValidTargetName(std::string_view name);
+
+  // [build] defines: preprocessor definitions applied to the game target
+  // (and mirrored into .clangd), e.g. ["ENABLE_DEBUG_HUD=1", "DEMO_MODE"].
+  std::vector<std::string> GetBuildDefines() const;
+  bool SetBuildDefines(const std::vector<std::string>& defines);
+  static bool IsValidBuildDefine(std::string_view define);
+
+  // [build] include_dirs: project-relative include directories applied to the
+  // game target (and mirrored into .clangd), e.g. ["third_party/enet/include"].
+  std::vector<std::string> GetBuildIncludeDirs() const;
+  bool SetBuildIncludeDirs(const std::vector<std::string>& dirs);
+  static bool IsValidBuildIncludeDir(std::string_view dir);
+
+  // [build] libraries: extra libraries/targets linked privately into the game
+  // target, e.g. ["enet", "z"].
+  std::vector<std::string> GetBuildLibraries() const;
+  bool SetBuildLibraries(const std::vector<std::string>& libs);
+  static bool IsValidBuildLibrary(std::string_view lib);
   // [render] anti_aliasing: "none", "fxaa" or "taa" (default). A project that
   // only has the legacy `fxaa` bool maps it to "fxaa"/"none".
   std::string GetRenderAntiAliasing() const;

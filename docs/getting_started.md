@@ -61,9 +61,7 @@ my_game/
   system/                optional C++ editor extension modules
   assets/                materials, physics materials, data assets (.masset)
   ui/                    optional UI Toolkit documents (.uxml, .uss)
-  CMakeLists.txt         generated once; owned by your project
-  CMakePresets.json      generated once; owned by your project
-  .mercury/              generated build & schema cache (do not commit)
+  .mercury/              generated CMake, build & schema cache (do not commit)
 ```
 
 Do not commit `.mercury/`, `.clangd`, `compile_commands.json`, or `Builds/` —

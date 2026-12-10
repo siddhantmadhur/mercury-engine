@@ -233,6 +233,15 @@ fs::path EnsureProjectBuildDir(const fs::path& project_root,
 // True when `dir` carries the editor's marker (see EnsureProjectBuildDir).
 bool IsEditorProjectBuildDir(const fs::path& dir);
 
+/**
+ * @brief The project's editor-owned CMake source folder (`<cache>/cmake`)
+ *
+ * Refuses symlinks and non-directories just like EnsureProjectCacheDir so the
+ * generated CMakeLists.txt can never be redirected outside the project.
+ */
+fs::path EnsureProjectCmakeDir(const fs::path& project_root,
+                               std::string* error = nullptr);
+
 }  // namespace Mercury::os
 
 #endif  // MERCURYENGINE_FILESYSTEM_H

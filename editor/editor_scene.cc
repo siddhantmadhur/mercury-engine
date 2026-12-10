@@ -189,6 +189,13 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   // Refresh the generated build/LSP files on every open. This never runs the
   // project's code and is safe before the trust decision.
   EditorUI::ScaffoldProject(*project);
+  if (EditorUI::HasLegacyProjectCMakeLists(project->GetRoot())) {
+    console_.Warn(
+        "Ignoring legacy CMakeLists.txt in the project root: Mercury now "
+        "manages CMake in .mercury/cmake/. You can delete the root "
+        "CMakeLists.txt (move any custom defines, include_dirs, or libraries "
+        "into [build] in your .mproj file).");
+  }
   ui_builder_.SetProject(project);
   input_actions_.SetProject(project);
   animator_.SetProject(project);
@@ -928,6 +935,12 @@ void EditorScene::StartScriptReconfigure() {
   const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
   if (sdk_cmake.empty() || project->GetBuildTarget().empty()) return;
   std::string build_error;
+  const fs::path cmake_dir =
+      EditorUI::EnsureProjectCmakeLists(*project, &build_error);
+  if (cmake_dir.empty()) {
+    console_.Warn("Could not refresh the C++ file list: " + build_error);
+    return;
+  }
   const fs::path build_dir =
       os::EnsureProjectBuildDir(root, "debug", &build_error);
   if (build_dir.empty()) {
@@ -936,11 +949,12 @@ void EditorScene::StartScriptReconfigure() {
   }
   if (!cmake_build::TryAcquireProjectBuild(root)) return;
 
+  cmake_build::CleanStaleConfigure(cmake_dir, build_dir, sdk_cmake);
   auto process = std::make_unique<os::Process>();
   std::string error;
   if (!process->Start(
-          cmake_build::ConfigureArguments(root, build_dir, sdk_cmake), root,
-          &error)) {
+          cmake_build::ConfigureArguments(cmake_dir, build_dir, sdk_cmake),
+          root, &error)) {
     cmake_build::ReleaseProjectBuild(root);
     console_.Warn("Could not refresh the C++ file list: " + error);
     return;

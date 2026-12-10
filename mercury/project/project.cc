@@ -26,8 +26,10 @@ const mtext::KeySpec kProjectKeys{
     {"format", "editor_version"},
     {"name", "version", "main_map", "engine_version"}};
 const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
-const mtext::KeySpec kBuildKeys{
-    "build", {}, {"output", "target", "systems_target"}};
+const mtext::KeySpec kBuildKeys{"build",
+                                {},
+                                {"output", "target", "systems_target",
+                                 "defines", "include_dirs", "libraries"}};
 const mtext::KeySpec kPackageKeys{
     "package",
     {},
@@ -94,6 +96,42 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
         }
         return nullptr;
       }
+    }
+    auto validate_list = [&](const char* key,
+                             bool (*validator)(std::string_view),
+                             const char* hint) -> bool {
+      const mtext::Variant* value = build->properties.Get(key);
+      if (!value) return true;
+      const auto* arr = value->Get<mtext::Array>();
+      if (!arr) {
+        if (error) {
+          *error = file.string() + ": [build] " + key +
+                   " must be an array of strings";
+        }
+        return false;
+      }
+      for (const auto& item : *arr) {
+        const auto str = item.ToString();
+        if (!str || !validator(*str)) {
+          if (error) {
+            *error = file.string() + ": invalid [build] " + key + " entry \"" +
+                     str.value_or("") + "\" (" + hint + ")";
+          }
+          return false;
+        }
+      }
+      return true;
+    };
+    if (!validate_list("defines", &IsValidBuildDefine,
+                       "expected NAME or NAME=VALUE without whitespace or "
+                       "shell/CMake metacharacters") ||
+        !validate_list("include_dirs", &IsValidBuildIncludeDir,
+                       "expected a project-relative path without '..' or "
+                       "CMake metacharacters") ||
+        !validate_list("libraries", &IsValidBuildLibrary,
+                       "expected a library or CMake target name without "
+                       "leading '-' or CMake metacharacters")) {
+      return nullptr;
     }
   }
   return project;
@@ -308,6 +346,143 @@ std::string Project::GetBuildSystemsTarget() const {
   }
   const std::string target = GetBuildTarget();
   return target.empty() ? "" : target + "_systems";
+}
+
+bool Project::IsValidBuildDefine(std::string_view define) {
+  if (define.empty() || define.size() > 256) return false;
+  const size_t eq = define.find('=');
+  const std::string_view name =
+      (eq == std::string_view::npos) ? define : define.substr(0, eq);
+  if (name.empty()) return false;
+  auto is_ident_start = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  auto is_ident_char = [&](char c) {
+    return is_ident_start(c) || (c >= '0' && c <= '9');
+  };
+  if (!is_ident_start(name.front())) return false;
+  for (char c : name) {
+    if (!is_ident_char(c)) return false;
+  }
+  if (eq == std::string_view::npos) return true;
+  const std::string_view val = define.substr(eq + 1);
+  if (val.empty()) return false;
+  for (char c : val) {
+    const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                         (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                         c == '+' || c == '-' || c == '/';
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+bool Project::IsValidBuildIncludeDir(std::string_view dir) {
+  if (dir.empty() || dir.size() > 256) return false;
+  if (dir.front() == '/' || dir.front() == '\\' || dir.front() == '-') {
+    return false;
+  }
+  for (char c : dir) {
+    const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                         (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                         c == '-' || c == '/' || c == '+';
+    if (!allowed) return false;
+  }
+  // Reject any '..' component so include_dirs never escapes the project root.
+  size_t pos = 0;
+  while (pos <= dir.size()) {
+    const size_t next = dir.find('/', pos);
+    const std::string_view part = (next == std::string_view::npos)
+                                      ? dir.substr(pos)
+                                      : dir.substr(pos, next - pos);
+    if (part == "..") return false;
+    if (next == std::string_view::npos) break;
+    pos = next + 1;
+  }
+  return true;
+}
+
+bool Project::IsValidBuildLibrary(std::string_view lib) {
+  if (lib.empty() || lib.size() > 256 || lib == "." || lib == "..") {
+    return false;
+  }
+  if (lib.front() == '-' || lib.front() == ':' || lib.front() == '/' ||
+      lib.front() == '\\') {
+    return false;
+  }
+  if (lib.find("..") != std::string_view::npos) return false;
+  for (char c : lib) {
+    const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                         (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                         c == '+' || c == '-' || c == ':' || c == '/';
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+namespace {
+
+std::vector<std::string> ReadValidatedBuildList(
+    const mtext::Document& doc, const char* key,
+    bool (*validator)(std::string_view)) {
+  std::vector<std::string> out;
+  const mtext::Section* section = doc.Find("build");
+  if (!section) return out;
+  const mtext::Variant* value = section->properties.Get(key);
+  if (!value) return out;
+  const auto* arr = value->Get<mtext::Array>();
+  if (!arr) return out;
+  for (const auto& item : *arr) {
+    const auto str = item.ToString();
+    if (str && validator(*str)) out.push_back(*str);
+  }
+  return out;
+}
+
+bool WriteValidatedBuildList(mtext::Section& section, const char* key,
+                             const std::vector<std::string>& items,
+                             bool (*validator)(std::string_view)) {
+  for (const std::string& item : items) {
+    if (!validator(item)) return false;
+  }
+  if (items.empty()) {
+    section.properties.Remove(key);
+    return true;
+  }
+  mtext::Array values;
+  values.reserve(items.size());
+  for (const std::string& item : items) values.emplace_back(item);
+  section.properties.Set(key, std::move(values));
+  return true;
+}
+
+}  // namespace
+
+std::vector<std::string> Project::GetBuildDefines() const {
+  return ReadValidatedBuildList(document_, "defines", &IsValidBuildDefine);
+}
+
+bool Project::SetBuildDefines(const std::vector<std::string>& defines) {
+  return WriteValidatedBuildList(GetOrAddSection("build"), "defines", defines,
+                                 &IsValidBuildDefine);
+}
+
+std::vector<std::string> Project::GetBuildIncludeDirs() const {
+  return ReadValidatedBuildList(document_, "include_dirs",
+                                &IsValidBuildIncludeDir);
+}
+
+bool Project::SetBuildIncludeDirs(const std::vector<std::string>& dirs) {
+  return WriteValidatedBuildList(GetOrAddSection("build"), "include_dirs", dirs,
+                                 &IsValidBuildIncludeDir);
+}
+
+std::vector<std::string> Project::GetBuildLibraries() const {
+  return ReadValidatedBuildList(document_, "libraries", &IsValidBuildLibrary);
+}
+
+bool Project::SetBuildLibraries(const std::vector<std::string>& libs) {
+  return WriteValidatedBuildList(GetOrAddSection("build"), "libraries", libs,
+                                 &IsValidBuildLibrary);
 }
 
 std::string Project::GetRenderAntiAliasing() const {

@@ -109,6 +109,7 @@ class EditorExtensionLoader {
   std::vector<std::unique_ptr<LoadedExtension>> loaded_;
   std::vector<std::string> errors_;
   std::filesystem::path project_root_;
+  std::filesystem::path build_cmake_dir_;
   std::filesystem::path build_dir_;
   std::filesystem::path build_project_root_;
   std::string build_target_;

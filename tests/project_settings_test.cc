@@ -138,3 +138,62 @@ TEST(ProjectSettings, PackageMetadataDefaultsAndRoundTrip) {
 
   std::filesystem::remove_all(dir);
 }
+
+TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("mercury_project_build_fields_" +
+                    std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+  const auto file = dir / "game.mproj";
+
+  auto project = Project::Create(file, "Declarative Build");
+  ASSERT_NE(project, nullptr);
+  EXPECT_TRUE(project->SetBuildTarget("decl_game"));
+  EXPECT_TRUE(project->SetBuildDefines({"ENABLE_HUD=1", "DEMO_MODE"}));
+  EXPECT_TRUE(
+      project->SetBuildIncludeDirs({"third_party/enet/include", "inc"}));
+  EXPECT_TRUE(project->SetBuildLibraries({"enet", "z", "Foo::Bar"}));
+  ASSERT_TRUE(project->Save());
+
+  std::string error;
+  auto reloaded = Project::Load(file, &error);
+  ASSERT_NE(reloaded, nullptr) << error;
+  EXPECT_EQ(reloaded->GetBuildDefines(),
+            (std::vector<std::string>{"ENABLE_HUD=1", "DEMO_MODE"}));
+  EXPECT_EQ(reloaded->GetBuildIncludeDirs(),
+            (std::vector<std::string>{"third_party/enet/include", "inc"}));
+  EXPECT_EQ(reloaded->GetBuildLibraries(),
+            (std::vector<std::string>{"enet", "z", "Foo::Bar"}));
+
+  // Setters reject invalid / injection values without modifying existing state.
+  EXPECT_FALSE(reloaded->SetBuildDefines({"BAD=1)\nexecute_process(rm)"}));
+  EXPECT_FALSE(reloaded->SetBuildDefines({"1STARTS_WITH_DIGIT"}));
+  EXPECT_FALSE(reloaded->SetBuildDefines({"HAS SPACE=1"}));
+  EXPECT_FALSE(reloaded->SetBuildIncludeDirs({"../outside"}));
+  EXPECT_FALSE(reloaded->SetBuildIncludeDirs({"/etc/passwd"}));
+  EXPECT_FALSE(reloaded->SetBuildIncludeDirs({"a/b;evil"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"-Wl,--evil"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"enet)\nexecute_process(x)"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"../libevil.a"}));
+
+  // Malformed entries on disk fail Project::Load.
+  for (const std::string& snippet : {
+           "defines = [\"BAD=1;evil\"]\n",
+           "include_dirs = [\"../escape\"]\n",
+           "libraries = [\"-lbad\"]\n",
+       }) {
+    const auto bad = dir / "bad_fields.mproj";
+    {
+      std::ofstream out(bad);
+      out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+             "[project.props]\nname = \"Bad\"\n\n[[build]]\n[build.props]\n"
+             "target = \"game\"\n"
+          << snippet;
+    }
+    std::string load_err;
+    EXPECT_EQ(Project::Load(bad, &load_err), nullptr) << snippet;
+    EXPECT_NE(load_err.find("invalid [build]"), std::string::npos) << load_err;
+  }
+
+  std::filesystem::remove_all(dir);
+}

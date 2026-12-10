@@ -230,6 +230,7 @@ class ReleaseBuild {
   Options options_;
   uint64_t max_archive_bytes_ = 0;
   std::string build_target_;
+  std::filesystem::path cmake_dir_;
   std::filesystem::path build_dir_;
   std::optional<Config> config_;
 };

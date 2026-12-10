@@ -87,12 +87,14 @@ TEST(EditorTemplates, NewProjectHasSrcAndGeneratedBuildFiles) {
   EXPECT_TRUE(fs::is_directory(root / "src"));
   EXPECT_TRUE(fs::is_directory(root / "system"));
 
-  // Phase 4: every project gets its own CMake tree and LSP files. The editor
-  // owns these only until they exist; CMakeLists.txt and the presets are then
-  // the project's.
-  const std::string cmake = Read(root / "CMakeLists.txt");
+  // Every project gets an editor-managed CMakeLists under .mercury/cmake/ and
+  // LSP files in the root, keeping the project root free of CMake files.
+  EXPECT_FALSE(fs::exists(root / "CMakeLists.txt"));
+  EXPECT_FALSE(fs::exists(root / "CMakePresets.json"));
+  EXPECT_FALSE(fs::exists(root / "CMakeUserPresets.json"));
+  const std::string cmake =
+      Read(root / ".mercury" / "cmake" / "CMakeLists.txt");
   EXPECT_NE(cmake.find("mercury_add_game(my_game"), std::string::npos) << cmake;
-  EXPECT_TRUE(fs::exists(root / "CMakePresets.json"));
   const std::string clangd = Read(root / ".clangd");
   EXPECT_NE(clangd.find("CompilationDatabase: .mercury/build/debug"),
             std::string::npos)
@@ -102,10 +104,8 @@ TEST(EditorTemplates, NewProjectHasSrcAndGeneratedBuildFiles) {
   EXPECT_NE(ignores.find(".mercury/"), std::string::npos);
   EXPECT_NE(ignores.find(".clangd"), std::string::npos);
   EXPECT_NE(ignores.find("compile_commands.json"), std::string::npos);
-  // The machine-local SDK preset is never committed.
   EXPECT_EQ(ignores.find(".mcp.json"), std::string::npos);
-  EXPECT_NE(ignores.find("CMakeUserPresets.json"), std::string::npos);
-  EXPECT_TRUE(fs::exists(root / "CMakeUserPresets.json"));
+  EXPECT_EQ(ignores.find("CMakeUserPresets.json"), std::string::npos);
 }
 
 TEST(EditorTemplates, CreateScriptWritesACppBehaviourClass) {
@@ -528,13 +528,16 @@ TEST(EditorTemplates, GeneratedCppTemplatesCompileAgainstTheDevSdk) {
   }
 
   std::string build_error;
+  const fs::path cmake_dir =
+      EditorUI::EnsureProjectCmakeLists(*project, &build_error);
+  ASSERT_FALSE(cmake_dir.empty()) << build_error;
   const fs::path build_dir =
       os::EnsureProjectBuildDir(root, "debug", &build_error);
   ASSERT_FALSE(build_dir.empty()) << build_error;
   std::string log;
   ASSERT_TRUE(RunProcess(
-      cmake_build::ConfigureArguments(root, build_dir, sdk.cmake_dir), root,
-      &log))
+      cmake_build::ConfigureArguments(cmake_dir, build_dir, sdk.cmake_dir),
+      root, &log))
       << log;
   ASSERT_TRUE(RunProcess(
       cmake_build::BuildArguments(build_dir, "template_compile"), root, &log))

@@ -673,6 +673,7 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
   project_file_ = project.GetFile();
   project_name_ = project.GetName();
   build_target_ = project.GetBuildTarget();
+  cmake_dir_.clear();
   build_dir_.clear();
   configuring_ = false;
   last_build_succeeded_ = false;
@@ -722,6 +723,11 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
         return;
       }
       std::string build_error;
+      cmake_dir_ = EditorUI::EnsureProjectCmakeLists(project, &build_error);
+      if (cmake_dir_.empty()) {
+        Finish("Web build: " + build_error, true);
+        return;
+      }
       build_dir_ =
           os::EnsureProjectBuildDir(project_root_, "web-release", &build_error);
       if (build_dir_.empty()) {
@@ -756,6 +762,11 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
       return;
     }
     std::string build_error;
+    cmake_dir_ = EditorUI::EnsureProjectCmakeLists(project, &build_error);
+    if (cmake_dir_.empty()) {
+      Finish("Project build: " + build_error, true);
+      return;
+    }
     build_dir_ =
         os::EnsureProjectBuildDir(project_root_, "release", &build_error);
     if (build_dir_.empty()) {
@@ -974,12 +985,12 @@ bool ReleaseBuild::StartBuild() {
   configuring_ = false;
   if (is_web) {
     if (native) {
-      if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
-        cmake_build::CleanIncompleteConfigure(build_dir_);
+      const fs::path web_sdk_cmake = cmake_build::WebSdkCmakeDir();
+      if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, web_sdk_cmake)) {
+        cmake_build::CleanStaleConfigure(cmake_dir_, build_dir_, web_sdk_cmake);
         configuring_ = true;
-        args = cmake_build::WebConfigureArguments(project_root_, build_dir_,
-                                                  cmake_build::WebSdkCmakeDir(),
-                                                  "Release");
+        args = cmake_build::WebConfigureArguments(cmake_dir_, build_dir_,
+                                                  web_sdk_cmake, "Release");
         args.push_back("-DMERCURY_BUILD_EDITOR_SYSTEMS=OFF");
       } else {
         args = cmake_build::BuildArguments(build_dir_, config_->build_target);
@@ -1001,11 +1012,12 @@ bool ReleaseBuild::StartBuild() {
       }
     }
   } else if (native) {
-    if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
-      cmake_build::CleanIncompleteConfigure(build_dir_);
+    const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
+    if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
+      cmake_build::CleanStaleConfigure(cmake_dir_, build_dir_, sdk_cmake);
       configuring_ = true;
-      args = cmake_build::ConfigureArguments(
-          project_root_, build_dir_, cmake_build::SdkCmakeDir(), "Release");
+      args = cmake_build::ConfigureArguments(cmake_dir_, build_dir_, sdk_cmake,
+                                             "Release");
       // Shipping does not need the editor extension module.
       args.push_back("-DMERCURY_BUILD_EDITOR_SYSTEMS=OFF");
     } else {

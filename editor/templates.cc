@@ -333,9 +333,7 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
                  "# Build output and editor caches\n"
                  ".mercury/\n"
                  ".clangd\n"
-                 "compile_commands.json\n"
-                 "# Machine-specific SDK path\n"
-                 "CMakeUserPresets.json\n",
+                 "compile_commands.json\n",
                  error)) {
     return {};
   }

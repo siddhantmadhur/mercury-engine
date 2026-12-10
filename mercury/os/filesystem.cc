@@ -1054,4 +1054,11 @@ fs::path EnsureProjectBuildDir(const fs::path& project_root,
   return dir;
 }
 
+fs::path EnsureProjectCmakeDir(const fs::path& project_root,
+                               std::string* error) {
+  const fs::path cache = EnsureProjectCacheDir(project_root, error);
+  if (cache.empty()) return {};
+  return EnsureProjectCacheSubdir(cache, "cmake", error);
+}
+
 }  // namespace Mercury::os

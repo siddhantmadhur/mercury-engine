@@ -10,8 +10,7 @@ maps/main.mmap          a map: nodes and their components
 assets/*.masset         materials, physics materials and other data assets
 src/*.cc, src/*.h       C++ gameplay and runtime systems
 system/*.cc, *.h        editor extension modules (optional)
-CMakeLists.txt          project build configuration (calls mercury_add_game)
-.mercury/               generated: script schema, build caches (do not edit, not committed)
+.mercury/               generated: managed CMakeLists.txt, script schema, build caches (do not edit, not committed)
 ```
 
 ## File formats

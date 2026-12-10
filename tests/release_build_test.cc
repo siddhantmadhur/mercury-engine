@@ -451,6 +451,79 @@ TEST(ReleaseBuildTest,
   fs::remove_all(dir);
 }
 
+TEST(ReleaseBuildTest,
+     NeedsConfigureDetectsSdkUpgradeSourceMoveAndSdkFileUpdates) {
+  const auto dir =
+      fs::temp_directory_path() /
+      ("mercury_cfg_upgrade_" + std::to_string(std::random_device{}()));
+  const fs::path legacy_src = dir / "project";
+  const fs::path managed_src = legacy_src / ".mercury" / "cmake";
+  const fs::path build = legacy_src / ".mercury" / "build" / "debug";
+  const fs::path sdk_v1 = dir / "sdk_v1" / "cmake";
+  const fs::path sdk_v2 = dir / "sdk_v2" / "cmake";
+  fs::create_directories(managed_src);
+  fs::create_directories(build / "CMakeFiles");
+  fs::create_directories(sdk_v1);
+  fs::create_directories(sdk_v2);
+
+  std::ofstream(managed_src / "CMakeLists.txt")
+      << "cmake_minimum_required(VERSION 3.25)\n";
+  std::ofstream(sdk_v1 / "MercuryConfig.cmake") << "# v1\n";
+  std::ofstream(sdk_v1 / "MercuryGame.cmake") << "# v1\n";
+  std::ofstream(sdk_v2 / "MercuryConfig.cmake") << "# v2\n";
+  std::ofstream(sdk_v2 / "MercuryGame.cmake") << "# v2\n";
+
+  // 1. Fresh cache pointing at managed_src and sdk_v1 needs no reconfigure.
+  {
+    std::ofstream(build / "CMakeCache.txt")
+        << "CMAKE_HOME_DIRECTORY:INTERNAL=" << managed_src.generic_string()
+        << "\nMercury_DIR:PATH=" << sdk_v1.generic_string() << "\n";
+    std::ofstream(build / "build.ninja") << "# ninja\n";
+  }
+  const auto base_time = fs::last_write_time(managed_src / "CMakeLists.txt");
+  fs::last_write_time(sdk_v1 / "MercuryConfig.cmake", base_time);
+  fs::last_write_time(sdk_v1 / "MercuryGame.cmake", base_time);
+  fs::last_write_time(build / "CMakeCache.txt",
+                      base_time + std::chrono::seconds(5));
+  EXPECT_FALSE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
+
+  // 2. Updating MercuryGame.cmake inside the same SDK triggers reconfigure.
+  fs::last_write_time(sdk_v1 / "MercuryGame.cmake",
+                      base_time + std::chrono::seconds(10));
+  EXPECT_TRUE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
+  cmake_build::CleanStaleConfigure(managed_src, build, sdk_v1);
+  EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
+
+  // Reset mtime so only SDK/source changes are under test.
+  fs::last_write_time(sdk_v1 / "MercuryGame.cmake", base_time);
+  EXPECT_FALSE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
+
+  // 3. Switching to a newer SDK path triggers reconfigure and cleans cache.
+  EXPECT_TRUE(cmake_build::NeedsConfigure(managed_src, build, sdk_v2));
+  cmake_build::CleanStaleConfigure(managed_src, build, sdk_v2);
+  EXPECT_FALSE(fs::exists(build / "CMakeCache.txt"));
+  EXPECT_FALSE(fs::exists(build / "build.ninja"));
+  EXPECT_FALSE(fs::exists(build / "CMakeFiles"));
+
+  // 4. Legacy cache pointing at project root instead of .mercury/cmake
+  // triggers reconfigure and is wiped so CMake doesn't error on source move.
+  fs::create_directories(build / "CMakeFiles");
+  {
+    std::ofstream(build / "CMakeCache.txt")
+        << "CMAKE_HOME_DIRECTORY:INTERNAL=" << legacy_src.generic_string()
+        << "\nMercury_DIR:PATH=" << sdk_v1.generic_string() << "\n";
+    std::ofstream(build / "build.ninja") << "# ninja\n";
+  }
+  fs::last_write_time(build / "CMakeCache.txt",
+                      base_time + std::chrono::seconds(20));
+  EXPECT_TRUE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
+  cmake_build::CleanStaleConfigure(managed_src, build, sdk_v1);
+  EXPECT_FALSE(fs::exists(build / "CMakeCache.txt"));
+  EXPECT_FALSE(fs::exists(build / "CMakeFiles"));
+
+  fs::remove_all(dir);
+}
+
 TEST(ReleaseBuildTest, PackagedBundleSdkPathsIncludeGlfwAndRejectDevCheckout) {
   const auto dir =
       fs::temp_directory_path() /

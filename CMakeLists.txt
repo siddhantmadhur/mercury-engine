@@ -503,12 +503,20 @@ endif ()
 # --------------------------------------------------------------------------
 
 if (MERCURY_BUILD_EXAMPLES)
-    add_subdirectory(examples/cpp_hello)
-    add_subdirectory(examples/roll_a_ball)
-    add_subdirectory(examples/pong)
-    add_subdirectory(examples/breakout)
-    add_subdirectory(examples/space_invaders)
-    add_subdirectory(examples/monkey_ball)
+    foreach (_MERCURY_EXAMPLE
+            cpp_hello
+            roll_a_ball
+            pong
+            breakout
+            space_invaders
+            monkey_ball)
+        mercury_add_game(${_MERCURY_EXAMPLE}
+                PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/examples/${_MERCURY_EXAMPLE}")
+        if (TARGET mercury_wx_headers)
+            mercury_add_editor_system(${_MERCURY_EXAMPLE}_systems
+                    PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/examples/${_MERCURY_EXAMPLE}")
+        endif ()
+    endforeach ()
 endif ()
 
 # --------------------------------------------------------------------------

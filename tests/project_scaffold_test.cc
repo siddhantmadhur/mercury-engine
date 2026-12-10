@@ -2,14 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Tests of the per-project generated files: CMakeLists.txt/CMakePresets.json
-// only when missing, .clangd refreshed from the running engine, and the
-// compile_commands link.
+// Tests of the per-project editor-managed files: .mercury/cmake/CMakeLists.txt
+// refreshed from .mproj without polluting the project root, .clangd refreshed
+// from the running engine and [build] settings, and the compile_commands link.
 
 #include "project_scaffold.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -42,49 +43,79 @@ fs::path MakeProject() {
 
 }  // namespace
 
-TEST(ProjectScaffold, WritesBuildFilesAndClangd) {
+TEST(ProjectScaffold, WritesManagedCmakeAndClangdWithoutRootCmakeFiles) {
   const fs::path root = MakeProject();
   auto project = Project::Load(root / "scaffold.mproj");
   ASSERT_TRUE(project);
+  ASSERT_TRUE(project->SetBuildDefines({"ENABLE_HUD=1", "DEMO_MODE"}));
+  ASSERT_TRUE(project->SetBuildIncludeDirs({"third_party/foo/include"}));
+  ASSERT_TRUE(project->SetBuildLibraries({"enet", "z"}));
+  ASSERT_TRUE(project->Save());
 
   EditorUI::ScaffoldProject(*project);
 
-  const std::string cmake = Read(root / "CMakeLists.txt");
+  // Project root stays free of CMakeLists.txt and CMake preset files.
+  EXPECT_FALSE(fs::exists(root / "CMakeLists.txt"));
+  EXPECT_FALSE(fs::exists(root / "CMakePresets.json"));
+  EXPECT_FALSE(fs::exists(root / "CMakeUserPresets.json"));
+  EXPECT_FALSE(EditorUI::HasLegacyProjectCMakeLists(root));
+
+  const fs::path managed_cmake = root / ".mercury" / "cmake" / "CMakeLists.txt";
+  ASSERT_TRUE(fs::is_regular_file(managed_cmake));
+  const std::string cmake = Read(managed_cmake);
   EXPECT_NE(cmake.find("mercury_add_game(scaffold_test"), std::string::npos)
       << cmake;
   EXPECT_NE(cmake.find("mercury_add_editor_system(scaffold_test_systems"),
             std::string::npos)
       << cmake;
-
-  const std::string presets = Read(root / "CMakePresets.json");
-  EXPECT_NE(presets.find("$env{MERCURY_SDK}/cmake"), std::string::npos)
-      << presets;
-  // The generated presets must not bake in this machine's SDK path.
-  EXPECT_EQ(presets.find(os::EngineSdkDir().root.string()), std::string::npos);
-
-  // The machine-local preset pins Mercury_DIR so `cmake --preset debug`
-  // works outside the editor, where MERCURY_SDK is usually unset.
-  const std::string user_presets = Read(root / "CMakeUserPresets.json");
-  EXPECT_NE(user_presets.find("Mercury_DIR"), std::string::npos)
-      << user_presets;
-  EXPECT_NE(user_presets.find(cmake_build::SdkCmakeDir().generic_string()),
+  EXPECT_NE(cmake.find("ENABLE_HUD=1"), std::string::npos) << cmake;
+  EXPECT_NE(cmake.find("DEMO_MODE"), std::string::npos) << cmake;
+  EXPECT_NE(cmake.find("${MERCURY_PROJECT_DIR}/third_party/foo/include"),
             std::string::npos)
-      << user_presets;
+      << cmake;
+  EXPECT_NE(cmake.find("\"enet\""), std::string::npos) << cmake;
+  EXPECT_NE(cmake.find("\"z\""), std::string::npos) << cmake;
 
   const std::string clangd = Read(root / ".clangd");
   EXPECT_NE(clangd.find("CompilationDatabase: .mercury/build/debug"),
             std::string::npos)
       << clangd;
   EXPECT_NE(clangd.find("-std=c++20"), std::string::npos);
+  EXPECT_NE(clangd.find("-DENABLE_HUD=1"), std::string::npos) << clangd;
+  EXPECT_NE(clangd.find("-DDEMO_MODE"), std::string::npos) << clangd;
+  EXPECT_NE(clangd.find((root / "third_party/foo/include").string()),
+            std::string::npos)
+      << clangd;
+  EXPECT_NE(clangd.find((root / "src").string()), std::string::npos) << clangd;
+  EXPECT_NE(clangd.find((root / "system").string()), std::string::npos)
+      << clangd;
   for (const fs::path& dir : os::EngineSdkDir().include_dirs) {
     EXPECT_NE(clangd.find(dir.string()), std::string::npos)
         << "missing " << dir << " in .clangd";
   }
 
-  // A user's CMakeLists is never replaced, while .clangd is always refreshed.
-  std::ofstream(root / "CMakeLists.txt") << "# mine\n";
+  // Re-scaffolding with unchanged settings preserves the CMakeLists mtime so
+  // CMake does not reconfigure unnecessarily.
+  const auto past =
+      fs::last_write_time(managed_cmake) - std::chrono::seconds(30);
+  fs::last_write_time(managed_cmake, past);
   EditorUI::ScaffoldProject(*project);
-  EXPECT_EQ(Read(root / "CMakeLists.txt"), "# mine\n");
+  EXPECT_EQ(fs::last_write_time(managed_cmake), past);
+
+  // Changing a [build] setting regenerates .mercury/cmake/CMakeLists.txt.
+  ASSERT_TRUE(project->SetBuildDefines({"ENABLE_HUD=2"}));
+  EditorUI::ScaffoldProject(*project);
+  const std::string updated_cmake = Read(managed_cmake);
+  EXPECT_NE(updated_cmake.find("ENABLE_HUD=2"), std::string::npos)
+      << updated_cmake;
+  EXPECT_GT(fs::last_write_time(managed_cmake), past);
+
+  // A leftover root CMakeLists.txt is detected by HasLegacyProjectCMakeLists
+  // and never touched or overwritten.
+  std::ofstream(root / "CMakeLists.txt") << "# legacy\n";
+  EXPECT_TRUE(EditorUI::HasLegacyProjectCMakeLists(root));
+  EditorUI::ScaffoldProject(*project);
+  EXPECT_EQ(Read(root / "CMakeLists.txt"), "# legacy\n");
 
   fs::remove_all(root);
 }
@@ -143,12 +174,13 @@ TEST(ProjectScaffold, NeverInterpolatesAMalformedTarget) {
   // not reach the generated CMakeLists.
   project->GetDocument().Add("build").properties.Set(
       "target", "game)\nexecute_process(COMMAND echo pwned)\n#");
-  ASSERT_FALSE(fs::exists(root / "CMakeLists.txt"));
+  const fs::path managed_cmake = root / ".mercury" / "cmake" / "CMakeLists.txt";
+  ASSERT_FALSE(fs::exists(managed_cmake));
   EditorUI::ScaffoldProject(*project);
+  EXPECT_FALSE(fs::exists(managed_cmake));
   EXPECT_FALSE(fs::exists(root / "CMakeLists.txt"));
   // The LSP files still describe the project safely.
   EXPECT_TRUE(fs::exists(root / ".clangd"));
-  EXPECT_TRUE(fs::exists(root / "CMakePresets.json"));
 
   fs::remove_all(root);
 }

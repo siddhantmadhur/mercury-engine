@@ -187,29 +187,28 @@ a lambda from a reloadable module — always use `ctx.Bind(...)` and register
 top-level windows with `ctx.TrackWindow(...)` so **Project &gt; Reload Systems**
 cleans up safely before unloading.
 
-## CMake, SDK &amp; Standalone Embedding {#cpp_cmake}
+## Build Settings, SDK &amp; CLI Builds {#cpp_cmake}
 
-A project's `CMakeLists.txt` links your game executable and optional editor
-module against the %Mercury SDK:
+Game projects do not maintain their own `CMakeLists.txt`. The editor and CLI
+generate `.mercury/cmake/CMakeLists.txt` automatically from your `.mproj` file
+(so upgrading %Mercury updates the build pipeline automatically). Declare any
+extra preprocessor defines, project-relative include paths, or libraries under
+`[build]` in your `.mproj`:
 
-```cmake
-cmake_minimum_required(VERSION 3.25)
-project(my_game CXX)
-
-find_package(Mercury CONFIG REQUIRED)
-mercury_add_game(my_game PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
-mercury_add_editor_system(my_game_systems PROJECT "${CMAKE_CURRENT_SOURCE_DIR}")
-
-# Link any third-party library normally:
-# target_link_libraries(my_game PRIVATE enet::enet)
+```toml
+[[build]]
+[build.props]
+target = "my_game"
+defines = ["ENABLE_DEBUG_HUD=1"]
+include_dirs = ["third_party/enet/include"]
+libraries = ["enet"]
 ```
 
 Build from the command line against an installed SDK:
 
 ```sh
-eval "$(mercury sdk env)"
-cmake --preset debug
-cmake --build --preset debug
+mercury build ./my_game
+mercury build ./my_game --config release
 ```
 
 To embed %Mercury directly without a project file, subclass

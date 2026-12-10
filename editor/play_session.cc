@@ -164,6 +164,11 @@ void PlaySession::Begin(const Project& project, bool run) {
       return;
     }
     std::string build_error;
+    cmake_dir_ = EditorUI::EnsureProjectCmakeLists(project, &build_error);
+    if (cmake_dir_.empty()) {
+      Finish("Project build: " + build_error, true);
+      return;
+    }
     build_dir_ =
         os::EnsureProjectBuildDir(project_root_, "debug", &build_error);
     if (build_dir_.empty()) {
@@ -179,7 +184,7 @@ void PlaySession::Begin(const Project& project, bool run) {
       return;
     }
     holds_build_lock_ = true;
-    if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
+    if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
       console_.Info("Configuring the project build in " + build_dir_.string());
     }
   } else if (PlayerPath().empty()) {
@@ -223,11 +228,11 @@ bool PlaySession::Launch(const std::vector<std::string>& args,
 bool PlaySession::StartBuild() {
   std::vector<std::string> args;
   configuring_ = false;
-  if (cmake_build::NeedsConfigure(project_root_, build_dir_)) {
-    cmake_build::CleanIncompleteConfigure(build_dir_);
+  const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
+  if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
+    cmake_build::CleanStaleConfigure(cmake_dir_, build_dir_, sdk_cmake);
     configuring_ = true;
-    args = cmake_build::ConfigureArguments(project_root_, build_dir_,
-                                           cmake_build::SdkCmakeDir());
+    args = cmake_build::ConfigureArguments(cmake_dir_, build_dir_, sdk_cmake);
   } else {
     args = cmake_build::BuildArguments(build_dir_, build_target_);
   }

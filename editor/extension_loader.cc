@@ -397,6 +397,14 @@ bool EditorExtensionLoader::StartSystemsBuild() {
     errors_.push_back(error);
     return false;
   }
+  build_cmake_dir_ = EnsureProjectCmakeLists(*project, &cache_error);
+  if (build_cmake_dir_.empty()) {
+    const std::string error =
+        "the project CMake config is unusable: " + cache_error;
+    console_.Error("Editor systems: " + error);
+    errors_.push_back(error);
+    return false;
+  }
   build_dir_ =
       os::EnsureProjectBuildDir(build_project_root_, "debug", &cache_error);
   if (build_dir_.empty()) {
@@ -414,11 +422,11 @@ bool EditorExtensionLoader::StartSystemsBuild() {
   }
   holds_build_lock_ = true;
   std::string error;
-  if (cmake_build::NeedsConfigure(build_project_root_, build_dir_)) {
-    cmake_build::CleanIncompleteConfigure(build_dir_);
+  if (cmake_build::NeedsConfigure(build_cmake_dir_, build_dir_, sdk_cmake)) {
+    cmake_build::CleanStaleConfigure(build_cmake_dir_, build_dir_, sdk_cmake);
     console_.Info("Configuring the project build in " + build_dir_.string());
     const std::vector<std::string> args = cmake_build::ConfigureArguments(
-        build_project_root_, build_dir_, sdk_cmake);
+        build_cmake_dir_, build_dir_, sdk_cmake);
     if (!LaunchSystemsProcess(args, true, &error)) {
       ReleaseProjectBuild();
       console_.Error("Editor systems: " + error);

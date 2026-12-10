@@ -99,6 +99,7 @@ class PlaySession {
   std::filesystem::path project_file_;
   std::filesystem::path schema_path_;
   std::filesystem::path working_dir_;
+  std::filesystem::path cmake_dir_;
   std::filesystem::path build_dir_;
   std::filesystem::path status_path_;
   std::string map_;
