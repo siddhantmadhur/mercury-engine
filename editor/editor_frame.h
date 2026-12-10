@@ -88,9 +88,13 @@ class EditorFrame : public wxFrame {
   void SetOnReloadSystems(std::function<void()> callback) {
     on_reload_systems_ = std::move(callback);
   }
+  void SetOnUnloadSystems(std::function<void()> callback) {
+    on_unload_systems_ = std::move(callback);
+  }
   void SetOnTrustSystems(std::function<void()> callback) {
     on_trust_systems_ = std::move(callback);
   }
+  void PromptProjectMigrationIfNeeded();
   wxAuiManager& GetAuiManager() { return aui_; }
 
  private:
@@ -120,6 +124,7 @@ class EditorFrame : public wxFrame {
   void HandleNewMap();
   void HandleOpenMap();
   void HandleSaveMapAs();
+  void HandleMigrateProject(bool auto_prompt);
 
   void OnCharHook(wxKeyEvent& evt);
   void OnClose(wxCloseEvent& evt);
@@ -154,6 +159,7 @@ class EditorFrame : public wxFrame {
   std::unordered_map<int, std::function<void()>> extension_callbacks_;
   EditorMenuIdPool extension_ids_;
   std::function<void()> on_reload_systems_;
+  std::function<void()> on_unload_systems_;
   std::function<void()> on_trust_systems_;
 
   EditorScene& scene_;

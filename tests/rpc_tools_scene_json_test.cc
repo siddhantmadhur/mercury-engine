@@ -518,7 +518,7 @@ TEST(RpcSceneJsonTest, RealProjectNodesRoundTripThroughTheRegistry) {
   for (const json& component : node["components"]) {
     if (component["type"] == "MeshRenderer") {
       EXPECT_EQ(component["props"]["material"],
-                (json{{"res", "res://assets/player.masset"}}));
+                (json{{"res", "res://Content/Assets/player.masset"}}));
       saw_material = true;
     }
   }

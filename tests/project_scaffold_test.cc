@@ -86,8 +86,9 @@ TEST(ProjectScaffold, WritesManagedCmakeAndClangdWithoutRootCmakeFiles) {
   EXPECT_NE(clangd.find((root / "third_party/foo/include").string()),
             std::string::npos)
       << clangd;
-  EXPECT_NE(clangd.find((root / "src").string()), std::string::npos) << clangd;
-  EXPECT_NE(clangd.find((root / "system").string()), std::string::npos)
+  EXPECT_NE(clangd.find((root / "Source").string()), std::string::npos)
+      << clangd;
+  EXPECT_NE(clangd.find((root / "Extensions").string()), std::string::npos)
       << clangd;
   for (const fs::path& dir : os::EngineSdkDir().include_dirs) {
     EXPECT_NE(clangd.find(dir.string()), std::string::npos)
@@ -181,6 +182,31 @@ TEST(ProjectScaffold, NeverInterpolatesAMalformedTarget) {
   EXPECT_FALSE(fs::exists(root / "CMakeLists.txt"));
   // The LSP files still describe the project safely.
   EXPECT_TRUE(fs::exists(root / ".clangd"));
+
+  fs::remove_all(root);
+}
+
+TEST(ProjectScaffold, PreservesLegacyV1SourceAndSystemFolders) {
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("mercury_scaffold_v1_" + std::to_string(std::random_device{}()));
+  fs::create_directories(root);
+  auto project = Project::Create(root / "v1.mproj", "V1 Game",
+                                 kLegacyProjectLayoutVersion);
+  ASSERT_TRUE(project->Save());
+
+  EditorUI::ScaffoldProject(*project);
+
+  const std::string cmake =
+      Read(root / ".mercury" / "cmake" / "CMakeLists.txt");
+  EXPECT_NE(cmake.find("Game code in src/"), std::string::npos) << cmake;
+  EXPECT_NE(cmake.find("Editor extensions in system/"), std::string::npos)
+      << cmake;
+
+  const std::string clangd = Read(root / ".clangd");
+  EXPECT_NE(clangd.find((root / "src").string()), std::string::npos) << clangd;
+  EXPECT_NE(clangd.find((root / "system").string()), std::string::npos)
+      << clangd;
 
   fs::remove_all(root);
 }

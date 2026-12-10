@@ -413,7 +413,7 @@ TEST_F(MPackTest, LoadsAProjectFromAPack) {
   EXPECT_TRUE(map.GetRoot());
 
   AssetDatabase assets(project);
-  EXPECT_TRUE(assets.Load("res://assets/player.masset"));
+  EXPECT_TRUE(assets.Load("res://Content/Assets/player.masset"));
 }
 
 // A shipped game has no loose files: a model's textures, spelled with

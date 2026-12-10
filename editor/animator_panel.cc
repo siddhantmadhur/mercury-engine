@@ -703,7 +703,8 @@ void AnimatorPanel::BuildLayout() {
   new_file_btn_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     auto project = scene_.GetProject();
     if (!project) return;
-    scene_.CreateAnimatorFile(project->GetRoot() / "animations");
+    scene_.CreateAnimatorFile(project->GetRoot() /
+                              std::string(project->GetLayout().animations_dir));
   });
   top->Add(new_file_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
 

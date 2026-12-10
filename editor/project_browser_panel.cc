@@ -526,17 +526,23 @@ void ProjectBrowserPanel::ShowCreateMenu(const fs::path& target_dir,
   auto project = scene_.GetProject();
   if (!project) return;
   wxMenu menu;
-  const fs::path asset_dir = target_dir == project->GetRoot()
-                                 ? project->GetRoot() / "assets"
-                                 : target_dir;
+  const ProjectLayout& layout = project->GetLayout();
+  const fs::path asset_dir =
+      target_dir == project->GetRoot()
+          ? project->GetRoot() / std::string(layout.materials_dir)
+          : target_dir;
   const fs::path ui_dir =
-      target_dir == project->GetRoot() ? project->GetRoot() / "ui" : target_dir;
-  const fs::path map_dir = target_dir == project->GetRoot()
-                               ? project->GetRoot() / "maps"
-                               : target_dir;
-  const fs::path input_dir = target_dir == project->GetRoot()
-                                 ? project->GetRoot() / "input"
-                                 : target_dir;
+      target_dir == project->GetRoot()
+          ? project->GetRoot() / std::string(layout.interface_dir)
+          : target_dir;
+  const fs::path map_dir =
+      target_dir == project->GetRoot()
+          ? project->GetRoot() / std::string(layout.maps_dir)
+          : target_dir;
+  const fs::path input_dir =
+      target_dir == project->GetRoot()
+          ? project->GetRoot() / std::string(layout.input_dir)
+          : target_dir;
 
   auto bind = [&](const char* label, std::function<void()> fn) {
     wxMenuItem* it = menu.Append(wxID_ANY, label);
@@ -564,7 +570,10 @@ void ProjectBrowserPanel::ShowCreateMenu(const fs::path& target_dir,
     scene_.CreateInputActionsFile(input_dir);
     RefreshAll(true);
   });
-  const fs::path anim_dir = project->GetRoot() / "animations";
+  const fs::path anim_dir =
+      target_dir == project->GetRoot()
+          ? project->GetRoot() / std::string(layout.animations_dir)
+          : target_dir;
   bind("Animator Controller", [this, anim_dir]() {
     scene_.CreateAnimatorFile(anim_dir);
     RefreshAll(true);

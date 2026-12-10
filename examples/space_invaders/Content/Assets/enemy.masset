@@ -4,4 +4,4 @@ editor_version = "1.0.0"
 type = "Material"
 [masset.props]
 color = { color = [1.0, 1.0, 1.0, 1.0] }
-texture = { res = "res://assets/space_invaders/player.png" }
+texture = { res = "res://Content/Assets/space_invaders/enemy1.png" }

@@ -1206,17 +1206,17 @@ size = { vec3 = [1.0, 1.0, 10.0] }
 
 [[ext_resource]]
 id = "1"
-path = "res://assets/white.masset"
+path = "res://Content/Assets/white.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "2"
-path = "res://assets/frictionless.masset"
+path = "res://Content/Assets/frictionless.masset"
 type = "PhysicsMaterial"
 
 [[ext_resource]]
 id = "3"
-path = "res://assets/bouncy.masset"
+path = "res://Content/Assets/bouncy.masset"
 type = "PhysicsMaterial"
 
 [[node]]

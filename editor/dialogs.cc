@@ -219,9 +219,10 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
       show_message(wxString::FromUTF8(reason), true);
       return;
     }
+    const ProjectLayout& layout = project->GetLayout();
     std::string folder_error;
-    if (os::EnsureProjectContentDir(root, Templates::ScriptKindFolder(chosen),
-                                    &folder_error)
+    if (os::EnsureProjectContentDir(
+            root, Templates::ScriptKindFolder(chosen, layout), &folder_error)
             .empty()) {
       ok->Enable(false);
       show_message(wxString::FromUTF8(folder_error), true);
@@ -235,7 +236,7 @@ std::optional<NewScriptRequest> ShowNewScriptDialog(
     };
 
     const Templates::ScriptPaths paths =
-        Templates::GetScriptPaths(root, chosen, name);
+        Templates::GetScriptPaths(root, chosen, name, layout);
     std::error_code ec;
     for (const fs::path& file : {paths.header, paths.source}) {
       if (file.empty()) continue;
@@ -1162,6 +1163,160 @@ std::optional<bool> ShowTrustSystemsDialog(
     default:
       return std::nullopt;
   }
+}
+
+ProjectMigrationDialogResult ShowProjectMigrationDialog(
+    wxWindow* parent, const ProjectMigrationPlan& initial_plan,
+    bool auto_prompt) {
+  ProjectMigrationDialogResult result;
+
+  wxDialog dlg(
+      parent, wxID_ANY,
+      auto_prompt ? "Migrate Project Structure?" : "Migrate Project Structure",
+      wxDefaultPosition, wxSize(660, 520),
+      wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  dlg.SetName("project_migration_dialog");
+  auto* sizer = new wxBoxSizer(wxVERTICAL);
+
+  wxString intro = wxString::Format(
+      "This project uses layout v%d, and this version of Mercury supports "
+      "layout v%d.\n"
+      "Older layouts remain fully supported if you choose %s, and you can "
+      "migrate later from Project > Migrate Project Structure.",
+      initial_plan.from_version, initial_plan.to_version,
+      auto_prompt ? "Not Now" : "Cancel");
+  auto* header = new wxStaticText(&dlg, wxID_ANY, intro);
+  header->Wrap(620);
+  sizer->Add(header, 0, wxALL, 16);
+
+  auto* path_lbl = new wxStaticText(
+      &dlg, wxID_ANY, wxString::FromUTF8(initial_plan.project_root.string()),
+      wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_MIDDLE);
+  path_lbl->SetForegroundColour(
+      wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  sizer->Add(path_lbl, 0, wxLEFT | wxRIGHT | wxBOTTOM, 16);
+
+  auto* preview_lbl = new wxStaticText(&dlg, wxID_ANY, "Migration Preview:");
+  sizer->Add(preview_lbl, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+  auto* preview = new wxTextCtrl(&dlg, wxID_ANY, wxEmptyString,
+                                 wxDefaultPosition, wxSize(-1, 220),
+                                 wxTE_MULTILINE | wxTE_READONLY | wxHSCROLL);
+  preview->SetName("project_migration_preview");
+  preview->SetFont(wxFontInfo(9).Family(wxFONTFAMILY_TELETYPE));
+  sizer->Add(preview, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+  auto* backup_cb = new wxCheckBox(
+      &dlg, wxID_ANY,
+      "Create a backup in .mercury/backups/ before migrating (recommended)");
+  backup_cb->SetName("migration_backup_checkbox");
+  backup_cb->SetValue(true);
+  sizer->Add(backup_cb, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+  auto* cpp_cb = new wxCheckBox(
+      &dlg, wxID_ANY,
+      "Rewrite C++ res:// string literals and generated #include paths");
+  cpp_cb->SetName("migration_cpp_checkbox");
+  cpp_cb->SetValue(true);
+  sizer->Add(cpp_cb, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+  wxCheckBox* dont_ask_cb = nullptr;
+  if (auto_prompt) {
+    dont_ask_cb = new wxCheckBox(
+        &dlg, wxID_ANY,
+        wxString::Format("Don't ask again for this project (layout v%d)",
+                         initial_plan.to_version));
+    dont_ask_cb->SetName("migration_dont_ask_checkbox");
+    dont_ask_cb->SetValue(false);
+    sizer->Add(dont_ask_cb, 0, wxLEFT | wxRIGHT | wxBOTTOM, 12);
+  }
+
+  auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+  auto* cancel_btn =
+      new wxButton(&dlg, wxID_CANCEL, auto_prompt ? "Not Now" : "Cancel");
+  auto* migrate_btn = new wxButton(&dlg, wxID_OK, "Migrate Now");
+  cancel_btn->SetName("project_migration_cancel");
+  migrate_btn->SetName("project_migration_confirm");
+  migrate_btn->SetDefault();
+  buttons->AddStretchSpacer();
+  buttons->Add(cancel_btn, 0, wxRIGHT, 8);
+  buttons->Add(migrate_btn, 0);
+  sizer->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 16);
+
+  auto populate_preview = [&](const ProjectMigrationPlan& plan) {
+    std::string text;
+    if (!plan.steps.empty()) {
+      text += "Steps:\n";
+      for (const std::string& step : plan.steps) {
+        text += "  - " + step + "\n";
+      }
+      text += "\n";
+    }
+    if (!plan.conflicts.empty()) {
+      text += "Conflicts (must be resolved before migrating):\n";
+      for (const std::string& conflict : plan.conflicts) {
+        text += "  [!] " + conflict + "\n";
+      }
+      text += "\n";
+    }
+    if (!plan.folder_moves.empty()) {
+      text += "Folders to move (" + std::to_string(plan.folder_moves.size()) +
+              "):\n";
+      for (const PlannedFolderMove& move : plan.folder_moves) {
+        text += "  " + move.from_rel + "/  ->  " + move.to_rel + "/\n";
+      }
+      text += "\n";
+    } else {
+      text += "Folders to move: (none)\n\n";
+    }
+    if (!plan.file_rewrites.empty()) {
+      text += "Files to update (" + std::to_string(plan.file_rewrites.size()) +
+              "):\n";
+      for (const PlannedFileRewrite& file : plan.file_rewrites) {
+        text += "  " + file.path_after + (file.is_cpp_source ? " [C++]" : "") +
+                " (" + std::to_string(file.replacement_count) +
+                (file.replacement_count == 1 ? " change" : " changes") + ")\n";
+        for (const std::string& sample : file.sample_changes) {
+          text += "      " + sample + "\n";
+        }
+      }
+      text += "\n";
+    }
+    if (!plan.warnings.empty()) {
+      text += "Warnings:\n";
+      for (const std::string& warn : plan.warnings) {
+        text += "  * " + warn + "\n";
+      }
+    }
+    preview->SetValue(wxString::FromUTF8(text));
+    migrate_btn->Enable(plan.CanApply());
+  };
+
+  populate_preview(initial_plan);
+
+  cpp_cb->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+    ProjectMigrationOptions opts;
+    opts.target_version = initial_plan.to_version;
+    opts.rewrite_cpp_sources = cpp_cb->GetValue();
+    populate_preview(PlanProjectMigration(initial_plan.mproj_file, opts));
+  });
+
+  migrate_btn->Bind(wxEVT_BUTTON,
+                    [&](wxCommandEvent&) { dlg.EndModal(wxID_OK); });
+  cancel_btn->Bind(wxEVT_BUTTON,
+                   [&](wxCommandEvent&) { dlg.EndModal(wxID_CANCEL); });
+
+  dlg.SetSizerAndFit(sizer);
+  dlg.SetSize(wxSize(660, std::max(500, dlg.GetSize().y)));
+  dlg.CenterOnParent();
+
+  const int modal = dlg.ShowModal();
+  result.create_backup = backup_cb->GetValue();
+  result.rewrite_cpp_sources = cpp_cb->GetValue();
+  result.dont_ask_again = dont_ask_cb ? dont_ask_cb->GetValue() : false;
+  result.action = (modal == wxID_OK) ? ProjectMigrationAction::kMigrate
+                                     : ProjectMigrationAction::kNotNow;
+  return result;
 }
 
 UnsavedChoice ShowUnsavedChangesDialog(wxWindow* parent,

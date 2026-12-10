@@ -78,11 +78,12 @@ bool IsEditorSystem(ScriptKind kind) {
 }
 
 ScriptPaths GetScriptPaths(const fs::path& project_root, ScriptKind kind,
-                           const std::string& class_name) {
+                           const std::string& class_name,
+                           const ProjectLayout& layout) {
   const std::string snake = ToSnakeCase(class_name);
   ScriptPaths paths;
   const fs::path dir =
-      project_root / (kind == ScriptKind::kCppEditorSystem ? "system" : "src");
+      project_root / std::string(ScriptKindFolder(kind, layout));
   paths.header = dir / (snake + ".h");
   paths.source = dir / (snake + ".cc");
   return paths;
@@ -215,9 +216,10 @@ std::string ValidateScriptName(const std::string& name, ScriptKind /*kind*/) {
   return {};
 }
 
-const char* ScriptKindFolder(ScriptKind kind) {
-  if (kind == ScriptKind::kCppEditorSystem) return "system";
-  return "src";
+std::string_view ScriptKindFolder(ScriptKind kind,
+                                  const ProjectLayout& layout) {
+  if (kind == ScriptKind::kCppEditorSystem) return layout.extensions_dir;
+  return layout.source_dir;
 }
 
 std::string ToSnakeCase(const std::string& name) {
@@ -309,10 +311,12 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
     if (error) *error = root.string() + " already exists and is not empty";
     return {};
   }
-  fs::create_directories(root / "src", ec);
-  fs::create_directories(root / "system", ec);
-  fs::create_directories(root / "assets", ec);
-  fs::create_directories(root / "maps", ec);
+  const ProjectLayout& layout =
+      ProjectLayoutForVersion(kLatestProjectLayoutVersion);
+  fs::create_directories(root / std::string(layout.source_dir), ec);
+  fs::create_directories(root / std::string(layout.extensions_dir), ec);
+  fs::create_directories(root / std::string(layout.maps_dir), ec);
+  fs::create_directories(root / std::string(layout.materials_dir), ec);
   if (ec) {
     if (error) *error = "could not create " + root.string();
     return {};
@@ -320,7 +324,7 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
 
   const fs::path mproj =
       root / (ToTargetName(name) + std::string(kProjectExtension));
-  auto project = Project::Create(mproj, name);
+  auto project = Project::Create(mproj, name, kLatestProjectLayoutVersion);
   if (!project->Save()) {
     if (error) *error = "could not write " + mproj.string();
     return {};
@@ -338,10 +342,12 @@ fs::path CreateProject(const fs::path& parent, const std::string& name,
     return {};
   }
   EditorUI::ScaffoldProject(*project);
-  if (!WriteText(root / "maps" / "main.mmap", NewMapText(name, is_3d), error)) {
+  if (!WriteText(root / std::string(layout.maps_dir) / "main.mmap",
+                 NewMapText(name, is_3d), error)) {
     return {};
   }
-  if (!CreateAsset(root / "assets" / "default.masset", "Material")) {
+  if (!CreateAsset(root / std::string(layout.materials_dir) / "default.masset",
+                   "Material")) {
     if (error) *error = "could not write the default material";
     return {};
   }
@@ -453,7 +459,7 @@ std::string CppEditorSystemSource(const std::string& name,
 
 #include <console.h>
 
-// Makes the editor create this extension from the system/ module.
+// Makes the editor create this extension from the project's extensions module.
 MERCURY_EDITOR_EXTENSION({0});
 
 void {0}::OnLoad(Mercury::EditorUI::EditorContext& context) {{
@@ -473,14 +479,15 @@ void {0}::OnLoad(Mercury::EditorUI::EditorContext& context) {{
 }  // namespace
 
 fs::path CreateScript(const fs::path& project_root,
-                      const std::string& class_name, std::string* error) {
+                      const std::string& class_name, std::string* error,
+                      const ProjectLayout& layout) {
   return CreateScript(project_root, class_name, ScriptKind::kCppBehaviour,
-                      error);
+                      error, layout);
 }
 
 fs::path CreateScript(const fs::path& project_root,
                       const std::string& class_name, ScriptKind kind,
-                      std::string* error) {
+                      std::string* error, const ProjectLayout& layout) {
   const std::string reason = ValidateScriptName(class_name, kind);
   if (!reason.empty()) {
     if (error) {
@@ -491,14 +498,15 @@ fs::path CreateScript(const fs::path& project_root,
   }
 
   std::string folder_error;
-  if (os::EnsureProjectContentDir(project_root, ScriptKindFolder(kind),
+  if (os::EnsureProjectContentDir(project_root, ScriptKindFolder(kind, layout),
                                   &folder_error)
           .empty()) {
     if (error) *error = folder_error;
     return {};
   }
 
-  const ScriptPaths paths = GetScriptPaths(project_root, kind, class_name);
+  const ScriptPaths paths =
+      GetScriptPaths(project_root, kind, class_name, layout);
 
   // Never overwrite: a cloned project could contain either file already.
   std::error_code ec;
@@ -548,7 +556,7 @@ bool CreateUss(const fs::path& file) {
   return WriteText(file, "/* Style sheet for UI Toolkit (USS). */\n", nullptr);
 }
 
-bool CreateInputActions(const fs::path& file) {
+bool CreateInputActions(const fs::path& file, const ProjectLayout& layout) {
   InputActionsDesc desc;
   desc.maps = {"Player"};
   InputActionDesc move;
@@ -577,10 +585,10 @@ bool CreateInputActions(const fs::path& file) {
   fire.bindings = {"<Mouse>/leftButton", "<Gamepad>/rightTrigger"};
   desc.actions = {move, look, jump, fire};
   // The editor's New Input Actions defaults: generate the GameInput C++
-  // header in src/generated/. Without these the file loads with class_name ""
-  // and no header is written at all.
+  // header in Source/Generated/ (or src/generated/ for v1). Without these the
+  // file loads with class_name "" and no header is written at all.
   desc.class_name = "GameInput";
-  desc.header = "res://src/generated/game_input.h";
+  desc.header = std::string(layout.default_input_header);
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
   return SaveInputActions(file, desc);

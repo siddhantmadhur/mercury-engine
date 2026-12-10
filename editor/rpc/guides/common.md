@@ -6,10 +6,14 @@ A project looks like this (optional parts are marked):
 
 ```
 <name>.mproj            project settings (name, main map, window size, ...)
-maps/main.mmap          a map: nodes and their components
-assets/*.masset         materials, physics materials and other data assets
-src/*.cc, src/*.h       C++ gameplay and runtime systems
-system/*.cc, *.h        editor extension modules (optional)
+Content/Maps/main.mmap          a map: nodes and their components
+Content/Materials/*.masset      materials and physics materials
+Content/Assets/*                models, textures, audio and data assets
+Content/Interface/*             UI Toolkit .uxml and .uss files
+Content/Input/*.minput          input action maps
+Source/*.cc, Source/*.h         C++ gameplay and runtime systems (Source/Generated/ for codegen)
+Extensions/*.cc, *.h            editor extension modules (optional)
+(Legacy layout v1 projects use src/, system/, maps/, assets/, ui/, input/ and remain supported.)
 .mercury/               generated: managed CMakeLists.txt, script schema, build caches (do not edit, not committed)
 ```
 
@@ -60,7 +64,7 @@ system/*.cc, *.h        editor extension modules (optional)
 
 ## Scripts
 
-Gameplay is C++ classes in `src/` derived from `Mercury::Behaviour` and registered with `MERCURY_SCRIPT(ClassName)` (with `[build] target` set in the `.mproj`). Building compiles the project's CMake target into `.mercury/build/`; there is no hot reload (Play restarts the game). See `mercury editor resources read mercury://guides/cpp` for full examples, lifecycle callbacks, reflection, physics and input.
+Gameplay is C++ classes in `Source/` (or `src/` in legacy v1 projects) derived from `Mercury::Behaviour` and registered with `MERCURY_SCRIPT(ClassName)` (with `[build] target` set in the `.mproj`). Building compiles the project's CMake target into `.mercury/build/`; there is no hot reload (Play restarts the game). See `mercury editor resources read mercury://guides/cpp` for full examples, lifecycle callbacks, reflection, physics and input.
 
 - `validate_project` (`mercury editor validate`) reports an unknown field or enum value on a registered type (a built-in, or a script whose schema has loaded) as `error`, because the loader silently drops it; an unknown component or asset **type** (for example a script whose schema has not loaded yet) is only `warning`, since it may still be valid after a build.
 - Lifecycle: `Awake`, `OnEnable`/`OnDisable`, `OnStart`, `OnFrame`, `OnLateFrame`, `OnTick` (fixed step, `Mercury::Time::GetFixedDeltaTime()`), `OnTriggerEnter/Stay/Exit`, `OnCollisionEnter/Stay/Leave` and `OnDestroy`. Define only the ones you override. Do not call engine APIs from a constructor (the object does not exist yet); use `Awake` or `OnStart`.

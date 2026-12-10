@@ -393,7 +393,8 @@ std::string StructureKindOf(std::string_view res_path) {
   if (extension == ".mprefab") return "prefabs";
   if ((extension == ".h" || extension == ".hpp" || extension == ".cc" ||
        extension == ".cpp") &&
-      res_path.starts_with("res://src/")) {
+      (res_path.starts_with("res://Source/") ||
+       res_path.starts_with("res://src/"))) {
     return "scripts";
   }
   if (extension == ".uxml" || extension == ".uss") return "ui";

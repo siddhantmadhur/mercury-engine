@@ -153,6 +153,10 @@ struct EditorSettings {
   // A project in neither list has not been asked about yet.
   std::vector<std::string> trusted_projects;
   std::vector<std::string> distrusted_projects;
+  // Entries of the form "<target_version>|<canonical_project_root>" for
+  // projects where the user chose "Don't ask again" in the layout migration
+  // popup. Stored per target version so future layout versions can prompt.
+  std::vector<std::string> dismissed_layout_migrations;
 
   // Whether the user already answered the trust prompt for this project.
   bool HasProjectTrustDecision(const std::filesystem::path& root) const;
@@ -161,6 +165,13 @@ struct EditorSettings {
   bool IsProjectTrusted(const std::filesystem::path& root) const;
   // Records (and replaces) the decision for a project.
   void SetProjectTrusted(const std::filesystem::path& root, bool trusted);
+
+  // Per-project layout migration prompt dismissal ("Don't ask again").
+  bool IsLayoutMigrationDismissed(const std::filesystem::path& root,
+                                  int target_version) const;
+  void DismissLayoutMigration(const std::filesystem::path& root,
+                              int target_version);
+  void ClearLayoutMigrationDismissal(const std::filesystem::path& root);
   // The path key used in the config: weak canonical form when it exists.
   static std::string CanonicalProjectPath(const std::filesystem::path& root);
 

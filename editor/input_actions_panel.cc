@@ -173,7 +173,8 @@ void InputActionsPanel::BuildLayout() {
   new_file_btn_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     auto proj = scene_.GetProject();
     if (!proj) return;
-    scene_.CreateInputActionsFile(proj->GetRoot());
+    scene_.CreateInputActionsFile(proj->GetRoot() /
+                                  std::string(proj->GetLayout().input_dir));
     RefreshFileChoices();
     RefreshAll(true);
   });

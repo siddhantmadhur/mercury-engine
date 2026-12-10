@@ -275,7 +275,7 @@ TEST(RpcToolsPlayTest, InspectRefusesADirtyMapUnlessSaveIsTrue) {
   ASSERT_TRUE(fixture.Scene().IsDirty());
 
   const ToolResult refused = fixture.CallTool(
-      "inspect_runtime_entity", {{"map", "res://maps/main.mmap"}});
+      "inspect_runtime_entity", {{"map", "res://Content/Maps/main.mmap"}});
   ASSERT_FALSE(refused.ok);
   EXPECT_NE(refused.result["error"].get<std::string>().find("unsaved changes"),
             std::string::npos)
@@ -291,7 +291,7 @@ TEST(RpcToolsPlayTest, InspectRefusesADirtyMapUnlessSaveIsTrue) {
     fixture.SetPump([] { Mercury::rpc::TickRuntimeInspect(); });
   }
   const ToolResult saved = fixture.CallTool(
-      "inspect_runtime_entity", {{"map", "res://maps/main.mmap"},
+      "inspect_runtime_entity", {{"map", "res://Content/Maps/main.mmap"},
                                  {"save", true},
                                  {"frames", 1},
                                  {"dump_at", json::array({1})},
@@ -346,7 +346,7 @@ TEST(RpcToolsPlayTest, InspectFailsWhenARequestedDumpIsNotWritten) {
   fixture.SetPump([] { Mercury::rpc::TickRuntimeInspect(); });
 
   const ToolResult result = fixture.CallTool(
-      "inspect_runtime_entity", {{"map", "res://maps/main.mmap"},
+      "inspect_runtime_entity", {{"map", "res://Content/Maps/main.mmap"},
                                  {"frames", 1},
                                  {"dump_at", json::array({1})},
                                  {"nodes", json::array({"Player"})}});
@@ -395,11 +395,11 @@ TEST(RpcToolsPlayTest, RelativeDumpPathResolvesAgainstTheProjectRoot) {
   // write would land in the wrong place.
   Mercury::os::Process process;
   std::string error;
-  ASSERT_TRUE(
-      process.Start({PlaySession::PlayerPath().string(),
-                     (project / "roll_a_ball.mproj").string(), "--map",
-                     "res://maps/main.mmap", "--headless", "--frames", "6"},
-                    base, &error, {"MERCURY_INPUT_SCRIPT=" + script.string()}))
+  ASSERT_TRUE(process.Start(
+      {PlaySession::PlayerPath().string(),
+       (project / "roll_a_ball.mproj").string(), "--map",
+       "res://Content/Maps/main.mmap", "--headless", "--frames", "6"},
+      base, &error, {"MERCURY_INPUT_SCRIPT=" + script.string()}))
       << error;
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(120);
@@ -437,13 +437,13 @@ TEST(RpcToolsPlayTest, InspectRefusesWhileAPlaySessionIsBusy) {
   RpcToolFixture fixture;
   fixture.TrustProject();
   const ToolResult started =
-      fixture.CallTool("play_start", {{"map", "res://maps/main.mmap"}});
+      fixture.CallTool("play_start", {{"map", "res://Content/Maps/main.mmap"}});
   ASSERT_TRUE(started.ok) << started.result.dump(2);
   ASSERT_EQ(started.result["state"], "building");
   ASSERT_TRUE(fixture.Scene().PlayRef().IsBusy());
 
   const ToolResult refused = fixture.CallTool(
-      "inspect_runtime_entity", {{"map", "res://maps/main.mmap"}});
+      "inspect_runtime_entity", {{"map", "res://Content/Maps/main.mmap"}});
   EXPECT_FALSE(refused.ok) << refused.result.dump();
   EXPECT_NE(refused.result["error"].get<std::string>().find("already running"),
             std::string::npos)
@@ -480,7 +480,7 @@ TEST(RpcToolsPlayTest, InspectRunsTheRollABallPlayerHeadlessly) {
 
   const ToolResult result = fixture.CallTool(
       "inspect_runtime_entity",
-      {{"map", "res://maps/main.mmap"},
+      {{"map", "res://Content/Maps/main.mmap"},
        {"frames", 60},
        {"inputs", json::array({json{{"frame", 5},
                                     {"command", "press"},
@@ -516,7 +516,7 @@ TEST(RpcToolsPlayTest, InspectRejectsNewlineInjectionInInputArgs) {
   fixture.TrustProject();
   const ToolResult result = fixture.CallTool(
       "inspect_runtime_entity",
-      {{"map", "res://maps/main.mmap"},
+      {{"map", "res://Content/Maps/main.mmap"},
        {"frames", 5},
        {"inputs", json::array({json{
                       {"frame", 1},

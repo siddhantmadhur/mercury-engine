@@ -59,7 +59,7 @@ A `Mercury::System` runs scene-wide logic in phases (`kPreFrame`, `kOnFrame`, `k
 | `GetScene().Instantiate(prefab, pos, rot, parent)` | Clone a prefab |
 | `GetScene().CreateGameObject(name, parent)` | New empty object |
 | `GetScene().Destroy(object)` | Destroy at end of frame |
-| `GetScene().LoadMap("res://maps/x.mmap")` | Replace the map (safe during callbacks) |
+| `GetScene().LoadMap("res://Content/Maps/x.mmap")` | Replace the map (safe during callbacks) |
 | `GetScene().IsLoadingMap()` | True while background models load |
 | `GetScene().GetMapPath()` | res:// path of the current map |
 | `GetScene().QuitScene()` | End the run |
@@ -134,7 +134,8 @@ format = 2
 editor_version = "1.0.0"
 [project.props]
 name = "My Game"
-main_map = "res://maps/main.mmap"
+layout_version = 2
+main_map = "res://Content/Maps/main.mmap"
 engine_version = "1.0.0"
 
 [[window]]
@@ -169,7 +170,7 @@ fsr = false
 
 [[input]]
 [input.props]
-actions = "res://input/actions.minput"
+actions = "res://Content/Input/actions.minput"
 
 [[import]]
 [import.props]
@@ -242,7 +243,7 @@ Valid transition condition operators are `"if"`, `"ifnot"` (2-element `[param, o
 
 `mercury_player` (or a game executable) accepts:
 
-- `--map res://maps/name.mmap`
+- `--map res://Content/Maps/name.mmap`
 - `--headless` (no window; still renders offscreen)
 - `--frames N` (exit after N simulated frames; frames count from map ready)
 - `--dump-schema`, `--dump-engine-schema`, `--validate [--json]`, `--inspect-asset res://...`

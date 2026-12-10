@@ -417,7 +417,7 @@ const mtext::KeySpec kExtResourceKeys{
 const mtext::KeySpec kProjectKeys{
     "project",
     {"format", "editor_version"},
-    {"name", "version", "main_map", "engine_version"}};
+    {"name", "version", "main_map", "engine_version", "layout_version"}};
 const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
 const mtext::KeySpec kBuildKeys{
     "build", {}, {"output", "target", "systems_target"}};
@@ -956,7 +956,8 @@ ValidationReport ValidateProject(const Project& project) {
   // Play and inspect_runtime_entity fall back to the shared player. That is
   // silent unless validation says so.
   if (project.GetBuildTarget().empty()) {
-    const fs::path source_dir = root / "src";
+    const ProjectLayout& layout = project.GetLayout();
+    const fs::path source_dir = root / std::string(layout.source_dir);
     std::error_code ec;
     if (fs::is_directory(source_dir, ec) && !ec) {
       bool has_cpp = false;
@@ -969,14 +970,16 @@ ValidationReport ValidateProject(const Project& project) {
           break;
         }
         // Skip nothing else: a game may keep its sources in subfolders, but
-        // the common layout is src/*.cc; a shallow check keeps this cheap.
+        // the common layout is Source/*.cc (or src/*.cc); a shallow check keeps
+        // this cheap.
       }
       if (has_cpp) {
         AddDiagnostic(
-            report, "warning", "res://src", 0,
-            "src/ has C++ sources but the project file has no [build] target, "
-            "so Play and inspect_runtime_entity run mercury_player and never "
-            "run this code",
+            report, "warning", layout.ResPath(layout.source_dir), 0,
+            std::string(layout.source_dir) +
+                "/ has C++ sources but the project file has no [build] target, "
+                "so Play and inspect_runtime_entity run mercury_player and "
+                "never run this code",
             "set build.target (manage_maps_and_settings update_settings)");
       }
     }

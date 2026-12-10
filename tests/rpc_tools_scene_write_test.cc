@@ -159,7 +159,7 @@ std::vector<FieldCase> EveryFieldCase() {
   FieldInfo asset =
       MakeField("material", FieldType::kAsset, mtext::Resource{""});
   asset.asset_type = "Material";
-  cases.push_back({asset, json{{"res", "res://assets/wall.masset"}}});
+  cases.push_back({asset, json{{"res", "res://Content/Assets/wall.masset"}}});
   FieldInfo mode = MakeField("mode", FieldType::kEnum, std::string("slow"));
   mode.enum_values = {"slow", "fast", "ludicrous"};
   cases.push_back({mode, "fast"});
@@ -172,7 +172,8 @@ std::vector<FieldCase> EveryFieldCase() {
   FieldInfo assets = MakeField("materials", FieldType::kList, mtext::Array{});
   assets.element_type = FieldType::kAsset;
   cases.push_back(
-      {assets, json::array({json{{"res", "res://assets/wall.masset"}}})});
+      {assets,
+       json::array({json{{"res", "res://Content/Assets/wall.masset"}}})});
   cases.push_back({MakeField("on_hit", FieldType::kEvent, mtext::Array{}),
                    json::array({json::array(
                        {json{{"path", "Walls"}}, "Door", "Open", true})})});
@@ -232,23 +233,24 @@ TEST(RpcToolsSceneWriteTest, CreateAddsANodeWithTransformAndComponents) {
   RpcToolFixture fixture;
   const ToolResult result = Apply(
       fixture,
-      json::array(
-          {json{{"op", "create"},
-                {"name", "Crate"},
-                {"parent", json{{"path", "RollABall/Walls"}}},
-                {"transform",
-                 json{{"position", json::array({1, 2, 3})},
-                      {"rotation_euler_degrees", json::array({0, 90, 0})},
-                      {"scale", json::array({2, 2, 2})}}},
-                {"components",
-                 json::array(
-                     {json{{"type", "MeshRenderer"},
-                           {"props",
-                            json{{"mesh", "sphere"},
-                                 {"material",
-                                  json{{"res", "res://assets/wall.masset"}}}}}},
-                      json{{"type", "BoxCollider"}}})},
-                {"id", "crate"}}}));
+      json::array({json{
+          {"op", "create"},
+          {"name", "Crate"},
+          {"parent", json{{"path", "RollABall/Walls"}}},
+          {"transform",
+           json{{"position", json::array({1, 2, 3})},
+                {"rotation_euler_degrees", json::array({0, 90, 0})},
+                {"scale", json::array({2, 2, 2})}}},
+          {"components",
+           json::array(
+               {json{{"type", "MeshRenderer"},
+                     {"props",
+                      json{{"mesh", "sphere"},
+                           {"material",
+                            json{{"res",
+                                  "res://Content/Assets/wall.masset"}}}}}},
+                json{{"type", "BoxCollider"}}})},
+          {"id", "crate"}}}));
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_EQ(result.result["applied"], 1);
   ASSERT_EQ(result.result["created"].size(), 1u);
@@ -266,7 +268,8 @@ TEST(RpcToolsSceneWriteTest, CreateAddsANodeWithTransformAndComponents) {
   EXPECT_TRUE(Near(node["transform"]["scale"], {2, 2, 2}));
   const json mesh = PropsOf(node, "MeshRenderer");
   EXPECT_EQ(mesh["mesh"], "sphere");
-  EXPECT_EQ(mesh["material"], (json{{"res", "res://assets/wall.masset"}}));
+  EXPECT_EQ(mesh["material"],
+            (json{{"res", "res://Content/Assets/wall.masset"}}));
   EXPECT_TRUE(HasComponent(node, "BoxCollider"));
   EXPECT_TRUE(fixture.Scene().IsDirty());
 }
@@ -1341,10 +1344,10 @@ TEST(RpcToolsSceneWriteTest, SaveMapWritesTheOpenMap) {
   const ToolResult result = fixture.CallTool("save_map");
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_EQ(result.result["path"], fixture.Scene().GetMapPath());
-  EXPECT_EQ(result.result["path"], "res://maps/main.mmap");
+  EXPECT_EQ(result.result["path"], "res://Content/Maps/main.mmap");
   EXPECT_FALSE(fixture.Scene().IsDirty());
 
-  std::ifstream file(fixture.Root() / "maps" / "main.mmap");
+  std::ifstream file(fixture.Root() / "Content" / "Maps" / "main.mmap");
   const std::string text((std::istreambuf_iterator<char>(file)),
                          std::istreambuf_iterator<char>());
   EXPECT_NE(text.find("name = \"Saved\""), std::string::npos);

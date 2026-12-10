@@ -249,5 +249,31 @@ TEST(EditorSettingsTest, PersistsUpdaterSettingsAndReadsCachedState) {
   EXPECT_TRUE(EditorUpdater::ShouldAutoCheck(loaded, st, *ts + 12 * 3600));
 }
 
+TEST(EditorSettingsTest, PersistsLayoutMigrationDismissalPerVersion) {
+  ConfigEnvGuard env;
+  const fs::path proj_a = EditorSettings::ConfigDir() / "proj_a";
+  const fs::path proj_b = EditorSettings::ConfigDir() / "proj_b";
+  fs::create_directories(proj_a);
+  fs::create_directories(proj_b);
+
+  EditorSettings saved;
+  EXPECT_FALSE(saved.IsLayoutMigrationDismissed(proj_a, 2));
+  saved.DismissLayoutMigration(proj_a, 2);
+  EXPECT_TRUE(saved.IsLayoutMigrationDismissed(proj_a, 2));
+  // Dismissing v2 must not suppress a future v3 layout migration.
+  EXPECT_FALSE(saved.IsLayoutMigrationDismissed(proj_a, 3));
+  EXPECT_FALSE(saved.IsLayoutMigrationDismissed(proj_b, 2));
+  ASSERT_TRUE(saved.Save());
+
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_TRUE(loaded.IsLayoutMigrationDismissed(proj_a, 2));
+  EXPECT_FALSE(loaded.IsLayoutMigrationDismissed(proj_a, 3));
+  EXPECT_FALSE(loaded.IsLayoutMigrationDismissed(proj_b, 2));
+
+  loaded.ClearLayoutMigrationDismissal(proj_a);
+  EXPECT_FALSE(loaded.IsLayoutMigrationDismissed(proj_a, 2));
+}
+
 }  // namespace
 }  // namespace Mercury

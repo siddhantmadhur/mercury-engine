@@ -57,7 +57,7 @@ TEST(InputActionBindingTest, ScriptCanReadActionsInOnTick) {
   std::error_code ec;
   fs::remove_all(work, ec);
   fs::create_directories(work, ec);
-  for (const std::string& part : {"input", "maps", "roll_a_ball.mproj"}) {
+  for (const std::string& part : {"Content", "roll_a_ball.mproj"}) {
     fs::copy(source / part, work / part, fs::copy_options::recursive, ec);
     ASSERT_FALSE(ec) << part << ": " << ec.message();
   }

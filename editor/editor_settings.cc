@@ -158,6 +158,17 @@ void EditorSettings::Load() {
     read_list("trusted", trusted_projects);
     read_list("distrusted", distrusted_projects);
   }
+  if (auto migration = document.Find("migration")) {
+    if (auto list = migration->properties.Get("dismissed")) {
+      if (auto array = list->Get<mtext::Array>()) {
+        for (const auto& item : *array) {
+          if (auto entry = item.ToString()) {
+            dismissed_layout_migrations.push_back(*entry);
+          }
+        }
+      }
+    }
+  }
   if (auto recent = document.Find("recent")) {
     if (auto list = recent->properties.Get("projects")) {
       if (auto array = list->Get<mtext::Array>()) {
@@ -198,6 +209,13 @@ bool EditorSettings::Save() const {
   }
   trust.Set("trusted", trusted);
   trust.Set("distrusted", distrusted);
+  if (!dismissed_layout_migrations.empty()) {
+    mtext::Array dismissed;
+    for (const std::string& entry : dismissed_layout_migrations) {
+      dismissed.emplace_back(entry);
+    }
+    document.Add("migration").properties.Set("dismissed", dismissed);
+  }
   auto& windows = document.Add("windows").properties;
   windows.Set("hierarchy", show_hierarchy);
   windows.Set("scene", show_scene);
@@ -282,6 +300,37 @@ void EditorSettings::SetProjectTrusted(const fs::path& root, bool trusted) {
   } else {
     distrusted_projects.push_back(path);
   }
+}
+
+bool EditorSettings::IsLayoutMigrationDismissed(const fs::path& root,
+                                                int target_version) const {
+  const std::string path = CanonicalProjectPath(root);
+  for (const std::string& entry : dismissed_layout_migrations) {
+    const size_t sep = entry.find('|');
+    if (sep == std::string::npos) continue;
+    if (entry.substr(sep + 1) != path) continue;
+    try {
+      const int dismissed_ver = std::stoi(entry.substr(0, sep));
+      if (dismissed_ver >= target_version) return true;
+    } catch (...) {
+    }
+  }
+  return false;
+}
+
+void EditorSettings::DismissLayoutMigration(const fs::path& root,
+                                            int target_version) {
+  ClearLayoutMigrationDismissal(root);
+  dismissed_layout_migrations.push_back(std::to_string(target_version) + "|" +
+                                        CanonicalProjectPath(root));
+}
+
+void EditorSettings::ClearLayoutMigrationDismissal(const fs::path& root) {
+  const std::string path = CanonicalProjectPath(root);
+  std::erase_if(dismissed_layout_migrations, [&](const std::string& entry) {
+    const size_t sep = entry.find('|');
+    return sep != std::string::npos && entry.substr(sep + 1) == path;
+  });
 }
 
 }  // namespace Mercury

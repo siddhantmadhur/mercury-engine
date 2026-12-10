@@ -279,7 +279,7 @@ TEST(Uss, DefaultThemeRoundTripsWithNoErrors) {
 }
 
 TEST(Uss, RollABallScoreRoundTripsWithNoErrors) {
-  ExpectSheetRoundTrips("examples/roll_a_ball/ui/score.uss", 0u);
+  ExpectSheetRoundTrips("examples/roll_a_ball/Content/Interface/score.uss", 0u);
 }
 
 // --------------------------------------------------------------- Cascade --
@@ -767,7 +767,7 @@ TEST(UIDocument, ShowsTheMonkeyBallHudInPlayMode) {
   auto project = Project::Load(root / "monkey_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
   Map map;
-  ASSERT_TRUE(map.Load(root / "maps/main.mmap", &error)) << error;
+  ASSERT_TRUE(map.Load(root / "Content/Maps/main.mmap", &error)) << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
   scene.SetWidth(1280);
@@ -800,7 +800,7 @@ TEST(UIDocument, EditModeDoesNotBuildUI) {
   auto project = Project::Load(root / "monkey_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
   Map map;
-  ASSERT_TRUE(map.Load(root / "maps/main.mmap", &error)) << error;
+  ASSERT_TRUE(map.Load(root / "Content/Maps/main.mmap", &error)) << error;
   MapScene scene(project, MapScene::Mode::kEdit);
   scene.Instantiate(map);
   auto* document = scene.Find("GameManager").GetComponent<UIDocument>();

@@ -31,9 +31,9 @@ class ProjectBrowserPanel : public wxPanel {
   ProjectBrowserPanel(wxWindow* parent, EditorScene& scene);
 
   void SyncFromController();
+  void RefreshAll(bool force_tree = false);
 
  private:
-  void RefreshAll(bool force_tree = false);
   void RebuildFolderTree();
   void PopulateFolderChildren(const wxTreeItemId& parent_item,
                               const std::filesystem::path& dir);

@@ -2,7 +2,7 @@
 format = 2
 editor_version = "1.0.0"
 class = "GameInput"
-header = "res://src/generated/game_input.h"
+header = "res://Source/Generated/game_input.h"
 
 [[action]]
 control = "vector2"

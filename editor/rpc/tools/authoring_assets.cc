@@ -112,8 +112,8 @@ void ScaffoldScriptTool(EditorScene& scene, const json& args, ToolDone done) {
     return;
   }
 
-  const Templates::ScriptPaths paths =
-      Templates::GetScriptPaths(project->GetRoot(), script_kind, name);
+  const Templates::ScriptPaths paths = Templates::GetScriptPaths(
+      project->GetRoot(), script_kind, name, project->GetLayout());
   std::vector<fs::path> targets;
   if (!paths.header.empty()) targets.push_back(paths.header);
   targets.push_back(paths.source);

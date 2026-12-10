@@ -2,8 +2,9 @@
 format = 2
 editor_version = "1.0.0"
 [project.props]
+layout_version = 2
 engine_version = "dev"
-main_map = "res://maps/main.mmap"
+main_map = "res://Content/Maps/main.mmap"
 name = "Super Monkey Ball"
 
 [[build]]

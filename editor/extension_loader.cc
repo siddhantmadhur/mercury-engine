@@ -317,7 +317,8 @@ bool EditorExtensionLoader::Reload() {
   if (!project || !frame_) return true;
 
   const fs::path root = project->GetRoot();
-  const fs::path system_dir = root / "system";
+  const fs::path system_dir =
+      root / std::string(project->GetLayout().extensions_dir);
   std::error_code ec;
   if (!HasSystemSources(system_dir)) {
     // Most projects have no editor systems; that is not an error.

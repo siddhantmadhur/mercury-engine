@@ -2,8 +2,9 @@
 format = 2
 editor_version = "1.0.0"
 [project.props]
+layout_version = 2
 engine_version = "dev"
-main_map = "res://maps/main.mmap"
+main_map = "res://Content/Maps/main.mmap"
 name = "Roll a Ball"
 
 [[build]]
@@ -12,7 +13,7 @@ target = "roll_a_ball"
 
 [[input]]
 [input.props]
-actions = "res://input/actions.minput"
+actions = "res://Content/Input/actions.minput"
 
 [[physics]]
 [physics.props]

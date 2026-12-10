@@ -30,11 +30,28 @@ type ProjectConfig struct {
 	Root          string
 	File          string
 	Name          string
+	LayoutVersion int
 	Target        string
 	SystemsTarget string
 	Defines       []string
 	IncludeDirs   []string
 	Libraries     []string
+}
+
+// SourceDir returns the project's C++ gameplay source folder for its layout version.
+func (c ProjectConfig) SourceDir() string {
+	if c.LayoutVersion >= 2 {
+		return "Source"
+	}
+	return "src"
+}
+
+// ExtensionsDir returns the project's C++ editor extensions folder for its layout version.
+func (c ProjectConfig) ExtensionsDir() string {
+	if c.LayoutVersion >= 2 {
+		return "Extensions"
+	}
+	return "system"
 }
 
 // Options controls a `mercury build` invocation.
@@ -241,9 +258,10 @@ func ParseProjectFile(mprojPath string) (ProjectConfig, error) {
 		return ProjectConfig{}, err
 	}
 	cfg := ProjectConfig{
-		Root: filepath.Dir(absFile),
-		File: absFile,
-		Name: "Untitled",
+		Root:          filepath.Dir(absFile),
+		File:          absFile,
+		Name:          "Untitled",
+		LayoutVersion: 1,
 	}
 
 	section := ""
@@ -278,9 +296,14 @@ func ParseProjectFile(mprojPath string) (ProjectConfig, error) {
 
 		switch section {
 		case "project", "project.props":
-			if key == "name" {
+			switch key {
+			case "name":
 				if s, ok := parseTOMLString(rawVal); ok {
 					cfg.Name = s
+				}
+			case "layout_version":
+				if n, err := strconv.Atoi(strings.TrimSpace(rawVal)); err == nil && n >= 1 {
+					cfg.LayoutVersion = n
 				}
 			}
 		case "build", "build.props":
@@ -514,16 +537,16 @@ find_package(Mercury CONFIG REQUIRED)
 
 set(MERCURY_PROJECT_DIR "%s")
 
-# Game code in src/ is linked into the game executable.
+# Game code in %s/ is linked into the game executable.
 mercury_add_game(%s PROJECT "${MERCURY_PROJECT_DIR}")
 
-# Editor extensions in system/ are built as a module the editor loads. A
+# Editor extensions in %s/ are built as a module the editor loads. A
 # release/packaging configure can turn them off to skip the wxWidgets check.
 option(MERCURY_BUILD_EDITOR_SYSTEMS "Build the project's editor extensions" ON)
 if (MERCURY_BUILD_EDITOR_SYSTEMS)
     mercury_add_editor_system(%s PROJECT "${MERCURY_PROJECT_DIR}")
 endif ()
-`, projectName, escapedRoot, gameTarget, systemsTarget)
+`, projectName, escapedRoot, cfg.SourceDir(), gameTarget, cfg.ExtensionsDir(), systemsTarget)
 
 	if len(cfg.Defines) > 0 {
 		fmt.Fprintf(&b, "\ntarget_compile_definitions(%s PRIVATE", gameTarget)

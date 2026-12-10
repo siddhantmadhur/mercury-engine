@@ -56,8 +56,8 @@ TEST(RpcToolsSceneReadTest, EditorStateDescribesTheOpenProject) {
   // The project reports its canonical root (macOS temp dirs are symlinks).
   EXPECT_EQ(state["project"]["root"],
             std::filesystem::canonical(fixture.Root()).generic_string());
-  EXPECT_EQ(state["project"]["main_map"], "res://maps/main.mmap");
-  EXPECT_EQ(state["open_map"]["path"], "res://maps/main.mmap");
+  EXPECT_EQ(state["project"]["main_map"], "res://Content/Maps/main.mmap");
+  EXPECT_EQ(state["open_map"]["path"], "res://Content/Maps/main.mmap");
   EXPECT_EQ(state["open_map"]["dirty"], false);
   EXPECT_TRUE(state["selection"]["node"].is_null());
   EXPECT_TRUE(state["selection"]["asset"].is_null());
@@ -84,7 +84,7 @@ TEST(RpcToolsSceneReadTest, EditorStateDescribesTheOpenProject) {
   EXPECT_NE(std::find(settings["tags"]["names"].begin(),
                       settings["tags"]["names"].end(), "Player"),
             settings["tags"]["names"].end());
-  EXPECT_EQ(settings["input_actions"], "res://input/actions.minput");
+  EXPECT_EQ(settings["input_actions"], "res://Content/Input/actions.minput");
 }
 
 TEST(RpcToolsSceneReadTest, EditorStateReportsReadOnlyFromTheSettings) {

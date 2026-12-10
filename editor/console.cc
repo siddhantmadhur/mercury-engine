@@ -39,7 +39,8 @@ std::optional<std::string> Console::FindScriptFile(const std::string& text) {
 
 std::optional<Console::ScriptLocation> Console::FindScriptLocation(
     const std::string& text) {
-  static constexpr std::string_view kFolders[] = {"src/", "system/"};
+  static constexpr std::string_view kFolders[] = {"Source/", "Extensions/",
+                                                  "src/", "system/"};
   static constexpr std::string_view kExts[] = {".cc", ".cpp", ".h", ".hpp"};
   size_t from = 0;
   while (from < text.size()) {

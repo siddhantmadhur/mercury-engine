@@ -3,8 +3,8 @@
 [TOC]
 
 %Mercury gameplay, scene systems, and editor tools are all written in C++20.
-Game code in `src/` links directly into your project executable via
-`mercury_add_game`, while optional editor tools in `system/` compile as
+Game code in `Source/` (or `src/` in legacy v1 projects) links directly into your project executable via
+`mercury_add_game`, while optional editor tools in `Extensions/` (or `system/` in v1) compile as
 reloadable dynamic modules loaded by the editor.
 
 ## Core Engine Layers {#cpp_layers}
@@ -23,7 +23,7 @@ Include headers relative to `mercury/`, e.g. `#include <scripting/behaviour.h>`,
 
 ## Per-Node Behaviours {#cpp_behaviour}
 
-Derive from @ref Mercury::Behaviour in `src/` and register with
+Derive from @ref Mercury::Behaviour in `Source/` and register with
 `MERCURY_SCRIPT(ClassName)`. Override only the lifecycle hooks you need:
 
 | Callback | When it runs |
@@ -81,7 +81,7 @@ auto self = GetGameObject();
 auto* rb = GetComponent<Mercury::Rigidbody>();
 auto* hp = FindWithTag("Player").GetBehaviour<Health>();
 auto bullet = Instantiate(bullet_prefab, pos, rot);
-LoadMap("res://maps/level2.mmap");
+LoadMap("res://Content/Maps/level2.mmap");
 
 // Direct keyboard polling (or generated typed GameInput header from .minput)
 if (IsKeyJustPressed(Mercury::Key::Space)) jump_queued_ = true;
@@ -159,12 +159,12 @@ Mercury::UserStorage::SaveMTextAsync("user://slots/slot1.mtext", doc,
 
 ## Editor Extensions {#cpp_editor_ext}
 
-Place editor tools in `system/`, deriving from
+Place editor tools in `Extensions/`, deriving from
 @ref Mercury::EditorUI::EditorExtension and registering with
 `MERCURY_EDITOR_EXTENSION(ClassName)`:
 
 ```cpp
-// system/my_tool.cc
+// Extensions/my_tool.cc
 #include <extension.h>
 #include <console.h>
 

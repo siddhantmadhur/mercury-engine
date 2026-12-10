@@ -882,8 +882,8 @@ bool EditorScene::CreateScript(Templates::ScriptKind kind,
   EditorUI::ScaffoldProject(*project);
 
   std::string error;
-  auto file =
-      Templates::CreateScript(project->GetRoot(), class_name, kind, &error);
+  auto file = Templates::CreateScript(project->GetRoot(), class_name, kind,
+                                      &error, project->GetLayout());
   if (file.empty()) {
     console_.Error("Could not create script: " + error);
     return false;
@@ -1234,7 +1234,7 @@ void EditorScene::CreateInputActionsFile(const fs::path& dir) {
     file = dir / ("actions" + std::to_string(i) +
                   std::string(kInputActionsExtension));
   }
-  if (!Templates::CreateInputActions(file)) {
+  if (!Templates::CreateInputActions(file, project->GetLayout())) {
     console_.Error("Could not create " + file.string());
     return;
   }

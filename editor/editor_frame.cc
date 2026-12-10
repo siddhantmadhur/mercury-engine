@@ -71,6 +71,7 @@ enum MenuId {
   kIdProjectMetalHud,
   kIdProjectReloadSystems,
   kIdProjectTrustSystems,
+  kIdProjectMigrateStructure,
 
   kIdBuildPackageDialog,
   kIdBuildPackageMacOS,
@@ -576,6 +577,8 @@ void EditorFrame::BuildMenuBar() {
   proj_menu->AppendSeparator();
   proj_menu->Append(kIdProjectReloadSystems, "Reload Systems");
   proj_menu->Append(kIdProjectTrustSystems, "Trust Editor Systems...");
+  proj_menu->AppendSeparator();
+  proj_menu->Append(kIdProjectMigrateStructure, "Migrate Project Structure...");
   mb->Append(proj_menu, "&Project");
 
   auto* build_menu = new wxMenu();
@@ -1006,6 +1009,9 @@ void EditorFrame::SetupMenuBindings() {
         if (on_trust_systems_) on_trust_systems_();
       },
       kIdProjectTrustSystems);
+  Bind(
+      wxEVT_MENU, [this](wxCommandEvent&) { HandleMigrateProject(false); },
+      kIdProjectMigrateStructure);
   Bind(
       wxEVT_MENU,
       [this](wxCommandEvent&) {
@@ -1551,9 +1557,16 @@ void EditorFrame::HandleTogglePlay() {
 }
 
 void EditorFrame::HandleNewMap() {
+  auto proj = scene_.GetProject();
+  const ProjectLayout& layout =
+      proj ? proj->GetLayout()
+           : ProjectLayoutForVersion(kLatestProjectLayoutVersion);
+  const std::string example = layout.ResPath(layout.maps_dir, "level2.mmap");
+  const std::string initial = layout.ResPath(layout.maps_dir, "new_map.mmap");
   auto name = PromptTextDialog(
-      this, "New Map", "Map resource path (e.g. res://maps/level2.mmap):",
-      "res://maps/new_map.mmap");
+      this, "New Map",
+      wxString::FromUTF8("Map resource path (e.g. " + example + "):"),
+      wxString::FromUTF8(initial));
   if (name.has_value() && !name->empty()) {
     scene_.NewMap(*name);
   }
@@ -1565,8 +1578,10 @@ void EditorFrame::HandleOpenMap() {
   if (!ConfirmDiscardOrSave("Open another map?")) return;
 
   std::string default_dir = proj->GetRoot().string();
-  if (fs::exists(proj->GetRoot() / "maps")) {
-    default_dir = (proj->GetRoot() / "maps").string();
+  const fs::path maps_dir =
+      proj->GetRoot() / std::string(proj->GetLayout().maps_dir);
+  if (fs::exists(maps_dir)) {
+    default_dir = maps_dir.string();
   }
   wxFileDialog dlg(this, "Open Map", wxString::FromUTF8(default_dir), "",
                    "Mercury Map (*.mmap)|*.mmap",
@@ -1580,14 +1595,121 @@ void EditorFrame::HandleOpenMap() {
 void EditorFrame::HandleSaveMapAs() {
   auto proj = scene_.GetProject();
   if (!proj) return;
-  std::string initial = scene_.GetMapPath().empty() ? "res://maps/main.mmap"
-                                                    : scene_.GetMapPath();
+  std::string initial = scene_.GetMapPath().empty()
+                            ? std::string(proj->GetLayout().default_main_map)
+                            : scene_.GetMapPath();
   auto res =
       PromptTextDialog(this, "Save Map As",
                        "Resource path:", wxString::FromUTF8(initial), "Save");
   if (res.has_value() && !res->empty()) {
     scene_.SaveNewMapAs(*res);
   }
+}
+
+void EditorFrame::PromptProjectMigrationIfNeeded() {
+  HandleMigrateProject(/*auto_prompt=*/true);
+}
+
+void EditorFrame::HandleMigrateProject(bool auto_prompt) {
+  auto proj = scene_.GetProject();
+  if (!proj) return;
+
+  if (!proj->NeedsLayoutMigration()) {
+    if (!auto_prompt) {
+      wxMessageBox(
+          wxString::Format(
+              "This project is already using the latest folder structure "
+              "(layout v%d).",
+              proj->GetLayoutVersion()),
+          "Project Structure Up to Date", wxOK | wxICON_INFORMATION, this);
+    }
+    return;
+  }
+
+  if (auto_prompt && scene_.Settings().IsLayoutMigrationDismissed(
+                         proj->GetRoot(), kLatestProjectLayoutVersion)) {
+    return;
+  }
+
+  ProjectMigrationOptions preview_opts;
+  preview_opts.target_version = kLatestProjectLayoutVersion;
+  preview_opts.rewrite_cpp_sources = true;
+  const ProjectMigrationPlan plan =
+      PlanProjectMigration(proj->GetFile(), preview_opts);
+
+  const ProjectMigrationDialogResult choice =
+      ShowProjectMigrationDialog(this, plan, auto_prompt);
+  if (choice.action != ProjectMigrationAction::kMigrate) {
+    if (auto_prompt && choice.dont_ask_again) {
+      scene_.Settings().DismissLayoutMigration(proj->GetRoot(),
+                                               kLatestProjectLayoutVersion);
+      scene_.Settings().Save();
+    }
+    return;
+  }
+
+  if (scene_.HasUnsavedChanges() &&
+      !ConfirmDiscardOrSave(
+          "Save unsaved changes before migrating the project structure?")) {
+    return;
+  }
+
+  const fs::path mproj_file = proj->GetFile();
+  const fs::path project_root = proj->GetRoot();
+
+  scene_.PlayRef().Stop();
+  scene_.ReleaseRef().Cancel();
+  scene_.CancelScriptReconfigure();
+  if (on_unload_systems_) on_unload_systems_();
+
+  ProjectMigrationOptions apply_opts;
+  apply_opts.target_version = kLatestProjectLayoutVersion;
+  apply_opts.rewrite_cpp_sources = choice.rewrite_cpp_sources;
+  apply_opts.create_backup = choice.create_backup;
+
+  const ProjectMigrationResult result =
+      ApplyProjectMigration(mproj_file, apply_opts);
+  if (!result.ok) {
+    std::string msg = "Migration failed: " + result.error;
+    if (result.rolled_back) {
+      msg += "\n\nAll changes were rolled back cleanly.";
+    }
+    scene_.ConsoleRef().Error(msg);
+    wxMessageBox(wxString::FromUTF8(msg), "Migration Failed",
+                 wxOK | wxICON_ERROR, this);
+    return;
+  }
+
+  scene_.Settings().ClearLayoutMigrationDismissal(project_root);
+  scene_.Settings().Save();
+
+  for (const std::string& warning : result.warnings) {
+    scene_.ConsoleRef().Warn("Migration: " + warning);
+  }
+  scene_.ConsoleRef().Info(std::format(
+      "Migrated project layout v{} -> v{} ({} folder(s) moved, {} file(s) "
+      "updated, {} reference(s) rewritten).",
+      result.from_version, result.to_version, result.folders_moved,
+      result.files_rewritten, result.references_updated));
+
+  // Reopen the migrated project so all panels, maps, and scaffolded files
+  // reflect the new v2 layout.
+  scene_.OpenProject(mproj_file);
+  if (project_panel_) project_panel_->RefreshAll(true);
+  if (on_reload_systems_) on_reload_systems_();
+
+  std::string done = std::format(
+      "Project migrated from layout v{} to v{}.\n\n"
+      "Folders moved: {}\n"
+      "Files updated: {}\n"
+      "References rewritten: {}",
+      result.from_version, result.to_version, result.folders_moved,
+      result.files_rewritten, result.references_updated);
+  if (!result.backup_path.empty()) {
+    done += "\n\nBackup saved to:\n" + result.backup_path.string();
+  }
+  wxMessageBox(wxString::FromUTF8(done), "Project Migration Complete",
+               wxOK | wxICON_INFORMATION, this);
 }
 
 bool EditorFrame::ConfirmDiscardOrSave(const wxString& action_prompt) {

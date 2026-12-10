@@ -7,7 +7,7 @@
 
 #include <optional>
 
-#include "generated/game_input.h"
+#include "Generated/game_input.h"
 #include "scripting/behaviour.h"
 
 class PlayerController : public Mercury::Behaviour {

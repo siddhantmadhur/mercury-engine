@@ -8,9 +8,21 @@
 # The in-tree cmake/MercuryGame.cmake is different: it assumes the `mercury`
 # target exists in the same build.
 
-# mercury_add_game(<target> PROJECT <dir> [SOURCES <extra.cc>...])
+function(_mercury_detect_layout_version MPROJ_FILE OUT_VAR)
+    set(_LAYOUT_VER 1)
+    if (EXISTS "${MPROJ_FILE}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MPROJ_FILE}")
+        file(READ "${MPROJ_FILE}" _MPROJ_CONTENT)
+        if (_MPROJ_CONTENT MATCHES "(^|\n)[ \t]*layout_version[ \t]*=[ \t]*([0-9]+)")
+            set(_LAYOUT_VER "${CMAKE_MATCH_2}")
+        endif ()
+    endif ()
+    set(${OUT_VAR} "${_LAYOUT_VER}" PARENT_SCOPE)
+endfunction()
+
+# mercury_add_game(<target> PROJECT <dir> [SOURCE_DIR <rel>] [SOURCES <extra.cc>...])
 function(mercury_add_game TARGET)
-    cmake_parse_arguments(GAME "" "PROJECT" "SOURCES" ${ARGN})
+    cmake_parse_arguments(GAME "" "PROJECT;SOURCE_DIR" "SOURCES" ${ARGN})
     if (NOT GAME_PROJECT)
         message(FATAL_ERROR "mercury_add_game(${TARGET}) needs PROJECT <dir>")
     endif ()
@@ -24,9 +36,18 @@ function(mercury_add_game TARGET)
     endif ()
     list(GET GAME_MPROJ 0 GAME_MPROJ_FILE)
 
+    if (NOT GAME_SOURCE_DIR)
+        _mercury_detect_layout_version("${GAME_MPROJ_FILE}" _GAME_LAYOUT_VERSION)
+        if (_GAME_LAYOUT_VERSION GREATER_EQUAL 2)
+            set(GAME_SOURCE_DIR "Source")
+        else ()
+            set(GAME_SOURCE_DIR "src")
+        endif ()
+    endif ()
+
     file(GLOB_RECURSE GAME_SCRIPTS CONFIGURE_DEPENDS
-            "${GAME_PROJECT}/src/*.cc"
-            "${GAME_PROJECT}/src/*.cpp")
+            "${GAME_PROJECT}/${GAME_SOURCE_DIR}/*.cc"
+            "${GAME_PROJECT}/${GAME_SOURCE_DIR}/*.cpp")
     file(GLOB_RECURSE GAME_LEGACY_SCRIPTS
             "${GAME_PROJECT}/scripts/*.cc"
             "${GAME_PROJECT}/scripts/*.cpp")
@@ -34,7 +55,7 @@ function(mercury_add_game TARGET)
         message(WARNING
                 "mercury_add_game(${TARGET}): C++ files under "
                 "${GAME_PROJECT}/scripts are no longer compiled; move them "
-                "to ${GAME_PROJECT}/src.")
+                "to ${GAME_PROJECT}/${GAME_SOURCE_DIR}.")
     endif ()
 
     # Embed the project path as a C string without letting a quote or a
@@ -54,7 +75,7 @@ function(mercury_add_game TARGET)
     add_executable(${TARGET} ${GAME_MAIN} ${GAME_SCRIPTS} ${GAME_SOURCES})
     target_include_directories(${TARGET} PRIVATE
             ${Mercury_INCLUDE_DIRS}
-            "${GAME_PROJECT}/src")
+            "${GAME_PROJECT}/${GAME_SOURCE_DIR}")
     target_compile_features(${TARGET} PRIVATE cxx_std_20)
     if (EMSCRIPTEN)
         target_compile_definitions(${TARGET} PRIVATE
@@ -97,26 +118,41 @@ function(mercury_add_game TARGET)
             CXX_SCAN_FOR_MODULES OFF)
 endfunction()
 
-# mercury_add_editor_system(<target> PROJECT <dir> [SOURCES <extra.cc>...])
+# mercury_add_editor_system(<target> PROJECT <dir> [EXTENSIONS_DIR <rel>] [SOURCES <extra.cc>...])
 #
-# Builds <dir>/system into a MODULE the editor loads. Engine, editor and wx
-# symbols resolve against the running editor, so the module links no Mercury or
-# wx libraries.
+# Builds <dir>/Extensions (v2+) or <dir>/system (legacy v1) into a MODULE the
+# editor loads. Engine, editor and wx symbols resolve against the running
+# editor, so the module links no Mercury or wx libraries.
 function(mercury_add_editor_system TARGET)
     if (EMSCRIPTEN OR (DEFINED MERCURY_BUILD_EDITOR_SYSTEMS AND NOT MERCURY_BUILD_EDITOR_SYSTEMS))
         return()
     endif ()
-    cmake_parse_arguments(SYSTEM "" "PROJECT" "SOURCES" ${ARGN})
+    cmake_parse_arguments(SYSTEM "" "PROJECT;EXTENSIONS_DIR" "SOURCES" ${ARGN})
     if (NOT SYSTEM_PROJECT)
         message(FATAL_ERROR
                 "mercury_add_editor_system(${TARGET}) needs PROJECT <dir>")
     endif ()
     get_filename_component(SYSTEM_PROJECT "${SYSTEM_PROJECT}" ABSOLUTE)
 
+    if (NOT SYSTEM_EXTENSIONS_DIR)
+        file(GLOB _SYS_MPROJ "${SYSTEM_PROJECT}/*.mproj")
+        list(LENGTH _SYS_MPROJ _SYS_MPROJ_COUNT)
+        set(_SYS_LAYOUT_VERSION 1)
+        if (_SYS_MPROJ_COUNT EQUAL 1)
+            list(GET _SYS_MPROJ 0 _SYS_MPROJ_FILE)
+            _mercury_detect_layout_version("${_SYS_MPROJ_FILE}" _SYS_LAYOUT_VERSION)
+        endif ()
+        if (_SYS_LAYOUT_VERSION GREATER_EQUAL 2)
+            set(SYSTEM_EXTENSIONS_DIR "Extensions")
+        else ()
+            set(SYSTEM_EXTENSIONS_DIR "system")
+        endif ()
+    endif ()
+
     # wxWidgets headers ship in the SDK, so a development install is optional.
     file(GLOB_RECURSE SYSTEM_GLOB_SOURCES CONFIGURE_DEPENDS
-            "${SYSTEM_PROJECT}/system/*.cc"
-            "${SYSTEM_PROJECT}/system/*.cpp")
+            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}/*.cc"
+            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}/*.cpp")
     if (NOT SYSTEM_GLOB_SOURCES AND NOT SYSTEM_SOURCES)
         # A project without editor extensions still uses the same CMakeLists.
         return()
@@ -129,7 +165,7 @@ function(mercury_add_editor_system TARGET)
     target_include_directories(${TARGET} PRIVATE
             ${Mercury_INCLUDE_DIRS}
             ${Vulkan_INCLUDE_DIRS}
-            "${SYSTEM_PROJECT}/system")
+            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}")
     target_compile_definitions(${TARGET} PRIVATE
             MERCURY_GRAPHICS_VULKAN=1
             GLFW_INCLUDE_VULKAN=1

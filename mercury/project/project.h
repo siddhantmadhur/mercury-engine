@@ -31,6 +31,7 @@
 #include <string_view>
 #include <vector>
 
+#include "project/project_layout.h"
 #include "serialization/mtext.h"
 
 namespace Mercury {
@@ -93,8 +94,9 @@ class Project {
   /**
    * @brief Create a project file in memory; call Save() to write it
    */
-  static std::shared_ptr<Project> Create(const fs::path& mproj_file,
-                                         std::string name);
+  static std::shared_ptr<Project> Create(
+      const fs::path& mproj_file, std::string name,
+      int layout_version = kLatestProjectLayoutVersion);
 
   bool Save() const;
 
@@ -108,6 +110,13 @@ class Project {
    * project.
    */
   fs::path EnsureCacheDir(std::string* error = nullptr) const;
+
+  // [project] layout_version: folder structure version (1 = legacy, 2 = new).
+  // Projects without the key are treated as layout version 1.
+  int GetLayoutVersion() const;
+  bool SetLayoutVersion(int version);
+  const ProjectLayout& GetLayout() const;
+  bool NeedsLayoutMigration() const;
 
   std::string GetName() const;
   void SetName(std::string name);

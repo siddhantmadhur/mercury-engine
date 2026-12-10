@@ -544,11 +544,12 @@ json ActionsResult(const std::string& path, const InputActionsDesc& desc,
 
 std::string ChooseActionsPath(const Project& project) {
   std::error_code ec;
-  constexpr const char* kDefault = "res://input/actions.minput";
-  if (!fs::exists(project.Resolve(kDefault), ec)) return kDefault;
+  const ProjectLayout& layout = project.GetLayout();
+  const std::string default_path(layout.default_input_actions);
+  if (!fs::exists(project.Resolve(default_path), ec)) return default_path;
   for (int i = 2; i < 10000; ++i) {
     const std::string candidate =
-        std::format("res://input/actions{}.minput", i);
+        layout.ResPath(layout.input_dir, std::format("actions{}.minput", i));
     if (!fs::exists(project.Resolve(candidate), ec)) return candidate;
   }
   return {};
@@ -636,7 +637,7 @@ ToolResult ManageInputActions(EditorScene& scene, const json& args) {
              ("mercury_rpc_actions_" +
               std::to_string(std::hash<std::string>{}(res_path)) + "_" +
               std::to_string(reinterpret_cast<uintptr_t>(&scene)) + ".minput");
-    if (!Templates::CreateInputActions(staged)) {
+    if (!Templates::CreateInputActions(staged, project->GetLayout())) {
       return Error("could not stage the input actions template");
     }
   }
@@ -677,7 +678,7 @@ ToolResult ManageInputActions(EditorScene& scene, const json& args) {
 
   // Commit: only now, after every op succeeded, touch the project files.
   if (creating) {
-    if (!Templates::CreateInputActions(file)) {
+    if (!Templates::CreateInputActions(file, project->GetLayout())) {
       return Error("could not create " + res_path);
     }
     project->SetInputActionsPath(res_path);

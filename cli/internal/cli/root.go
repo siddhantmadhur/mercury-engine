@@ -89,6 +89,7 @@ func NewRootCmd(app *App) *cobra.Command {
 	root.AddCommand(
 		newEditorCmd(app),
 		newProjectBuildCmd(app),
+		newMigrateCmd(app),
 		rootPkgCmd,
 		newSetupCmd(app),
 		newDoctorCmd(app),

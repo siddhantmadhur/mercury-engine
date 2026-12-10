@@ -27,17 +27,26 @@ Source layout under `mercury/`: `application` (Filament renderer), `materials` (
 
 ## Projects and the editor
 
-Games are projects, like in Unity and Godot, rather than hand-written `GameScene`s. `examples/pong` (2D) and `examples/roll_a_ball` (3D, after Unity's tutorial) are complete examples; `examples/breakout` and `examples/space_invaders` are the classic arcade games built the same way. `examples/monkey_ball` is a Super Monkey Ball style stage with a HUD and pause menu. `examples/cpp_hello` is the minimal C++ gameplay example. Every example has a replay in `tests/`.
+Games are projects, like in Unreal Engine, Unity and Godot, rather than hand-written `GameScene`s. `examples/pong` (2D) and `examples/roll_a_ball` (3D, after Unity's tutorial) are complete examples; `examples/breakout` and `examples/space_invaders` are the classic arcade games built the same way. `examples/monkey_ball` is a Super Monkey Ball style stage with a HUD and pause menu. `examples/cpp_hello` is the minimal C++ gameplay example. Every example has a replay in `Tests/`.
 
 ```
-pong.mproj              project settings (name, main map, window size)
-maps/main.mmap          the map: nodes and their components
-assets/*.masset         materials and physics materials
-src/*.cc, src/*.h       C++ gameplay and runtime systems (optional)
-system/*.cc, *.h        editor extension modules (optional, loaded by the editor)
-.clangd                 generated on every project open
-.mercury/               generated: managed CMakeLists.txt, schema, stamp, build trees (not committed)
+pong.mproj                    project settings (name, layout_version, main map, window size)
+Source/*.cc, Source/*.h       C++ gameplay and runtime systems (Source/Generated/ for codegen)
+Extensions/*.cc, *.h          editor extension modules (optional, loaded by the editor)
+Content/Maps/main.mmap        maps: nodes and their components
+Content/Materials/*.masset    materials and physics materials
+Content/Assets/*              textures, models, audio and data assets
+Content/Interface/*           UI Toolkit documents (.uxml) and stylesheets (.uss)
+Content/Input/*.minput        input action maps (optional)
+Content/Animations/*.manim    animator controllers (optional)
+Content/Prefabs/*.mprefab     reusable node prefabs (optional)
+Tests/*.input                 scripted playback tests (optional, excluded from builds)
+Builds/                       packaged release builds (optional, excluded from packs)
+.clangd                       generated on every project open
+.mercury/                     generated: managed CMakeLists.txt, schema, stamp, build trees (not committed)
 ```
+
+Older layout v1 projects (`src/`, `system/`, `maps/`, `assets/`, `ui/`, `input/`, `animations/`, `tests/`) remain fully supported without forcing migration. When opening an older project, the editor offers a **Migrate Project Structure** dialog (also available under **Project > Migrate Project Structure...** or via `mercury migrate <project> [--dry-run] [--backup]`) that previews and upgrades folders, `res://` references, and C++ includes across layout versions.
 
 Projects without C++ gameplay can run with the shared executable,
 `mercury_player`. A project with C++ gameplay names its own CMake target in
@@ -51,7 +60,7 @@ mercury editor examples/pong/pong.mproj
 # or no argument for the project launcher
 ```
 
-The editor has a Hierarchy, Inspector, Scene view, Project browser and Console. Double-click a script file (or use **Open** in the Project Browser) to open it in an external editor; **File > Preferences** configures the external editor command, which supports `{project}` and `{file}` placeholders. On macOS, **Project > Metal Performance HUD on Play** (also available on the toolbar as **Metal HUD** and in **File > Preferences**) launches Play with `MTL_HUD_ENABLED=1` for the game process only so Metal's FPS, GPU, and memory statistics overlay is visible over the game without affecting the editor. Lines in the Console that name a C++ source location (`src/ball.cc:42:5`, from a build error or log) open that file when clicked.
+The editor has a Hierarchy, Inspector, Scene view, Project browser and Console. Double-click a script file (or use **Open** in the Project Browser) to open it in an external editor; **File > Preferences** configures the external editor command, which supports `{project}` and `{file}` placeholders. On macOS, **Project > Metal Performance HUD on Play** (also available on the toolbar as **Metal HUD** and in **File > Preferences**) launches Play with `MTL_HUD_ENABLED=1` for the game process only so Metal's FPS, GPU, and memory statistics overlay is visible over the game without affecting the editor. Lines in the Console that name a C++ source location (`Source/ball.cc:42:5` or legacy `src/ball.cc:42:5`, from a build error or log) open that file when clicked.
 
 - **Creating nodes:** GameObject menu, **+ Create** in the Hierarchy, or right-click a node for a child. You can add empty nodes, 3D objects (cube, sphere, capsule, cylinder, plane, quad, each with a matching collider), 2D sprites, directional lights and cameras. New projects from the launcher start from a 2D or 3D template.
 - **Scene view:** opens in 2D or 3D to suit the map (the **2D** button switches). Click to select, drag to move (along the ground in 3D), **Move / Rotate / Scale** handles on W / E / R, Ctrl to snap. F frames the selection.
@@ -275,7 +284,7 @@ Gameplay is written in C++ (`MERCURY_SCRIPT` components, `MERCURY_SYSTEM` runtim
 ### C++ scripts
 
 Projects compile C++ gameplay into their own executable. C++ scripts live in
-`src/` (or `system/` for editor extensions); the editor's **New Script** dialog writes a template pair.
+`Source/` (or `Extensions/` for editor extensions; legacy v1 projects use `src/` and `system/`); the editor's **New Script** dialog writes a template pair.
 Derive from `Mercury::Behaviour`, describe fields in `Reflect`, and register
 the class with `MERCURY_SCRIPT` in its `.cc` file:
 
@@ -339,9 +348,9 @@ built-in editor), and the choice plus the last kind are remembered.
 
 | Kind | Files | Registration |
 |---|---|---|
-| C++ Behaviour | `src/<snake>.h`, `src/<snake>.cc` | `MERCURY_SCRIPT` |
-| C++ System | `src/<snake>.h`, `src/<snake>.cc` | `MERCURY_SYSTEM` |
-| C++ Editor System | `system/<snake>.h`, `system/<snake>.cc` | `MERCURY_EDITOR_EXTENSION` |
+| C++ Behaviour | `Source/<snake>.h`, `Source/<snake>.cc` | `MERCURY_SCRIPT` |
+| C++ System | `Source/<snake>.h`, `Source/<snake>.cc` | `MERCURY_SYSTEM` |
+| C++ Editor System | `Extensions/<snake>.h`, `Extensions/<snake>.cc` | `MERCURY_EDITOR_EXTENSION` |
 
 **Systems and hooks.** A component is one instance per node; a feature such as
 networking is one instance per scene. Derive from `Mercury::System`, register

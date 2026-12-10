@@ -125,8 +125,8 @@ TEST(RpcToolsGuidesTest, GuideResourcesCarryTheProjectsFacts) {
         ReadText(fixture, std::string("mercury://guides/") + name);
     // The live project section: roll_a_ball's name, main map, input actions.
     EXPECT_TRUE(Contains(text, "`Roll a Ball`"));
-    EXPECT_TRUE(Contains(text, "`res://maps/main.mmap`"));
-    EXPECT_TRUE(Contains(text, "`res://input/actions.minput`"));
+    EXPECT_TRUE(Contains(text, "`res://Content/Maps/main.mmap`"));
+    EXPECT_TRUE(Contains(text, "`res://Content/Input/actions.minput`"));
     EXPECT_TRUE(Contains(text, "`Player/Move` (value, vector2)"));
     EXPECT_TRUE(Contains(text, "`Player/Jump` (button)"));
     EXPECT_TRUE(Contains(text, "Action maps: `Player`"));
@@ -256,7 +256,7 @@ TEST(RpcToolsGuidesTest, StructureGroupsTheProjectByKind) {
   const json structure = json::parse(text);
 
   EXPECT_EQ(structure["name"], "Roll a Ball");
-  EXPECT_EQ(structure["main_map"], "res://maps/main.mmap");
+  EXPECT_EQ(structure["main_map"], "res://Content/Maps/main.mmap");
   EXPECT_FALSE(structure["truncated"].get<bool>());
   EXPECT_EQ(structure["cap"], 2000);
 
@@ -268,12 +268,15 @@ TEST(RpcToolsGuidesTest, StructureGroupsTheProjectByKind) {
     EXPECT_TRUE(structure["counts"].contains(kind)) << kind;
   }
   EXPECT_TRUE(ListContains(kinds["project"], "res://roll_a_ball.mproj"));
-  EXPECT_TRUE(ListContains(kinds["maps"], "res://maps/main.mmap"));
-  EXPECT_TRUE(ListContains(kinds["scripts"], "res://src/player_controller.cc"));
-  EXPECT_TRUE(ListContains(kinds["ui"], "res://ui/score.uxml"));
-  EXPECT_TRUE(ListContains(kinds["ui"], "res://ui/score.uss"));
-  EXPECT_TRUE(ListContains(kinds["input"], "res://input/actions.minput"));
-  EXPECT_TRUE(ListContains(kinds["data_assets"], "res://assets/player.masset"));
+  EXPECT_TRUE(ListContains(kinds["maps"], "res://Content/Maps/main.mmap"));
+  EXPECT_TRUE(
+      ListContains(kinds["scripts"], "res://Source/player_controller.cc"));
+  EXPECT_TRUE(ListContains(kinds["ui"], "res://Content/Interface/score.uxml"));
+  EXPECT_TRUE(ListContains(kinds["ui"], "res://Content/Interface/score.uss"));
+  EXPECT_TRUE(
+      ListContains(kinds["input"], "res://Content/Input/actions.minput"));
+  EXPECT_TRUE(
+      ListContains(kinds["data_assets"], "res://Content/Assets/player.masset"));
   EXPECT_EQ(structure["counts"]["data_assets"], kinds["data_assets"].size());
 
   // res:// paths only: no absolute path leaks out.
@@ -384,29 +387,30 @@ TEST(RpcToolsGuidesTest, AssetTemplateInspectsAFile) {
   RpcToolFixture fixture;
   std::string mime;
   const std::string text =
-      ReadText(fixture, "mercury://asset/assets/player.masset", &mime);
+      ReadText(fixture, "mercury://asset/Content/Assets/player.masset", &mime);
   EXPECT_EQ(mime, "application/json");
   const json inspected = json::parse(text);
   EXPECT_TRUE(inspected.is_object());
   EXPECT_FALSE(inspected.empty());
 
   // Percent-encoding and the res:// form name the same file.
-  EXPECT_EQ(
-      json::parse(ReadText(fixture, "mercury://asset/assets%2Fplayer.masset")),
-      inspected);
-  EXPECT_EQ(json::parse(ReadText(fixture,
-                                 "mercury://asset/res://assets/player.masset")),
+  EXPECT_EQ(json::parse(ReadText(
+                fixture, "mercury://asset/Content%2FAssets%2Fplayer.masset")),
+            inspected);
+  EXPECT_EQ(json::parse(ReadText(
+                fixture, "mercury://asset/res://Content/Assets/player.masset")),
             inspected);
 }
 
 TEST(RpcToolsGuidesTest, AssetTemplateErrorsAndSuggests) {
   RpcToolFixture fixture;
   ToolResult missing = fixture.CallTool(
-      "__resources/read", json{{"uri", "mercury://asset/assets/playr.masset"}});
+      "__resources/read",
+      json{{"uri", "mercury://asset/Content/Assets/playr.masset"}});
   EXPECT_FALSE(missing.ok);
   EXPECT_TRUE(missing.result["error"].is_string());
   EXPECT_EQ(missing.result["suggestion"],
-            "mercury://asset/assets/player.masset");
+            "mercury://asset/Content/Assets/player.masset");
 
   for (const char* uri :
        {"mercury://asset/", "mercury://asset/../../etc/passwd",

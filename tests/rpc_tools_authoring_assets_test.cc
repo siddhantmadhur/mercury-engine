@@ -35,10 +35,10 @@ TEST(RpcToolsAuthoringAssetsTest, ScaffoldCreatesFilesAndRefusesOverwrite) {
   EXPECT_EQ(result.result["class_name"], "RpcFreshBehaviour");
   EXPECT_EQ(result.result["kind"], "cpp_behaviour");
   EXPECT_EQ(result.result["created"],
-            json({"res://src/rpc_fresh_behaviour.h",
-                  "res://src/rpc_fresh_behaviour.cc"}));
-  EXPECT_TRUE(fs::exists(fixture.Root() / "src" / "rpc_fresh_behaviour.h"));
-  EXPECT_TRUE(fs::exists(fixture.Root() / "src" / "rpc_fresh_behaviour.cc"));
+            json({"res://Source/rpc_fresh_behaviour.h",
+                  "res://Source/rpc_fresh_behaviour.cc"}));
+  EXPECT_TRUE(fs::exists(fixture.Root() / "Source" / "rpc_fresh_behaviour.h"));
+  EXPECT_TRUE(fs::exists(fixture.Root() / "Source" / "rpc_fresh_behaviour.cc"));
 
   // A second call must not clobber what the first one wrote.
   const ToolResult again = fixture.CallTool("scaffold_script", args);
@@ -59,10 +59,11 @@ TEST(RpcToolsAuthoringAssetsTest, ScaffoldCppKindCreatesHeaderAndSource) {
   const ToolResult result = fixture.CallTool(
       "scaffold_script", {{"name", "RpcFreshSystem"}, {"kind", "cpp_system"}});
   ASSERT_TRUE(result.ok) << result.result.dump(2);
-  EXPECT_EQ(result.result["created"], json({"res://src/rpc_fresh_system.h",
-                                            "res://src/rpc_fresh_system.cc"}));
-  EXPECT_TRUE(fs::exists(fixture.Root() / "src" / "rpc_fresh_system.h"));
-  EXPECT_TRUE(fs::exists(fixture.Root() / "src" / "rpc_fresh_system.cc"));
+  EXPECT_EQ(result.result["created"],
+            json({"res://Source/rpc_fresh_system.h",
+                  "res://Source/rpc_fresh_system.cc"}));
+  EXPECT_TRUE(fs::exists(fixture.Root() / "Source" / "rpc_fresh_system.h"));
+  EXPECT_TRUE(fs::exists(fixture.Root() / "Source" / "rpc_fresh_system.cc"));
 }
 
 TEST(RpcToolsAuthoringAssetsTest, ScaffoldInvalidNameReturnsValidatorReason) {

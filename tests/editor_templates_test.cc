@@ -84,8 +84,13 @@ TEST(EditorTemplates, NewProjectHasSrcAndGeneratedBuildFiles) {
   ASSERT_FALSE(mproj.empty()) << error;
   const fs::path root = mproj.parent_path();
   EXPECT_FALSE(fs::exists(root / "scripts"));
-  EXPECT_TRUE(fs::is_directory(root / "src"));
-  EXPECT_TRUE(fs::is_directory(root / "system"));
+  EXPECT_TRUE(fs::is_directory(root / "Source"));
+  EXPECT_TRUE(fs::is_directory(root / "Extensions"));
+  EXPECT_TRUE(fs::is_directory(root / "Content" / "Maps"));
+  EXPECT_TRUE(fs::is_directory(root / "Content" / "Materials"));
+  EXPECT_TRUE(fs::is_regular_file(root / "Content" / "Maps" / "main.mmap"));
+  EXPECT_TRUE(
+      fs::is_regular_file(root / "Content" / "Materials" / "default.masset"));
 
   // Every project gets an editor-managed CMakeLists under .mercury/cmake/ and
   // LSP files in the root, keeping the project root free of CMake files.
@@ -128,6 +133,10 @@ TEST(EditorTemplates, CreateScriptWritesACppBehaviourClass) {
 }
 
 TEST(EditorConsole, ScriptPositionsAreClickable) {
+  EXPECT_EQ(Console::FindScriptFile("Source/ball.cc:42:5: error: boom"),
+            std::optional<std::string>("Source/ball.cc"));
+  EXPECT_EQ(Console::FindScriptFile("Extensions/sub/tool.h(12,3): error: bad"),
+            std::optional<std::string>("Extensions/sub/tool.h"));
   EXPECT_EQ(Console::FindScriptFile("src/ball.cc:42:5: error: boom"),
             std::optional<std::string>("src/ball.cc"));
   EXPECT_EQ(Console::FindScriptFile("system/sub/tool.h(12,3): error: bad"),
@@ -213,11 +222,11 @@ TEST(EditorTemplates, ScriptKindsWriteTheRightFilesAndContent) {
     EXPECT_TRUE(fs::is_regular_file(paths.source));
     EXPECT_FALSE(paths.header.empty());
     EXPECT_TRUE(fs::is_regular_file(paths.header));
-    EXPECT_EQ(
-        Relative(root, paths.header),
-        std::string(kind == Templates::ScriptKind::kCppEditorSystem ? "system/"
-                                                                    : "src/") +
-            Templates::ToSnakeCase(name) + ".h");
+    EXPECT_EQ(Relative(root, paths.header),
+              std::string(kind == Templates::ScriptKind::kCppEditorSystem
+                              ? "Extensions/"
+                              : "Source/") +
+                  Templates::ToSnakeCase(name) + ".h");
     EXPECT_NE(Read(paths.header).find(expected_header_text), std::string::npos)
         << Read(paths.header);
     EXPECT_NE(Read(paths.source).find(expected_source_text), std::string::npos)
@@ -309,7 +318,7 @@ TEST(EditorTemplates, CppScriptNamesAreValidated) {
         << name;
     EXPECT_NE(error.find("C++ class name"), std::string::npos) << error;
   }
-  EXPECT_TRUE(fs::is_empty(root / "src"));
+  EXPECT_TRUE(fs::is_empty(root / "Source"));
 }
 
 TEST(EditorTemplates, RefusesSymlinkedContentFolders) {
@@ -324,8 +333,8 @@ TEST(EditorTemplates, RefusesSymlinkedContentFolders) {
   const fs::path root = mproj.parent_path();
   const fs::path outside = WorkDir("editor_script_symlink_outside");
 
-  fs::remove_all(root / "src");
-  fs::create_symlink(outside, root / "src");
+  fs::remove_all(root / "Source");
+  fs::create_symlink(outside, root / "Source");
   error.clear();
   EXPECT_TRUE(Templates::CreateScript(root, "PlayerController",
                                       Templates::ScriptKind::kCppBehaviour,
@@ -334,8 +343,8 @@ TEST(EditorTemplates, RefusesSymlinkedContentFolders) {
   EXPECT_NE(error.find("symlink"), std::string::npos) << error;
   EXPECT_TRUE(fs::is_empty(outside));
 
-  fs::remove_all(root / "system");
-  fs::create_symlink(outside, root / "system");
+  fs::remove_all(root / "Extensions");
+  fs::create_symlink(outside, root / "Extensions");
   error.clear();
   EXPECT_TRUE(Templates::CreateScript(root, "MyTool",
                                       Templates::ScriptKind::kCppEditorSystem,
@@ -580,10 +589,10 @@ TEST(EditorSceneScripts, CppCreationSetsTargetAndRemembersSettings) {
     ASSERT_TRUE(scene.CreateScript(Templates::ScriptKind::kCppSystem,
                                    "NetworkSystem", false));
     EXPECT_EQ(project->GetBuildTarget(), "scene_scripts");
-    EXPECT_TRUE(
-        fs::is_regular_file(project->GetRoot() / "src" / "network_system.h"));
-    EXPECT_TRUE(
-        fs::is_regular_file(project->GetRoot() / "src" / "network_system.cc"));
+    EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
+                                    "network_system.h"));
+    EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
+                                    "network_system.cc"));
     EXPECT_EQ(scene.Settings().new_script_kind,
               Templates::ScriptKind::kCppSystem);
     EXPECT_FALSE(scene.Settings().open_script_after_create);
@@ -707,8 +716,8 @@ TEST(EditorSceneFixes, OpenMapExpandsPrefabInstances) {
   ASSERT_FALSE(mproj.empty()) << error;
   const fs::path root = mproj.parent_path();
 
-  fs::create_directories(root / "prefabs");
-  std::ofstream(root / "prefabs" / "box.mprefab") << R"([mmap]
+  fs::create_directories(root / "Content" / "Prefabs");
+  std::ofstream(root / "Content" / "Prefabs" / "box.mprefab") << R"([mmap]
 format = 2
 
 [[node]]
@@ -718,7 +727,7 @@ name = "BoxRoot"
 node = "."
 type = "MeshRenderer"
 )";
-  std::ofstream(root / "maps" / "with_prefab.mmap") << R"([mmap]
+  std::ofstream(root / "Content" / "Maps" / "with_prefab.mmap") << R"([mmap]
 format = 2
 
 [[node]]
@@ -727,12 +736,12 @@ name = "Root"
 [[node]]
 name = "BoxInstance"
 parent = "."
-instance = "res://prefabs/box.mprefab"
+instance = "res://Content/Prefabs/box.mprefab"
 )";
 
   EditorScene scene;
   ASSERT_TRUE(scene.OpenProject(mproj));
-  ASSERT_TRUE(scene.OpenMap("res://maps/with_prefab.mmap"));
+  ASSERT_TRUE(scene.OpenMap("res://Content/Maps/with_prefab.mmap"));
   const MapNode* inst = scene.GetMap().FindNode("BoxInstance");
   ASSERT_NE(inst, nullptr);
   EXPECT_NE(inst->FindComponent("MeshRenderer"), nullptr);

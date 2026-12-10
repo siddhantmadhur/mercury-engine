@@ -62,8 +62,9 @@ bool IsSkippedAtRoot(std::string_view name) {
          name == "CMakeFiles" || name == "Cargo.toml" || name == "Cargo.lock" ||
          name == "build" || name == "target" ||
          name == "compile_commands.json" || name == "imgui.ini" ||
-         name == "tests" || name == "system" ||
-         name.starts_with("cmake-build") || name == "Builds";
+         name == "tests" || name == "system" || name == "Tests" ||
+         name == "Extensions" || name.starts_with("cmake-build") ||
+         name == "Builds";
 }
 
 bool IsTextMtextExtension(std::string_view ext) {
@@ -131,9 +132,9 @@ class DependencyWalker {
                           warn_if_missing);
   }
 
-  void SeedSourceDirectoryLiterals() {
+  void SeedSourceDirectoryLiterals(std::string_view source_dir_name) {
     std::error_code ec;
-    const fs::path src_dir = real_root_ / "src";
+    const fs::path src_dir = real_root_ / std::string(source_dir_name);
     const fs::file_status st = fs::symlink_status(src_dir, ec);
     if (ec || fs::is_symlink(st) || !fs::is_directory(st)) return;
 
@@ -672,7 +673,13 @@ PackDependencyResult CollectReferencedProjectFiles(
       walker.SeedPath(extra_icon, "package icon");
     }
   }
-  walker.SeedSourceDirectoryLiterals();
+  std::string_view source_dir = "src";
+  if (auto project = Project::Load(project_file)) {
+    source_dir = project->GetLayout().source_dir;
+  } else if (fs::is_directory(real_root / "Source", ec)) {
+    source_dir = "Source";
+  }
+  walker.SeedSourceDirectoryLiterals(source_dir);
   return walker.Run();
 }
 

@@ -47,8 +47,9 @@ bool IsSkippedAtRoot(const std::string& name) {
          name == "CMakeFiles" || name == "Cargo.toml" || name == "Cargo.lock" ||
          name == "build" || name == "target" ||
          name == "compile_commands.json" || name == "imgui.ini" ||
-         name == "tests" || name == "system" ||
-         name.starts_with("cmake-build") || name == "Builds";
+         name == "tests" || name == "system" || name == "Tests" ||
+         name == "Extensions" || name.starts_with("cmake-build") ||
+         name == "Builds";
 }
 
 std::string FormatBytes(uintmax_t bytes) {

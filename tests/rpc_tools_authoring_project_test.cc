@@ -80,7 +80,7 @@ TEST(RpcToolsAuthoringProjectTest, InputOpsRoundTrip) {
                                          {"right", {"<Keyboard>/d"}}},
                                 })}});
   ASSERT_TRUE(written.ok) << written.result.dump(2);
-  EXPECT_EQ(written.result["path"], "res://input/actions.minput");
+  EXPECT_EQ(written.result["path"], "res://Content/Input/actions.minput");
   EXPECT_TRUE(written.result["header_written"].get<bool>());
 
   const ToolResult read = fixture.CallTool("manage_input_actions");
@@ -101,7 +101,8 @@ TEST(RpcToolsAuthoringProjectTest, InputOpsRoundTrip) {
   InputActionsDesc desc;
   std::string error;
   ASSERT_TRUE(ParseInputActions(
-      ReadFile(fixture.Root() / "input" / "actions.minput"), &desc, &error))
+      ReadFile(fixture.Root() / "Content" / "Input" / "actions.minput"), &desc,
+      &error))
       << error;
   ASSERT_EQ(desc.actions.size(), 3u);  // the two original actions + Patrol
   EXPECT_EQ(desc.actions.back().FullName(), "Enemies/Patrol");
@@ -111,7 +112,7 @@ TEST(RpcToolsAuthoringProjectTest, InputOpsRoundTrip) {
 
 TEST(RpcToolsAuthoringProjectTest, FailedBatchLeavesFileByteIdentical) {
   RpcToolFixture fixture;
-  const fs::path file = fixture.Root() / "input" / "actions.minput";
+  const fs::path file = fixture.Root() / "Content" / "Input" / "actions.minput";
   const std::string before = ReadFile(file);
   const ToolResult result = fixture.CallTool(
       "manage_input_actions",
@@ -142,7 +143,7 @@ TEST(RpcToolsAuthoringProjectTest, HeaderRegeneratedWithClassName) {
   EXPECT_TRUE(result.result["header_errors"].empty());
 
   const std::string header =
-      ReadFile(fixture.Root() / "src" / "generated" / "game_input.h");
+      ReadFile(fixture.Root() / "Source" / "Generated" / "game_input.h");
   EXPECT_NE(header.find("struct GameInput"), std::string::npos);
   EXPECT_NE(header.find("struct PlayerActions"), std::string::npos);
   EXPECT_NE(header.find("Mercury::InputAction* RpcHeaderTest;"),
@@ -157,7 +158,8 @@ TEST(RpcToolsAuthoringProjectTest, HeaderRegeneratedWithClassName) {
 
 TEST(RpcToolsAuthoringProjectTest, HeaderErrorsAreSurfacedAndHeaderUntouched) {
   RpcToolFixture fixture;
-  const fs::path header = fixture.Root() / "src" / "generated" / "game_input.h";
+  const fs::path header =
+      fixture.Root() / "Source" / "Generated" / "game_input.h";
   const std::string before = ReadFile(header);
   const ToolResult result =
       fixture.CallTool("manage_input_actions",
@@ -192,9 +194,11 @@ TEST(RpcToolsAuthoringProjectTest, CreateFileFromTemplateWhenNoActionsPath) {
   ASSERT_TRUE(result.ok) << result.result.dump(2);
   // The example already has input/actions.minput on disk (even though the
   // project no longer points at it), so create_file picks a free name.
-  EXPECT_EQ(result.result["path"], "res://input/actions2.minput");
-  EXPECT_TRUE(fs::exists(fixture.Root() / "input" / "actions2.minput"));
-  EXPECT_EQ(project->GetInputActionsPath(), "res://input/actions2.minput");
+  EXPECT_EQ(result.result["path"], "res://Content/Input/actions2.minput");
+  EXPECT_TRUE(
+      fs::exists(fixture.Root() / "Content" / "Input" / "actions2.minput"));
+  EXPECT_EQ(project->GetInputActionsPath(),
+            "res://Content/Input/actions2.minput");
   const ToolResult read = fixture.CallTool("manage_input_actions");
   ASSERT_TRUE(read.ok) << read.result.dump(2);
   EXPECT_NE(std::find(read.result["maps"].begin(), read.result["maps"].end(),
@@ -243,7 +247,7 @@ TEST(RpcToolsAuthoringProjectTest, OpenMapRefusesDirtyMapWithoutDiscard) {
   ASSERT_TRUE(fixture.Scene().IsDirty());
   const ToolResult refused = fixture.CallTool(
       "manage_maps_and_settings",
-      {{"action", "open_map"}, {"path", "res://maps/main.mmap"}});
+      {{"action", "open_map"}, {"path", "res://Content/Maps/main.mmap"}});
   EXPECT_FALSE(refused.ok);
   EXPECT_NE(refused.result["error"].get<std::string>().find(
                 "unsaved changes; call save_map first"),
@@ -255,7 +259,7 @@ TEST(RpcToolsAuthoringProjectTest, OpenMapRefusesDirtyMapWithoutDiscard) {
 
   const ToolResult discarded = fixture.CallTool(
       "manage_maps_and_settings", {{"action", "open_map"},
-                                   {"path", "res://maps/main.mmap"},
+                                   {"path", "res://Content/Maps/main.mmap"},
                                    {"discard", true}});
   ASSERT_TRUE(discarded.ok) << discarded.result.dump(2);
   EXPECT_TRUE(discarded.result["discarded"].get<bool>());

@@ -973,72 +973,72 @@ gameManager = { path = "GameManager" }
 
 [[ext_resource]]
 id = "1"
-path = "res://ui/hud_panel.masset"
+path = "res://Content/Interface/hud_panel.masset"
 type = "PanelSettings"
 
 [[ext_resource]]
 id = "2"
-path = "res://ui/hud.uxml"
+path = "res://Content/Interface/hud.uxml"
 type = "UXML"
 
 [[ext_resource]]
 id = "3"
-path = "res://assets/skybox-day.png"
+path = "res://Content/Assets/skybox-day.png"
 type = "Texture"
 
 [[ext_resource]]
 id = "4"
-path = "res://assets/player.masset"
+path = "res://Content/Assets/player.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "5"
-path = "res://assets/ball_physics.masset"
+path = "res://Content/Assets/ball_physics.masset"
 type = "PhysicsMaterial"
 
 [[ext_resource]]
 id = "6"
-path = "res://assets/track.masset"
+path = "res://Content/Assets/track.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "7"
-path = "res://assets/track_physics.masset"
+path = "res://Content/Assets/track_physics.masset"
 type = "PhysicsMaterial"
 
 [[ext_resource]]
 id = "8"
-path = "res://assets/track_accent.masset"
+path = "res://Content/Assets/track_accent.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "9"
-path = "res://assets/curved_obstacle.masset"
+path = "res://Content/Assets/curved_obstacle.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "10"
-path = "res://assets/bouncy_physics.masset"
+path = "res://Content/Assets/bouncy_physics.masset"
 type = "PhysicsMaterial"
 
 [[ext_resource]]
 id = "11"
-path = "res://assets/obstacle.masset"
+path = "res://Content/Assets/obstacle.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "12"
-path = "res://assets/hazard_arm.masset"
+path = "res://Content/Assets/hazard_arm.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "13"
-path = "res://assets/goal.masset"
+path = "res://Content/Assets/goal.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "14"
-path = "res://assets/pickup.masset"
+path = "res://Content/Assets/pickup.masset"
 type = "Material"
 
 [[node]]

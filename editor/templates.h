@@ -14,6 +14,8 @@
 #include <string>
 #include <string_view>
 
+#include "project/project_layout.h"
+
 namespace Mercury::Templates {
 
 /**
@@ -41,8 +43,11 @@ struct ScriptPaths {
   std::filesystem::path source;
 };
 
-ScriptPaths GetScriptPaths(const std::filesystem::path& project_root,
-                           ScriptKind kind, const std::string& class_name);
+ScriptPaths GetScriptPaths(
+    const std::filesystem::path& project_root, ScriptKind kind,
+    const std::string& class_name,
+    const ProjectLayout& layout =
+        ProjectLayoutForVersion(kLatestProjectLayoutVersion));
 
 /**
  * @brief Create `<parent>/<name>/` with a .mproj, a main map, and empty folders
@@ -53,27 +58,34 @@ std::filesystem::path CreateProject(const std::filesystem::path& parent,
                                     std::string* error);
 
 /**
- * @brief Write `src/<snake_name>.{h,cc}` with a C++ Behaviour class
+ * @brief Write `Source/<snake_name>.{h,cc}` (or `src/` for v1) with a C++
+ * Behaviour
  * @return The .cc path, or empty with `error` filled
  */
-std::filesystem::path CreateScript(const std::filesystem::path& project_root,
-                                   const std::string& class_name,
-                                   std::string* error);
+std::filesystem::path CreateScript(
+    const std::filesystem::path& project_root, const std::string& class_name,
+    std::string* error,
+    const ProjectLayout& layout =
+        ProjectLayoutForVersion(kLatestProjectLayoutVersion));
 
 /**
  * @brief Write the files a script kind is made of, never overwriting
  * @return The .cc path (the file to open), or empty with `error` filled
  */
-std::filesystem::path CreateScript(const std::filesystem::path& project_root,
-                                   const std::string& class_name,
-                                   ScriptKind kind, std::string* error);
+std::filesystem::path CreateScript(
+    const std::filesystem::path& project_root, const std::string& class_name,
+    ScriptKind kind, std::string* error,
+    const ProjectLayout& layout =
+        ProjectLayoutForVersion(kLatestProjectLayoutVersion));
 
 // A UI document with a root VisualElement, and an empty style sheet.
 bool CreateUxml(const std::filesystem::path& file);
 bool CreateUss(const std::filesystem::path& file);
 
 // Unity's default actions: a Player map with Move, Look, Jump and Fire.
-bool CreateInputActions(const std::filesystem::path& file);
+bool CreateInputActions(const std::filesystem::path& file,
+                        const ProjectLayout& layout = ProjectLayoutForVersion(
+                            kLatestProjectLayoutVersion));
 
 // A starter animator controller (.manim) with a Base layer and an Idle state.
 bool CreateAnimatorController(const std::filesystem::path& file);
@@ -100,8 +112,11 @@ std::string ToTargetName(const std::string& name);
  */
 std::string ValidateScriptName(const std::string& name, ScriptKind kind);
 
-// The folder a script kind lives in: "scripts", "src" or "system".
-const char* ScriptKindFolder(ScriptKind kind);
+// The folder a script kind lives in (e.g. "Source"/"Extensions" for v2,
+// "src"/"system" for v1).
+std::string_view ScriptKindFolder(
+    ScriptKind kind, const ProjectLayout& layout =
+                         ProjectLayoutForVersion(kLatestProjectLayoutVersion));
 
 }  // namespace Mercury::Templates
 

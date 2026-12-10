@@ -454,32 +454,32 @@ type = "Pickup"
 
 [[ext_resource]]
 id = "1"
-path = "res://ui/score.uxml"
+path = "res://Content/Interface/score.uxml"
 type = "UXML"
 
 [[ext_resource]]
 id = "2"
-path = "res://assets/ground.masset"
+path = "res://Content/Assets/ground.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "3"
-path = "res://assets/grippy.masset"
+path = "res://Content/Assets/grippy.masset"
 type = "PhysicsMaterial"
 
 [[ext_resource]]
 id = "4"
-path = "res://assets/wall.masset"
+path = "res://Content/Assets/wall.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "5"
-path = "res://assets/player.masset"
+path = "res://Content/Assets/player.masset"
 type = "Material"
 
 [[ext_resource]]
 id = "6"
-path = "res://assets/pickup.masset"
+path = "res://Content/Assets/pickup.masset"
 type = "Material"
 
 [[node]]

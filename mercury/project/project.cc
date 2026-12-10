@@ -24,7 +24,7 @@ namespace {
 const mtext::KeySpec kProjectKeys{
     "project",
     {"format", "editor_version"},
-    {"name", "version", "main_map", "engine_version"}};
+    {"name", "version", "main_map", "engine_version", "layout_version"}};
 const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
 const mtext::KeySpec kBuildKeys{"build",
                                 {},
@@ -85,6 +85,26 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
   }
   project->file_ = file;
   project->root_ = file.parent_path();
+  if (auto section = project->document_.Find("project")) {
+    if (const mtext::Variant* lv = section->properties.Get("layout_version")) {
+      const auto parsed = lv->ToInt();
+      if (!parsed || *parsed < kLegacyProjectLayoutVersion) {
+        if (error) {
+          *error = file.string() + ": invalid [project] layout_version";
+        }
+        return nullptr;
+      }
+      if (*parsed > kLatestProjectLayoutVersion) {
+        if (error) {
+          *error = file.string() + ": project layout_version " +
+                   std::to_string(*parsed) +
+                   " is newer than this engine supports (" +
+                   std::to_string(kLatestProjectLayoutVersion) + ")";
+        }
+        return nullptr;
+      }
+    }
+  }
   if (auto build = project->document_.Find("build")) {
     for (const char* key : {"target", "systems_target"}) {
       const std::string value = build->properties.GetString(key);
@@ -138,15 +158,23 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
 }
 
 std::shared_ptr<Project> Project::Create(const fs::path& mproj_file,
-                                         std::string name) {
+                                         std::string name, int layout_version) {
+  if (!IsSupportedProjectLayoutVersion(layout_version)) {
+    layout_version = kLatestProjectLayoutVersion;
+  }
+  const ProjectLayout& layout = ProjectLayoutForVersion(layout_version);
   std::error_code ec;
   auto project = std::shared_ptr<Project>(new Project());
   project->file_ = fs::weakly_canonical(fs::absolute(mproj_file, ec), ec);
   project->root_ = project->file_.parent_path();
   auto& section = project->GetOrAddSection("project");
   section.properties.Set("name", name);
-  section.properties.Set("main_map", "res://maps/main.mmap");
+  section.properties.Set("main_map", std::string(layout.default_main_map));
   section.properties.Set("engine_version", MERCURY_VERSION_STRING);
+  if (layout_version > kLegacyProjectLayoutVersion) {
+    section.properties.Set("layout_version",
+                           static_cast<int64_t>(layout_version));
+  }
   auto& window = project->GetOrAddSection("window");
   window.properties.Set("title", name);
   window.properties.Set("width", 1280);
@@ -163,6 +191,31 @@ fs::path Project::EnsureCacheDir(std::string* error) const {
 mtext::Section& Project::GetOrAddSection(std::string_view tag) {
   if (auto section = document_.Find(tag)) return *section;
   return document_.Add(std::string(tag));
+}
+
+int Project::GetLayoutVersion() const {
+  auto section = document_.Find("project");
+  if (!section) return kLegacyProjectLayoutVersion;
+  const int64_t raw =
+      section->properties.GetInt("layout_version", kLegacyProjectLayoutVersion);
+  if (raw < kLegacyProjectLayoutVersion) return kLegacyProjectLayoutVersion;
+  if (raw > kLatestProjectLayoutVersion) return kLatestProjectLayoutVersion;
+  return static_cast<int>(raw);
+}
+
+bool Project::SetLayoutVersion(int version) {
+  if (!IsSupportedProjectLayoutVersion(version)) return false;
+  GetOrAddSection("project").properties.Set("layout_version",
+                                            static_cast<int64_t>(version));
+  return true;
+}
+
+const ProjectLayout& Project::GetLayout() const {
+  return ProjectLayoutForVersion(GetLayoutVersion());
+}
+
+bool Project::NeedsLayoutMigration() const {
+  return GetLayoutVersion() < kLatestProjectLayoutVersion;
 }
 
 std::string Project::GetName() const {

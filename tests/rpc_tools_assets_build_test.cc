@@ -153,8 +153,9 @@ TEST(RpcToolsAssetsBuildTest, ListsAssetsSortedWithTypeAndSize) {
   const json& assets = result.result["assets"];
   const auto paths = ResPaths(assets);
   EXPECT_TRUE(std::is_sorted(paths.begin(), paths.end()));
-  EXPECT_NE(std::find(paths.begin(), paths.end(), "res://maps/main.mmap"),
-            paths.end());
+  EXPECT_NE(
+      std::find(paths.begin(), paths.end(), "res://Content/Maps/main.mmap"),
+      paths.end());
   for (const json& asset : assets) {
     EXPECT_FALSE(asset["type"].get<std::string>().empty());
     EXPECT_GT(asset["bytes"].get<uint64_t>(), 0u);
@@ -167,14 +168,14 @@ TEST(RpcToolsAssetsBuildTest, ListsAssetsSortedWithTypeAndSize) {
     }
     return std::string("<missing>");
   };
-  EXPECT_EQ(type_of("res://maps/main.mmap"), "Map");
-  EXPECT_EQ(type_of("res://assets/grippy.masset"), "PhysicsMaterial");
-  EXPECT_EQ(type_of("res://assets/player.masset"), "Material");
-  EXPECT_EQ(type_of("res://src/rotator.cc"), "Script");
-  EXPECT_EQ(type_of("res://ui/score.uxml"), "UXML");
+  EXPECT_EQ(type_of("res://Content/Maps/main.mmap"), "Map");
+  EXPECT_EQ(type_of("res://Content/Assets/grippy.masset"), "PhysicsMaterial");
+  EXPECT_EQ(type_of("res://Content/Assets/player.masset"), "Material");
+  EXPECT_EQ(type_of("res://Source/rotator.cc"), "Script");
+  EXPECT_EQ(type_of("res://Content/Interface/score.uxml"), "UXML");
   // Not assets: the project file and the test recording.
   EXPECT_EQ(type_of("res://roll_a_ball.mproj"), "<missing>");
-  EXPECT_EQ(type_of("res://tests/collect.input"), "<missing>");
+  EXPECT_EQ(type_of("res://Tests/collect.input"), "<missing>");
 }
 
 TEST(RpcToolsAssetsBuildTest, FiltersByTypeAndGlob) {
@@ -184,30 +185,32 @@ TEST(RpcToolsAssetsBuildTest, FiltersByTypeAndGlob) {
       fixture.CallTool("list_project_assets", {{"type", "material"}});
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_EQ(ResPaths(result.result["assets"]),
-            (std::vector<std::string>{
-                "res://assets/ground.masset", "res://assets/pickup.masset",
-                "res://assets/player.masset", "res://assets/wall.masset"}));
+            (std::vector<std::string>{"res://Content/Assets/ground.masset",
+                                      "res://Content/Assets/pickup.masset",
+                                      "res://Content/Assets/player.masset",
+                                      "res://Content/Assets/wall.masset"}));
 
   // Glob, with and without the res:// prefix.
-  result = fixture.CallTool("list_project_assets", {{"path_glob", "src/*.cc"}});
+  result =
+      fixture.CallTool("list_project_assets", {{"path_glob", "Source/*.cc"}});
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_EQ(ResPaths(result.result["assets"]),
             (std::vector<std::string>{
-                "res://src/camera_follow.cc", "res://src/game_manager.cc",
-                "res://src/pickup.cc", "res://src/player_controller.cc",
-                "res://src/rotator.cc"}));
-  result =
-      fixture.CallTool("list_project_assets", {{"path_glob", "res://src/**"}});
+                "res://Source/camera_follow.cc", "res://Source/game_manager.cc",
+                "res://Source/pickup.cc", "res://Source/player_controller.cc",
+                "res://Source/rotator.cc"}));
+  result = fixture.CallTool("list_project_assets",
+                            {{"path_glob", "res://Source/**"}});
   ASSERT_TRUE(result.ok);
-  EXPECT_EQ(result.result["assets"].size(), 11u) << "** reaches generated/";
+  EXPECT_EQ(result.result["assets"].size(), 11u) << "** reaches Generated/";
 
   // Both together.
   result = fixture.CallTool("list_project_assets",
                             {{"type", "Script"}, {"path_glob", "**/p*.cc"}});
   ASSERT_TRUE(result.ok);
   EXPECT_EQ(ResPaths(result.result["assets"]),
-            (std::vector<std::string>{"res://src/pickup.cc",
-                                      "res://src/player_controller.cc"}));
+            (std::vector<std::string>{"res://Source/pickup.cc",
+                                      "res://Source/player_controller.cc"}));
 
   // Nothing matches: an empty list, not an error.
   result = fixture.CallTool("list_project_assets", {{"type", "Model"}});
@@ -259,16 +262,16 @@ TEST(RpcToolsAssetsBuildTest, LimitTruncates) {
 TEST(RpcToolsAssetsBuildTest, IncludeDetailsAddsTheInspectJson) {
   RpcToolFixture fixture;
   const ToolResult result = fixture.CallTool(
-      "list_project_assets",
-      {{"path_glob", "assets/player.masset"}, {"include_details", true}});
+      "list_project_assets", {{"path_glob", "Content/Assets/player.masset"},
+                              {"include_details", true}});
   ASSERT_TRUE(result.ok) << result.result.dump();
   ASSERT_EQ(result.result["assets"].size(), 1u);
   const json& details = result.result["assets"][0]["details"];
   EXPECT_EQ(details["type"], "Material");
-  EXPECT_EQ(details["path"], "res://assets/player.masset");
+  EXPECT_EQ(details["path"], "res://Content/Assets/player.masset");
   // The same JSON inspect_asset returns.
   const ToolResult inspected = fixture.CallTool(
-      "inspect_asset", {{"res_path", "res://assets/player.masset"}});
+      "inspect_asset", {{"res_path", "res://Content/Assets/player.masset"}});
   ASSERT_TRUE(inspected.ok);
   EXPECT_EQ(details, inspected.result);
 }
@@ -278,13 +281,13 @@ TEST(RpcToolsAssetsBuildTest, IncludeDetailsAddsTheInspectJson) {
 TEST(RpcToolsAssetsBuildTest, InspectsADataAsset) {
   RpcToolFixture fixture;
   const ToolResult result = fixture.CallTool(
-      "inspect_asset", {{"res_path", "res://assets/grippy.masset"}});
+      "inspect_asset", {{"res_path", "res://Content/Assets/grippy.masset"}});
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_EQ(result.result["type"], "PhysicsMaterial");
   EXPECT_TRUE(result.result.contains("properties"));
 
-  const ToolResult map =
-      fixture.CallTool("inspect_asset", {{"res_path", "res://maps/main.mmap"}});
+  const ToolResult map = fixture.CallTool(
+      "inspect_asset", {{"res_path", "res://Content/Maps/main.mmap"}});
   ASSERT_TRUE(map.ok) << map.result.dump();
   EXPECT_EQ(map.result["type"], "Map");
   EXPECT_GT(map.result["bytes"].get<uint64_t>(), 0u);
@@ -293,19 +296,19 @@ TEST(RpcToolsAssetsBuildTest, InspectsADataAsset) {
 TEST(RpcToolsAssetsBuildTest, ABadAssetPathGetsASuggestion) {
   RpcToolFixture fixture;
   ToolResult result = fixture.CallTool(
-      "inspect_asset", {{"res_path", "res://assets/playr.masset"}});
+      "inspect_asset", {{"res_path", "res://Content/Assets/playr.masset"}});
   EXPECT_FALSE(result.ok);
-  EXPECT_EQ(result.result["suggestion"], "res://assets/player.masset");
+  EXPECT_EQ(result.result["suggestion"], "res://Content/Assets/player.masset");
   EXPECT_NE(result.result["error"].get<std::string>().find("asset not found"),
             std::string::npos);
   EXPECT_NE(result.result["error"].get<std::string>().find("did you mean"),
             std::string::npos);
 
   // Without the scheme: the full path is offered.
-  result =
-      fixture.CallTool("inspect_asset", {{"res_path", "assets/player.masset"}});
+  result = fixture.CallTool("inspect_asset",
+                            {{"res_path", "Content/Assets/player.masset"}});
   EXPECT_FALSE(result.ok);
-  EXPECT_EQ(result.result["suggestion"], "res://assets/player.masset");
+  EXPECT_EQ(result.result["suggestion"], "res://Content/Assets/player.masset");
 
   // Nothing close: an error without a suggestion.
   result = fixture.CallTool("inspect_asset",
@@ -337,9 +340,9 @@ TEST(RpcToolsAssetsBuildTest, ValidatesACleanProject) {
 
 TEST(RpcToolsAssetsBuildTest, ValidateReportsABrokenFile) {
   RpcToolFixture fixture;
-  std::string map = ReadFile(fixture.Root() / "maps" / "main.mmap");
+  std::string map = ReadFile(fixture.Root() / "Content" / "Maps" / "main.mmap");
   map += "\n[this is not toml\n";
-  WriteFile(fixture.Root() / "maps" / "main.mmap", map);
+  WriteFile(fixture.Root() / "Content" / "Maps" / "main.mmap", map);
   const ToolResult result = fixture.CallTool("validate_project");
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_TRUE(result.result["has_errors"].get<bool>());
@@ -439,7 +442,7 @@ TEST(RpcToolsAssetsBuildTest, BuildScriptsReportsASyntaxErrorWithFileAndLine) {
   fixture.TrustProject();
   UsePump(fixture);
   // Break a script in the fixture's private copy of the project.
-  const fs::path script = fixture.Root() / "src" / "rotator.cc";
+  const fs::path script = fixture.Root() / "Source" / "rotator.cc";
   const std::string original = ReadFile(script);
   const std::string source = original + "\nint broken = ;\n";
   // The 1-based line of the injected statement.
@@ -455,11 +458,11 @@ TEST(RpcToolsAssetsBuildTest, BuildScriptsReportsASyntaxErrorWithFileAndLine) {
   EXPECT_FALSE(result.result["message"].get<std::string>().empty());
   const json& diagnostics = result.result["diagnostics"];
   EXPECT_TRUE(
-      HasDiagnostic(diagnostics, "src/rotator.cc", broken_line, "error"))
-      << "expected src/rotator.cc:" << broken_line << " in "
+      HasDiagnostic(diagnostics, "Source/rotator.cc", broken_line, "error"))
+      << "expected Source/rotator.cc:" << broken_line << " in "
       << diagnostics.dump(2) << "\nlog: " << result.result["log_tail"].dump(2);
   for (const json& d : diagnostics) {
-    if (d["file"] == "src/rotator.cc" && d["severity"] == "error") {
+    if (d["file"] == "Source/rotator.cc" && d["severity"] == "error") {
       EXPECT_GT(d["col"].get<int>(), 0);
       EXPECT_FALSE(d["message"].get<std::string>().empty());
     }
@@ -492,7 +495,7 @@ TEST(RpcToolsAssetsBuildTest, LastBuildSucceededDrivesTheResult) {
   // the script list's mtime, which can be fresh for an unrelated reason.
   fs::last_write_time(schema,
                       fs::file_time_type::clock::now() + std::chrono::hours(1));
-  const fs::path script = fixture.Root() / "src" / "rotator.cc";
+  const fs::path script = fixture.Root() / "Source" / "rotator.cc";
   const std::string original = ReadFile(script);
   WriteFile(script, original + "\nint broken = ;\n");
   const ToolResult bad = fixture.CallTool("build_scripts");

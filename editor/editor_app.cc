@@ -265,30 +265,38 @@ void MercuryEditorApp::ShowEditorFrame() {
     editor_frame_->SetOnReloadSystems([this]() {
       if (extensions_) extensions_->Reload();
     });
+    editor_frame_->SetOnUnloadSystems([this]() {
+      if (extensions_) extensions_->UnloadAll();
+    });
     editor_frame_->SetOnTrustSystems([this]() {
       if (!extensions_ || !scene_ || !editor_frame_) return;
       auto project = scene_->GetProject();
       if (!project) return;
       const std::optional<bool> choice = ShowTrustSystemsDialog(
           editor_frame_, project->GetRoot(), project->GetBuildSystemsTarget(),
-          project->GetRoot() / "system", extensions_->IsProjectTrusted(),
-          false);
+          project->GetRoot() / std::string(project->GetLayout().extensions_dir),
+          extensions_->IsProjectTrusted(), false);
       if (!choice) return;
       extensions_->SetProjectTrusted(*choice);
       extensions_->Reload();
     });
     extensions_->SetTrustPrompt([this](const std::filesystem::path& root) {
       auto project = scene_ ? scene_->GetProject() : nullptr;
+      const std::string_view ext_dir =
+          project ? project->GetLayout().extensions_dir
+                  : ProjectLayoutForVersion(kLatestProjectLayoutVersion)
+                        .extensions_dir;
       return ShowTrustSystemsDialog(
           editor_frame_, root,
           project ? project->GetBuildSystemsTarget() : std::string(),
-          root / "system",
+          root / std::string(ext_dir),
           extensions_ ? extensions_->IsProjectTrusted() : false, true);
     });
-    // Builds and loads the project's system/ modules for this frame after the
-    // event loop starts (the trust prompt is modal). The timer's Update also
-    // picks this up on its first tick.
+    // Prompt for layout migration (if this is an older layout project) before
+    // building/loading editor systems, so migrated projects build from
+    // Extensions/ on the first pass.
     CallAfter([this]() {
+      if (editor_frame_) editor_frame_->PromptProjectMigrationIfNeeded();
       if (extensions_) extensions_->Update();
     });
   }

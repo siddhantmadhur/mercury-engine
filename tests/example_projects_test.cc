@@ -99,7 +99,8 @@ TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
   const auto& registry = TypeRegistry::Instance();
   int scripts_seen = 0;
   int maps_seen = 0;
-  for (const auto& entry : fs::recursive_directory_iterator(source / "maps")) {
+  const fs::path maps_dir = source / std::string(project->GetLayout().maps_dir);
+  for (const auto& entry : fs::recursive_directory_iterator(maps_dir)) {
     if (entry.path().extension() != ".mmap") continue;
     maps_seen++;
     const std::string map_name =

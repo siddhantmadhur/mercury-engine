@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "editor_scene.h"
+#include "project/project_migration.h"
 #include "templates.h"
 
 namespace Mercury::EditorUI {
@@ -65,13 +66,32 @@ bool EnsureNativeProjectTrusted(wxWindow* parent, EditorScene& scene);
 // (local server for the `mercury` CLI) tabs.
 bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene);
 
-// Trust prompt for a project whose system/ folder contains native editor
-// code. Returns true (trust), false (do not trust) or std::nullopt (cancel /
-// decide later; the caller should not save a decision).
+// Trust prompt for a project whose Extensions/ (or legacy system/) folder
+// contains native editor code. Returns true (trust), false (do not trust) or
+// std::nullopt (cancel / decide later; the caller should not save a decision).
 std::optional<bool> ShowTrustSystemsDialog(
     wxWindow* parent, const std::filesystem::path& root,
     const std::string& systems_target, const std::filesystem::path& source_dir,
     bool currently_trusted, bool first_time);
+
+// Modal popup for migrating a game project across folder layout versions
+// (e.g. v1 -> v2, or multi-step future migrations). Previews folder moves,
+// file/C++ rewrites, warnings, and conflicts.
+enum class ProjectMigrationAction {
+  kMigrate,
+  kNotNow,
+};
+
+struct ProjectMigrationDialogResult {
+  ProjectMigrationAction action = ProjectMigrationAction::kNotNow;
+  bool create_backup = true;
+  bool rewrite_cpp_sources = true;
+  bool dont_ask_again = false;
+};
+
+ProjectMigrationDialogResult ShowProjectMigrationDialog(
+    wxWindow* parent, const ProjectMigrationPlan& initial_plan,
+    bool auto_prompt);
 
 // Confirm Save / Don't Save / Cancel before closing project or quitting.
 enum class UnsavedChoice { kSave, kDontSave, kCancel };

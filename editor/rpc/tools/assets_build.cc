@@ -137,7 +137,9 @@ std::string AssetTypeOf(const ProjectFile& entry) {
   }
   if ((extension == ".h" || extension == ".hpp" || extension == ".cc" ||
        extension == ".cpp") &&
-      (entry.res_path.starts_with("res://src/") ||
+      (entry.res_path.starts_with("res://Source/") ||
+       entry.res_path.starts_with("res://Extensions/") ||
+       entry.res_path.starts_with("res://src/") ||
        entry.res_path.starts_with("res://system/"))) {
     return "Script";
   }

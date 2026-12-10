@@ -597,6 +597,8 @@ if (MERCURY_BUILD_TESTS)
             tests/player_args_test.cc
             tests/primitives_test.cc
             tests/process_test.cc
+            tests/project_layout_test.cc
+            tests/project_migration_test.cc
             tests/project_settings_test.cc
             tests/reflection_test.cc
             tests/render_settings_test.cc
@@ -723,6 +725,17 @@ if (MERCURY_BUILD_TESTS)
                 EXCLUDE_FROM_ALL TRUE)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
                 about_dialog_smoke)
+
+        add_executable(project_migration_dialog_smoke
+                tests/project_migration_dialog_smoke.cc)
+        target_link_libraries(project_migration_dialog_smoke
+                PRIVATE mercury_editor_lib)
+        mercury_link_rpc_tools(project_migration_dialog_smoke)
+        mercury_link_rust(project_migration_dialog_smoke)
+        set_target_properties(project_migration_dialog_smoke PROPERTIES
+                EXCLUDE_FROM_ALL TRUE)
+        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
+                project_migration_dialog_smoke)
 
         mercury_add_test(editor_test EDITOR DISCOVER
                 tests/animator_window_test.cc

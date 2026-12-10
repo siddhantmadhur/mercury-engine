@@ -58,7 +58,7 @@ TEST(Map, EveryRepoMapRoundTripsByteForByte) {
 }
 
 TEST(Map, PongMapRoundTripsByteForByte) {
-  const auto path = kPong / "maps/main.mmap";
+  const auto path = kPong / "Content/Maps/main.mmap";
   const std::string original = ReadFile(path);
   Map map;
   std::string error;
@@ -68,7 +68,7 @@ TEST(Map, PongMapRoundTripsByteForByte) {
 
 TEST(Map, RollABallMapRoundTripsByteForByte) {
   const auto path = std::filesystem::path(MERCURY_SOURCE_DIR) /
-                    "examples/roll_a_ball/maps/main.mmap";
+                    "examples/roll_a_ball/Content/Maps/main.mmap";
   const std::string original = ReadFile(path);
   ASSERT_FALSE(original.empty());
   Map map;
@@ -79,7 +79,7 @@ TEST(Map, RollABallMapRoundTripsByteForByte) {
 
 TEST(Map, MonkeyBallMapRoundTripsByteForByte) {
   const auto path = std::filesystem::path(MERCURY_SOURCE_DIR) /
-                    "examples/monkey_ball/maps/main.mmap";
+                    "examples/monkey_ball/Content/Maps/main.mmap";
   const std::string original = ReadFile(path);
   ASSERT_FALSE(original.empty());
   Map map;
@@ -104,7 +104,7 @@ TEST(Project, ReadsGravity) {
 TEST(Map, PongMapStructure) {
   Map map;
   std::string error;
-  ASSERT_TRUE(map.Load(kPong / "maps/main.mmap", &error)) << error;
+  ASSERT_TRUE(map.Load(kPong / "Content/Maps/main.mmap", &error)) << error;
   EXPECT_EQ(map.GetRoot()->name, "Pong");
   auto ball = map.FindNode("Ball");
   ASSERT_NE(ball, nullptr);
@@ -112,7 +112,7 @@ TEST(Map, PongMapStructure) {
   ASSERT_NE(sprite, nullptr);
   // ExtResource ids become res:// paths in memory.
   EXPECT_EQ(sprite->properties.Get("material")->Get<mtext::Resource>()->path,
-            "res://assets/white.masset");
+            "res://Content/Assets/white.masset");
   auto left = map.FindNode("Walls/Left");
   ASSERT_NE(left, nullptr);
   EXPECT_EQ(left->GetPath(), "Walls/Left");
@@ -188,11 +188,11 @@ TEST(Project, ResolvesResPaths) {
   auto project = Project::Load(kPong / "pong.mproj", &error);
   ASSERT_TRUE(project) << error;
   EXPECT_EQ(project->GetName(), "Pong");
-  EXPECT_EQ(project->GetMainMap(), "res://maps/main.mmap");
+  EXPECT_EQ(project->GetMainMap(), "res://Content/Maps/main.mmap");
   EXPECT_EQ(project->GetWindowWidth(), 1280);
   const auto map_file = project->Resolve(project->GetMainMap());
   EXPECT_TRUE(std::filesystem::exists(map_file));
-  EXPECT_EQ(project->ToResPath(map_file), "res://maps/main.mmap");
+  EXPECT_EQ(project->ToResPath(map_file), "res://Content/Maps/main.mmap");
   EXPECT_EQ(project->ToResPath("/definitely/outside"), "");
 }
 

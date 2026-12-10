@@ -181,18 +181,18 @@ TEST(InputActionsCodegen, RollABallHeaderIsUpToDate) {
     buffer << in.rdbuf();
     return buffer.str();
   };
-  const std::string minput = read(root / "input/actions.minput");
+  const std::string minput = read(root / "Content/Input/actions.minput");
   ASSERT_FALSE(minput.empty());
   InputActionsDesc desc;
   std::string error;
   ASSERT_TRUE(ParseInputActions(minput, &desc, &error)) << error;
   const std::string class_name =
       desc.class_name.empty() ? "GameInput" : desc.class_name;
-  const auto generated =
-      GenerateInputActionsCpp(desc, class_name, "res://input/actions.minput");
+  const auto generated = GenerateInputActionsCpp(
+      desc, class_name, "res://Content/Input/actions.minput");
   EXPECT_TRUE(generated.errors.empty());
   EXPECT_EQ(std::string(generated.source),
-            read(root / "src/generated/game_input.h"));
+            read(root / "Source/Generated/game_input.h"));
   // And the .minput survives a save/parse round trip.
   InputActionsDesc again;
   ASSERT_TRUE(ParseInputActions(SerializeInputActions(desc), &again, &error))
