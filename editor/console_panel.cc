@@ -28,6 +28,8 @@ const char* SourceTag(Console::Source src) {
       return "[build] ";
     case Console::Source::kLore:
       return "[lore]  ";
+    case Console::Source::kGit:
+      return "[git]   ";
     case Console::Source::kEditor:
     default:
       return "[editor]";
@@ -63,7 +65,7 @@ ConsolePanel::ConsolePanel(wxWindow* parent, EditorScene& scene)
   show_errors_ = add_cb("Errors", true);
   show_build_ = add_cb("Build", true);
   show_game_ = add_cb("Game", true);
-  show_lore_ = add_cb("Lore", true);
+  show_vcs_ = add_cb("VCS", true);
 
   search_ = new wxTextCtrl(bar, wxID_ANY);
   search_->SetHint("Filter console...");
@@ -190,7 +192,9 @@ void ConsolePanel::RebuildList() {
       continue;
     if (line.source == Console::Source::kBuild && !show_build_->GetValue())
       continue;
-    if (line.source == Console::Source::kLore && !show_lore_->GetValue())
+    if ((line.source == Console::Source::kLore ||
+         line.source == Console::Source::kGit) &&
+        !show_vcs_->GetValue())
       continue;
     if (!needle.empty() &&
         ToLower(line.text).find(needle) == std::string::npos) {

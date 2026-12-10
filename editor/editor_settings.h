@@ -37,7 +37,7 @@
  *   inspector = true
  *   project = true
  *   console = true
- *   lore = true
+ *   vcs = true
  *   ui_builder = false
  *   input_actions = false
  *   popout_camera_preview = false
@@ -58,6 +58,15 @@
  *   [lore.props]
  *   executable = "lore"
  *   server = "lore://127.0.0.1:41337"
+ *
+ *   [[git]]
+ *   [git.props]
+ *   executable = "git"
+ *   pull_rebase = false
+ *
+ *   [[vcs]]
+ *   [vcs.props]
+ *   backend = "auto"
  */
 #ifndef MERCURY_EDITOR_EDITOR_SETTINGS_H
 #define MERCURY_EDITOR_EDITOR_SETTINGS_H
@@ -111,7 +120,7 @@ struct EditorSettings {
   bool show_inspector = true;
   bool show_project = true;
   bool show_console = true;
-  bool show_lore = true;
+  bool show_vcs = true;
   bool show_ui_builder = false;
   bool show_input_actions = false;
   bool show_animator = false;
@@ -134,6 +143,12 @@ struct EditorSettings {
   std::string lore_executable;
   // Server new Lore repositories are created on.
   std::string lore_server = "lore://127.0.0.1:41337";
+  // The Git command line tool; empty means "git" from PATH.
+  std::string git_executable;
+  // Whether Git Pull uses --rebase by default instead of merge.
+  bool git_pull_rebase = false;
+  // Preferred VCS backend ("auto", "git", or "lore").
+  std::string vcs_backend = "auto";
   // The local CLI / gRPC server (editor/rpc). Enabled by default on an
   // ephemeral loopback port with a per-session instance file.
   bool rpc_enabled = true;

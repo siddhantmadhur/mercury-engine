@@ -5,7 +5,7 @@
 /*
  * console_panel.h
  *
- * Dockable Console panel displaying engine, build, game, and Lore logs.
+ * Dockable Console panel displaying engine, build, game, and VCS logs.
  */
 #ifndef MERCURY_EDITOR_CONSOLE_PANEL_H
 #define MERCURY_EDITOR_CONSOLE_PANEL_H
@@ -38,7 +38,7 @@ class ConsolePanel : public wxPanel {
   wxCheckBox* show_errors_ = nullptr;
   wxCheckBox* show_build_ = nullptr;
   wxCheckBox* show_game_ = nullptr;
-  wxCheckBox* show_lore_ = nullptr;
+  wxCheckBox* show_vcs_ = nullptr;
   wxTextCtrl* search_ = nullptr;
   wxListCtrl* list_ = nullptr;
 

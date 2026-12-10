@@ -55,6 +55,8 @@ EditorScene::EditorScene(fs::path initial_project, std::string initial_map)
       initial_map_(std::move(initial_map)),
       play_(console_, settings_) {
   settings_.Load();
+  vcs_.RegisterBackend(std::make_unique<GitVcs>(console_, settings_));
+  vcs_.RegisterBackend(std::make_unique<LoreVcs>(console_, settings_));
   PDebug::SetSink([this](PDebug::Level level, const std::string& message) {
     Console::Level console_level = Console::Level::kInfo;
     if (level == PDebug::Level::kWarn) console_level = Console::Level::kWarning;
@@ -126,8 +128,8 @@ void EditorScene::OnFrame(double /*delta_t*/) {
     PollScriptReconfigure();
   }
   {
-    MERCURY_PROFILE_SCOPE_CAT("LoreUpdate", "editor");
-    lore_.Update();
+    MERCURY_PROFILE_SCOPE_CAT("VcsUpdate", "editor");
+    vcs_.Update();
   }
   if (play_.TakeSchemaUpdated()) LoadScriptSchema();
 
@@ -199,7 +201,7 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   ui_builder_.SetProject(project);
   input_actions_.SetProject(project);
   animator_.SetProject(project);
-  lore_.SetProject(project);
+  vcs_.SetProject(project);
   // Ensure the local gRPC server and its instance descriptor match the new
   // project root.
   rpc_.ApplySettings();
@@ -245,7 +247,7 @@ void EditorScene::CloseProject() {
   ui_builder_.SetProject(nullptr);
   input_actions_.SetProject(nullptr);
   animator_.SetProject(nullptr);
-  lore_.SetProject(nullptr);
+  vcs_.SetProject(nullptr);
   StopAudioPreview();
   preview_audio_.reset();
   preview_audio_source_ = 0;

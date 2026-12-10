@@ -35,6 +35,8 @@ const char* SourceName(Console::Source source) {
       return "game";
     case Console::Source::kLore:
       return "lore";
+    case Console::Source::kGit:
+      return "git";
   }
   return "editor";
 }

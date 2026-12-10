@@ -69,7 +69,10 @@ TEST(EditorSettingsTest, DefaultsAreSensibleWhenConfigMissing) {
   EXPECT_TRUE(settings.show_inspector);
   EXPECT_TRUE(settings.show_project);
   EXPECT_TRUE(settings.show_console);
-  EXPECT_TRUE(settings.show_lore);
+  EXPECT_TRUE(settings.show_vcs);
+  EXPECT_EQ(settings.vcs_backend, "auto");
+  EXPECT_TRUE(settings.git_executable.empty());
+  EXPECT_FALSE(settings.git_pull_rebase);
   EXPECT_FALSE(settings.show_ui_builder);
   EXPECT_FALSE(settings.show_input_actions);
   EXPECT_FALSE(settings.popout_camera_preview);
@@ -99,13 +102,16 @@ TEST(EditorSettingsTest, PersistsWindowsLayoutGeometriesAndRpcConfig) {
   saved.rpc_allow_edits = false;
   saved.lore_executable = "/usr/local/bin/lore";
   saved.lore_server = "lore://127.0.0.1:42000";
+  saved.git_executable = "/usr/bin/git";
+  saved.git_pull_rebase = true;
+  saved.vcs_backend = "git";
 
   saved.show_hierarchy = false;
   saved.show_scene = true;
   saved.show_inspector = false;
   saved.show_project = true;
   saved.show_console = false;
-  saved.show_lore = false;
+  saved.show_vcs = false;
   saved.show_ui_builder = true;
   saved.show_input_actions = true;
   saved.popout_camera_preview = true;
@@ -139,13 +145,16 @@ TEST(EditorSettingsTest, PersistsWindowsLayoutGeometriesAndRpcConfig) {
   EXPECT_FALSE(loaded.rpc_allow_edits);
   EXPECT_EQ(loaded.lore_executable, "/usr/local/bin/lore");
   EXPECT_EQ(loaded.lore_server, "lore://127.0.0.1:42000");
+  EXPECT_EQ(loaded.git_executable, "/usr/bin/git");
+  EXPECT_TRUE(loaded.git_pull_rebase);
+  EXPECT_EQ(loaded.vcs_backend, "git");
 
   EXPECT_FALSE(loaded.show_hierarchy);
   EXPECT_TRUE(loaded.show_scene);
   EXPECT_FALSE(loaded.show_inspector);
   EXPECT_TRUE(loaded.show_project);
   EXPECT_FALSE(loaded.show_console);
-  EXPECT_FALSE(loaded.show_lore);
+  EXPECT_FALSE(loaded.show_vcs);
   EXPECT_TRUE(loaded.show_ui_builder);
   EXPECT_TRUE(loaded.show_input_actions);
   EXPECT_TRUE(loaded.popout_camera_preview);
@@ -273,6 +282,23 @@ TEST(EditorSettingsTest, PersistsLayoutMigrationDismissalPerVersion) {
 
   loaded.ClearLayoutMigrationDismissal(proj_a);
   EXPECT_FALSE(loaded.IsLayoutMigrationDismissed(proj_a, 2));
+}
+
+TEST(EditorSettingsTest, MigratesLegacyLoreWindowFlagToVcs) {
+  ConfigEnvGuard env;
+  fs::create_directories(EditorSettings::ConfigDir());
+  {
+    std::ofstream out(EditorSettings::ConfigDir() / "editor.cfg");
+    out << "[editor]\n"
+           "format = 2\n"
+           "[[windows]]\n"
+           "[windows.props]\n"
+           "lore = false\n";
+  }
+
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_FALSE(loaded.show_vcs);
 }
 
 }  // namespace

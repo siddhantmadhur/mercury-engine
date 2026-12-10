@@ -814,6 +814,12 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
       "Metal's FPS, GPU, and memory statistics overlay on macOS.");
 #endif
 
+  auto* git_exe_lbl = new wxStaticText(general, wxID_ANY, "Git Executable:");
+  auto* git_exe_ctrl = new wxTextCtrl(
+      general, wxID_ANY, wxString::FromUTF8(scene.Settings().git_executable));
+  git_exe_ctrl->SetName("git_executable");
+  git_exe_ctrl->SetHint("git (from PATH)");
+
   auto* lore_exe_lbl = new wxStaticText(general, wxID_ANY, "Lore Executable:");
   auto* lore_exe_ctrl = new wxTextCtrl(
       general, wxID_ANY, wxString::FromUTF8(scene.Settings().lore_executable));
@@ -834,6 +840,8 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
     grid->Add(hud_check, 0);
   }
 #endif
+  grid->Add(git_exe_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  grid->Add(git_exe_ctrl, 1, wxEXPAND);
   grid->Add(lore_exe_lbl, 0, wxALIGN_CENTER_VERTICAL);
   grid->Add(lore_exe_ctrl, 1, wxEXPAND);
   grid->Add(lore_srv_lbl, 0, wxALIGN_CENTER_VERTICAL);
@@ -1076,6 +1084,7 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   if (hud_check) scene.Settings().show_metal_hud = hud_check->GetValue();
 #endif
   scene.Settings().external_editor = ed_ctrl->GetValue().ToStdString();
+  scene.Settings().git_executable = git_exe_ctrl->GetValue().ToStdString();
   scene.Settings().lore_executable = lore_exe_ctrl->GetValue().ToStdString();
   scene.Settings().lore_server = lore_srv_ctrl->GetValue().ToStdString();
   scene.Settings().rpc_enabled = enable_check->GetValue();

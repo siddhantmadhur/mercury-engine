@@ -97,7 +97,13 @@ void EditorSettings::Load() {
     show_inspector = windows->properties.GetBool("inspector", true);
     show_project = windows->properties.GetBool("project", true);
     show_console = windows->properties.GetBool("console", true);
-    show_lore = windows->properties.GetBool("lore", true);
+    if (windows->properties.Get("vcs")) {
+      show_vcs = windows->properties.GetBool("vcs", true);
+    } else {
+      // Legacy config migration: older builds persisted the Lore panel under
+      // "lore".
+      show_vcs = windows->properties.GetBool("lore", true);
+    }
     show_ui_builder = windows->properties.GetBool("ui_builder", false);
     show_input_actions = windows->properties.GetBool("input_actions", false);
     show_animator = windows->properties.GetBool("animator", false);
@@ -137,6 +143,18 @@ void EditorSettings::Load() {
     lore_executable = lore->properties.GetString("executable");
     const std::string server = lore->properties.GetString("server");
     if (!server.empty()) lore_server = server;
+  }
+  if (auto git = document.Find("git")) {
+    git_executable = git->properties.GetString("executable");
+    git_pull_rebase = git->properties.GetBool("pull_rebase", false);
+  }
+  if (auto vcs = document.Find("vcs")) {
+    const std::string backend = vcs->properties.GetString("backend", "auto");
+    if (backend == "auto" || backend == "git" || backend == "lore") {
+      vcs_backend = backend;
+    } else {
+      vcs_backend = "auto";
+    }
   }
   if (auto updates = document.Find("updates")) {
     auto_check_updates = updates->properties.GetBool("auto_check", true);
@@ -222,7 +240,7 @@ bool EditorSettings::Save() const {
   windows.Set("inspector", show_inspector);
   windows.Set("project", show_project);
   windows.Set("console", show_console);
-  windows.Set("lore", show_lore);
+  windows.Set("vcs", show_vcs);
   windows.Set("ui_builder", show_ui_builder);
   windows.Set("input_actions", show_input_actions);
   windows.Set("animator", show_animator);
@@ -251,6 +269,11 @@ bool EditorSettings::Save() const {
   auto& lore = document.Add("lore").properties;
   lore.Set("executable", lore_executable);
   lore.Set("server", lore_server);
+  auto& git = document.Add("git").properties;
+  git.Set("executable", git_executable);
+  git.Set("pull_rebase", git_pull_rebase);
+  auto& vcs = document.Add("vcs").properties;
+  vcs.Set("backend", vcs_backend);
   auto& updates = document.Add("updates").properties;
   updates.Set("auto_check", auto_check_updates);
   updates.Set("channel", update_channel == "rc" ? std::string("rc")

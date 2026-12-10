@@ -6,7 +6,8 @@
  * project_browser_panel.h
  *
  * Dockable Project Browser with folder tree, color-coded file view, search,
- * + Create menu, Lore lock badges, and bidirectional OS/internal drag-and-drop.
+ * + Create menu, VCS lock badges (Git LFS & Lore), and bidirectional
+ * OS/internal drag-and-drop.
  */
 #ifndef MERCURY_EDITOR_PROJECT_BROWSER_PANEL_H
 #define MERCURY_EDITOR_PROJECT_BROWSER_PANEL_H
@@ -69,7 +70,7 @@ class ProjectBrowserPanel : public wxPanel {
   std::unordered_map<std::string, wxTreeItemId> path_to_tree_;
 
   uint64_t last_sel_rev_ = 0;
-  uint64_t last_lore_rev_ = 0;
+  uint64_t last_vcs_rev_ = 0;
   uint64_t last_scan_ms_ = 0;
   std::string last_signature_;
   bool syncing_tree_ = false;

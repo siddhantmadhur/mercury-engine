@@ -33,10 +33,10 @@
 #include "animator_panel.h"
 #include "input_actions_panel.h"
 #include "inspector_panel.h"
-#include "lore_panel.h"
 #include "project_browser_panel.h"
 #include "scene_viewport_panel.h"
 #include "ui_builder_panel.h"
+#include "vcs_panel.h"
 
 namespace Mercury::EditorUI {
 
@@ -57,9 +57,9 @@ class MercuryAuiManager : public wxAuiManager {
  * @brief The main editor window: menus, toolbar, docked panels and tabs
  *
  * EditorFrame owns the wxAUI layout and the panels (Hierarchy, Inspector,
- * Scene Viewport, Project Browser, Console, UI Builder, Input Actions, Lore
- * VCS). It forwards menu and toolbar commands to @ref Mercury::EditorScene,
- * which is the model; the frame is the view.
+ * Scene Viewport, Project Browser, Console, UI Builder, Input Actions,
+ * Version Control). It forwards menu and toolbar commands to @ref
+ * Mercury::EditorScene, which is the model; the frame is the view.
  *
  * Panels are synced from the controller every frame (`SyncFromController`).
  * Closing a project returns to the launcher; closing the frame exits the app.
@@ -202,7 +202,7 @@ class EditorFrame : public wxFrame {
   InspectorPanel* inspector_panel_ = nullptr;
   ProjectBrowserPanel* project_panel_ = nullptr;
   ConsolePanel* console_panel_ = nullptr;
-  LorePanel* lore_panel_ = nullptr;
+  VcsPanel* vcs_panel_ = nullptr;
   UIBuilderPanel* ui_builder_panel_ = nullptr;
   InputActionsPanel* input_actions_panel_ = nullptr;
   AnimatorPanel* animator_panel_ = nullptr;
@@ -221,7 +221,7 @@ class EditorFrame : public wxFrame {
   wxMenuItem* mi_inspector_ = nullptr;
   wxMenuItem* mi_project_ = nullptr;
   wxMenuItem* mi_console_ = nullptr;
-  wxMenuItem* mi_lore_ = nullptr;
+  wxMenuItem* mi_vcs_ = nullptr;
   wxMenuItem* mi_uibuilder_ = nullptr;
   wxMenuItem* mi_input_actions_ = nullptr;
   wxMenuItem* mi_animator_ = nullptr;

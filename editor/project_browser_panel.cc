@@ -300,9 +300,9 @@ void ProjectBrowserPanel::SyncFromController() {
 
   // MapRevision changes on every transform edit (including every tick of a
   // handle drag), which must not rebuild the file list. The list only depends
-  // on the filesystem, the current selection and Lore lock state.
+  // on the filesystem, the current selection and VCS lock state.
   const bool rev_changed = scene_.SelectionRevision() != last_sel_rev_ ||
-                           scene_.LoreRef().StateRevision() != last_lore_rev_;
+                           scene_.VcsRef().StateRevision() != last_vcs_rev_;
   if (project_changed || fs_changed) {
     RefreshAll(true);
   } else if (rev_changed) {
@@ -416,7 +416,7 @@ void ProjectBrowserPanel::RebuildFileList() {
       });
 
   visible_files_ = std::move(found);
-  const bool lore_repo = scene_.LoreRef().IsRepository();
+  const bool vcs_repo = scene_.VcsRef().IsRepository();
   const std::string selected_asset = scene_.GetSelectedAsset();
   const std::string map_path = scene_.GetMapPath();
   file_list_->Freeze();
@@ -426,7 +426,8 @@ void ProjectBrowserPanel::RebuildFileList() {
     const std::string name = p.filename().string();
     const std::string ext = ToLower(p.extension().string());
     const std::string res_path = project->ToResPath(p);
-    const bool locked = lore_repo && scene_.LoreRef().IsLocked(p);
+    const bool locked = vcs_repo && scene_.VcsRef().IsLocked(p);
+    const std::string lock_owner = locked ? scene_.VcsRef().LockOwner(p) : "";
     const bool selected = res_path == selected_asset || res_path == map_path;
 
     wxString label = wxString::FromUTF8(name);
@@ -435,7 +436,10 @@ void ProjectBrowserPanel::RebuildFileList() {
 
     std::string meta = ext.empty() ? "file" : ext.substr(1);
     if (!needle.empty()) meta = project->ToResPath(p.parent_path());
-    if (locked) meta += " (locked)";
+    if (locked) {
+      meta +=
+          lock_owner.empty() ? " (locked)" : " (locked by " + lock_owner + ")";
+    }
     file_list_->SetItem(row, 1, wxString::FromUTF8(meta));
     if (selected) {
       file_list_->SetItemState(row, wxLIST_STATE_SELECTED,
@@ -445,7 +449,7 @@ void ProjectBrowserPanel::RebuildFileList() {
   file_list_->Thaw();
 
   last_sel_rev_ = scene_.SelectionRevision();
-  last_lore_rev_ = scene_.LoreRef().StateRevision();
+  last_vcs_rev_ = scene_.VcsRef().StateRevision();
 }
 
 bool ProjectBrowserPanel::CopyExternalFilesInto(const fs::path& dest_dir,
@@ -662,7 +666,7 @@ void ProjectBrowserPanel::ShowFileContextMenu(const fs::path& file,
   if (!project) return;
   const std::string ext = ToLower(file.extension().string());
   const std::string res_path = project->ToResPath(file);
-  const bool locked = scene_.LoreRef().IsLocked(file);
+  const bool locked = scene_.VcsRef().IsLocked(file);
 
   wxMenu menu;
   auto bind = [&](const char* label, std::function<void()> fn,
@@ -705,13 +709,21 @@ void ProjectBrowserPanel::ShowFileContextMenu(const fs::path& file,
       wxTheClipboard->Close();
     }
   });
-  if (scene_.LoreRef().IsRepository()) {
+  if (scene_.VcsRef().IsRepository()) {
     menu.AppendSeparator();
+    const std::string provider = scene_.VcsRef().LockProviderName();
     if (locked) {
-      bind("Release Lore Lock",
-           [this, file]() { scene_.LoreRef().Unlock(file); });
+      const std::string release_lbl = "Release " + provider + " Lock";
+      bind(release_lbl.c_str(),
+           [this, file]() { scene_.VcsRef().Unlock(file); });
     } else {
-      bind("Lock with Lore", [this, file]() { scene_.LoreRef().Lock(file); });
+      const std::string lock_lbl = "Lock with " + provider;
+      bind(lock_lbl.c_str(), [this, file]() { scene_.VcsRef().Lock(file); });
+    }
+    if (scene_.VcsRef().SupportsLfs()) {
+      bind("Track in Git LFS (Lockable)", [this, file]() {
+        scene_.VcsRef().TrackPathInLfs(file, /*lockable=*/true);
+      });
     }
   }
   menu.AppendSeparator();

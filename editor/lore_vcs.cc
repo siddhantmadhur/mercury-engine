@@ -31,94 +31,6 @@ constexpr const char* kDefaultIgnore =
     "compile_commands.json\n"
     "Builds/\n";
 
-std::string Trim(std::string_view text) {
-  const auto first = text.find_first_not_of(" \t\r\n");
-  if (first == std::string_view::npos) return "";
-  const auto last = text.find_last_not_of(" \t\r\n");
-  return std::string(text.substr(first, last - first + 1));
-}
-
-// The editor starts lore on its own whenever a project with a .lore folder is
-// opened, so the binary must not be something the project can supply. Plain
-// names are looked up in PATH ignoring empty and relative entries ("." would
-// pick up a binary in the working directory), and a binary that lives inside
-// the project is refused. Returns an empty path if nothing safe is found.
-fs::path FindLoreExecutable(const std::string& configured,
-                            const fs::path& project_root) {
-  const std::string name = configured.empty() ? "lore" : configured;
-  std::error_code ec;
-  const fs::path real_root = fs::weakly_canonical(project_root, ec);
-  if (ec || real_root.empty()) return {};
-  auto usable = [&](const fs::path& candidate) -> fs::path {
-    std::error_code e;
-    if (!candidate.is_absolute() || !fs::is_regular_file(candidate, e))
-      return {};
-    // Like execvp, skip a file that cannot be run so it cannot hide the
-    // real binary further down PATH.
-    constexpr auto kExec =
-        fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
-    if ((fs::status(candidate, e).permissions() & kExec) == fs::perms::none)
-      return {};
-    const fs::path real = fs::weakly_canonical(candidate, e);
-    const fs::path relative = real.lexically_relative(real_root);
-    const bool inside_project =
-        !relative.empty() && relative != "." && *relative.begin() != "..";
-    return inside_project ? fs::path{} : real;
-  };
-  if (name.find('/') != std::string::npos ||
-      name.find('\\') != std::string::npos) {
-    // An explicit path from the editor options must be absolute.
-    return usable(fs::path(name));
-  }
-#ifdef _WIN32
-  constexpr char kPathSeparator = ';';
-  const std::string file_name = name + ".exe";
-#else
-  constexpr char kPathSeparator = ':';
-  const std::string& file_name = name;
-#endif
-  const char* path_env = std::getenv("PATH");
-  std::string_view dirs = path_env ? path_env : "";
-  while (!dirs.empty()) {
-    const size_t separator = dirs.find(kPathSeparator);
-    const std::string dir(dirs.substr(0, separator));
-    dirs = separator == std::string_view::npos ? std::string_view()
-                                               : dirs.substr(separator + 1);
-    if (dir.empty() || !fs::path(dir).is_absolute()) continue;
-    if (auto found = usable(fs::path(dir) / file_name); !found.empty()) {
-      return found;
-    }
-  }
-  return {};
-}
-
-// Joins a path reported by `lore` onto the project root, or returns an empty
-// path if it is not a plain relative path to something inside the project.
-// The text comes from the program's output, so it is checked like any other
-// untrusted input: no absolute paths, no "..", and the parent folder must
-// still be inside the project once symlinks are resolved. The entry itself
-// may be a symlink; deleting it removes only the link.
-fs::path ProjectFileFromLore(const fs::path& root, const std::string& text) {
-  const fs::path relative(text);
-  if (text.empty() || relative.is_absolute() || relative.has_root_name() ||
-      !relative.has_filename()) {
-    return {};
-  }
-  for (const auto& part : relative) {
-    if (part == "..") return {};
-  }
-  std::error_code ec;
-  const fs::path real_root = fs::weakly_canonical(root, ec);
-  if (ec) return {};
-  const fs::path file = root / relative;
-  const fs::path real_parent = fs::weakly_canonical(file.parent_path(), ec);
-  if (ec) return {};
-  const fs::path inside =
-      (real_parent / file.filename()).lexically_relative(real_root);
-  if (inside.empty() || inside == "." || *inside.begin() == "..") return {};
-  return file;
-}
-
 // Quotes a value for a TOML basic string. Newlines and other control
 // characters cannot be represented safely in a one-line key, so they are
 // rejected rather than written.
@@ -141,11 +53,6 @@ bool TomlQuote(const std::string& value, std::string* out) {
 }
 
 // Byte offset of a 1-based TOML source position in the parsed document.
-// Column numbers count codepoints, not bytes, so the walk down the target
-// line skips the continuation bytes of multi-byte characters (a byte whose
-// two top bits are 10 continues the character before it); running off the
-// line maps to no offset. Callers still check that the result actually
-// lands on the end of the value before they splice.
 std::optional<size_t> TomlSourceOffset(std::string_view text,
                                        toml::source_position position) {
   if (position.line == 0 || position.column == 0) return std::nullopt;
@@ -166,23 +73,6 @@ std::optional<size_t> TomlSourceOffset(std::string_view text,
   return offset;
 }
 
-// Lore colors its output when it thinks it's on a terminal.
-std::string StripAnsi(const std::string& line) {
-  std::string out;
-  out.reserve(line.size());
-  for (size_t i = 0; i < line.size(); i++) {
-    if (line[i] == '\x1b' && i + 1 < line.size() && line[i + 1] == '[') {
-      i += 2;
-      while (i < line.size() &&
-             !std::isalpha(static_cast<unsigned char>(line[i])))
-        i++;
-      continue;
-    }
-    out.push_back(line[i]);
-  }
-  return out;
-}
-
 int ParseInt(std::string_view text) {
   return std::atoi(std::string(text).c_str());
 }
@@ -190,21 +80,54 @@ int ParseInt(std::string_view text) {
 // "Revision  : 3" -> "3"
 std::string FieldValue(const std::string& line) {
   const auto colon = line.find(':');
-  return colon == std::string::npos ? "" : Trim(line.substr(colon + 1));
+  return colon == std::string::npos ? "" : VcsTrim(line.substr(colon + 1));
+}
+
+std::string ExtractLoreError(const std::vector<std::string>& lines,
+                             int /*exit_code*/) {
+  for (const auto& line : lines) {
+    if (line.starts_with("[Error]")) {
+      return VcsTrim(line.substr(7));
+    }
+  }
+  return "";
 }
 
 }  // namespace
 
 LoreVcs::LoreVcs(Console& console, EditorSettings& settings)
-    : console_(console), settings_(settings) {}
+    : VcsBackend(console, settings),
+      runner_(
+          console, Console::Source::kLore,
+          [this](const fs::path& root) {
+            VcsProcessRunner::CommandSpec spec;
+            spec.executable =
+                VcsFindSafeExecutable(settings_.lore_executable, "lore", root);
+            spec.prefix_args = {"-P", "--non-interactive"};
+            spec.display_name = "lore";
+            spec.missing_error =
+                "lore was not found outside the project; set an absolute path "
+                "to the lore executable in Options";
+            return spec;
+          },
+          [this]() { BumpRevision(); }, {}) {}
 
 LoreVcs::~LoreVcs() = default;
 
-void LoreVcs::SetProject(std::shared_ptr<Project> project) {
-  queue_.clear();
-  process_.reset();  // kills a running command
-  output_.clear();
+VcsCapabilities LoreVcs::Capabilities() const {
+  VcsCapabilities caps;
+  caps.sync = true;
+  caps.single_remote_url = true;
+  caps.history_amend_msg = true;
+  caps.locks = true;
+  caps.sync_to_revision = true;
+  return caps;
+}
+
+void LoreVcs::SetProject(std::shared_ptr<Project> project, bool auto_refresh) {
+  runner_.Reset();
   project_ = std::move(project);
+  runner_.SetWorkingDir(project_ ? project_->GetRoot() : fs::path{});
   refresh_queued_ = false;
   loaded_ = false;
   branch_.clear();
@@ -215,15 +138,15 @@ void LoreVcs::SetProject(std::shared_ptr<Project> project) {
   locks_.clear();
   branches_.clear();
   remote_branches_.clear();
+  branch_list_.clear();
   repository_name_.clear();
-  last_error_.clear();
   selected_path_.clear();
   diff_lines_.clear();
   selected_revision_ = -1;
+  selected_revision_id_.clear();
   revision_lines_.clear();
-  state_revision_++;
-  // Load locks now so the Project panel can show them.
-  if (project_ && IsRepository()) Refresh();
+  BumpRevision();
+  if (auto_refresh && project_ && IsRepository()) Refresh();
 }
 
 bool LoreVcs::IsRepository() const {
@@ -231,121 +154,16 @@ bool LoreVcs::IsRepository() const {
   return project_ && fs::is_directory(project_->GetRoot() / ".lore", ec);
 }
 
-// ---------------------------------------------------------------- Commands ---
+void LoreVcs::Update() { runner_.Update(); }
 
-void LoreVcs::Run(std::vector<std::string> args, Callback done, bool quiet) {
+void LoreVcs::Run(std::vector<std::string> args,
+                  VcsProcessRunner::Callback done, bool quiet) {
   if (!project_) return;
-  queue_.push_back({std::move(args), std::move(done), quiet});
+  runner_.Run(std::move(args), std::move(done), quiet, {}, ExtractLoreError);
 }
 
-void LoreVcs::Update() {
-  if (process_) {
-    for (auto& line : process_->TakeOutput()) {
-      line = StripAnsi(line);
-      if (!current_.quiet && !Trim(line).empty()) {
-        console_.AddProcessOutput(Console::Source::kLore, line);
-      }
-      output_.push_back(std::move(line));
-    }
-    if (!process_->IsRunning()) Finish();
-  }
-  if (!process_ && !queue_.empty()) StartNext();
-}
-
-void LoreVcs::StartNext() {
-  while (!process_ && !queue_.empty()) {
-    current_ = std::move(queue_.front());
-    queue_.pop_front();
-
-    const fs::path executable =
-        FindLoreExecutable(settings_.lore_executable, project_->GetRoot());
-    if (executable.empty()) {
-      Result result;
-      result.error =
-          "lore was not found outside the project; set an absolute path to "
-          "the lore executable in Options";
-      if (last_error_ != result.error) {
-        console_.Add(Console::Level::kError, Console::Source::kLore,
-                     result.error);
-      }
-      last_error_ = result.error;
-      Job job = std::move(current_);
-      if (job.done) job.done(result);
-      state_revision_++;
-      continue;
-    }
-    std::vector<std::string> args = {executable.string(), "-P",
-                                     "--non-interactive"};
-    args.insert(args.end(), current_.args.begin(), current_.args.end());
-    if (!current_.quiet) {
-      std::string command = "lore";
-      for (const auto& arg : current_.args) {
-        command += ' ';
-        command += arg.find(' ') == std::string::npos ? arg : '"' + arg + '"';
-      }
-      console_.Add(Console::Level::kInfo, Console::Source::kLore,
-                   "> " + command);
-    }
-
-    output_.clear();
-    process_ = std::make_unique<os::Process>();
-    std::string error;
-    if (process_->Start(args, project_->GetRoot(), &error)) {
-      state_revision_++;
-      return;
-    }
-
-    // lore isn't installed (or the Options path is wrong).
-    process_.reset();
-    Result result;
-    result.error = error + " (set the lore executable in Options)";
-    if (last_error_ != result.error) {
-      console_.Add(Console::Level::kError, Console::Source::kLore,
-                   result.error);
-    }
-    last_error_ = result.error;
-    Job job = std::move(current_);
-    if (job.done) job.done(result);
-    state_revision_++;
-  }
-}
-
-void LoreVcs::Finish() {
-  for (auto& line : process_->TakeOutput()) output_.push_back(StripAnsi(line));
-  Result result;
-  result.exit_code = process_->GetExitCode().value_or(-1);
-  result.lines = std::move(output_);
-  output_.clear();
-  process_.reset();
-
-  for (const auto& line : result.lines) {
-    if (line.starts_with("[Error]")) {
-      result.error = Trim(line.substr(7));
-      break;
-    }
-  }
-  if (result.exit_code != 0 && result.error.empty()) {
-    result.error = std::format("lore {} failed (exit code {})",
-                               current_.args.empty() ? "" : current_.args[0],
-                               result.exit_code);
-  }
-  if (!result.error.empty()) {
-    // Loud commands already printed the error with their output; queries
-    // that keep failing (an offline server) are reported once.
-    if (current_.quiet && last_error_ != result.error) {
-      console_.Add(Console::Level::kError, Console::Source::kLore,
-                   "lore " + current_.args[0] + ": " + result.error);
-    }
-    last_error_ = result.error;
-  } else if (!current_.quiet || current_.args[0] == "status") {
-    // A command worked, or the server answered again.
-    last_error_.clear();
-  }
-
-  Job job = std::move(current_);
-  current_ = {};
-  if (job.done) job.done(result);
-  state_revision_++;
+std::string LoreVcs::HeadSummary() const {
+  return "r" + std::to_string(std::max(0, local_revision_));
 }
 
 void LoreVcs::Refresh() {
@@ -353,31 +171,31 @@ void LoreVcs::Refresh() {
   refresh_queued_ = true;
   Run(
       {"status", "--scan"},
-      [this](const Result& r) {
+      [this](const VcsProcessRunner::Result& r) {
         if (r.ok()) ParseStatus(r.lines);
       },
       true);
   Run(
       {"lock", "query"},
-      [this](const Result& r) {
+      [this](const VcsProcessRunner::Result& r) {
         if (r.ok()) ParseLocks(r.lines);
       },
       true);
   Run(
       {"history", std::to_string(kHistoryLength)},
-      [this](const Result& r) {
+      [this](const VcsProcessRunner::Result& r) {
         if (r.ok()) ParseHistory(r.lines);
       },
       true);
   Run(
       {"branch", "list"},
-      [this](const Result& r) {
+      [this](const VcsProcessRunner::Result& r) {
         if (r.ok()) ParseBranches(r.lines);
       },
       true);
   Run(
       {"repository", "info"},
-      [this](const Result& r) {
+      [this](const VcsProcessRunner::Result& r) {
         if (r.ok()) ParseInfo(r.lines);
         refresh_queued_ = false;
         loaded_ = true;
@@ -385,12 +203,16 @@ void LoreVcs::Refresh() {
       true);
 }
 
+void LoreVcs::InitializeLore(const LoreInitOptions& options) {
+  Initialize(options.server_url, options.repo_name);
+}
+
 void LoreVcs::Initialize(const std::string& server_url,
                          const std::string& repo_name) {
   if (!project_) return;
-  std::string server = Trim(server_url);
+  std::string server = VcsTrim(server_url);
   while (server.ends_with('/')) server.pop_back();
-  const std::string name = Trim(repo_name);
+  const std::string name = VcsTrim(repo_name);
   if (server.empty() || name.empty()) return;
 
   // Keep generated files out of the repository from the first commit.
@@ -400,7 +222,7 @@ void LoreVcs::Initialize(const std::string& server_url,
     os::WriteFileAtomic(ignore, kDefaultIgnore);
   }
   Run({"repository", "create", server + "/" + name},
-      [this, server](const Result& r) {
+      [this, server](const VcsProcessRunner::Result& r) {
         if (!r.ok()) return;
         settings_.lore_server = server;
         settings_.Save();
@@ -412,26 +234,29 @@ void LoreVcs::Initialize(const std::string& server_url,
 }
 
 void LoreVcs::Stage(const std::vector<std::string>& paths) {
+  if (paths.empty()) return;
   std::vector<std::string> args = {"stage", "--"};
   args.insert(args.end(), paths.begin(), paths.end());
-  Run(std::move(args), [this](const Result&) { Refresh(); });
+  Run(std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
 void LoreVcs::StageAll() {
-  Run({"stage", "--scan", "."}, [this](const Result&) { Refresh(); });
+  Run({"stage", "--scan", "."},
+      [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
 void LoreVcs::Unstage(const std::vector<std::string>& paths) {
+  if (paths.empty()) return;
   std::vector<std::string> args = {"unstage", "--"};
   args.insert(args.end(), paths.begin(), paths.end());
-  Run(std::move(args), [this](const Result&) { Refresh(); });
+  Run(std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
-void LoreVcs::Discard(const Change& change) {
+void LoreVcs::Discard(const VcsChange& change) {
   if (!project_) return;
-  if (change.section == Section::kUntracked) {
-    // Never committed, so there is nothing for lore to restore.
-    const fs::path file = ProjectFileFromLore(project_->GetRoot(), change.path);
+  if (change.section == VcsSection::kUntracked) {
+    const fs::path file =
+        VcsResolveProjectFile(project_->GetRoot(), change.path);
     if (file.empty()) {
       console_.Error("Refusing to delete \"" + change.path +
                      "\": it is not inside the project");
@@ -450,30 +275,33 @@ void LoreVcs::Discard(const Change& change) {
       diff_lines_.clear();
     }
     Refresh();
-    state_revision_++;
+    BumpRevision();
     return;
   }
-  Run({"reset", "--", change.path}, [this](const Result&) { Refresh(); });
+  Run({"reset", "--", change.path},
+      [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
-void LoreVcs::Commit(const std::string& raw_message, bool then_push) {
-  const std::string message = Trim(raw_message);
+void LoreVcs::Commit(const std::string& raw_message, bool /*amend*/,
+                     bool then_push) {
+  const std::string message = VcsTrim(raw_message);
   if (message.empty()) return;
-  Run({"commit", "--", message}, [this, then_push](const Result& r) {
-    if (r.ok()) {
-      selected_path_.clear();
-      diff_lines_.clear();
-      if (then_push) {
-        Push();
-        return;
-      }
-    }
-    Refresh();
-  });
+  Run({"commit", "--", message},
+      [this, then_push](const VcsProcessRunner::Result& r) {
+        if (r.ok()) {
+          selected_path_.clear();
+          diff_lines_.clear();
+          if (then_push) {
+            Push();
+            return;
+          }
+        }
+        Refresh();
+      });
 }
 
 void LoreVcs::Push() {
-  Run({"push"}, [this](const Result&) { Refresh(); });
+  Run({"push"}, [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
 void LoreVcs::Sync(const std::string& revision) {
@@ -482,35 +310,43 @@ void LoreVcs::Sync(const std::string& revision) {
     args.push_back("--");
     args.push_back(revision);
   }
-  Run(std::move(args), [this](const Result&) { Refresh(); });
+  Run(std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
-void LoreVcs::SwitchBranch(const std::string& name) {
-  Run({"branch", "switch", "--", name}, [this](const Result&) { Refresh(); });
+void LoreVcs::SwitchBranch(const std::string& name, bool /*is_remote*/) {
+  Run({"branch", "switch", "--", name},
+      [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
-void LoreVcs::CreateBranch(const std::string& name) {
-  Run({"branch", "create", "--", name}, [this](const Result&) { Refresh(); });
+void LoreVcs::CreateBranch(const std::string& name,
+                           const std::string& /*start_point*/) {
+  Run({"branch", "create", "--", name},
+      [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
 void LoreVcs::AmendMessage(const std::string& message) {
-  Run({"revision", "amend", "--", message}, [this](const Result& r) {
-    if (r.ok()) selected_revision_ = -1;
-    Refresh();
-  });
+  Run({"revision", "amend", "--", message},
+      [this](const VcsProcessRunner::Result& r) {
+        if (r.ok()) {
+          selected_revision_ = -1;
+          selected_revision_id_.clear();
+        }
+        Refresh();
+      });
 }
+
+void LoreVcs::ShowDiff(const VcsChange& change) { ShowDiff(change.path); }
 
 void LoreVcs::ShowDiff(const std::string& path) {
   selected_path_ = path;
   diff_lines_ = {"Loading..."};
-  state_revision_++;
+  BumpRevision();
   Run(
       {"diff", "--", path},
-      [this, path](const Result& r) {
+      [this, path](const VcsProcessRunner::Result& r) {
         if (selected_path_ != path) return;
         diff_lines_ = r.ok() ? r.lines : std::vector<std::string>{r.error};
-        // Lore starts with a blank line and the path, already shown above.
-        while (!diff_lines_.empty() && (Trim(diff_lines_.front()).empty() ||
+        while (!diff_lines_.empty() && (VcsTrim(diff_lines_.front()).empty() ||
                                         diff_lines_.front() == path)) {
           diff_lines_.erase(diff_lines_.begin());
         }
@@ -519,42 +355,27 @@ void LoreVcs::ShowDiff(const std::string& path) {
       true);
 }
 
-void LoreVcs::ShowRevision(const Revision& revision) {
+void LoreVcs::ShowRevision(const VcsRevision& revision) {
   selected_revision_ = revision.number;
+  selected_revision_id_ = revision.id;
   revision_lines_ = {"Loading..."};
-  state_revision_++;
+  BumpRevision();
   const int number = revision.number;
   Run(
-      {"revision", "info", "--delta", "--", revision.signature},
-      [this, number](const Result& r) {
+      {"revision", "info", "--delta", "--", revision.id},
+      [this, number](const VcsProcessRunner::Result& r) {
         if (selected_revision_ != number) return;
         revision_lines_ = r.ok() ? r.lines : std::vector<std::string>{r.error};
       },
       true);
 }
 
-void LoreVcs::LockPaths(const std::vector<std::string>& paths, bool lock) {
+void LoreVcs::LockPaths(const std::vector<std::string>& paths, bool lock,
+                        bool /*force*/) {
+  if (paths.empty()) return;
   std::vector<std::string> args = {"lock", lock ? "acquire" : "release", "--"};
   args.insert(args.end(), paths.begin(), paths.end());
-  Run(std::move(args), [this](const Result&) { Refresh(); });
-}
-
-bool LoreVcs::IsLocked(const fs::path& path) const {
-  if (locks_.empty() || !project_) return false;
-  return locks_.contains(RelativePath(path));
-}
-
-void LoreVcs::Lock(const fs::path& path) {
-  LockPaths({RelativePath(path)}, true);
-}
-
-void LoreVcs::Unlock(const fs::path& path) {
-  LockPaths({RelativePath(path)}, false);
-}
-
-std::string LoreVcs::RelativePath(const fs::path& path) const {
-  if (!project_) return "";
-  return path.lexically_relative(project_->GetRoot()).generic_string();
+  Run(std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
 bool LoreVcs::IsAheadOfRemote() const {
@@ -563,7 +384,6 @@ bool LoreVcs::IsAheadOfRemote() const {
 }
 
 bool LoreVcs::HasUnpushedCommit() const {
-  // Amending a pushed revision would make the branch diverge from the server.
   if (local_revision_ <= 0 || history_.empty()) return false;
   if (history_.front().number != local_revision_) return false;
   return IsAheadOfRemote();
@@ -593,8 +413,6 @@ bool LoreVcs::WriteRemoteUrl(const std::string& url) {
   const fs::path path = project_->GetRoot() / ".lore" / "config.toml";
   const std::string entry = "remote_url = " + quoted + "\n";
 
-  // Only the value of remote_url is rewritten: the rest of the file, which
-  // belongs to `lore`, is spliced together unchanged.
   if (!os::Exists(path)) return os::WriteFileAtomic(path, entry);
   const std::optional<std::string> text = os::ReadText(path);
   if (!text) {
@@ -614,8 +432,6 @@ bool LoreVcs::WriteRemoteUrl(const std::string& url) {
   const toml::node* value = parsed.table().get("remote_url");
   if (!value) return os::WriteFileAtomic(path, entry + *text);
 
-  // The value's source region runs from the opening to just past the closing
-  // quote; everything around it keeps its bytes.
   const auto begin = TomlSourceOffset(*text, value->source().begin);
   const auto end = TomlSourceOffset(*text, value->source().end);
   if (!begin || !end || *end <= *begin ||
@@ -630,15 +446,38 @@ bool LoreVcs::WriteRemoteUrl(const std::string& url) {
 
 // ----------------------------------------------------------------- Parsing ---
 
+void LoreVcs::RebuildBranchList() {
+  branch_list_.clear();
+  if (branches_.empty() && !branch_.empty()) {
+    VcsBranch b;
+    b.name = branch_;
+    b.is_current = true;
+    branch_list_.push_back(std::move(b));
+  }
+  for (const auto& name : branches_) {
+    VcsBranch b;
+    b.name = name;
+    b.is_current = (name == branch_);
+    branch_list_.push_back(std::move(b));
+  }
+  for (const auto& rb : remote_branches_) {
+    if (std::find(branches_.begin(), branches_.end(), rb) == branches_.end()) {
+      VcsBranch b;
+      b.name = rb;
+      b.is_remote = true;
+      branch_list_.push_back(std::move(b));
+    }
+  }
+}
+
 void LoreVcs::ParseStatus(const std::vector<std::string>& lines) {
   changes_.clear();
   remote_revision_ = -1;
   sync_state_.clear();
   bool in_list = false;
-  Section section = Section::kUnstaged;
+  VcsSection section = VcsSection::kUnstaged;
   for (const auto& line : lines) {
     if (line.starts_with("On branch ")) {
-      // On branch <name> revision <n> -> <signature>
       const std::string rest = line.substr(10);
       const auto at = rest.find(" revision ");
       branch_ = rest.substr(0, at);
@@ -648,29 +487,26 @@ void LoreVcs::ParseStatus(const std::vector<std::string>& lines) {
       remote_revision_ = ParseInt(line.substr(16));
     } else if (line.starts_with("Local branch ") ||
                line.starts_with("Remote branch ")) {
-      sync_state_ = Trim(line);
+      sync_state_ = VcsTrim(line);
     } else if (line == "Changes staged for commit:") {
       in_list = true;
-      section = Section::kStaged;
+      section = VcsSection::kStaged;
     } else if (line == "Changes not staged for commit:") {
       in_list = true;
-      section = Section::kUnstaged;
+      section = VcsSection::kUnstaged;
     } else if (line == "Untracked files:") {
       in_list = true;
-      section = Section::kUntracked;
+      section = VcsSection::kUntracked;
     } else if (line.starts_with("Tracked changes")) {
       in_list = false;
     } else if (in_list && line.size() > 2 &&
                std::isupper(static_cast<unsigned char>(line[0])) &&
                line[1] == ' ') {
-      std::string text = Trim(line.substr(2));
-      // Folders come and go with the files in them.
+      std::string text = VcsTrim(line.substr(2));
       if (text.empty() || text.ends_with('/')) continue;
-      Change change;
+      VcsChange change;
       change.code = line[0];
       change.section = section;
-      // Only a move is written "old -> new"; in any other entry the arrow is
-      // part of the file's name (an untracked "a -> b.txt").
       const auto arrow =
           change.code == 'V' ? text.find(" -> ") : std::string::npos;
       if (arrow != std::string::npos) {
@@ -682,19 +518,19 @@ void LoreVcs::ParseStatus(const std::vector<std::string>& lines) {
       changes_.push_back(std::move(change));
     }
   }
-  // A staged move is also listed as a delete of its new path; keep the move.
-  std::erase_if(changes_, [this](const Change& change) {
+  std::erase_if(changes_, [this](const VcsChange& change) {
     return change.code == 'D' &&
            std::any_of(
-               changes_.begin(), changes_.end(), [&](const Change& other) {
+               changes_.begin(), changes_.end(), [&](const VcsChange& other) {
                  return other.code == 'V' && other.path == change.path &&
                         other.section == change.section;
                });
   });
-  if (!selected_path_.empty() &&
-      std::none_of(changes_.begin(), changes_.end(), [this](const Change& c) {
-        return c.path == selected_path_;
-      })) {
+  RebuildBranchList();
+  if (!selected_path_.empty() && std::none_of(changes_.begin(), changes_.end(),
+                                              [this](const VcsChange& c) {
+                                                return c.path == selected_path_;
+                                              })) {
     selected_path_.clear();
     diff_lines_.clear();
   }
@@ -706,10 +542,13 @@ void LoreVcs::ParseHistory(const std::vector<std::string>& lines) {
     if (line.starts_with("Revision")) {
       history_.push_back({});
       history_.back().number = ParseInt(FieldValue(line));
+      history_.back().short_id = "r" + std::to_string(history_.back().number);
     } else if (history_.empty()) {
       continue;
     } else if (line.starts_with("Signature")) {
-      history_.back().signature = FieldValue(line);
+      const std::string sig = FieldValue(line);
+      history_.back().id = sig;
+      history_.back().author = sig;
     } else if (line.starts_with("Date")) {
       history_.back().date = FieldValue(line);
     } else if (line.starts_with("    ")) {
@@ -728,8 +567,10 @@ void LoreVcs::ParseLocks(const std::vector<std::string>& lines) {
     if (on == std::string::npos) continue;
     const auto by = line.rfind(" by ", on);
     if (by == std::string::npos) continue;
-    locks_[line.substr(0, by)] = {line.substr(by + 4, on - by - 4),
-                                  line.substr(on + 11)};
+    VcsLock lock;
+    lock.owner = line.substr(by + 4, on - by - 4);
+    lock.branch = line.substr(on + 11);
+    locks_[line.substr(0, by)] = std::move(lock);
   }
 }
 
@@ -743,16 +584,16 @@ void LoreVcs::ParseBranches(const std::vector<std::string>& lines) {
     } else if (line.starts_with("Remote branches")) {
       list = &remote_branches_;
     } else if (list && line.size() > 2) {
-      list->push_back(Trim(line.substr(2)));  // "* main" or "  main"
+      list->push_back(VcsTrim(line.substr(2)));
     }
   }
+  RebuildBranchList();
 }
 
 void LoreVcs::ParseInfo(const std::vector<std::string>& lines) {
-  // "<name> (<id>)" first, then "Remote URL: ...", ...
   if (lines.empty()) return;
   const std::string& first = lines.front();
-  repository_name_ = Trim(first.substr(0, first.rfind(" (")));
+  repository_name_ = VcsTrim(first.substr(0, first.rfind(" (")));
 }
 
 }  // namespace Mercury

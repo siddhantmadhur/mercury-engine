@@ -38,7 +38,7 @@ Additional dockable panels are available under the **Window** menu:
 - **UI Builder** — visual editor for `.uxml` documents and `.uss` style sheets, rendered live by the engine's UI renderer with a preview toggle.
 - **Input Actions** — edits `.minput` action maps, bindings (with **Listen** key/gamepad capture), 2D vector composites, and optional typed C++ `GameInput` header generation.
 - **Flamegraph Profiler** — live frame-time breakdown and hotspots.
-- **Lore VCS** — optional integration when a project uses Lore (projects work with Git or any VCS).
+- **Version Control** — unified VCS panel with pluggable **Git** (including Git LFS tracking & file locking, remote management, branching, tags, stashes, and binary conflict resolution) and **Lore** backends, auto-detected per project with live lock badges in the Project Browser.
 
 ## Scene Viewport Controls {#editor_viewport}
 

@@ -737,11 +737,23 @@ if (MERCURY_BUILD_TESTS)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
                 project_migration_dialog_smoke)
 
+        add_executable(vcs_panel_smoke
+                tests/vcs_panel_smoke.cc)
+        target_link_libraries(vcs_panel_smoke
+                PRIVATE mercury_editor_lib)
+        mercury_link_rpc_tools(vcs_panel_smoke)
+        mercury_link_rust(vcs_panel_smoke)
+        set_target_properties(vcs_panel_smoke PROPERTIES
+                EXCLUDE_FROM_ALL TRUE)
+        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
+                vcs_panel_smoke)
+
         mercury_add_test(editor_test EDITOR DISCOVER
                 tests/animator_window_test.cc
                 tests/editor_settings_test.cc
                 tests/editor_templates_test.cc
                 tests/editor_version_test.cc
+                tests/git_vcs_test.cc
                 tests/lore_config_test.cc
                 tests/project_scaffold_test.cc
                 tests/release_build_test.cc

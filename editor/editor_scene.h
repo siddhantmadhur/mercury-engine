@@ -8,7 +8,7 @@
  * Framework-independent controller & edit-mode MapScene for the Mercury Editor.
  * Manages project/map loading, undo/redo history, scene/entity synchronization,
  * 3D/2D scene viewport camera & gizmo math, model preloading, script builds,
- * Play/Release sessions, UIBuilder, InputActionsWindow, and LoreVcs.
+ * Play/Release sessions, UIBuilder, InputActionsWindow, and VcsManager.
  */
 #ifndef MERCURY_EDITOR_EDITOR_SCENE_H
 #define MERCURY_EDITOR_EDITOR_SCENE_H
@@ -26,8 +26,10 @@
 #include "animator_window.h"
 #include "console.h"
 #include "editor_settings.h"
+#include "git_vcs.h"
 #include "input_actions_window.h"
 #include "lore_vcs.h"
+#include "vcs_backend.h"
 #include "rpc/rpc_host.h"
 #include "overlay_canvas.h"
 #include "play_session.h"
@@ -312,7 +314,7 @@ class EditorScene : public MapScene {
   UIBuilder& UIBuilderRef() { return ui_builder_; }
   InputActionsWindow& InputActionsRef() { return input_actions_; }
   AnimatorWindow& AnimatorRef() { return animator_; }
-  LoreVcs& LoreRef() { return lore_; }
+  VcsManager& VcsRef() { return vcs_; }
   // The local gRPC server; see rpc/rpc_host.h.
   RpcHost& Rpc() { return rpc_; }
   // Expires when the editor starts shutting this scene down (the start of
@@ -483,7 +485,7 @@ class EditorScene : public MapScene {
   UIBuilder ui_builder_{console_};
   InputActionsWindow input_actions_{console_};
   AnimatorWindow animator_{console_};
-  LoreVcs lore_{console_, settings_};
+  VcsManager vcs_{console_, settings_};
   // Lazily initialized editor-side audio engine for clip auditioning.
   std::unique_ptr<AudioSystem> preview_audio_;
   AudioSystem::SourceId preview_audio_source_ = 0;

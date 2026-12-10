@@ -84,7 +84,7 @@ enum MenuId {
   kIdWinInspector,
   kIdWinProject,
   kIdWinConsole,
-  kIdWinLore,
+  kIdWinVcs,
   kIdWinUIBuilder,
   kIdWinInputActions,
   kIdWinAnimator,
@@ -597,7 +597,7 @@ void EditorFrame::BuildMenuBar() {
   mi_inspector_ = window_menu_->AppendCheckItem(kIdWinInspector, "Inspector");
   mi_project_ = window_menu_->AppendCheckItem(kIdWinProject, "Project Browser");
   mi_console_ = window_menu_->AppendCheckItem(kIdWinConsole, "Console");
-  mi_lore_ = window_menu_->AppendCheckItem(kIdWinLore, "Lore VCS");
+  mi_vcs_ = window_menu_->AppendCheckItem(kIdWinVcs, "Version Control");
   window_menu_->AppendSeparator();
   mi_uibuilder_ = window_menu_->AppendCheckItem(kIdWinUIBuilder, "UI Builder");
   mi_input_actions_ =
@@ -714,7 +714,7 @@ void EditorFrame::BuildAuiPanes() {
   inspector_panel_ = new InspectorPanel(this, scene_);
   project_panel_ = new ProjectBrowserPanel(this, scene_);
   console_panel_ = new ConsolePanel(this, scene_);
-  lore_panel_ = new LorePanel(this, scene_.LoreRef());
+  vcs_panel_ = new VcsPanel(this, scene_);
   ui_builder_panel_ = new UIBuilderPanel(this, scene_);
   input_actions_panel_ = new InputActionsPanel(this, scene_);
   animator_panel_ = new AnimatorPanel(this, scene_);
@@ -792,17 +792,17 @@ void EditorFrame::BuildAuiPanes() {
                                    .PinButton(true)
                                    .CloseButton(true));
 
-  aui_.AddPane(lore_panel_, wxAuiPaneInfo()
-                                .Name("lore")
-                                .Caption("Lore VCS")
-                                .Bottom()
-                                .Layer(0)
-                                .Position(2)
-                                .BestSize(wxSize(420, 250))
-                                .MinSize(wxSize(220, 150))
-                                .Show(scene_.Settings().show_lore)
-                                .PinButton(true)
-                                .CloseButton(true));
+  aui_.AddPane(vcs_panel_, wxAuiPaneInfo()
+                               .Name("vcs")
+                               .Caption("Version Control")
+                               .Bottom()
+                               .Layer(0)
+                               .Position(2)
+                               .BestSize(wxSize(480, 260))
+                               .MinSize(wxSize(240, 160))
+                               .Show(scene_.Settings().show_vcs)
+                               .PinButton(true)
+                               .CloseButton(true));
 
   aui_.AddPane(flamegraph_panel_, wxAuiPaneInfo()
                                       .Name("flamegraph")
@@ -878,7 +878,7 @@ void EditorFrame::BuildAuiPanes() {
     apply_show("inspector", scene_.Settings().show_inspector);
     apply_show("project", scene_.Settings().show_project);
     apply_show("console", scene_.Settings().show_console);
-    apply_show("lore", scene_.Settings().show_lore);
+    apply_show("vcs", scene_.Settings().show_vcs);
     apply_show("flamegraph", scene_.Settings().show_flamegraph);
     apply_show("ui_builder", scene_.Settings().show_ui_builder &&
                                  !scene_.Settings().popout_ui_builder);
@@ -1050,11 +1050,11 @@ void EditorFrame::SetupMenuBindings() {
   Bind(
       wxEVT_MENU,
       [this](wxCommandEvent& evt) {
-        scene_.Settings().show_lore = evt.IsChecked();
+        scene_.Settings().show_vcs = evt.IsChecked();
         scene_.Settings().Save();
-        TogglePane("lore", evt.IsChecked());
+        TogglePane("vcs", evt.IsChecked());
       },
-      kIdWinLore);
+      kIdWinVcs);
   Bind(
       wxEVT_MENU,
       [this](wxCommandEvent& evt) {
@@ -1513,7 +1513,7 @@ void EditorFrame::SyncWindowMenuChecks() {
   mi_inspector_->Check(is_shown("inspector"));
   mi_project_->Check(is_shown("project"));
   mi_console_->Check(is_shown("console"));
-  mi_lore_->Check(is_shown("lore"));
+  mi_vcs_->Check(is_shown("vcs"));
   if (mi_flamegraph_) mi_flamegraph_->Check(is_shown("flamegraph"));
   mi_uibuilder_->Check(is_shown("ui_builder") || ui_builder_frame_ != nullptr);
   mi_input_actions_->Check(is_shown("input_actions") ||
@@ -1749,7 +1749,7 @@ void EditorFrame::CaptureWindowStates() {
   s.show_inspector = pane_shown("inspector");
   s.show_project = pane_shown("project");
   s.show_console = pane_shown("console");
-  s.show_lore = pane_shown("lore");
+  s.show_vcs = pane_shown("vcs");
   s.show_flamegraph = pane_shown("flamegraph");
   s.popout_camera_preview = camera_preview_frame_ != nullptr;
   s.popout_ui_builder = ui_builder_frame_ != nullptr;
@@ -2031,9 +2031,9 @@ void EditorFrame::SyncFromController(float dt) {
     MERCURY_PROFILE_SCOPE_CAT("ConsoleSync", "ui");
     console_panel_->SyncFromController();
   }
-  if (lore_panel_ && lore_panel_->IsShownOnScreen()) {
-    MERCURY_PROFILE_SCOPE_CAT("LoreSync", "ui");
-    lore_panel_->SyncFromController();
+  if (vcs_panel_ && vcs_panel_->IsShownOnScreen()) {
+    MERCURY_PROFILE_SCOPE_CAT("VcsSync", "ui");
+    vcs_panel_->SyncFromController();
   }
   if (flamegraph_panel_ && flamegraph_panel_->IsShownOnScreen()) {
     MERCURY_PROFILE_SCOPE_CAT("FlamegraphSync", "ui");

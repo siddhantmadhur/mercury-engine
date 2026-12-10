@@ -176,6 +176,64 @@ const char* SvgTemplate(EditorIcon icon) {
              "stroke-linecap='round' stroke-linejoin='round' "
              "d='M8 12V3.5M4.5 7L8 3.5 11.5 7M3 13.5h10'/></svg>";
 
+    case EditorIcon::kPull:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<path fill='none' stroke='%FG%' stroke-width='1.6' "
+             "stroke-linecap='round' stroke-linejoin='round' "
+             "d='M8 3.5V12M4.5 8.5L8 12l3.5-3.5M3 13.5h10'/></svg>";
+
+    case EditorIcon::kFetch:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<path fill='none' stroke='%FG%' stroke-width='1.5' "
+             "stroke-linecap='round' stroke-linejoin='round' "
+             "d='M4 11a3 3 0 0 1 .4-5.9A3.8 3.8 0 0 1 11.8 6a2.5 2.5 0 0 1 "
+             ".2 5M8 7v6M5.8 10.8L8 13l2.2-2.2'/></svg>";
+
+    case EditorIcon::kBranch:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<circle fill='none' stroke='%FG%' stroke-width='1.4' cx='4.5' "
+             "cy='3.5' r='1.7'/>"
+             "<circle fill='none' stroke='%FG%' stroke-width='1.4' cx='4.5' "
+             "cy='12.5' r='1.7'/>"
+             "<circle fill='none' stroke='%FG%' stroke-width='1.4' cx='11.5' "
+             "cy='6' r='1.7'/>"
+             "<path fill='none' stroke='%FG%' stroke-width='1.5' "
+             "stroke-linecap='round' d='M4.5 5.2v5.6M11.5 7.7c0 2.6-7 1.3-7 "
+             "3.1'/></svg>";
+
+    case EditorIcon::kStash:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<rect fill='none' stroke='%FG%' stroke-width='1.4' rx='1' "
+             "x='2.5' y='3' width='11' height='3'/>"
+             "<path fill='none' stroke='%FG%' stroke-width='1.4' "
+             "stroke-linejoin='round' d='M3.5 6v7h9V6'/>"
+             "<line stroke='%FG%' stroke-width='1.5' stroke-linecap='round' "
+             "x1='6.2' y1='9' x2='9.8' y2='9'/></svg>";
+
+    case EditorIcon::kLock:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<rect fill='none' stroke='%FG%' stroke-width='1.4' rx='1.2' "
+             "x='3.5' y='7' width='9' height='6.5'/>"
+             "<path fill='none' stroke='%FG%' stroke-width='1.4' "
+             "d='M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7'/></svg>";
+
+    case EditorIcon::kUnlock:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<rect fill='none' stroke='%FG%' stroke-width='1.4' rx='1.2' "
+             "x='3.5' y='7' width='9' height='6.5'/>"
+             "<path fill='none' stroke='%FG%' stroke-width='1.4' "
+             "stroke-linecap='round' d='M5.5 7V5.2a2.5 2.5 0 0 1 4.6-1.3'/>"
+             "</svg>";
+
+    case EditorIcon::kRemote:
+      return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+             "<circle fill='none' stroke='%FG%' stroke-width='1.4' cx='8' "
+             "cy='8' r='5.5'/>"
+             "<ellipse fill='none' stroke='%FG%' stroke-width='1.2' cx='8' "
+             "cy='8' rx='2.5' ry='5.5'/>"
+             "<line stroke='%FG%' stroke-width='1.2' x1='2.5' y1='8' "
+             "x2='13.5' y2='8'/></svg>";
+
     case EditorIcon::kRefresh:
       return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
              "<path fill='none' stroke='%FG%' stroke-width='1.5' "
