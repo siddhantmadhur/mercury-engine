@@ -10,6 +10,9 @@ include(CMakeFindDependencyMacro)
 if (NOT EMSCRIPTEN)
     find_dependency(Threads)
     find_dependency(Vulkan)
+    if (UNIX)
+        find_dependency(CURL)
+    endif ()
 endif ()
 
 # MercuryConfig.cmake always lives at <sdk-root>/cmake/MercuryConfig.cmake

@@ -9,6 +9,7 @@
 #include <system_error>
 
 #include "debugger/debugger.h"
+#include "debugger/sentry_reporting.h"
 #include "os/filesystem.h"
 #include "version.h"
 
@@ -44,6 +45,8 @@ const mtext::KeySpec kLayersKeys{"layers", {}, {"names"}};
 const mtext::KeySpec kTagsKeys{"tags", {}, {"names"}};
 const mtext::KeySpec kInputKeys{"input", {}, {"actions"}};
 const mtext::KeySpec kImportKeys{"import", {}, {"model_convention"}};
+const mtext::KeySpec kCrashReportingKeys{
+    "crash_reporting", {}, {"enabled", "sentry_dsn"}};
 
 const mtext::KeySpec* SpecFor(std::string_view tag) {
   if (tag == "project") return &kProjectKeys;
@@ -56,6 +59,7 @@ const mtext::KeySpec* SpecFor(std::string_view tag) {
   if (tag == "tags") return &kTagsKeys;
   if (tag == "input") return &kInputKeys;
   if (tag == "import") return &kImportKeys;
+  if (tag == "crash_reporting") return &kCrashReportingKeys;
   return nullptr;
 }
 
@@ -348,6 +352,34 @@ std::string Project::GetPackageIcon() const {
 
 void Project::SetPackageIcon(std::string res_path) {
   GetOrAddSection("package").properties.Set("icon", std::move(res_path));
+}
+
+bool Project::GetCrashReportingEnabled() const {
+  auto section = document_.Find("crash_reporting");
+  return section ? section->properties.GetBool("enabled", true) : true;
+}
+
+void Project::SetCrashReportingEnabled(bool enabled) {
+  GetOrAddSection("crash_reporting").properties.Set("enabled", enabled);
+}
+
+std::string Project::GetCrashReportingSentryDsn() const {
+  auto section = document_.Find("crash_reporting");
+  return section ? section->properties.GetString("sentry_dsn") : "";
+}
+
+bool Project::SetCrashReportingSentryDsn(std::string dsn) {
+  while (!dsn.empty() &&
+         std::isspace(static_cast<unsigned char>(dsn.front()))) {
+    dsn.erase(dsn.begin());
+  }
+  while (!dsn.empty() && std::isspace(static_cast<unsigned char>(dsn.back()))) {
+    dsn.pop_back();
+  }
+  if (!Sentry::IsValidDsn(dsn)) return false;
+  GetOrAddSection("crash_reporting")
+      .properties.Set("sentry_dsn", std::move(dsn));
+  return true;
 }
 
 std::string Project::GetBuildOutput() const {

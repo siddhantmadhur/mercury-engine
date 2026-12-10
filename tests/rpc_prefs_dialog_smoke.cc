@@ -167,8 +167,14 @@ class RpcPrefsSmokeApp : public wxApp {
       exit_code_ = 1;
       return;
     }
-    if (notebook->GetPageCount() != 2) {
-      wxPrintf("FAIL: expected General and CLI / gRPC tabs\n");
+    if (notebook->GetPageCount() != 4) {
+      wxPrintf(
+          "FAIL: expected General, CLI / gRPC, Updates, and Crash Reporting "
+          "tabs\n");
+      exit_code_ = 1;
+    }
+    if (!FindNamed<wxCheckBox>(dialog, "editor_error_reporting")) {
+      wxPrintf("FAIL: the editor error reporting checkbox is missing\n");
       exit_code_ = 1;
     }
     auto* console_scale = FindNamed<wxSlider>(dialog, "console_text_scale");

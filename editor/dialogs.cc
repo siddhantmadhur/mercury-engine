@@ -5,6 +5,7 @@
 #include "dialogs.h"
 
 #include "debugger/crash_reporter.h"
+#include "debugger/sentry_reporting.h"
 #include "os/process.h"
 
 #include <wx/checkbox.h>
@@ -664,6 +665,40 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
     }
   });
 
+  // Crash reporting configuration, persisted in the project's [crash_reporting]
+  // section.
+  auto* crash_box =
+      new wxStaticBoxSizer(wxVERTICAL, &dlg, "Crash & Error Reporting");
+  wxWindow* cbox = crash_box->GetStaticBox();
+  auto* build_crash_cb = new wxCheckBox(
+      cbox, wxID_ANY, "Enable Sentry crash & error reporting for this game");
+  build_crash_cb->SetName("build_crash_reporting_enabled");
+  build_crash_cb->SetValue(project->GetCrashReportingEnabled());
+  build_crash_cb->SetToolTip(
+      "Sends crash and error reports only (no analytics or telemetry). "
+      "Players can also opt out with --no-crash-reporting or DO_NOT_TRACK=1.");
+
+  auto* build_dsn_grid = new wxFlexGridSizer(2, 8, 10);
+  build_dsn_grid->AddGrowableCol(1, 1);
+  auto* build_dsn_lbl =
+      new wxStaticText(cbox, wxID_ANY, "Sentry DSN (optional):");
+  auto* build_dsn_ctrl =
+      new wxTextCtrl(cbox, wxID_ANY,
+                     wxString::FromUTF8(project->GetCrashReportingSentryDsn()));
+  build_dsn_ctrl->SetName("build_crash_reporting_dsn");
+  build_dsn_ctrl->SetHint("Leave empty to report game crashes to Mercury");
+  build_dsn_grid->Add(build_dsn_lbl, 0, wxALIGN_CENTER_VERTICAL);
+  build_dsn_grid->Add(build_dsn_ctrl, 1, wxEXPAND);
+
+  auto* build_dsn_err = new wxStaticText(cbox, wxID_ANY, wxEmptyString);
+  build_dsn_err->SetForegroundColour(Colors::kAxisX);
+  build_dsn_err->Hide();
+
+  crash_box->Add(build_crash_cb, 0, wxALL, 8);
+  crash_box->Add(build_dsn_grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+  crash_box->Add(build_dsn_err, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+  root->Add(crash_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
   auto* btns = new wxBoxSizer(wxHORIZONTAL);
   auto* ok = new wxButton(&dlg, wxID_OK, "Build & Package");
   auto* cancel = new wxButton(&dlg, wxID_CANCEL, "Cancel");
@@ -672,6 +707,34 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
   btns->Add(cancel, 0, wxRIGHT, 8);
   btns->Add(ok, 0);
   root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+  auto refresh_build_crash = [&]() {
+    const bool enabled = build_crash_cb->GetValue();
+    build_dsn_lbl->Enable(enabled);
+    build_dsn_ctrl->Enable(enabled);
+    std::string raw = build_dsn_ctrl->GetValue().ToStdString();
+    while (!raw.empty() &&
+           std::isspace(static_cast<unsigned char>(raw.front())))
+      raw.erase(raw.begin());
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back())))
+      raw.pop_back();
+    const bool valid = !enabled || Sentry::IsValidDsn(raw);
+    if (!valid) {
+      build_dsn_err->SetLabel(
+          "Enter a valid Sentry DSN (e.g. "
+          "https://<key>@o<org>.ingest.sentry.io/<id>) "
+          "or leave empty.");
+      build_dsn_err->Show();
+    } else {
+      build_dsn_err->Hide();
+    }
+    ok->Enable(valid);
+  };
+  build_crash_cb->Bind(wxEVT_CHECKBOX,
+                       [&](wxCommandEvent&) { refresh_build_crash(); });
+  build_dsn_ctrl->Bind(wxEVT_TEXT,
+                       [&](wxCommandEvent&) { refresh_build_crash(); });
+  refresh_build_crash();
 
   dlg.SetSizerAndFit(root);
   dlg.SetSize(wxSize(560, dlg.GetSize().y));
@@ -712,6 +775,9 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
                           100.0f);
   project->SetRenderFsrSharpness(
       static_cast<float>(sharpness_slider->GetValue()) / 100.0f);
+  project->SetCrashReportingEnabled(build_crash_cb->GetValue());
+  (void)project->SetCrashReportingSentryDsn(
+      build_dsn_ctrl->GetValue().ToStdString());
   if (!project->Save()) {
     wxMessageBox(
         "Could not save the build and rendering options to the "
@@ -1063,6 +1129,89 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   updates->SetSizer(updates_box);
   notebook->AddPage(updates, "Updates");
 
+  // ---- Crash Reporting tab: consensual error reporting (no telemetry). ----
+  auto* crash_tab = new wxPanel(notebook);
+  auto* crash_tab_box = new wxBoxSizer(wxVERTICAL);
+
+  auto* editor_cr_box =
+      new wxStaticBoxSizer(wxVERTICAL, crash_tab, "Mercury Editor");
+  wxWindow* ec_parent = editor_cr_box->GetStaticBox();
+  auto* editor_err_cb = new wxCheckBox(ec_parent, wxID_ANY,
+                                       "Send crash & error reports to Mercury");
+  editor_err_cb->SetName("editor_error_reporting");
+  editor_err_cb->SetValue(scene.Settings().error_reporting_enabled);
+  auto* editor_err_note = new wxStaticText(
+      ec_parent, wxID_ANY,
+      "Only crash and error reports are sent (no analytics, usage telemetry, "
+      "or automatic session tracking). Uncheck to opt out at any time.");
+  editor_err_note->SetForegroundColour(
+      wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  editor_err_note->Wrap(540);
+  editor_cr_box->Add(editor_err_cb, 0, wxALL, 10);
+  editor_cr_box->Add(editor_err_note, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+  crash_tab_box->Add(editor_cr_box, 0, wxEXPAND | wxALL, 14);
+
+  auto open_project = scene.GetProject();
+  wxCheckBox* proj_err_cb = nullptr;
+  wxTextCtrl* proj_dsn_ctrl = nullptr;
+  wxStaticText* proj_dsn_lbl = nullptr;
+  wxStaticText* proj_dsn_err = nullptr;
+
+  auto* proj_cr_box =
+      new wxStaticBoxSizer(wxVERTICAL, crash_tab, "Game Project");
+  wxWindow* pc_parent = proj_cr_box->GetStaticBox();
+  if (open_project) {
+    proj_err_cb =
+        new wxCheckBox(pc_parent, wxID_ANY,
+                       "Enable Sentry crash & error reporting for this game");
+    proj_err_cb->SetName("project_error_reporting");
+    proj_err_cb->SetValue(open_project->GetCrashReportingEnabled());
+
+    auto* pdsn_grid = new wxFlexGridSizer(2, 8, 10);
+    pdsn_grid->AddGrowableCol(1, 1);
+    proj_dsn_lbl =
+        new wxStaticText(pc_parent, wxID_ANY, "Custom Sentry DSN (optional):");
+    proj_dsn_ctrl = new wxTextCtrl(
+        pc_parent, wxID_ANY,
+        wxString::FromUTF8(open_project->GetCrashReportingSentryDsn()));
+    proj_dsn_ctrl->SetName("project_sentry_dsn");
+    proj_dsn_ctrl->SetHint("Leave empty to report game crashes to Mercury");
+    pdsn_grid->Add(proj_dsn_lbl, 0, wxALIGN_CENTER_VERTICAL);
+    pdsn_grid->Add(proj_dsn_ctrl, 1, wxEXPAND);
+
+    proj_dsn_err = new wxStaticText(pc_parent, wxID_ANY, wxEmptyString);
+    proj_dsn_err->SetName("project_sentry_dsn_error");
+    proj_dsn_err->SetForegroundColour(Colors::kAxisX);
+    proj_dsn_err->Hide();
+
+    auto* proj_err_note = new wxStaticText(
+        pc_parent, wxID_ANY,
+        "By default, game crashes are sent to Mercury to help fix engine bugs. "
+        "Enter your own Sentry DSN to send reports to your project instead, or "
+        "uncheck above to disable crash reporting for this game.");
+    proj_err_note->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    proj_err_note->Wrap(540);
+
+    proj_cr_box->Add(proj_err_cb, 0, wxALL, 10);
+    proj_cr_box->Add(pdsn_grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    proj_cr_box->Add(proj_dsn_err, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    proj_cr_box->Add(proj_err_note, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+  } else {
+    auto* no_proj_note = new wxStaticText(
+        pc_parent, wxID_ANY,
+        "Open a project to configure game crash reporting and custom Sentry "
+        "DSN settings.");
+    no_proj_note->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    no_proj_note->Wrap(540);
+    proj_cr_box->Add(no_proj_note, 0, wxALL, 10);
+  }
+  crash_tab_box->Add(proj_cr_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM,
+                     14);
+  crash_tab->SetSizer(crash_tab_box);
+  notebook->AddPage(crash_tab, "Crash Reporting");
+
   root->Add(notebook, 1, wxEXPAND | wxALL, 14);
 
   auto* btns = new wxBoxSizer(wxHORIZONTAL);
@@ -1073,6 +1222,37 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   btns->Add(cancel, 0, wxRIGHT, 8);
   btns->Add(ok, 0);
   root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+  auto refresh_proj_crash = [&]() {
+    if (!proj_err_cb || !proj_dsn_ctrl || !proj_dsn_lbl || !proj_dsn_err) {
+      return;
+    }
+    const bool enabled = proj_err_cb->GetValue();
+    proj_dsn_lbl->Enable(enabled);
+    proj_dsn_ctrl->Enable(enabled);
+    std::string raw = proj_dsn_ctrl->GetValue().ToStdString();
+    while (!raw.empty() &&
+           std::isspace(static_cast<unsigned char>(raw.front())))
+      raw.erase(raw.begin());
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back())))
+      raw.pop_back();
+    const bool valid = !enabled || Sentry::IsValidDsn(raw);
+    if (!valid) {
+      proj_dsn_err->SetLabel(
+          "Invalid Sentry DSN (expected https://<key>@<host>/<project_id>).");
+      proj_dsn_err->Show();
+    } else {
+      proj_dsn_err->Hide();
+    }
+    ok->Enable(valid);
+  };
+  if (proj_err_cb && proj_dsn_ctrl) {
+    proj_err_cb->Bind(wxEVT_CHECKBOX,
+                      [&](wxCommandEvent&) { refresh_proj_crash(); });
+    proj_dsn_ctrl->Bind(wxEVT_TEXT,
+                        [&](wxCommandEvent&) { refresh_proj_crash(); });
+    refresh_proj_crash();
+  }
 
   dlg.SetSizerAndFit(root);
   dlg.SetSize(wxSize(640, dlg.GetSize().y));
@@ -1095,7 +1275,16 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   scene.Settings().update_channel =
       ch_choice->GetSelection() == 1 ? "rc" : "stable";
   scene.Settings().update_check_interval_hours = interval_ctrl->GetValue();
+  scene.Settings().error_reporting_enabled = editor_err_cb->GetValue();
   scene.Settings().Save();
+  Sentry::SetConsent(scene.Settings().error_reporting_enabled);
+  if (open_project && proj_err_cb && proj_dsn_ctrl) {
+    open_project->SetCrashReportingEnabled(proj_err_cb->GetValue());
+    if (open_project->SetCrashReportingSentryDsn(
+            proj_dsn_ctrl->GetValue().ToStdString())) {
+      open_project->Save();
+    }
+  }
   scene.Rpc().ApplySettings();
   return true;
 }
@@ -1608,6 +1797,11 @@ const std::vector<ThirdPartyCredit>& GetThirdPartyCredits() {
       {"cxx", "MIT / Apache-2.0",
        "Safe interop between Rust and C++.\n"
        "Dual-licensed under the MIT and Apache 2.0 Licenses."},
+      {"Sentry Native SDK", "MIT License",
+       "Native crash and error reporting SDK.\n"
+       "Copyright (c) 2019 Sentry (https://sentry.io) and individual "
+       "contributors.\n"
+       "Licensed under the MIT License."},
       {"zlib", "zlib License",
        "General-purpose lossless data compression library."},
       {"Zstandard (zstd)", "BSD 3-Clause / GPLv2",
@@ -1972,6 +2166,17 @@ void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
   split->Add(list, 0, wxEXPAND | wxRIGHT, 8);
   split->Add(viewer, 1, wxEXPAND);
   root->Add(split, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+
+  auto* consent_note = new wxStaticText(
+      &dlg, wxID_ANY,
+      Sentry::HasConsent()
+          ? "Automatic crash & error reporting to Mercury is enabled (no "
+            "telemetry). Manage in File > Preferences > Crash Reporting."
+          : "Automatic crash & error reporting to Mercury is disabled. Manage "
+            "in File > Preferences > Crash Reporting.");
+  consent_note->SetForegroundColour(
+      wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  root->Add(consent_note, 0, wxLEFT | wxRIGHT | wxTOP, 10);
 
   auto* btns = new wxBoxSizer(wxHORIZONTAL);
   auto* copy_btn = new wxButton(&dlg, wxID_ANY, "Copy Report");

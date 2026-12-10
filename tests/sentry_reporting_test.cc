@@ -1,0 +1,200 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "debugger/sentry_reporting.h"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+#include "player/player.h"
+#include "project/project.h"
+
+namespace Mercury {
+namespace {
+
+namespace fs = std::filesystem;
+
+class EnvGuard {
+ public:
+  EnvGuard(const char* name, std::optional<std::string> value) : name_(name) {
+    if (const char* cur = std::getenv(name)) {
+      had_prev_ = true;
+      prev_ = cur;
+    }
+    Set(value);
+  }
+  ~EnvGuard() {
+    if (had_prev_) {
+      Set(prev_);
+    } else {
+      Set(std::nullopt);
+    }
+  }
+
+ private:
+  void Set(const std::optional<std::string>& value) {
+#if defined(_WIN32)
+    _putenv_s(name_.c_str(), value ? value->c_str() : "");
+#else
+    if (value) {
+      setenv(name_.c_str(), value->c_str(), 1);
+    } else {
+      unsetenv(name_.c_str());
+    }
+#endif
+  }
+
+  std::string name_;
+  bool had_prev_ = false;
+  std::string prev_;
+};
+
+TEST(SentryReportingTest, ValidatesDsnStrings) {
+  EXPECT_TRUE(Sentry::IsValidDsn(""));
+  EXPECT_TRUE(Sentry::IsValidDsn(Sentry::kEditorDefaultDsn));
+  EXPECT_TRUE(Sentry::IsValidDsn(Sentry::kGamesDefaultDsn));
+  EXPECT_TRUE(Sentry::IsValidDsn("http://abc123@localhost:9000/1"));
+
+  EXPECT_FALSE(Sentry::IsValidDsn("not-a-url"));
+  EXPECT_FALSE(Sentry::IsValidDsn("ftp://key@sentry.io/123"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://sentry.io/123"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://@sentry.io/123"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/123 extra"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/123\n"));
+}
+
+TEST(SentryReportingTest, ResolvesGameDsnWithMercuryDefaultAndOptOut) {
+  EXPECT_EQ(Sentry::ResolveGameDsn(true, ""),
+            std::string(Sentry::kGamesDefaultDsn));
+  EXPECT_EQ(Sentry::ResolveGameDsn(false, ""), "");
+  EXPECT_EQ(Sentry::ResolveGameDsn(false, "https://dev@example.com/42"), "");
+  EXPECT_EQ(Sentry::ResolveGameDsn(true, "  https://dev@example.com/42  "),
+            "https://dev@example.com/42");
+  EXPECT_EQ(Sentry::ResolveGameDsn(true, "invalid-dsn"), "");
+}
+
+TEST(SentryReportingTest, ResolvesEnvironment) {
+  EnvGuard g1("MERCURY_SENTRY_ENVIRONMENT", std::nullopt);
+  EnvGuard g2("SENTRY_ENVIRONMENT", std::nullopt);
+
+  EXPECT_EQ(Sentry::ResolveEnvironment("staging", "1.0.1"), "staging");
+  EXPECT_EQ(Sentry::ResolveEnvironment("", "1.0.1-dev.abc"), "development");
+  EXPECT_EQ(Sentry::ResolveEnvironment("", "dev"), "development");
+  EXPECT_EQ(Sentry::ResolveEnvironment("", "1.0.1"), "production");
+
+  EnvGuard g3("MERCURY_SENTRY_ENVIRONMENT", std::string("qa"));
+  EXPECT_EQ(Sentry::ResolveEnvironment("", "1.0.1"), "qa");
+}
+
+TEST(SentryReportingTest, RespectsOptOutEnvironmentVariables) {
+  {
+    EnvGuard g1("MERCURY_DISABLE_SENTRY", std::string("1"));
+    EnvGuard g2("DO_NOT_TRACK", std::nullopt);
+    EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+    EXPECT_TRUE(Sentry::IsDisabledByEnv());
+  }
+  {
+    EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+    EnvGuard g2("DO_NOT_TRACK", std::string("true"));
+    EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+    EXPECT_TRUE(Sentry::IsDisabledByEnv());
+  }
+  {
+    EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+    EnvGuard g2("DO_NOT_TRACK", std::nullopt);
+    EnvGuard g3("MERCURY_SENTRY_DSN", std::string(""));
+    EXPECT_TRUE(Sentry::IsDisabledByEnv());
+  }
+  {
+    EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+    EnvGuard g2("DO_NOT_TRACK", std::nullopt);
+    EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+    EXPECT_FALSE(Sentry::IsDisabledByEnv());
+  }
+}
+
+TEST(SentryReportingTest, ConsentRevocationBlocksCaptureWithoutNetwork) {
+  EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+  EnvGuard g2("DO_NOT_TRACK", std::nullopt);
+  EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+
+  const fs::path db_dir =
+      fs::temp_directory_path() / "mercury_sentry_unit_test_db";
+  std::error_code ec;
+  fs::remove_all(db_dir, ec);
+
+  Sentry::Config cfg;
+  // Local loopback placeholder DSN; consent is false so nothing is uploaded.
+  cfg.dsn = "http://testkey@127.0.0.1:9/1";
+  cfg.release = "mercury-test@1.0.1-dev";
+  cfg.environment = "test";
+  cfg.app_name = "mercury_test";
+  cfg.component = "test";
+  cfg.database_path = db_dir;
+  cfg.consent_given = false;
+
+  ASSERT_TRUE(Sentry::Init(cfg));
+  EXPECT_TRUE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::HasConsent());
+  EXPECT_FALSE(Sentry::CaptureError("test", "should not send without consent"));
+
+  Sentry::SetConsent(true);
+  EXPECT_TRUE(Sentry::HasConsent());
+  Sentry::SetConsent(false);
+  EXPECT_FALSE(Sentry::HasConsent());
+
+  Sentry::Shutdown();
+  EXPECT_FALSE(Sentry::IsInitialized());
+  fs::remove_all(db_dir, ec);
+}
+
+TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
+  const fs::path dir = fs::temp_directory_path() / "mercury_proj_sentry_test";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  const fs::path mproj = dir / "demo.mproj";
+
+  auto created = Project::Create(mproj, "Demo");
+  ASSERT_NE(created, nullptr);
+  // Opt-out by default: enabled = true, custom DSN empty (reports to Mercury).
+  EXPECT_TRUE(created->GetCrashReportingEnabled());
+  EXPECT_TRUE(created->GetCrashReportingSentryDsn().empty());
+
+  EXPECT_FALSE(created->SetCrashReportingSentryDsn("not-a-valid-dsn"));
+  EXPECT_TRUE(created->GetCrashReportingSentryDsn().empty());
+
+  const std::string custom =
+      "https://abcdef123456@o999999.ingest.us.sentry.io/123456";
+  EXPECT_TRUE(created->SetCrashReportingSentryDsn("  " + custom + "  "));
+  created->SetCrashReportingEnabled(false);
+  ASSERT_TRUE(created->Save());
+
+  std::string err;
+  auto loaded = Project::Load(mproj, &err);
+  ASSERT_NE(loaded, nullptr) << err;
+  EXPECT_FALSE(loaded->GetCrashReportingEnabled());
+  EXPECT_EQ(loaded->GetCrashReportingSentryDsn(), custom);
+
+  fs::remove_all(dir, ec);
+}
+
+TEST(SentryReportingTest, PlayerArgsParsesNoCrashReportingFlag) {
+  char arg0[] = "mercury_player";
+  char arg1[] = "--no-crash-reporting";
+  char* argv[] = {arg0, arg1};
+  const PlayerArgs parsed = ParsePlayerArgs(2, argv, false);
+  EXPECT_TRUE(parsed.no_crash_reporting);
+  EXPECT_TRUE(parsed.unknown_option.empty());
+  EXPECT_TRUE(parsed.option_error.empty());
+}
+
+}  // namespace
+}  // namespace Mercury

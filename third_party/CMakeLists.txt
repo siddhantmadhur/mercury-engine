@@ -116,6 +116,20 @@ add_subdirectory(tinyxml2 EXCLUDE_FROM_ALL)
 add_library(mercury_tinyxml2 ALIAS tinyxml2)
 
 # --------------------------------------------------------------------------
+# Sentry Native (error & crash reporting for Editor and Player; skipped on Web)
+# --------------------------------------------------------------------------
+
+if (NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sentry-native/CMakeLists.txt")
+    set(SENTRY_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(SENTRY_BACKEND "inproc" CACHE STRING "" FORCE)
+    set(SENTRY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SENTRY_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SENTRY_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    set(SENTRY_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(sentry-native EXCLUDE_FROM_ALL)
+endif ()
+
+# --------------------------------------------------------------------------
 # glfw
 # --------------------------------------------------------------------------
 

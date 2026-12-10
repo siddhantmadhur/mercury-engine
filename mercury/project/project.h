@@ -141,6 +141,17 @@ class Project {
   void SetPackageDescription(std::string description);
   std::string GetPackageIcon() const;
   void SetPackageIcon(std::string res_path);
+  // [crash_reporting] consensual opt-out Sentry crash & error reporting for
+  // games built from this project. When enabled is true (default) and
+  // sentry_dsn is empty, game crashes report to Mercury's default games Sentry
+  // project; setting sentry_dsn routes reports to the developer's own Sentry
+  // project instead.
+  bool GetCrashReportingEnabled() const;
+  void SetCrashReportingEnabled(bool enabled);
+  std::string GetCrashReportingSentryDsn() const;
+  // Returns false (and leaves the project unchanged) if dsn is non-empty and
+  // not a valid Sentry DSN URL.
+  bool SetCrashReportingSentryDsn(std::string dsn);
   // [build] output: a folder, absolute or relative to the root; empty if unset
   std::string GetBuildOutput() const;
   void SetBuildOutput(std::string path);

@@ -94,7 +94,7 @@ function(mercury_add_game TARGET)
         if (APPLE)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Vulkan::Vulkan Threads::Threads
+                    Vulkan::Vulkan Threads::Threads CURL::libcurl
                     "-framework AppKit" "-framework Cocoa"
                     "-framework CoreFoundation" "-framework IOKit"
                     "-framework Metal" "-framework QuartzCore" "-lobjc")
@@ -107,7 +107,7 @@ function(mercury_add_game TARGET)
         else ()
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS})
+                    Vulkan::Vulkan Threads::Threads CURL::libcurl ${CMAKE_DL_LIBS})
         endif ()
     endif ()
 

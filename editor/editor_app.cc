@@ -6,6 +6,7 @@
 
 #include "debugger/crash_reporter.h"
 #include "debugger/profiler.h"
+#include "debugger/sentry_reporting.h"
 #include "version.h"
 
 #include <wx/display.h>
@@ -110,6 +111,22 @@ MercuryEditorApp::~MercuryEditorApp() = default;
 
 bool MercuryEditorApp::OnInit() {
   Mercury::CrashReporter::Install("mercury_editor", MERCURY_VERSION_STRING);
+  {
+    Mercury::EditorSettings boot_settings;
+    boot_settings.Load();
+    Mercury::Sentry::Config sentry_cfg;
+    sentry_cfg.dsn = std::string(Mercury::Sentry::kEditorDefaultDsn);
+    sentry_cfg.release =
+        std::string("mercury-editor@") + MERCURY_VERSION_STRING;
+    sentry_cfg.environment =
+        Mercury::Sentry::ResolveEnvironment({}, MERCURY_VERSION_STRING);
+    sentry_cfg.app_name = "mercury_editor";
+    sentry_cfg.component = "editor";
+    sentry_cfg.database_path =
+        Mercury::EditorSettings::ConfigDir() / "sentry" / "editor";
+    sentry_cfg.consent_given = boot_settings.error_reporting_enabled;
+    Mercury::Sentry::Init(sentry_cfg);
+  }
   Mercury::cmake_build::EnsureMacOSGuiToolPath();
   wxInitAllImageHandlers();
   SetAppName("Mercury Editor");
@@ -193,6 +210,7 @@ int MercuryEditorApp::OnExit() {
   application_.reset();
   ClearEditorIconCache();
   ClearThemeCaches();
+  Mercury::Sentry::Shutdown();
   return wxApp::OnExit();
 }
 

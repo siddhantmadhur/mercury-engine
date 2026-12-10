@@ -10,20 +10,49 @@ import (
 	"os"
 
 	"git.smadhur.dev/mercury/cli/internal/cli"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 )
 
 func main() {
-	app := &cli.App{}
+	os.Exit(run())
+}
+
+func run() int {
+	_, _ = telemetry.Init(telemetry.Options{})
+	defer telemetry.Flush(telemetry.DefaultFlushTimeout)
+
+	defer func() {
+		if r := recover(); r != nil {
+			telemetry.Recover(r)
+			panic(r)
+		}
+	}()
+
+	app := &cli.App{
+		OnCommandStart: telemetry.SetCommand,
+	}
 	cmd := cli.NewRootCmd(app)
-	if err := cmd.Execute(); err != nil {
+	executedCmd, err := cmd.ExecuteC()
+	if err != nil {
+		tags := map[string]string{
+			"error_kind": "cli_error",
+		}
+		if executedCmd != nil {
+			tags["command"] = executedCmd.CommandPath()
+		}
+
 		var toolErr *cli.ToolError
 		if errors.As(err, &toolErr) {
+			tags["error_kind"] = "tool_error"
 			if !toolErr.AlreadyJSON {
 				fmt.Fprintln(os.Stderr, "error:", toolErr.Error())
 			}
 		} else {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
-		os.Exit(1)
+
+		telemetry.CaptureError(err, tags)
+		return 1
 	}
+	return 0
 }

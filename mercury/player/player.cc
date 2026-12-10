@@ -16,6 +16,7 @@
 #include "application/default_application.h"
 #include "debugger/crash_reporter.h"
 #include "debugger/debugger.h"
+#include "debugger/sentry_reporting.h"
 #include "version.h"
 #include "introspection/introspection.h"
 #include "os/filesystem.h"
@@ -40,7 +41,7 @@ void PrintUsage(const char* program) {
       "[--user-dir dir] [--dump-schema file] "
       "[--dump-engine-schema [file|-]] [--validate [--json]] "
       "[--inspect-asset res://asset] [--headless] [--frames N] "
-      "[--metal-hud]",
+      "[--metal-hud] [--no-crash-reporting]",
       program);
 }
 
@@ -166,6 +167,8 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
       args.headless = true;
     } else if (arg == "--metal-hud") {
       args.metal_hud = true;
+    } else if (arg == "--no-crash-reporting") {
+      args.no_crash_reporting = true;
     } else if (arg == "--version" || arg == "-V") {
       args.version = true;
     } else if (arg == "--help" || arg == "-h") {
@@ -293,6 +296,37 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   // Process-wide game hooks. They are created only for a real run: the
   // script-build and schema-dump paths above must not start a game's
   // subsystems.
+  Sentry::ScopedSession sentry_guard;
+  if (!headless && !parsed.no_crash_reporting) {
+    const std::string custom_dsn = project->GetCrashReportingSentryDsn();
+    const std::string effective_dsn =
+        Sentry::ResolveGameDsn(project->GetCrashReportingEnabled(), custom_dsn);
+    if (!effective_dsn.empty()) {
+      Sentry::Config sentry_cfg;
+      sentry_cfg.dsn = effective_dsn;
+      const std::string game_name = project->GetName();
+      const std::string game_ver = project->GetVersion();
+      sentry_cfg.release =
+          game_name.empty()
+              ? (std::string("mercury-player@") + MERCURY_VERSION_STRING)
+              : (game_name + "@" + game_ver);
+      sentry_cfg.environment =
+          Sentry::ResolveEnvironment({}, MERCURY_VERSION_STRING);
+      sentry_cfg.app_name = "mercury_player";
+      sentry_cfg.component = "player";
+      sentry_cfg.database_path =
+          CrashReporter::CrashDirectory().parent_path() / "sentry" / "player";
+      sentry_cfg.consent_given = true;
+      if (Sentry::Init(sentry_cfg)) {
+        Sentry::SetTag("game_name", game_name);
+        Sentry::SetTag("game_version", game_ver);
+        Sentry::SetTag("engine_version", MERCURY_VERSION_STRING);
+        Sentry::SetTag("report_target",
+                       custom_dsn.empty() ? "mercury" : "developer");
+      }
+    }
+  }
+
   std::vector<std::string_view> hook_args;
   hook_args.reserve(static_cast<size_t>(argc > 1 ? argc - 1 : 0));
   for (int i = 1; i < argc; i++) hook_args.emplace_back(argv[i]);

@@ -90,6 +90,8 @@ void EditorSettings::Load() {
         editor->properties.GetInt("rpc_port", 49152), 0, 65535));
     rpc_ephemeral = editor->properties.GetBool("rpc_ephemeral", true);
     rpc_allow_edits = editor->properties.GetBool("rpc_allow_edits", true);
+    error_reporting_enabled =
+        editor->properties.GetBool("error_reporting_enabled", true);
   }
   if (auto windows = document.Find("windows")) {
     show_hierarchy = windows->properties.GetBool("hierarchy", true);
@@ -215,6 +217,7 @@ bool EditorSettings::Save() const {
   editor.Set("rpc_port", static_cast<int64_t>(rpc_port));
   editor.Set("rpc_ephemeral", rpc_ephemeral);
   editor.Set("rpc_allow_edits", rpc_allow_edits);
+  editor.Set("error_reporting_enabled", error_reporting_enabled);
   mtext::Array projects;
   for (const auto& path : recent_projects) projects.emplace_back(path);
   document.Add("recent").properties.Set("projects", projects);

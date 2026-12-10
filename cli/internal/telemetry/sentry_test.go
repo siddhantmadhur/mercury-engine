@@ -1,0 +1,198 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"git.smadhur.dev/mercury/cli/internal/prompt"
+	"github.com/getsentry/sentry-go"
+)
+
+type mockTransport struct {
+	mu      sync.Mutex
+	events  []*sentry.Event
+	flushed bool
+}
+
+func (m *mockTransport) Configure(sentry.ClientOptions) {}
+
+func (m *mockTransport) SendEvent(event *sentry.Event) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, event)
+}
+
+func (m *mockTransport) Flush(time.Duration) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.flushed = true
+	return true
+}
+
+func (m *mockTransport) FlushWithContext(context.Context) bool {
+	return m.Flush(0)
+}
+
+func (m *mockTransport) Close() {}
+
+func (m *mockTransport) Events() []*sentry.Event {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*sentry.Event, len(m.events))
+	copy(out, m.events)
+	return out
+}
+
+func TestInitRespectsOptOutEnv(t *testing.T) {
+	defer Shutdown()
+
+	t.Setenv("MERCURY_DISABLE_SENTRY", "1")
+	ok, err := Init(Options{Transport: &mockTransport{}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ok || Enabled() {
+		t.Fatal("expected Sentry to be disabled when MERCURY_DISABLE_SENTRY=1")
+	}
+
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "true")
+	ok, err = Init(Options{Transport: &mockTransport{}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ok || Enabled() {
+		t.Fatal("expected Sentry to be disabled when DO_NOT_TRACK=true")
+	}
+
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("MERCURY_SENTRY_DSN", "")
+	ok, err = Init(Options{Transport: &mockTransport{}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ok || Enabled() {
+		t.Fatal("expected Sentry to be disabled when MERCURY_SENTRY_DSN is explicitly empty")
+	}
+}
+
+func TestCaptureErrorTagsAndIgnoresCancellations(t *testing.T) {
+	defer Shutdown()
+
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+	t.Setenv("MERCURY_TOKEN", "super-secret-bearer-token")
+
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		DSN:         DefaultSentryDSN,
+		Environment: "test",
+		Release:     "mercury-cli@1.0.1-test",
+		Transport:   tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
+	}
+
+	SetCommand("mercury editor ping")
+
+	// User cancellations must not be reported.
+	if id := CaptureError(prompt.ErrCancelled, nil); id != nil {
+		t.Fatalf("expected prompt.ErrCancelled to be ignored, got event %v", *id)
+	}
+	if id := CaptureError(context.Canceled, nil); id != nil {
+		t.Fatalf("expected context.Canceled to be ignored, got event %v", *id)
+	}
+
+	// Real errors should be reported with tags and redacted secrets.
+	boom := errors.New("rpc failed with token super-secret-bearer-token")
+	id := CaptureError(boom, map[string]string{"error_kind": "cli_error"})
+	if id == nil {
+		t.Fatal("expected non-nil event ID for captured error")
+	}
+	if !Flush(time.Second) {
+		t.Fatal("expected Flush to succeed")
+	}
+
+	events := tr.Events()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	ev := events[0]
+	if ev.Environment != "test" {
+		t.Errorf("unexpected environment: %q", ev.Environment)
+	}
+	if ev.Release != "mercury-cli@1.0.1-test" {
+		t.Errorf("unexpected release: %q", ev.Release)
+	}
+	if ev.Tags["component"] != "cli" {
+		t.Errorf("expected component=cli tag, got %q", ev.Tags["component"])
+	}
+	if ev.Tags["command"] != "mercury editor ping" {
+		t.Errorf("expected command tag, got %q", ev.Tags["command"])
+	}
+	if ev.Tags["error_kind"] != "cli_error" {
+		t.Errorf("expected error_kind=cli_error tag, got %q", ev.Tags["error_kind"])
+	}
+	if len(ev.Exception) == 0 {
+		t.Fatal("expected captured exception payload")
+	}
+	if strings.Contains(ev.Exception[0].Value, "super-secret-bearer-token") {
+		t.Errorf("expected MERCURY_TOKEN to be scrubbed, got %q", ev.Exception[0].Value)
+	}
+	if !strings.Contains(ev.Exception[0].Value, "[REDACTED]") {
+		t.Errorf("expected [REDACTED] marker in scrubbed error, got %q", ev.Exception[0].Value)
+	}
+}
+
+func TestRecoverCapturesPanic(t *testing.T) {
+	defer Shutdown()
+
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		DSN:       DefaultSentryDSN,
+		Transport: tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
+	}
+
+	SetCommand("mercury build")
+
+	var eventID *sentry.EventID
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				eventID = Recover(r)
+			}
+		}()
+		panic("unexpected nil deref")
+	}()
+
+	if eventID == nil {
+		t.Fatal("expected non-nil event ID for recovered panic")
+	}
+	events := tr.Events()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 panic event, got %d", len(events))
+	}
+	if events[0].Tags["mechanism"] != "panic" {
+		t.Errorf("expected mechanism=panic tag, got %q", events[0].Tags["mechanism"])
+	}
+	if events[0].Tags["command"] != "mercury build" {
+		t.Errorf("expected command=mercury build tag, got %q", events[0].Tags["command"])
+	}
+}

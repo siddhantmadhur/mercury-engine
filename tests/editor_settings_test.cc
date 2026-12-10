@@ -301,5 +301,19 @@ TEST(EditorSettingsTest, MigratesLegacyLoreWindowFlagToVcs) {
   EXPECT_FALSE(loaded.show_vcs);
 }
 
+TEST(EditorSettingsTest, PersistsErrorReportingConsentOptOut) {
+  ConfigEnvGuard env;
+
+  EditorSettings defaults;
+  EXPECT_TRUE(defaults.error_reporting_enabled);
+
+  defaults.error_reporting_enabled = false;
+  ASSERT_TRUE(defaults.Save());
+
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_FALSE(loaded.error_reporting_enabled);
+}
+
 }  // namespace
 }  // namespace Mercury

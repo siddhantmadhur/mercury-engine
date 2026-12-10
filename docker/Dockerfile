@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libglfw3-dev \
         libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
         libwayland-dev libxkbcommon-dev wayland-protocols \
-        libwxgtk3.2-dev \
+        libwxgtk3.2-dev libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # clang-format (the format job pins the LLVM 20 release from apt.llvm.org).

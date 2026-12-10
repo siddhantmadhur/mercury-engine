@@ -158,6 +158,9 @@ struct EditorSettings {
   bool rpc_ephemeral = true;
   // Whether RPC tools may change the project, the map, or the editor.
   bool rpc_allow_edits = true;
+  // Consensual, opt-out crash & error reporting for Mercury Editor (sends
+  // crashes and errors only; no analytics, tracing, or session telemetry).
+  bool error_reporting_enabled = true;
 
   // CLI-driven update check settings ([updates] in editor.cfg).
   bool auto_check_updates = true;

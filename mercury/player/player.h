@@ -55,6 +55,7 @@ struct PlayerArgs {
   bool json = false;
   bool headless = false;
   bool metal_hud = false;
+  bool no_crash_reporting = false;
   bool version = false;
   bool help = false;
   // The first unrecognised option, when `allow_unknown` is false. Empty when

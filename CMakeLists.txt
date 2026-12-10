@@ -237,6 +237,15 @@ target_link_libraries(mercury PRIVATE mercury_tomlplusplus)
 # keeps plain std::string results.
 target_link_libraries(mercury PRIVATE nlohmann_json::nlohmann_json)
 
+# Sentry Native stays private to the engine implementation so sentry.h never
+# leaks into Mercury's public SDK header surface.
+if (NOT EMSCRIPTEN AND TARGET sentry)
+    target_link_libraries(mercury PRIVATE sentry)
+    target_compile_definitions(mercury PRIVATE MERCURY_HAS_SENTRY=1)
+else ()
+    target_compile_definitions(mercury PRIVATE MERCURY_HAS_SENTRY=0)
+endif ()
+
 if (APPLE AND NOT EMSCRIPTEN)
     target_compile_options(mercury PRIVATE -Wno-deprecated-declarations)
     target_link_libraries(mercury PUBLIC
@@ -603,6 +612,7 @@ if (MERCURY_BUILD_TESTS)
             tests/reflection_test.cc
             tests/render_settings_test.cc
             tests/rust_bridge_test.cc
+            tests/sentry_reporting_test.cc
             tests/sparse_set_test.cc
             tests/test_paths.h
             tests/test_scripts.h
@@ -993,9 +1003,17 @@ else ()
         set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE "")
         set(MERCURY_SDK_TRAILING_RUST libmercury_rust.a)
     endif ()
+    set(MERCURY_SDK_SENTRY_ARCHIVE "")
+    if (TARGET sentry)
+        list(APPEND MERCURY_SDK_SENTRY_ARCHIVE libsentry.a)
+        if (TARGET unwind)
+            list(APPEND MERCURY_SDK_SENTRY_ARCHIVE libunwind.a)
+        endif ()
+    endif ()
     set(MERCURY_SDK_LIBRARY_NAMES
             libmercury.a
             ${MERCURY_SDK_RUST_AND_MERCURY_CYCLE}
+            ${MERCURY_SDK_SENTRY_ARCHIVE}
             libmercury_jolt.a
             libmercury_meshoptimizer.a
             libmercury_miniaudio.a
@@ -1153,6 +1171,10 @@ if (NOT EMSCRIPTEN)
             "include(CMakeFindDependencyMacro)\n"
             "find_dependency(Threads)\n"
             "find_dependency(Vulkan)\n")
+    if (UNIX)
+        file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
+                "find_dependency(CURL)\n")
+    endif ()
 endif ()
 file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
         "include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryWeb.cmake\")\n"

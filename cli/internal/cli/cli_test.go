@@ -514,3 +514,24 @@ func TestUpdateLocalFlagValidationAndCheck(t *testing.T) {
 		t.Fatalf("unexpected local check result: %+v", res)
 	}
 }
+
+func TestOnCommandStartHook(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	var started string
+	app := &App{
+		Stdout:       &stdout,
+		Stderr:       &stderr,
+		InstancesDir: t.TempDir(),
+		OnCommandStart: func(commandPath string) {
+			started = commandPath
+		},
+	}
+	cmd := NewRootCmd(app)
+	cmd.SetArgs([]string{"version"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("version failed: %v", err)
+	}
+	if started != "mercury version" {
+		t.Fatalf("expected OnCommandStart=%q, got %q", "mercury version", started)
+	}
+}

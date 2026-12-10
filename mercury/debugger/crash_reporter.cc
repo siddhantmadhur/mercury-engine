@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "debugger/profiler.h"
+#include "debugger/sentry_reporting.h"
 #include "os/filesystem.h"
 
 #if defined(_WIN32)
@@ -304,6 +305,8 @@ void TerminateHandler() {
     }
   }
   WriteReport("std::terminate", detail);
+  Sentry::CaptureError("std::terminate", detail);
+  Sentry::Flush(Sentry::kDefaultFlushTimeoutMs);
   std::abort();
 }
 
@@ -347,6 +350,8 @@ void SetContext(std::string_view project_name, std::string_view map_path) {
   auto& s = GetCrashState();
   CopyFixed(s.project.data(), s.project.size(), project_name);
   CopyFixed(s.map.data(), s.map.size(), map_path);
+  Sentry::SetTag("project", project_name.empty() ? "(none)" : project_name);
+  Sentry::SetTag("map", map_path.empty() ? "(none)" : map_path);
 }
 
 void RecordBreadcrumb(std::string_view message) {
@@ -355,6 +360,7 @@ void RecordBreadcrumb(std::string_view message) {
   const uint32_t idx = s.crumb_count.fetch_add(1, std::memory_order_relaxed);
   auto& slot = s.crumbs[idx % kMaxBreadcrumbs];
   CopyFixed(slot.data(), slot.size(), message);
+  Sentry::AddBreadcrumb("mercury", message);
 }
 
 fs::path WriteReport(std::string_view reason, std::string_view detail) {

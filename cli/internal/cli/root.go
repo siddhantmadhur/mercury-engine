@@ -32,6 +32,10 @@ type App struct {
 
 	// Test hook to override instance discovery directory.
 	InstancesDir string
+
+	// OnCommandStart is invoked before a resolved Cobra command runs, with the
+	// command path (e.g. "mercury editor ping") for error telemetry context.
+	OnCommandStart func(commandPath string)
 }
 
 // ToolError is returned when an editor RPC tool returns ok=false, allowing
@@ -69,6 +73,11 @@ func NewRootCmd(app *App) *cobra.Command {
 		Short:         "Mercury Engine CLI: launch and control the editor via gRPC, manage SDKs, setup, and updates",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			if app.OnCommandStart != nil {
+				app.OnCommandStart(cmd.CommandPath())
+			}
+		},
 	}
 	root.SetOut(app.Stdout)
 	root.SetErr(app.Stderr)

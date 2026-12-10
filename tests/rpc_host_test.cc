@@ -144,6 +144,7 @@ CliRunResult RunCliPumpingUi(const std::vector<std::string>& args,
 
   const std::vector<std::string> env = {
       "XDG_CONFIG_HOME=" + xdg_config_home.string(),
+      "MERCURY_DISABLE_SENTRY=1",
   };
   if (!proc.Start(full_args, {}, &error, env)) {
     ADD_FAILURE() << "failed to start mercury CLI: " << error;
@@ -445,8 +446,9 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
   // it.
   os::Process proc;
   std::string err;
-  ASSERT_TRUE(proc.Start({MERCURY_CLI_PATH, "editor", "ping", "--json"}, {},
-                         &err, {"XDG_CONFIG_HOME=" + config.string()}))
+  ASSERT_TRUE(proc.Start(
+      {MERCURY_CLI_PATH, "editor", "ping", "--json"}, {}, &err,
+      {"XDG_CONFIG_HOME=" + config.string(), "MERCURY_DISABLE_SENTRY=1"}))
       << err;
 
   const auto deadline =
@@ -473,8 +475,9 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
   // Now test shutdown while an async call is still open.
   AsyncPingGuard async_ping2;
   os::Process proc2;
-  ASSERT_TRUE(proc2.Start({MERCURY_CLI_PATH, "editor", "ping", "--json"}, {},
-                          &err, {"XDG_CONFIG_HOME=" + config.string()}))
+  ASSERT_TRUE(proc2.Start(
+      {MERCURY_CLI_PATH, "editor", "ping", "--json"}, {}, &err,
+      {"XDG_CONFIG_HOME=" + config.string(), "MERCURY_DISABLE_SENTRY=1"}))
       << err;
   const auto deadline2 =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);

@@ -394,7 +394,7 @@ func (r *runner) installApt() error {
 		"libvulkan-dev", "vulkan-validationlayers", "vulkan-tools", "spirv-tools",
 		"libx11-dev", "libxrandr-dev", "libxinerama-dev", "libxcursor-dev", "libxi-dev",
 		"libwayland-dev", "libxkbcommon-dev", "wayland-protocols",
-		"libwxgtk3.2-dev",
+		"libwxgtk3.2-dev", "libcurl4-openssl-dev",
 	)
 }
 

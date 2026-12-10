@@ -23,7 +23,7 @@ variables:
   # Bump BUILD_IMAGE_TAG whenever docker/Dockerfile changes. Runners use the
   # "if-not-present" pull policy, so a reused tag (like :latest) would keep running
   # jobs in the old cached image instead of the one build-image-job just pushed.
-  BUILD_IMAGE_TAG: "5"
+  BUILD_IMAGE_TAG: "6"
   BUILD_IMAGE: "$CI_REGISTRY_IMAGE/build-env:$BUILD_IMAGE_TAG"
 
 
@@ -151,6 +151,24 @@ ctest-build-job:
     LP_NUM_THREADS: "2"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - "**/*.c"
+        - "**/*.cc"
+        - "**/*.cpp"
+        - "**/*.cxx"
+        - "**/*.h"
+        - "**/*.hh"
+        - "**/*.hpp"
+        - "**/*.hxx"
+        - "**/*.inl"
+        - "**/*.m"
+        - "**/*.mm"
+        - "CMakeLists.txt"
+        - "**/CMakeLists.txt"
+        - "CMakePresets.json"
+        - "**/*.cmake"
+        - "**/*.cmake.in"
+        - "cmake/**/*"
   script:
     - mkdir -p "$CARGO_HOME" "$MERCURY_CARGO_TARGET_DIR" "$GOCACHE" "$GOMODCACHE"
     - bash -n scripts/install.sh
