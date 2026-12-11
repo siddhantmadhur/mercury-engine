@@ -316,6 +316,13 @@ bool PlaySession::StartGame() {
     environment.emplace_back("MTL_HUD_ENABLED");
   }
 #endif
+  if (!settings_.error_reporting_enabled) {
+    args.push_back("--no-crash-reporting");
+    environment.emplace_back("MERCURY_DISABLE_SENTRY=1");
+  } else {
+    // Keep Play-in-editor sessions separated from shipped production builds.
+    environment.emplace_back("MERCURY_SENTRY_ENVIRONMENT=editor-play");
+  }
   if (!Launch(args, Console::Source::kGame, environment)) return false;
   state_ = State::kRunning;
   return true;

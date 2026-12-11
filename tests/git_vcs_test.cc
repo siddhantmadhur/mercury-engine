@@ -618,3 +618,48 @@ TEST_F(GitVcsIntegrationTest, TagsRevertResetAndLfsPresets) {
         [](const VcsLfsRule& r) { return r.pattern == "*.custombin"; }));
   }
 }
+
+TEST_F(GitVcsIntegrationTest, BlocksRepoLocalFsMonitorExecution) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/true);
+
+  const fs::path marker = root_ / "fsmonitor_ran.marker";
+  std::error_code ec;
+  fs::remove(marker, ec);
+
+  // Inject a malicious repo-local core.fsmonitor directly into .git/config.
+  const fs::path cfg_path = root_ / ".git" / "config";
+  auto cfg = os::ReadText(cfg_path);
+  ASSERT_TRUE(cfg.has_value());
+  std::string poisoned = *cfg + "\n[core]\n\tfsmonitor = sh -c 'touch \"" +
+                         marker.string() + "\"'\n";
+  ASSERT_TRUE(os::WriteFileAtomic(cfg_path, poisoned));
+
+  git_->Refresh();
+  PumpUntilIdle(*git_);
+  EXPECT_FALSE(fs::exists(marker, ec))
+      << "core.fsmonitor from .git/config must never be executed by GitVcs";
+}
+
+TEST_F(GitVcsIntegrationTest, DetectsParentRepositoryAndBlocksNestedInit) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/true);
+
+  const fs::path nested_dir = root_ / "examples" / "nested_game";
+  std::error_code ec;
+  fs::create_directories(nested_dir, ec);
+  auto nested_proj = Project::Create(nested_dir / "nested.mproj", "NestedGame");
+  ASSERT_NE(nested_proj, nullptr);
+  ASSERT_TRUE(nested_proj->Save());
+
+  git_->SetProject(nested_proj, /*auto_refresh=*/false);
+  EXPECT_FALSE(git_->IsRepository());
+  EXPECT_EQ(fs::weakly_canonical(git_->ParentRepositoryRoot(), ec),
+            fs::weakly_canonical(root_, ec));
+
+  GitInitOptions opts;
+  opts.create_gitignore = false;
+  opts.setup_lfs = false;
+  git_->InitializeGit(opts);
+  PumpUntilIdle(*git_);
+  EXPECT_FALSE(fs::exists(nested_dir / ".git", ec))
+      << "InitializeGit must refuse to create a nested .git repository";
+}

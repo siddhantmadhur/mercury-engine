@@ -235,6 +235,7 @@ func Init(opts Options) (bool, error) {
 		Dsn:              dsn,
 		Release:          release,
 		Environment:      env,
+		ServerName:       "mercury-cli",
 		AttachStacktrace: true,
 		EnableTracing:    false,
 		Debug:            debug,
@@ -356,9 +357,6 @@ func resolveDSN(explicit string) string {
 	if raw, ok := os.LookupEnv("MERCURY_SENTRY_DSN"); ok {
 		return strings.TrimSpace(raw)
 	}
-	if raw := strings.TrimSpace(os.Getenv("SENTRY_DSN")); raw != "" {
-		return raw
-	}
 	return DefaultSentryDSN
 }
 
@@ -377,9 +375,6 @@ func resolveEnvironment(explicit string, info version.Info) string {
 	if raw := strings.TrimSpace(os.Getenv("MERCURY_SENTRY_ENVIRONMENT")); raw != "" {
 		return raw
 	}
-	if raw := strings.TrimSpace(os.Getenv("SENTRY_ENVIRONMENT")); raw != "" {
-		return raw
-	}
 	v := strings.ToLower(strings.TrimSpace(info.Version))
 	if v == "" || v == "dev" || strings.Contains(v, "-dev") {
 		return "development"
@@ -387,17 +382,35 @@ func resolveEnvironment(explicit string, info version.Info) string {
 	return "production"
 }
 
+func scrubString(s, token, home string) string {
+	if token != "" {
+		s = strings.ReplaceAll(s, token, "[REDACTED]")
+	}
+	if home != "" {
+		s = strings.ReplaceAll(s, home, "~")
+	}
+	return s
+}
+
 func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	if event == nil {
 		return nil
 	}
 	token := os.Getenv("MERCURY_TOKEN")
-	if token == "" {
+	home, _ := os.UserHomeDir()
+	home = strings.TrimRight(home, "/\\")
+	if token == "" && home == "" {
 		return event
 	}
-	event.Message = strings.ReplaceAll(event.Message, token, "[REDACTED]")
+	event.Message = scrubString(event.Message, token, home)
 	for i := range event.Exception {
-		event.Exception[i].Value = strings.ReplaceAll(event.Exception[i].Value, token, "[REDACTED]")
+		event.Exception[i].Value = scrubString(event.Exception[i].Value, token, home)
+	}
+	for i := range event.Breadcrumbs {
+		event.Breadcrumbs[i].Message = scrubString(event.Breadcrumbs[i].Message, token, home)
+	}
+	for k, v := range event.Tags {
+		event.Tags[k] = scrubString(v, token, home)
 	}
 	return event
 }

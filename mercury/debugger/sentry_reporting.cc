@@ -42,6 +42,58 @@ std::atomic<bool>& SessionActiveFlag() {
   return flag;
 }
 
+std::atomic<bool>& SuppressNextCrashFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
+std::string HomeDirString() {
+#if defined(_WIN32)
+  const char* home = std::getenv("USERPROFILE");
+#else
+  const char* home = std::getenv("HOME");
+#endif
+  if (!home || !*home) return {};
+  std::string h(home);
+  while (h.size() > 1 && (h.back() == '/' || h.back() == '\\')) {
+    h.pop_back();
+  }
+  return h;
+}
+
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+sentry_value_t OnCrashHook(const sentry_ucontext_t* /*uctx*/,
+                           sentry_value_t event, sentry_hint_t* /*hint*/,
+                           void* /*user_data*/) {
+  if (SuppressNextCrashFlag().exchange(false, std::memory_order_acq_rel)) {
+    sentry_value_decref(event);
+    return sentry_value_new_null();
+  }
+  return event;
+}
+
+sentry_value_t BeforeSendHook(sentry_value_t event, sentry_hint_t* /*hint*/,
+                              void* /*user_data*/) {
+  if (sentry_value_get_type(event) != SENTRY_VALUE_TYPE_OBJECT) return event;
+  sentry_value_t msg = sentry_value_get_by_key(event, "message");
+  if (sentry_value_get_type(msg) == SENTRY_VALUE_TYPE_OBJECT) {
+    sentry_value_t formatted = sentry_value_get_by_key(msg, "formatted");
+    if (sentry_value_get_type(formatted) == SENTRY_VALUE_TYPE_STRING) {
+      const char* raw = sentry_value_as_string(formatted);
+      if (raw && *raw) {
+        const std::string scrubbed = ScrubHomePath(raw);
+        if (scrubbed != raw) {
+          sentry_value_set_by_key(
+              msg, "formatted",
+              sentry_value_new_string_n(scrubbed.data(), scrubbed.size()));
+        }
+      }
+    }
+  }
+  return event;
+}
+#endif
+
 std::string Trim(std::string_view text) {
   size_t start = 0;
   while (start < text.size() &&
@@ -141,10 +193,6 @@ std::string ResolveEnvironment(std::string_view explicit_env,
     const std::string trimmed = Trim(env);
     if (!trimmed.empty()) return trimmed;
   }
-  if (const char* env = std::getenv("SENTRY_ENVIRONMENT")) {
-    const std::string trimmed = Trim(env);
-    if (!trimmed.empty()) return trimmed;
-  }
 
   const std::string lower_ver = ToLower(Trim(version));
   if (lower_ver.empty() || lower_ver == "dev" ||
@@ -152,6 +200,18 @@ std::string ResolveEnvironment(std::string_view explicit_env,
     return "development";
   }
   return "production";
+}
+
+std::string ScrubHomePath(std::string_view input) {
+  const std::string home = HomeDirString();
+  if (home.empty() || input.empty()) return std::string(input);
+  std::string out(input);
+  size_t pos = 0;
+  while ((pos = out.find(home, pos)) != std::string::npos) {
+    out.replace(pos, home.size(), "~");
+    pos += 1;
+  }
+  return out;
 }
 
 std::string ResolveGameDsn(bool enabled, std::string_view custom_dsn) {
@@ -211,6 +271,9 @@ bool Init(const Config& config) {
   sentry_options_set_traces_sample_rate(options, 0.0);
   sentry_options_set_attach_stacktrace(options, 1);
   sentry_options_set_shutdown_timeout(options, kDefaultFlushTimeoutMs);
+  sentry_options_set_before_send(options, &BeforeSendHook, nullptr);
+  sentry_options_set_on_crash(options, &OnCrashHook, nullptr);
+  SuppressNextCrashFlag().store(false, std::memory_order_release);
 
   const bool debug = config.debug || IsTruthyEnv("MERCURY_SENTRY_DEBUG");
   sentry_options_set_debug(options, debug ? 1 : 0);
@@ -277,7 +340,8 @@ bool IsInitialized() {
 void SetTag(std::string_view key, std::string_view value) {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   if (!InitializedFlag().load(std::memory_order_acquire) || key.empty()) return;
-  sentry_set_tag_n(key.data(), key.size(), value.data(), value.size());
+  const std::string scrubbed = ScrubHomePath(value);
+  sentry_set_tag_n(key.data(), key.size(), scrubbed.data(), scrubbed.size());
 #else
   (void)key;
   (void)value;
@@ -289,8 +353,9 @@ void AddBreadcrumb(std::string_view category, std::string_view message) {
   if (!InitializedFlag().load(std::memory_order_acquire) || message.empty()) {
     return;
   }
+  const std::string scrubbed = ScrubHomePath(message);
   sentry_value_t crumb = sentry_value_new_breadcrumb_n(
-      "default", 7, message.data(), message.size());
+      "default", 7, scrubbed.data(), scrubbed.size());
   if (!category.empty()) {
     sentry_value_set_by_key(
         crumb, "category",
@@ -309,9 +374,10 @@ bool CaptureError(std::string_view logger, std::string_view message) {
       !ConsentFlag().load(std::memory_order_acquire) || message.empty()) {
     return false;
   }
+  const std::string scrubbed = ScrubHomePath(message);
   sentry_value_t event = sentry_value_new_message_event_n(
-      SENTRY_LEVEL_ERROR, logger.data(), logger.size(), message.data(),
-      message.size());
+      SENTRY_LEVEL_ERROR, logger.data(), logger.size(), scrubbed.data(),
+      scrubbed.size());
   sentry_event_value_add_stacktrace(event, nullptr, 0);
   const sentry_uuid_t id = sentry_capture_event(event);
   return !sentry_uuid_is_nil(&id);
@@ -320,6 +386,10 @@ bool CaptureError(std::string_view logger, std::string_view message) {
   (void)message;
   return false;
 #endif
+}
+
+void SuppressNextSignalCrash() {
+  SuppressNextCrashFlag().store(true, std::memory_order_release);
 }
 
 bool Flush(uint64_t timeout_ms) {

@@ -64,7 +64,9 @@ func run() int {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
 
-		telemetry.CaptureError(err, tags)
+		if !cli.IsUsageError(err) {
+			telemetry.CaptureError(err, tags)
+		}
 		return 1
 	}
 	return 0

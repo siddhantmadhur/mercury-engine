@@ -47,6 +47,7 @@ class GitVcs : public VcsBackend {
                   bool auto_refresh = true) override;
   void Update() override;
   bool IsRepository() const override;
+  std::filesystem::path ParentRepositoryRoot() const override;
 
   bool IsBusy() const override { return runner_.IsBusy(); }
   bool IsLoaded() const override { return loaded_; }

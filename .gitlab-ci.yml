@@ -149,6 +149,7 @@ ctest-build-job:
     # (via CMakeLists.txt `check` target) so the main Ninja build uses all cores.
     MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
     LP_NUM_THREADS: "2"
+    MERCURY_DISABLE_SENTRY: "1"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
@@ -163,12 +164,24 @@ ctest-build-job:
         - "**/*.inl"
         - "**/*.m"
         - "**/*.mm"
+        - "**/*.rs"
+        - "Cargo.toml"
+        - "Cargo.lock"
         - "CMakeLists.txt"
         - "**/CMakeLists.txt"
         - "CMakePresets.json"
         - "**/*.cmake"
         - "**/*.cmake.in"
         - "cmake/**/*"
+        - "mercury/**/*"
+        - "editor/**/*"
+        - "examples/**/*"
+        - "tests/**/*"
+        - "scripts/**/*"
+        - "docker/**/*"
+        - ".gitlab-ci.yml"
+        - "third_party/**/*"
+        - ".gitmodules"
   script:
     - mkdir -p "$CARGO_HOME" "$MERCURY_CARGO_TARGET_DIR" "$GOCACHE" "$GOMODCACHE"
     - bash -n scripts/install.sh
@@ -178,6 +191,30 @@ ctest-build-job:
     - cmake --preset release
     - cmake --build --preset check
     - ccache --show-stats
+
+go-test-job:
+  tags: ['us-east-2b']
+  stage: build
+  image: $BUILD_IMAGE
+  needs:
+    - job: build-image-job
+      optional: true
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    GOCACHE: "$CI_PROJECT_DIR/.ci-cache/go-build"
+    GOMODCACHE: "$CI_PROJECT_DIR/.ci-cache/go-mod"
+    MERCURY_DISABLE_SENTRY: "1"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - "cli/**/*"
+        - "scripts/**/*"
+  script:
+    - mkdir -p "$GOCACHE" "$GOMODCACHE"
+    - bash -n scripts/install.sh
+    - go -C cli mod download
+    - go -C cli vet ./...
+    - go -C cli test ./...
 
 # ---------------------------------------------------------------- Tag Releases
 

@@ -566,3 +566,20 @@ func TestCLITelemetryCommand(t *testing.T) {
 		t.Fatalf("expected enabled=false after telemetry off, got: %s (%v)", out, err)
 	}
 }
+
+func TestCLIUsageErrorClassification(t *testing.T) {
+	_, _, err := runCLI(t, t.TempDir(), "--definitely-not-a-flag")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected unknown flag to be classified as UsageError, got: %v", err)
+	}
+
+	_, _, err = runCLI(t, t.TempDir(), "not-a-real-command")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected unknown command to be classified as UsageError, got: %v", err)
+	}
+
+	_, _, err = runCLI(t, t.TempDir(), "version", "extra-arg")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected extra arg error to be classified as UsageError, got: %v", err)
+	}
+}

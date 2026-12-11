@@ -6,9 +6,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
@@ -53,6 +55,50 @@ func (e *ToolError) Error() string {
 	return e.Message
 }
 
+// UsageError wraps CLI flag/argument usage errors so telemetry filters out
+// user typos instead of reporting them as bugs.
+type UsageError struct {
+	Err error
+}
+
+func (e *UsageError) Error() string {
+	if e.Err == nil {
+		return ""
+	}
+	return e.Err.Error()
+}
+
+func (e *UsageError) Unwrap() error { return e.Err }
+
+// IsUsageError reports whether err is a CLI syntax/flag/argument usage error
+// (e.g. unknown command, unknown flag, wrong arg count) rather than a runtime bug.
+func IsUsageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var usageErr *UsageError
+	if errors.As(err, &usageErr) {
+		return true
+	}
+	msg := err.Error()
+	for _, prefix := range []string{
+		"unknown command ",
+		"unknown flag: ",
+		"unknown shorthand flag: ",
+		"flag needs an argument: ",
+		"invalid argument ",
+		"accepts ",
+		"requires at least ",
+		"requires at most ",
+		"expected ",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // NewRootCmd constructs the root `mercury` Cobra command.
 func NewRootCmd(app *App) *cobra.Command {
 	if app == nil {
@@ -82,6 +128,9 @@ func NewRootCmd(app *App) *cobra.Command {
 	root.SetOut(app.Stdout)
 	root.SetErr(app.Stderr)
 	root.SetIn(app.Stdin)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return &UsageError{Err: err}
+	})
 
 	pf := root.PersistentFlags()
 	pf.BoolVar(&app.JSON, "json", app.JSON, "Output raw JSON instead of human-readable text")

@@ -41,7 +41,7 @@ If you opt in, Mercury Editor sends the following to Mercury's Sentry project (`
 | **Recent breadcrumbs** | Short internal editor status messages recorded right before a crash. | Provides context leading up to a crash. |
 | **Basic anonymous telemetry (Release Health)** | Session start/end status (healthy vs. crashed session). | Measures crash-free session rates per release. |
 | **App & system metadata** | Editor version / release tag, environment (`development` or `production`), operating system, OS version, and CPU architecture (`arm64` / `x86_64`). | Separates bugs by version and platform. |
-| **Open project & map names** | Short project name and active map `res://` path tag when a crash occurs. | Helps identify whether crashes happen in the launcher vs. an open map. |
+| **Open project & map names** | Short project name and active map `res://` path (or bare filename if outside `res://`; full local paths are never sent). | Helps identify whether crashes happen in the launcher vs. an open map. |
 
 ### B. Mercury CLI (`mercury`)
 
@@ -53,7 +53,7 @@ If you opt in, the `mercury` CLI sends the following to Mercury's Sentry project
 | **Command name** | The subcommand path that ran (for example, `mercury build` or `mercury editor ping`). **Raw arguments and flag values are never tagged.** | Shows which CLI command failed without leaking file paths or flags. |
 | **App & system metadata** | CLI version, git commit, Go runtime version, OS, and CPU architecture. | Identifies which CLI build had the bug. |
 
-As an extra safeguard, the CLI automatically scrubs the value of `MERCURY_TOKEN` (replacing it with `[REDACTED]`) before sending any event.
+As an extra safeguard, both the CLI and native components automatically scrub your home directory path (replacing it with `~`) before sending events, the CLI scrubs `MERCURY_TOKEN` (replacing it with `[REDACTED]`) and sets a generic server name (`mercury-cli`) instead of your machine hostname, and CLI typos (unknown flags/commands) are filtered out.
 
 ### C. Games Built With Mercury (`mercury_player` & Packaged Games)
 
@@ -87,7 +87,7 @@ Mercury does **not** collect or send:
   - Editor preference: `~/.config/mercury/editor.cfg` (`error_reporting_enabled`, `error_reporting_prompted`).
   - CLI preference: `~/.config/mercury/telemetry.json`.
   - Sentry local cache: `~/.config/mercury/sentry/`.
-- **Third-party processor (Sentry):** When you opt in, reports sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). Note that when your machine connects to Sentry over HTTPS, Sentry's servers necessarily see the standard network connection (such as IP address) to receive the request, and Sentry may derive coarse region/city metadata from it. See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
+- **Third-party processor (Sentry):** When you opt in, reports sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). **"Prevent storing of IP addresses" (`scrubIPAddresses`) is enabled** on all Mercury Sentry projects (`mercury`, `mercury-editor`, and `mercury-games`). See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
 
 ---
 

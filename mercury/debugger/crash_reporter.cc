@@ -305,8 +305,11 @@ void TerminateHandler() {
     }
   }
   WriteReport("std::terminate", detail);
-  Sentry::CaptureError("std::terminate", detail);
-  Sentry::Flush(Sentry::kDefaultFlushTimeoutMs);
+  if (Sentry::CaptureError("std::terminate", detail)) {
+    Sentry::Flush(Sentry::kDefaultFlushTimeoutMs);
+    // Avoid duplicate SIGABRT crash event from Sentry's inproc signal handler.
+    Sentry::SuppressNextSignalCrash();
+  }
   std::abort();
 }
 
@@ -351,7 +354,17 @@ void SetContext(std::string_view project_name, std::string_view map_path) {
   CopyFixed(s.project.data(), s.project.size(), project_name);
   CopyFixed(s.map.data(), s.map.size(), map_path);
   Sentry::SetTag("project", project_name.empty() ? "(none)" : project_name);
-  Sentry::SetTag("map", map_path.empty() ? "(none)" : map_path);
+  // Only report res:// paths or bare filenames to Sentry (never full OS paths).
+  std::string safe_map = "(none)";
+  if (!map_path.empty()) {
+    if (map_path.starts_with("res://")) {
+      safe_map = std::string(map_path);
+    } else {
+      safe_map = fs::path(map_path).filename().string();
+      if (safe_map.empty()) safe_map = "(local)";
+    }
+  }
+  Sentry::SetTag("map", safe_map);
 }
 
 void RecordBreadcrumb(std::string_view message) {

@@ -58,10 +58,13 @@ bool IsValidDsn(std::string_view dsn);
 bool IsDisabledByEnv();
 
 // Resolves the Sentry environment ("development" for dev builds, "production"
-// otherwise, unless overridden explicitly or via
-// MERCURY_SENTRY_ENVIRONMENT / SENTRY_ENVIRONMENT).
+// otherwise, unless overridden explicitly or via MERCURY_SENTRY_ENVIRONMENT).
 std::string ResolveEnvironment(std::string_view explicit_env,
                                std::string_view version);
+
+// Replaces the current user's home directory ($HOME / %USERPROFILE%) with "~"
+// so local usernames and personal paths are not sent in tags or breadcrumbs.
+std::string ScrubHomePath(std::string_view input);
 
 // Resolves the effective Sentry DSN for a game project: empty when disabled,
 // custom_dsn when provided by the developer, else kGamesDefaultDsn.
@@ -86,6 +89,11 @@ void AddBreadcrumb(std::string_view category, std::string_view message);
 // Captures an error event with a native stack trace when initialized and
 // consent has been granted. Returns true if an event was submitted.
 bool CaptureError(std::string_view logger, std::string_view message);
+
+// Suppresses the next signal crash event captured by the inproc handler (used
+// right before std::abort() in std::terminate after CaptureError already sent
+// the exception details, preventing duplicate events). Async-signal-safe.
+void SuppressNextSignalCrash();
 
 // Flushes buffered events up to timeout_ms milliseconds.
 bool Flush(uint64_t timeout_ms = kDefaultFlushTimeoutMs);

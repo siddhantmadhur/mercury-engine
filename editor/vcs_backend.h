@@ -253,6 +253,10 @@ class VcsBackend {
                           bool auto_refresh = true) = 0;
   virtual void Update() = 0;
   virtual bool IsRepository() const = 0;
+  // When the project itself is not a repository root, returns the enclosing
+  // parent repository root if one exists (e.g. a project inside a monorepo),
+  // or empty otherwise. Used to prevent accidentally initializing nested repos.
+  virtual std::filesystem::path ParentRepositoryRoot() const { return {}; }
   bool HasProject() const { return project_ != nullptr; }
   std::shared_ptr<Project> GetProject() const { return project_; }
 

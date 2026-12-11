@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -159,8 +160,22 @@ func TestCaptureErrorTagsAndIgnoresCancellations(t *testing.T) {
 		t.Fatalf("expected context.Canceled to be ignored, got event %v", *id)
 	}
 
-	// Real errors should be reported with tags and redacted secrets.
-	boom := errors.New("rpc failed with token super-secret-bearer-token")
+	// Generic SENTRY_DSN / SENTRY_ENVIRONMENT must not hijack Mercury CLI.
+	t.Setenv("SENTRY_DSN", "https://foreign@example.com/999")
+	t.Setenv("SENTRY_ENVIRONMENT", "foreign-env")
+	t.Setenv("MERCURY_SENTRY_DSN", "")
+	if got := resolveDSN(""); got != "" {
+		t.Fatalf("expected explicit empty MERCURY_SENTRY_DSN, got %q", got)
+	}
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+	if got := resolveDSN(""); got != DefaultSentryDSN {
+		t.Fatalf("expected DefaultSentryDSN, got %q", got)
+	}
+
+	// Real errors should be reported with tags, redacted secrets, scrubbed home
+	// directory, and fixed ServerName (no machine hostname).
+	home, _ := os.UserHomeDir()
+	boom := errors.New("rpc failed at " + home + "/secret-project with token super-secret-bearer-token")
 	id := CaptureError(boom, map[string]string{"error_kind": "cli_error"})
 	if id == nil {
 		t.Fatal("expected non-nil event ID for captured error")
@@ -174,6 +189,9 @@ func TestCaptureErrorTagsAndIgnoresCancellations(t *testing.T) {
 		t.Fatalf("expected 1 event, got %d", len(events))
 	}
 	ev := events[0]
+	if ev.ServerName != "mercury-cli" {
+		t.Errorf("expected fixed ServerName=mercury-cli, got %q", ev.ServerName)
+	}
 	if ev.Environment != "test" {
 		t.Errorf("unexpected environment: %q", ev.Environment)
 	}
@@ -197,6 +215,12 @@ func TestCaptureErrorTagsAndIgnoresCancellations(t *testing.T) {
 	}
 	if !strings.Contains(ev.Exception[0].Value, "[REDACTED]") {
 		t.Errorf("expected [REDACTED] marker in scrubbed error, got %q", ev.Exception[0].Value)
+	}
+	if home != "" && strings.Contains(ev.Exception[0].Value, home) {
+		t.Errorf("expected home directory %q to be scrubbed, got %q", home, ev.Exception[0].Value)
+	}
+	if home != "" && !strings.Contains(ev.Exception[0].Value, "~/secret-project") {
+		t.Errorf("expected scrubbed home path ~/secret-project, got %q", ev.Exception[0].Value)
 	}
 }
 

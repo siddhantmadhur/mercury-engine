@@ -573,108 +573,132 @@ void VcsPanel::RebuildUi() {
     s->Add(hdr_row, 0, wxEXPAND | wxBOTTOM, 6);
 
     if (active->Id() == "git") {
-      auto* desc = new wxStaticText(
-          init_panel_, wxID_ANY,
-          "No .git repository was found in this project folder.");
-      desc->SetForegroundColour(
-          wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
-      s->Add(desc, 0, wxBOTTOM, 10);
+      if (const fs::path parent_repo = active->ParentRepositoryRoot();
+          !parent_repo.empty()) {
+        auto* desc = new wxStaticText(
+            init_panel_, wxID_ANY,
+            "This project is already inside a parent Git repository:\n" +
+                wxString::FromUTF8(parent_repo.string()) +
+                "\n\nInitializing a nested repository here is disabled to "
+                "prevent embedded repositories. Manage Git from the parent "
+                "repository root.");
+        desc->Wrap(360);
+        desc->SetForegroundColour(
+            wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+        s->Add(desc, 0, wxBOTTOM, 10);
 
-      auto* grid = new wxFlexGridSizer(2, 6, 10);
-      grid->AddGrowableCol(1, 1);
+        auto* opt_btn = new wxButton(init_panel_, wxID_ANY, "Options...");
+        opt_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+          if (VcsBackend* b = vcs_.Active()) {
+            ShowGitOptionsModal(this, scene_, *b);
+          }
+        });
+        s->Add(opt_btn, 0);
+      } else {
+        auto* desc = new wxStaticText(
+            init_panel_, wxID_ANY,
+            "No .git repository was found in this project folder.");
+        desc->SetForegroundColour(
+            wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+        s->Add(desc, 0, wxBOTTOM, 10);
 
-      grid->Add(new wxStaticText(init_panel_, wxID_ANY, "Default Branch:"), 0,
-                wxALIGN_CENTER_VERTICAL);
-      git_init_branch_ = new wxTextCtrl(init_panel_, wxID_ANY, "main");
-      grid->Add(git_init_branch_, 1, wxEXPAND);
+        auto* grid = new wxFlexGridSizer(2, 6, 10);
+        grid->AddGrowableCol(1, 1);
 
-      grid->Add(new wxStaticText(init_panel_, wxID_ANY, "Remote (optional):"),
-                0, wxALIGN_CENTER_VERTICAL);
-      auto* rem_row = new wxBoxSizer(wxHORIZONTAL);
-      git_init_remote_name_ = new wxTextCtrl(init_panel_, wxID_ANY, "origin",
-                                             wxDefaultPosition, wxSize(90, -1));
-      git_init_remote_url_ = new wxTextCtrl(init_panel_, wxID_ANY);
-      git_init_remote_url_->SetHint(
-          "https://host/group/repo.git or git@host:group/repo.git");
-      rem_row->Add(git_init_remote_name_, 0, wxRIGHT, 6);
-      rem_row->Add(git_init_remote_url_, 1, wxEXPAND);
-      grid->Add(rem_row, 1, wxEXPAND);
-      s->Add(grid, 0, wxEXPAND | wxBOTTOM, 10);
+        grid->Add(new wxStaticText(init_panel_, wxID_ANY, "Default Branch:"), 0,
+                  wxALIGN_CENTER_VERTICAL);
+        git_init_branch_ = new wxTextCtrl(init_panel_, wxID_ANY, "main");
+        grid->Add(git_init_branch_, 1, wxEXPAND);
 
-      git_init_gitignore_ = new wxCheckBox(
-          init_panel_, wxID_ANY,
-          "Create Mercury .gitignore (.mercury/, build/, Builds/, IDE files)");
-      git_init_gitignore_->SetValue(true);
-      s->Add(git_init_gitignore_, 0, wxBOTTOM, 4);
+        grid->Add(new wxStaticText(init_panel_, wxID_ANY, "Remote (optional):"),
+                  0, wxALIGN_CENTER_VERTICAL);
+        auto* rem_row = new wxBoxSizer(wxHORIZONTAL);
+        git_init_remote_name_ = new wxTextCtrl(
+            init_panel_, wxID_ANY, "origin", wxDefaultPosition, wxSize(90, -1));
+        git_init_remote_url_ = new wxTextCtrl(init_panel_, wxID_ANY);
+        git_init_remote_url_->SetHint(
+            "https://host/group/repo.git or git@host:group/repo.git");
+        rem_row->Add(git_init_remote_name_, 0, wxRIGHT, 6);
+        rem_row->Add(git_init_remote_url_, 1, wxEXPAND);
+        grid->Add(rem_row, 1, wxEXPAND);
+        s->Add(grid, 0, wxEXPAND | wxBOTTOM, 10);
 
-      const wxString lfs_label =
-          active->IsLfsAvailable()
-              ? wxString::Format(
-                    "Initialize Git LFS & game asset .gitattributes (%s)",
-                    wxString::FromUTF8(active->LfsVersion()))
-              : wxString(
-                    "Write game asset .gitattributes (install git-lfs to "
-                    "enable LFS)");
-      git_init_lfs_ = new wxCheckBox(init_panel_, wxID_ANY, lfs_label);
-      git_init_lfs_->SetValue(active->IsLfsAvailable());
-      s->Add(git_init_lfs_, 0, wxBOTTOM, 4);
+        git_init_gitignore_ =
+            new wxCheckBox(init_panel_, wxID_ANY,
+                           "Create Mercury .gitignore (.mercury/, build/, "
+                           "Builds/, IDE files)");
+        git_init_gitignore_->SetValue(true);
+        s->Add(git_init_gitignore_, 0, wxBOTTOM, 4);
 
-      git_init_lfs_lockable_ = new wxCheckBox(
-          init_panel_, wxID_ANY,
-          "Mark tracked binary assets lockable (read-only until locked)");
-      git_init_lfs_lockable_->SetValue(true);
-      git_init_lfs_lockable_->Enable(git_init_lfs_->GetValue());
-      s->Add(git_init_lfs_lockable_, 0, wxLEFT | wxBOTTOM, 18);
+        const wxString lfs_label =
+            active->IsLfsAvailable()
+                ? wxString::Format(
+                      "Initialize Git LFS & game asset .gitattributes (%s)",
+                      wxString::FromUTF8(active->LfsVersion()))
+                : wxString(
+                      "Write game asset .gitattributes (install git-lfs to "
+                      "enable LFS)");
+        git_init_lfs_ = new wxCheckBox(init_panel_, wxID_ANY, lfs_label);
+        git_init_lfs_->SetValue(active->IsLfsAvailable());
+        s->Add(git_init_lfs_, 0, wxBOTTOM, 4);
 
-      git_init_lockable_scenes_ = new wxCheckBox(
-          init_panel_, wxID_ANY,
-          "Mark Mercury scenes & prefabs (.mmap, .mprefab, .manim) lockable");
-      git_init_lockable_scenes_->SetValue(false);
-      git_init_lockable_scenes_->Enable(git_init_lfs_->GetValue());
-      s->Add(git_init_lockable_scenes_, 0, wxLEFT | wxBOTTOM, 18);
+        git_init_lfs_lockable_ = new wxCheckBox(
+            init_panel_, wxID_ANY,
+            "Mark tracked binary assets lockable (read-only until locked)");
+        git_init_lfs_lockable_->SetValue(true);
+        git_init_lfs_lockable_->Enable(git_init_lfs_->GetValue());
+        s->Add(git_init_lfs_lockable_, 0, wxLEFT | wxBOTTOM, 18);
 
-      git_init_lfs_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        const bool en = git_init_lfs_->GetValue();
-        git_init_lfs_lockable_->Enable(en);
-        git_init_lockable_scenes_->Enable(en);
-      });
+        git_init_lockable_scenes_ = new wxCheckBox(
+            init_panel_, wxID_ANY,
+            "Mark Mercury scenes & prefabs (.mmap, .mprefab, .manim) lockable");
+        git_init_lockable_scenes_->SetValue(false);
+        git_init_lockable_scenes_->Enable(git_init_lfs_->GetValue());
+        s->Add(git_init_lockable_scenes_, 0, wxLEFT | wxBOTTOM, 18);
 
-      git_init_initial_commit_ =
-          new wxCheckBox(init_panel_, wxID_ANY, "Create initial commit");
-      git_init_initial_commit_->SetValue(false);
-      s->Add(git_init_initial_commit_, 0, wxBOTTOM, 8);
+        git_init_lfs_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+          const bool en = git_init_lfs_->GetValue();
+          git_init_lfs_lockable_->Enable(en);
+          git_init_lockable_scenes_->Enable(en);
+        });
 
-      init_err_ = new wxStaticText(init_panel_, wxID_ANY, wxEmptyString);
-      init_err_->SetFont(init_err_->GetFont().Bold());
-      s->Add(init_err_, 0, wxBOTTOM, 8);
+        git_init_initial_commit_ =
+            new wxCheckBox(init_panel_, wxID_ANY, "Create initial commit");
+        git_init_initial_commit_->SetValue(false);
+        s->Add(git_init_initial_commit_, 0, wxBOTTOM, 8);
 
-      auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
-      auto* init_btn =
-          new wxButton(init_panel_, wxID_ANY, "Initialize Git Repository");
-      init_btn->SetName("vcs_git_init_btn");
-      init_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        if (VcsBackend* b = vcs_.Active()) {
-          GitInitOptions opts;
-          opts.default_branch = git_init_branch_->GetValue().ToStdString();
-          opts.remote_name = git_init_remote_name_->GetValue().ToStdString();
-          opts.remote_url = git_init_remote_url_->GetValue().ToStdString();
-          opts.create_gitignore = git_init_gitignore_->GetValue();
-          opts.setup_lfs = git_init_lfs_->GetValue();
-          opts.lfs_lockable = git_init_lfs_lockable_->GetValue();
-          opts.lockable_scenes = git_init_lockable_scenes_->GetValue();
-          opts.initial_commit = git_init_initial_commit_->GetValue();
-          b->InitializeGit(opts);
-        }
-      });
-      auto* opt_btn = new wxButton(init_panel_, wxID_ANY, "Options...");
-      opt_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        if (VcsBackend* b = vcs_.Active()) {
-          ShowGitOptionsModal(this, scene_, *b);
-        }
-      });
-      btn_row->Add(init_btn, 0, wxRIGHT, 8);
-      btn_row->Add(opt_btn, 0);
-      s->Add(btn_row, 0);
+        init_err_ = new wxStaticText(init_panel_, wxID_ANY, wxEmptyString);
+        init_err_->SetFont(init_err_->GetFont().Bold());
+        s->Add(init_err_, 0, wxBOTTOM, 8);
+
+        auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
+        auto* init_btn =
+            new wxButton(init_panel_, wxID_ANY, "Initialize Git Repository");
+        init_btn->SetName("vcs_git_init_btn");
+        init_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+          if (VcsBackend* b = vcs_.Active()) {
+            GitInitOptions opts;
+            opts.default_branch = git_init_branch_->GetValue().ToStdString();
+            opts.remote_name = git_init_remote_name_->GetValue().ToStdString();
+            opts.remote_url = git_init_remote_url_->GetValue().ToStdString();
+            opts.create_gitignore = git_init_gitignore_->GetValue();
+            opts.setup_lfs = git_init_lfs_->GetValue();
+            opts.lfs_lockable = git_init_lfs_lockable_->GetValue();
+            opts.lockable_scenes = git_init_lockable_scenes_->GetValue();
+            opts.initial_commit = git_init_initial_commit_->GetValue();
+            b->InitializeGit(opts);
+          }
+        });
+        auto* opt_btn = new wxButton(init_panel_, wxID_ANY, "Options...");
+        opt_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+          if (VcsBackend* b = vcs_.Active()) {
+            ShowGitOptionsModal(this, scene_, *b);
+          }
+        });
+        btn_row->Add(init_btn, 0, wxRIGHT, 8);
+        btn_row->Add(opt_btn, 0);
+        s->Add(btn_row, 0);
+      }
     } else {
       // Lore initialization form
       auto* desc = new wxStaticText(

@@ -17,6 +17,11 @@ function(_mercury_detect_layout_version MPROJ_FILE OUT_VAR)
             set(_LAYOUT_VER "${CMAKE_MATCH_2}")
         endif ()
     endif ()
+    if (_LAYOUT_VER GREATER 2)
+        message(FATAL_ERROR
+                "${MPROJ_FILE}: project layout_version ${_LAYOUT_VER} is newer "
+                "than this version of Mercury supports (max: 2); please upgrade Mercury")
+    endif ()
     set(${OUT_VAR} "${_LAYOUT_VER}" PARENT_SCOPE)
 endfunction()
 

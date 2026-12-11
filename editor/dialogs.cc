@@ -777,9 +777,18 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
                           100.0f);
   project->SetRenderFsrSharpness(
       static_cast<float>(sharpness_slider->GetValue()) / 100.0f);
-  project->SetCrashReportingEnabled(build_crash_cb->GetValue());
-  (void)project->SetCrashReportingSentryDsn(
+  const bool build_crash_enabled = build_crash_cb->GetValue();
+  project->SetCrashReportingEnabled(build_crash_enabled);
+  const bool build_dsn_ok = project->SetCrashReportingSentryDsn(
       build_dsn_ctrl->GetValue().ToStdString());
+  if (build_crash_enabled && !build_dsn_ok) {
+    wxMessageBox(
+        "The custom Sentry DSN is invalid. Enter a valid Sentry DSN "
+        "(e.g. https://<key>@o<org>.ingest.sentry.io/<id>) or leave it empty "
+        "before building.",
+        "Build & Package", wxOK | wxICON_ERROR, parent);
+    return false;
+  }
   if (!project->Save()) {
     wxMessageBox(
         "Could not save the build and rendering options to the "
@@ -1286,11 +1295,19 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   scene.Settings().Save();
   Sentry::SetConsent(scene.Settings().error_reporting_enabled);
   if (open_project && proj_err_cb && proj_dsn_ctrl) {
-    open_project->SetCrashReportingEnabled(proj_err_cb->GetValue());
-    if (open_project->SetCrashReportingSentryDsn(
-            proj_dsn_ctrl->GetValue().ToStdString())) {
-      open_project->Save();
+    const bool proj_enabled = proj_err_cb->GetValue();
+    open_project->SetCrashReportingEnabled(proj_enabled);
+    const bool dsn_ok = open_project->SetCrashReportingSentryDsn(
+        proj_dsn_ctrl->GetValue().ToStdString());
+    if (proj_enabled && !dsn_ok) {
+      wxMessageBox(
+          "The custom Sentry DSN is invalid and was not saved. Enter a valid "
+          "Sentry DSN or leave it empty.",
+          "Crash Reporting", wxOK | wxICON_WARNING, parent);
     }
+    // Always persist the enabled/disabled toggle even if an invalid leftover
+    // DSN remained in the disabled field.
+    open_project->Save();
   }
   scene.Rpc().ApplySettings();
   return true;

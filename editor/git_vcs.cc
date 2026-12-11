@@ -138,8 +138,20 @@ GitVcs::GitVcs(Console& console, EditorSettings& settings)
             VcsProcessRunner::CommandSpec spec;
             spec.executable =
                 VcsFindSafeExecutable(settings_.git_executable, "git", root);
-            spec.prefix_args = {"--no-pager", "-c", "color.ui=never", "-c",
-                                "core.quotepath=false"};
+#if defined(_WIN32)
+            constexpr const char* kDisabledHooksPath = "core.hooksPath=NUL";
+#else
+            constexpr const char* kDisabledHooksPath =
+                "core.hooksPath=/dev/null";
+#endif
+            // Harden against untrusted repo-local .git/config (e.g.
+            // core.fsmonitor, hooks, ext:: remotes, external diff drivers).
+            spec.prefix_args = {
+                "--no-pager",           "-c", "color.ui=never",           "-c",
+                "core.quotepath=false", "-c", "core.fsmonitor=false",     "-c",
+                kDisabledHooksPath,     "-c", "protocol.ext.allow=never", "-c",
+                "diff.external=",
+            };
             spec.environment = {"GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat",
                                 "PAGER=cat"};
             spec.display_name = "git";
@@ -148,7 +160,8 @@ GitVcs::GitVcs(Console& console, EditorSettings& settings)
                 "to the git executable in Options";
             return spec;
           },
-          [this]() { BumpRevision(); }, {}) {}
+          [this]() { BumpRevision(); }, {}) {
+}
 
 GitVcs::~GitVcs() = default;
 
@@ -218,6 +231,22 @@ bool GitVcs::IsRepository() const {
   std::error_code ec;
   const fs::path dot_git = project_->GetRoot() / ".git";
   return fs::is_directory(dot_git, ec) || fs::is_regular_file(dot_git, ec);
+}
+
+fs::path GitVcs::ParentRepositoryRoot() const {
+  if (!project_ || IsRepository()) return {};
+  std::error_code ec;
+  fs::path cur = project_->GetRoot().parent_path();
+  while (!cur.empty()) {
+    const fs::path dot_git = cur / ".git";
+    if (fs::is_directory(dot_git, ec) || fs::is_regular_file(dot_git, ec)) {
+      return cur;
+    }
+    const fs::path next = cur.parent_path();
+    if (next == cur) break;
+    cur = next;
+  }
+  return {};
 }
 
 void GitVcs::Update() { runner_.Update(); }
@@ -530,6 +559,13 @@ bool GitVcs::WriteMergedGitAttributes(bool lockable_binaries,
 
 void GitVcs::InitializeGit(const GitInitOptions& options) {
   if (!project_) return;
+  if (const fs::path parent = ParentRepositoryRoot(); !parent.empty()) {
+    console_.Add(Console::Level::kWarning, Console::Source::kGit,
+                 "Refusing to initialize a nested Git repository: project is "
+                 "already inside parent repository " +
+                     parent.string());
+    return;
+  }
   const std::string branch = VcsIsSafeArgToken(VcsTrim(options.default_branch))
                                  ? VcsTrim(options.default_branch)
                                  : "main";

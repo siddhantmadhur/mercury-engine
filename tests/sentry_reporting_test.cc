@@ -82,15 +82,28 @@ TEST(SentryReportingTest, ResolvesGameDsnWithMercuryDefaultAndOptOut) {
 
 TEST(SentryReportingTest, ResolvesEnvironment) {
   EnvGuard g1("MERCURY_SENTRY_ENVIRONMENT", std::nullopt);
-  EnvGuard g2("SENTRY_ENVIRONMENT", std::nullopt);
+  EnvGuard g2("SENTRY_ENVIRONMENT", std::string("foreign-app"));
 
   EXPECT_EQ(Sentry::ResolveEnvironment("staging", "1.0.1"), "staging");
   EXPECT_EQ(Sentry::ResolveEnvironment("", "1.0.1-dev.abc"), "development");
   EXPECT_EQ(Sentry::ResolveEnvironment("", "dev"), "development");
+  // Generic SENTRY_ENVIRONMENT must be ignored so host env vars don't leak.
   EXPECT_EQ(Sentry::ResolveEnvironment("", "1.0.1"), "production");
 
   EnvGuard g3("MERCURY_SENTRY_ENVIRONMENT", std::string("qa"));
   EXPECT_EQ(Sentry::ResolveEnvironment("", "1.0.1"), "qa");
+}
+
+TEST(SentryReportingTest, ScrubsHomeDirectoryFromPaths) {
+#if defined(_WIN32)
+  EnvGuard home_guard("USERPROFILE", std::string("C:\\Users\\alice"));
+  EXPECT_EQ(Sentry::ScrubHomePath("failed at C:\\Users\\alice\\proj\\a.mmap"),
+            "failed at ~\\proj\\a.mmap");
+#else
+  EnvGuard home_guard("HOME", std::string("/Users/alice"));
+  EXPECT_EQ(Sentry::ScrubHomePath("failed at /Users/alice/proj/a.mmap"),
+            "failed at ~/proj/a.mmap");
+#endif
 }
 
 TEST(SentryReportingTest, RespectsOptOutEnvironmentVariables) {
@@ -183,6 +196,14 @@ TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
   ASSERT_NE(loaded, nullptr) << err;
   EXPECT_TRUE(loaded->GetCrashReportingEnabled());
   EXPECT_EQ(loaded->GetCrashReportingSentryDsn(), custom);
+
+  // Disabling must persist even if an invalid DSN update is rejected (#579).
+  loaded->SetCrashReportingEnabled(false);
+  EXPECT_FALSE(loaded->SetCrashReportingSentryDsn("not-valid"));
+  ASSERT_TRUE(loaded->Save());
+  auto reloaded = Project::Load(mproj, &err);
+  ASSERT_NE(reloaded, nullptr) << err;
+  EXPECT_FALSE(reloaded->GetCrashReportingEnabled());
 
   fs::remove_all(dir, ec);
 }
