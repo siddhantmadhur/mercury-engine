@@ -2,45 +2,45 @@
 
 [TOC]
 
-%Mercury gameplay, scene systems, and editor tools are all written in C++20.
-Game code in `Source/` (or `src/` in legacy v1 projects) links directly into your project executable via
-`mercury_add_game`, while optional editor tools in `Extensions/` (or `system/` in v1) compile as
-reloadable dynamic modules loaded by the editor.
+Gameplay code, scene systems, and editor extensions are written in C++20. Sources in `Source/`
+(or `src/` in legacy v1 projects) link into the game executable via `mercury_add_game`. Optional
+editor tools in `Extensions/` (or `system/` in v1) build as reloadable dynamic modules loaded by
+the editor.
 
-## Core Engine Layers {#cpp_layers}
+## Engine Layers {#cpp_layers}
 
 | Type | Responsibility |
 |---|---|
 | @ref Mercury::Application | Platform window (GLFW), input polling, frame loop, and fixed-step ticking. |
 | @ref Mercury::FilamentApplication | Filament/Vulkan renderer implementation (`Mercury::DefaultApplication` alias). |
-| @ref Mercury::GameScene | Contract between game state and renderer (never touches Vulkan/GLFW directly). |
-| @ref Mercury::MapScene | Loads a `.mmap`, owns physics/UI/audio, and drives registered behaviours and systems. |
-| @ref Mercury::Project &amp; @ref Mercury::AssetDatabase | `.mproj` configuration, `res://` resolution, and `.masset` caching. |
+| @ref Mercury::GameScene | Interface between game state and renderer (no direct Vulkan or GLFW calls). |
+| @ref Mercury::MapScene | Loads a `.mmap`, owns physics, UI, and audio, and ticks registered behaviours and systems. |
+| @ref Mercury::Project &amp; @ref Mercury::AssetDatabase | `.mproj` settings, `res://` resolution, and `.masset` caching. |
 | @ref Mercury::Behaviour / @ref Mercury::System | Per-node component scripts (`MERCURY_SCRIPT`) and per-scene subsystems (`MERCURY_SYSTEM`). |
 
-Include headers relative to `mercury/`, e.g. `#include <scripting/behaviour.h>`,
-`#include <scene/map_scene.h>`, `#include <storage/user_storage.h>`.
+Include headers relative to `mercury/`, for example `#include <scripting/behaviour.h>`,
+`#include <scene/map_scene.h>`, and `#include <storage/user_storage.h>`.
 
 ## Per-Node Behaviours {#cpp_behaviour}
 
-Derive from @ref Mercury::Behaviour in `Source/` and register with
-`MERCURY_SCRIPT(ClassName)`. Override only the lifecycle hooks you need:
+Subclass @ref Mercury::Behaviour in `Source/` and register it with `MERCURY_SCRIPT(ClassName)`.
+Override only the callbacks you need:
 
 | Callback | When it runs |
 |---|---|
-| `Awake()` | Immediately after map nodes exist (may run on disabled scripts). |
-| `OnEnable()` / `OnDisable()` | When the script becomes active or inactive. |
+| `Awake()` | After map nodes are created (runs even on disabled scripts). |
+| `OnEnable()` / `OnDisable()` | When the script transitions active or inactive. |
 | `OnStart()` | Once, before the first enabled tick or frame. |
-| `OnFrame(double dt)` / `OnLateFrame(double dt)` | Every rendered frame (and after all `OnFrame` calls). |
-| `OnTick(double dt)` | Every fixed simulation step before physics — apply forces here. |
-| `OnCollisionEnter/Stay/Leave(GameObject)` | Physics contact callbacks (dispatched at start of next tick). |
+| `OnFrame(double dt)` / `OnLateFrame(double dt)` | Once per rendered frame (`OnLateFrame` runs after all `OnFrame` calls). |
+| `OnTick(double dt)` | Each fixed simulation step before physics; apply forces here. |
+| `OnCollisionEnter/Stay/Leave(GameObject)` | Physics contact callbacks (dispatched at the start of the next tick). |
 | `OnTriggerEnter/Stay/Exit(GameObject)` | Trigger overlap callbacks. |
 | `OnDestroy()` | When the owning entity is destroyed. |
 
-### Reflection, Events &amp; Data Assets {#cpp_reflection}
+### Reflection, Events, and Data Assets {#cpp_reflection}
 
-Expose fields to the Inspector and `.mmap` serialization via `Reflect`, computed
-UI values via `ReflectData`, and Inspector-callable methods via `ReflectMethods`:
+Expose persisted fields via `Reflect`, computed UI values via `ReflectData`, and Inspector-callable
+methods via `ReflectMethods`:
 
 ```cpp
 class Health : public Mercury::Behaviour {
@@ -67,29 +67,27 @@ class Health : public Mercury::Behaviour {
 };
 ```
 
-Supported reflected types include `bool`, `int`, `float`, `std::string`,
-`glm::vec2`, `glm::vec3`, `Mercury::Color`, `Mercury::NodeRef`,
-`Mercury::AssetRef`, `r.Enum(...)`, `Mercury::Event`, and `std::vector<T>`.
-Use `MERCURY_DATA_ASSET(MyStruct)` to register a reflected struct as a custom
-`.masset` asset type.
+Reflected field types include `bool`, `int`, `float`, `std::string`, `glm::vec2`, `glm::vec3`,
+`Mercury::Color`, `Mercury::NodeRef`, `Mercury::AssetRef`, `r.Enum(...)`, `Mercury::Event`, and
+`std::vector<T>`. Register a reflected struct as a custom `.masset` type with
+`MERCURY_DATA_ASSET(MyStruct)`.
 
-### Objects, Components, Physics &amp; Input {#cpp_gameplay}
+### Objects, Components, Physics, and Input {#cpp_gameplay}
 
 ```cpp
-// Scene & components
+// Scene and components
 auto self = GetGameObject();
 auto* rb = GetComponent<Mercury::Rigidbody>();
 auto* hp = FindWithTag("Player").GetBehaviour<Health>();
 auto bullet = Instantiate(bullet_prefab, pos, rot);
 LoadMap("res://Content/Maps/level2.mmap");
 
-// Direct keyboard polling (or generated typed GameInput header from .minput)
+// Direct key polling (or generated typed GameInput header from .minput)
 if (IsKeyJustPressed(Mercury::Key::Space)) jump_queued_ = true;
 ```
 
-For Unity-style `.minput` actions, enable **Code &gt; Generate C++ Header** in
-**Window &gt; Input Actions** and buffer `WasPressedThisFrame()` in `OnFrame`
-for consumption in `OnTick`:
+For `.minput` action maps, enable **Code &gt; Generate C++ Header** in **Window &gt; Input Actions**
+and buffer `WasPressedThisFrame()` in `OnFrame` for consumption in `OnTick`:
 
 ```cpp
 #include "Generated/game_input.h"
@@ -108,10 +106,10 @@ void OnTick(double) override {
 }
 ```
 
-## UI Toolkit (UXML &amp; USS) {#cpp_ui}
+## UI Toolkit (UXML and USS) {#cpp_ui}
 
-Player HUDs and menus use Flexbox-laid-out `.uxml` documents styled with `.uss`
-sheets, attached via a `UIDocument` component (`GetDocument()`):
+HUDs and menus are Flexbox `.uxml` documents styled with `.uss` style sheets, attached via a
+`UIDocument` component (`GetDocument()`):
 
 ```cpp
 void OnStart() override {
@@ -124,29 +122,26 @@ void OnStart() override {
 }
 ```
 
-## Scene Systems, Hooks &amp; Storage {#cpp_systems}
+## Scene Systems, Hooks, and Storage {#cpp_systems}
 
-Use these engine extension points when a feature spans an entire scene or process:
+Use these extension points for code that spans an entire scene or process:
 
-- **@ref Mercury::System (`MERCURY_SYSTEM`)** — one instance per `MapScene`
-  (networking, replication, streaming). Choose a tick phase via `GetPhase()`:
-  `kPreTick` &rarr; behaviours &rarr; `kTick` &rarr; `kPostTick` &rarr; physics
-  &rarr; `kPostPhysics`, ordered by `GetOrder()`.
-- **@ref Mercury::EventBus** — typed scene-wide pub/sub (`scene.GetEventBus().Publish(evt)`
-  and RAII `Subscribe<E>(fn)`).
-- **@ref Mercury::AppHook (`MERCURY_APP_HOOK`)** — process-wide lifecycle
-  (`OnPreInit(args)`, `OnInit()`, `OnShutdown()`) for parsing custom CLI flags
-  or initializing services. Never runs during editor builds or `--dump-schema`.
-- **@ref Mercury::RenderHooks** — pre-render callback receiving live
-  `filament::Engine&` and `filament::View&` (e.g. toggling bloom or custom view
-  options on the render thread).
-- **@ref Mercury::TypeRegistry &amp; Stable GUIDs** — `SerializeComponent` /
-  `DeserializeComponent` for network or save snapshots, paired with
-  `scene.Objects().GetGuid(entity)` / `FindByGuid(guid)`.
-- **@ref Mercury::UserStorage** — cross-platform save/preference storage under
-  `user://...` (local OS app-data dir on desktop, IndexedDB/IDBFS on Web). Swap
-  in Steamworks or EOS cloud storage by installing a custom
-  @ref Mercury::UserStorageBackend from a `MERCURY_APP_HOOK`:
+- **@ref Mercury::System (`MERCURY_SYSTEM`)** — one instance per `MapScene` (networking,
+  replication, streaming). Pick a tick phase via `GetPhase()`: `kPreTick` &rarr; behaviours &rarr;
+  `kTick` &rarr; `kPostTick` &rarr; physics &rarr; `kPostPhysics`, ordered by `GetOrder()`.
+- **@ref Mercury::EventBus** — typed scene-wide pub/sub (`scene.GetEventBus().Publish(evt)` and
+  RAII `Subscribe<E>(fn)`).
+- **@ref Mercury::AppHook (`MERCURY_APP_HOOK`)** — process-wide lifecycle (`OnPreInit(args)`,
+  `OnInit()`, `OnShutdown()`) for CLI flag parsing or service setup. Skipped during editor builds
+  and `--dump-schema`.
+- **@ref Mercury::RenderHooks** — pre-render callback with live `filament::Engine&` and
+  `filament::View&` access on the render thread.
+- **@ref Mercury::TypeRegistry and Stable GUIDs** — `SerializeComponent` / `DeserializeComponent`
+  for network or save snapshots, paired with `scene.Objects().GetGuid(entity)` /
+  `FindByGuid(guid)`.
+- **@ref Mercury::UserStorage** — cross-platform save and preference storage under `user://...`
+  (OS app-data directory on desktop, IndexedDB/IDBFS on Web). Install a custom
+  @ref Mercury::UserStorageBackend from a `MERCURY_APP_HOOK` to route saves to Steamworks or EOS:
 
 ```cpp
 Mercury::mtext::Document doc;
@@ -159,9 +154,8 @@ Mercury::UserStorage::SaveMTextAsync("user://slots/slot1.mtext", doc,
 
 ## Editor Extensions {#cpp_editor_ext}
 
-Place editor tools in `Extensions/`, deriving from
-@ref Mercury::EditorUI::EditorExtension and registering with
-`MERCURY_EDITOR_EXTENSION(ClassName)`:
+Place editor extensions in `Extensions/`, subclassing @ref Mercury::EditorUI::EditorExtension and
+registering with `MERCURY_EDITOR_EXTENSION(ClassName)`:
 
 ```cpp
 // Extensions/my_tool.cc
@@ -179,21 +173,20 @@ class MyTool : public Mercury::EditorUI::EditorExtension {
 MERCURY_EDITOR_EXTENSION(MyTool);
 ```
 
-`EditorContext` supports `AddPanel`, `AddMenuItem`, `AddInspector`,
-`AddProjectMenuItem`, `AddViewportTool`, and `AddAssetImporter`.
+`EditorContext` exposes `AddPanel`, `AddMenuItem`, `AddInspector`, `AddProjectMenuItem`,
+`AddViewportTool`, and `AddAssetImporter`.
 
-@warning Never call `wxEvtHandler::Bind` directly on an editor-owned object with
-a lambda from a reloadable module — always use `ctx.Bind(...)` and register
-top-level windows with `ctx.TrackWindow(...)` so **Project &gt; Reload Systems**
-cleans up safely before unloading.
+@warning Do not call `wxEvtHandler::Bind` directly on an editor-owned object with a lambda from a
+reloadable module. Always use `ctx.Bind(...)` and register top-level windows with
+`ctx.TrackWindow(...)` so **Project &gt; Reload Systems** unbinds handlers before unloading the
+module.
 
-## Build Settings, SDK &amp; CLI Builds {#cpp_cmake}
+## Build Settings, SDK, and CLI Builds {#cpp_cmake}
 
-Game projects do not maintain their own `CMakeLists.txt`. The editor and CLI
-generate `.mercury/cmake/CMakeLists.txt` automatically from your `.mproj` file
-(so upgrading %Mercury updates the build pipeline automatically). Declare any
-extra preprocessor defines, project-relative include paths, or libraries under
-`[build]` in your `.mproj`:
+Projects do not keep a `CMakeLists.txt` at the project root. The editor and CLI generate
+`.mercury/cmake/CMakeLists.txt` from the `.mproj` file so SDK upgrades update the build rules
+automatically. Declare extra preprocessor defines, project-relative include directories, or
+libraries under `[build]` in `.mproj`:
 
 ```toml
 [[build]]
@@ -204,25 +197,24 @@ include_dirs = ["third_party/enet/include"]
 libraries = ["enet"]
 ```
 
-Build from the command line against an installed SDK:
+Build from the terminal against an installed SDK:
 
 ```sh
 mercury build ./my_game
 mercury build ./my_game --config release
 ```
 
-To embed %Mercury directly without a project file, subclass
-@ref Mercury::GameScene and run it on `Mercury::DefaultApplication`, or wrap a
-project with @ref Mercury::RunPlayer.
+To embed %Mercury without a project file, subclass @ref Mercury::GameScene and run it on
+`Mercury::DefaultApplication`, or wrap a project with @ref Mercury::RunPlayer.
 
-## File Formats Reference {#cpp_formats}
+## File Formats {#cpp_formats}
 
-| Extension | Format | Purpose |
+| Extension | Format | Contents |
 |---|---|---|
-| `.mproj` | TOML (format 2) | Project metadata, main map, physics, layers/tags, render (TAA/FXAA/FSR), input, and `[build] target`. |
+| `.mproj` | TOML (format 2) | Project metadata, main map, physics, layers/tags, render (TAA/FXAA/FSR), input, crash reporting, and `[build]` settings. |
 | `.mmap` | TOML (format 2) | Scene hierarchy (`[[node]]`), external assets (`[[ext_resource]]`), and `[[component]]` properties. |
 | `.masset` | TOML (format 2) | Materials, physics materials, panel settings, render textures, post-process profiles, and `MERCURY_DATA_ASSET` types. |
-| `.mprefab` | TOML (format 2) | Reusable node subtrees instanced with property overrides or `Instantiate(...)`. |
+| `.mprefab` | TOML (format 2) | Reusable node subtrees instanced with overrides or via `Instantiate(...)`. |
 | `.manim` | TOML (format 2) | Animator controllers (parameters, layers, states, 1D/2D blend trees, transitions). |
 | `.minput` | TOML (format 2) | Input action maps, keyboard/gamepad bindings, 2D vector composites, and C++ header config. |
 | `.mimport` | TOML | Per-model import overrides (axis convention, scale, max texture size). |

@@ -2,32 +2,36 @@
 
 [TOC]
 
-This guide takes you from zero to a running %Mercury project with your first
-C++20 component script.
+Install %Mercury, create a project, write a C++20 `Behaviour` component, and run it.
 
-@image html mercury_demo_rc1.gif "Mercury Engine demo"
+## 1\. Install %Mercury {#gs_install}
 
-## 1\. Install or Build %Mercury {#gs_install}
+You do not need the engine source repository or a local engine build to create and run games.
 
-**Option A — Install the CLI and prebuilt binaries (recommended):**
+### Prebuilt binaries (recommended)
+
 Install the `mercury` CLI on macOS (Apple Silicon) or Linux (`x86_64`):
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
-Or download prebuilt CLI, Editor, and SDK archives directly from
-[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest).
-Then install system build dependencies (CMake, Ninja, Vulkan/MoltenVK, DXC)
-with:
+Then install the prebuilt Editor and SDK with `mercury update`:
 
 ```sh
-mercury setup
-mercury doctor
+mercury update                                  # interactive: pick Editor, SDK, or all
+mercury update --component all --non-interactive
 ```
 
-**Option B — Build from source:**
-Requires macOS 26+ (Apple Silicon) or Linux (X11/Wayland) with a Vulkan 1.3 GPU:
+You can also download CLI, Editor, and SDK archives directly from
+[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest).
+Run `mercury doctor` to check that CMake, Ninja, and Vulkan headers are available for compiling C++
+game scripts.
+
+### Build from source (optional)
+
+Only needed if you are modifying the engine itself. Requires macOS 26+ (Apple Silicon) or Linux
+(X11/Wayland) with a Vulkan 1.3 GPU:
 
 ```sh
 mercury setup
@@ -36,7 +40,7 @@ cmake --build --preset release
 cmake --build --preset check            # build and run unit + example tests
 ```
 
-Run an included example immediately:
+Run an included example from a source build:
 
 ```sh
 ./build/release/bin/pong
@@ -44,14 +48,14 @@ Run an included example immediately:
 
 ## 2\. Create a Project {#gs_project}
 
-Launch the editor and click **New Project** (choose **2D** or **3D**):
+Start the editor and click **New Project** (2D or 3D):
 
 ```sh
 mercury editor
 ```
 
-A project is a plain folder rooted at a `.mproj` file. All internal references
-use `res://` paths relative to that folder:
+A project is a directory rooted at a `.mproj` file. Internal asset references use `res://` paths
+relative to that directory:
 
 ```text
 my_game/
@@ -62,16 +66,16 @@ my_game/
     Interface/           optional UI Toolkit documents (.uxml, .uss)
   Source/                C++ gameplay behaviours and systems
   Extensions/            optional C++ editor extension modules
-  .mercury/              generated CMake, build & schema cache (do not commit)
+  .mercury/              generated CMake, build output, and schema cache
 ```
 
-Do not commit `.mercury/`, `.clangd`, `compile_commands.json`, or `Builds/` —
-new projects include a `.gitignore` covering them.
+New projects include a `.gitignore` covering `.mercury/`, `.clangd`, `compile_commands.json`, and
+`Builds/`. Do not commit those generated files.
 
-## 3\. Write Your First C++ Script {#gs_script}
+## 3\. Write a C++ Script {#gs_script}
 
-In the Project Browser, click **+ Create &gt; Script...**, pick **C++ Behaviour**,
-and name it `Spinner` (or create `Source/spinner.h` and `Source/spinner.cc` manually):
+In the Project Browser, click **+ Create &gt; Script...**, select **C++ Behaviour**, and name it
+`Spinner` (or create `Source/spinner.h` and `Source/spinner.cc` by hand):
 
 ```cpp
 // Source/spinner.h
@@ -106,47 +110,49 @@ MERCURY_SCRIPT(Spinner);
 ```
 
 - `MERCURY_SCRIPT(Spinner)` registers the class as a component type.
-- `Reflect(...)` exposes `speed` in the Inspector and persists it in `.mmap`.
-- `OnFrame(double dt)` runs once per rendered frame; use `OnTick(double dt)`
-  for fixed-step physics and simulation.
-- Avoid calling engine APIs from constructors — use `Awake()` or `OnStart()`.
+- `Reflect(...)` exposes `speed` in the Inspector and saves non-default values to `.mmap`.
+- `OnFrame(double dt)` runs once per rendered frame; use `OnTick(double dt)` for fixed-step physics
+  and simulation updates.
+- Do not call engine APIs from constructors; use `Awake()` or `OnStart()`.
 
-## 4\. Attach, Build &amp; Play {#gs_play}
+## 4\. Attach, Build, and Play {#gs_play}
 
-1. Press `F7` (**Project &gt; Build Project**) to compile your target and
-   refresh the component schema.
+1. Press `F7` (**Project &gt; Build Project**) to compile the project target and update
+   `.mercury/scripts.mschema`.
 2. Select the **Cube** node in the **Hierarchy**.
 3. In the **Inspector**, click **+ Add Component** and choose **Spinner**.
-4. Adjust **speed**, then press `F5` (**Project &gt; Play / Stop**) to run
-   your game.
+4. Set **speed**, then press `F5` (**Project &gt; Play / Stop**) to launch the game in a separate
+   process.
 
-## 5\. Run Standalone &amp; Useful Flags {#gs_standalone}
+## 5\. Run Standalone and CLI Flags {#gs_standalone}
 
-Run your built game executable (or `mercury_player` for data-only projects)
-directly from the terminal:
+Build from the terminal with `mercury build`, then run the compiled binary directly (or use
+`mercury_player` for data-only projects without a `[build] target`):
 
 ```sh
-./build/release/bin/my_game my_game/my_game.mproj
-./build/release/bin/my_game my_game/my_game.mproj --map res://Content/Maps/level2.mmap
+mercury build ./my_game
+./my_game/.mercury/build/debug/bin/my_game my_game/my_game.mproj
+./my_game/.mercury/build/debug/bin/my_game my_game/my_game.mproj --map res://Content/Maps/level2.mmap
 ```
 
-| Flag | Purpose |
+| Flag | Behavior |
 |---|---|
 | `--map res://...` | Override the project's main map on startup. |
 | `--validate [--json]` | Validate project files and exit non-zero on errors. |
-| `--headless --frames N` | Render offscreen for `N` frames and exit (great for CI). |
+| `--headless --frames N` | Render `N` frames offscreen and exit. |
 | `--dump-schema <file>` | Write reflected component schemas (used by the Editor). |
-| `--metal-hud` | Enable Metal's FPS/GPU HUD on macOS. |
+| `--metal-hud` | Show Metal's FPS/GPU overlay on macOS. |
 
-## Examples to Study {#gs_examples}
+## Examples {#gs_examples}
 
-Complete working projects live in `examples/`:
+Working projects in `examples/`:
 
-- `examples/pong` — minimal 2D arcade game.
+- `examples/pong` — 2D arcade game.
 - `examples/roll_a_ball` — 3D physics, generated Input Actions, and HUD.
 - `examples/monkey_ball` — 3D stage with hazards, collectibles, HUD, and pause menu.
-- `examples/breakout` &amp; `examples/space_invaders` — 2D collisions and spawning.
-- `examples/cpp_hello` — C++ `Behaviour`, `System`, `EventBus`, `AppHook`, `RenderHooks`, and an Editor Extension panel in `Extensions/`.
+- `examples/breakout` and `examples/space_invaders` — 2D collisions and entity spawning.
+- `examples/cpp_hello` — C++ `Behaviour`, `System`, `EventBus`, `AppHook`, `RenderHooks`, and an
+  editor extension panel in `Extensions/`.
 
 ---
 

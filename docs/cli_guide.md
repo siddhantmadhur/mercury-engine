@@ -2,142 +2,131 @@
 
 [TOC]
 
-`mercury` is a command-line tool for working with %Mercury. You can use it to:
-
- - **Set up** your machine with everything needed to build games.
- - **Check versions and install SDKs** directly from GitLab releases (including
-   browsing every published version via the GitLab RSS feed).
- - **Open** projects in the editor.
- - **Control** a running editor from the terminal: edit scenes, build, playtest,
-   and take screenshots. Scripts, CI jobs, and AI agents can do the same.
- - **Package** your game for macOS, Linux, or the web.
+`mercury` is a single Go binary that installs build dependencies, manages SDK versions, opens the
+desktop editor, controls running editors over a local authenticated gRPC socket, compiles C++
+projects, and packages releases.
 
 ## Install {#cli_install}
 
-Install `mercury` on macOS (Apple Silicon) or Linux (`x86_64`) with `curl`:
+Install `mercury` on macOS (Apple Silicon) or Linux (`x86_64`):
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
-The installer downloads the latest release from GitLab, verifies its SHA-256
-checksum against `SHA256SUMS`, and places `mercury` in `/usr/local/bin`
-(using `sudo` only if required). You can also pin a version or pick another
-install directory:
+The script fetches the latest release from GitLab, verifies its SHA-256 digest against
+`SHA256SUMS`, and installs `mercury` into `/usr/local/bin` (invoking `sudo` only if needed). Pin a
+version or override the install directory:
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
 curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
 ```
 
-Or download a prebuilt binary directly from
-[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest)
-and put it on your `PATH`. Then run:
+Prebuilt binaries are also published on
+[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest). After
+installing the CLI, install the prebuilt Editor and SDK with `mercury update` (you do not need to
+clone or build the engine from source):
 
 ```sh
-mercury setup      # install compilers, CMake, Vulkan, and other build tools
-mercury doctor     # check that everything is ready
+mercury update                 # install or update CLI, Editor, and SDK from GitLab Releases
+mercury update --check         # check for updates without modifying files
+mercury versions               # list published releases from the GitLab feed
+mercury doctor                 # verify required build tools and SDKs are present
 ```
 
-Check all published versions from GitLab's RSS feed and keep everything up to
-date:
+Only run `mercury setup` if you need to install system build dependencies (compilers, CMake, Ninja,
+Vulkan, DXC) or plan to build the engine from source.
 
-```sh
-mercury versions               # list all published versions via GitLab RSS
-mercury update                 # interactively choose component and version to update
-mercury update --check         # check for updates non-interactively
-```
+### Installing from a local checkout {#cli_update_local}
 
-### Installing from a local dev branch {#cli_update_local}
-
-When developing on an untagged branch (such as `release/1.0.1` or a feature
-branch), you can build, package (full `Mercury.app` bundle on macOS or staged
-directory on Linux), and install locally without tagging a release:
+When working on an untagged branch, build, package (a `.app` bundle on macOS or staged directory on
+Linux), and install directly from the local repository:
 
 ```sh
 mercury update --local                                             # build, package, and install CLI, SDK, and Editor
 mercury update --local --component editor                          # package and install only Mercury Editor
-mercury update --local --component editor --app-dir ~/Applications/Mercury-Dev.app  # install side-by-side
-mercury update --local --skip-build                                # re-package & install from existing build/release binaries
-mercury update --local --check                                     # preview resolved dev version and install paths
+mercury update --local --component editor --app-dir ~/Applications/Mercury-Dev.app
+mercury update --local --skip-build                                # repackage from existing build/release binaries
+mercury update --local --check                                     # print resolved dev version and target paths
 ```
 
-## Interactive mode {#cli_interactive}
+## Interactive Mode {#cli_interactive}
 
-When you run a command with many options (such as `mercury editor package`,
-`mercury sdk install`, `mercury update`, `mercury setup`, or
-`mercury editor capture`) in a terminal without passing flags, `mercury` walks
-you through the options one by one.
+Commands with multiple options (`mercury editor package`, `mercury sdk install`, `mercury update`,
+`mercury setup`, `mercury editor capture`) prompt for missing values when run in an interactive
+terminal without flags.
 
- - Pass `-i` / `--interactive` to prompt for any flags you did not specify on
-   the command line.
- - Pass `--non-interactive` or `--json` in scripts and CI to disable all
-   prompts and use flag defaults.
+- Pass `-i` / `--interactive` to prompt for any omitted flags.
+- Pass `--non-interactive` or `--json` in scripts and CI to skip all prompts and use defaults.
 
-## Open a project {#cli_editor_launch}
+## Open a Project {#cli_editor_launch}
 
 ```sh
-mercury editor                          # open the project launcher
+mercury editor                          # open the Project Launcher
 mercury editor path/to/game.mproj       # open a specific project
 ```
 
-## Control the editor {#cli_editor_commands}
+## Control a Running Editor {#cli_editor_commands}
 
-While the editor is open, `mercury editor <command>` talks to it. Run it from
-your project folder and it finds the right editor automatically.
+While an editor instance is running, `mercury editor <command>` connects to it automatically when
+invoked inside the project directory:
 
 ```sh
-mercury editor state                    # what's open: project, map, selection
-mercury editor build                    # compile your C++ scripts
-mercury editor play start               # start playtesting
+mercury editor state                    # open project, active map, and selection
+mercury editor build                    # compile C++ scripts and refresh schemas
+mercury editor play start               # start a Play session
 mercury editor capture -o shot.png      # save a screenshot of the viewport
-mercury editor console -f               # follow the editor's log
+mercury editor console -f               # stream console output
 ```
 
-What you can control:
+Command groups:
 
 | Area | Commands |
 |---|---|
 | Scenes and maps | `scene`, `map`, `prefab`, `spatial` |
 | Assets, UI, and input | `assets`, `ui`, `input`, `animator`, `settings` |
 | Scripts and builds | `script`, `build`, `validate`, `api`, `guides` |
-| Playtesting | `play` (start, stop, send input, run tests, record, profile) |
+| Playtesting | `play` (`start`, `stop`, `input`, `dump`, `capture`, `record`, `inspect`) |
 | Debugging | `capture`, `console`, `panel`, `profile`, `crashes`, `light-probes` |
 | Project inspection | `project` (`structure`, `schema`), `resources` |
 
-Add `--help` to any command to see its options, and `--json` for output that
-scripts can read. If several editors are open, choose one with
-`--project <name>`.
+Pass `--help` to any subcommand for its flags, and `--json` for machine-readable output. When
+multiple editor windows are open, select one with `--project <name>`.
 
-Using an AI coding agent? See @ref landing_ai "Use Mercury with your AI tools".
+For coding-agent setup, see <a href="index.html#landing_ai">CLI &amp; Agents</a>.
 
-## Package a game {#cli_package}
+## Build and Package {#cli_package}
 
-Run `mercury package` (or `mercury editor package`) with no flags in a terminal
-to walk through target, metadata, compression, signing, and archive options
-interactively, or pass flags directly:
+Build a C++ game project without opening the editor:
 
 ```sh
-mercury package                                # interactive packaging wizard
-mercury editor package --target macos --zip    # .app bundle
-mercury editor package --target linux --zip    # Linux build
+mercury build ./my_game
+mercury build ./my_game --config release
+```
+
+Package a release build interactively or with explicit flags:
+
+```sh
+mercury package                                # interactive packaging prompts
+mercury editor package --target macos --zip    # macOS .app bundle
+mercury editor package --target linux --zip    # Linux tarball
 mercury editor package --target web            # WebAssembly build
 ```
 
 ## Manage SDKs {#cli_sdk}
 
-C++ projects build against a %Mercury SDK. You can install any version directly
-from GitLab releases, link the SDK bundled inside Mercury Editor, or install
-from a local build:
+C++ projects compile against a %Mercury SDK. Install a published version, link the SDK bundled with
+Mercury Editor, or inspect active SDK paths:
 
 ```sh
-mercury sdk versions              # list all versions from GitLab RSS feed
-mercury sdk install               # interactive wizard (pick a version from GitLab RSS)
-mercury sdk install 1.0-rc.3      # install a specific version from GitLab
-mercury sdk list                  # show installed SDKs
-mercury sdk use                   # interactively switch the active SDK (or pass <version>)
-mercury sdk link-editor           # link the SDK bundled with Mercury Editor
-mercury sdk env                   # print `export MERCURY_SDK=...`
+mercury sdk versions              # list published SDK versions
+mercury sdk install               # pick a version interactively
+mercury sdk install 1.0-rc.3      # install a specific version
+mercury sdk list                  # list installed SDKs
+mercury sdk use                   # switch active SDK (or pass <version>)
+mercury sdk link-editor           # link the SDK bundled inside Mercury Editor
+mercury sdk env                   # print export MERCURY_SDK=...
 ```
 
 ---
