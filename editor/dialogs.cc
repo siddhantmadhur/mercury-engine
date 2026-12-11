@@ -665,18 +665,20 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
     }
   });
 
-  // Crash reporting configuration, persisted in the project's [crash_reporting]
-  // section.
-  auto* crash_box =
-      new wxStaticBoxSizer(wxVERTICAL, &dlg, "Crash & Error Reporting");
+  // Crash reporting & basic telemetry configuration, persisted in the
+  // project's [crash_reporting] section (opt-in).
+  auto* crash_box = new wxStaticBoxSizer(wxVERTICAL, &dlg,
+                                         "Crash Reporting & Basic Telemetry");
   wxWindow* cbox = crash_box->GetStaticBox();
   auto* build_crash_cb = new wxCheckBox(
-      cbox, wxID_ANY, "Enable Sentry crash & error reporting for this game");
+      cbox, wxID_ANY,
+      "Enable Sentry error reporting & basic telemetry for this game");
   build_crash_cb->SetName("build_crash_reporting_enabled");
   build_crash_cb->SetValue(project->GetCrashReportingEnabled());
   build_crash_cb->SetToolTip(
-      "Sends crash and error reports only (no analytics or telemetry). "
-      "Players can also opt out with --no-crash-reporting or DO_NOT_TRACK=1.");
+      "Opt-in: sends crash/error reports and basic anonymous release-health "
+      "telemetry. Players can also disable it with --no-crash-reporting or "
+      "DO_NOT_TRACK=1.");
 
   auto* build_dsn_grid = new wxFlexGridSizer(2, 8, 10);
   build_dsn_grid->AddGrowableCol(1, 1);
@@ -1129,21 +1131,24 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   updates->SetSizer(updates_box);
   notebook->AddPage(updates, "Updates");
 
-  // ---- Crash Reporting tab: consensual error reporting (no telemetry). ----
+  // ---- Crash Reporting tab: opt-in error reporting & basic telemetry. ----
   auto* crash_tab = new wxPanel(notebook);
   auto* crash_tab_box = new wxBoxSizer(wxVERTICAL);
 
   auto* editor_cr_box =
       new wxStaticBoxSizer(wxVERTICAL, crash_tab, "Mercury Editor");
   wxWindow* ec_parent = editor_cr_box->GetStaticBox();
-  auto* editor_err_cb = new wxCheckBox(ec_parent, wxID_ANY,
-                                       "Send crash & error reports to Mercury");
+  auto* editor_err_cb = new wxCheckBox(
+      ec_parent, wxID_ANY,
+      "Send crash reports and basic anonymous telemetry to Mercury");
   editor_err_cb->SetName("editor_error_reporting");
   editor_err_cb->SetValue(scene.Settings().error_reporting_enabled);
   auto* editor_err_note = new wxStaticText(
       ec_parent, wxID_ANY,
-      "Only crash and error reports are sent (no analytics, usage telemetry, "
-      "or automatic session tracking). Uncheck to opt out at any time.");
+      "Opt-in: when enabled, shares crash/error diagnostics and basic "
+      "anonymous telemetry (OS, architecture, editor version, and session "
+      "health) with Mercury. No project files, code, or personal information "
+      "are collected.");
   editor_err_note->SetForegroundColour(
       wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   editor_err_note->Wrap(540);
@@ -1161,9 +1166,9 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
       new wxStaticBoxSizer(wxVERTICAL, crash_tab, "Game Project");
   wxWindow* pc_parent = proj_cr_box->GetStaticBox();
   if (open_project) {
-    proj_err_cb =
-        new wxCheckBox(pc_parent, wxID_ANY,
-                       "Enable Sentry crash & error reporting for this game");
+    proj_err_cb = new wxCheckBox(
+        pc_parent, wxID_ANY,
+        "Enable Sentry error reporting & basic telemetry for this game");
     proj_err_cb->SetName("project_error_reporting");
     proj_err_cb->SetValue(open_project->GetCrashReportingEnabled());
 
@@ -1186,9 +1191,10 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
 
     auto* proj_err_note = new wxStaticText(
         pc_parent, wxID_ANY,
-        "By default, game crashes are sent to Mercury to help fix engine bugs. "
-        "Enter your own Sentry DSN to send reports to your project instead, or "
-        "uncheck above to disable crash reporting for this game.");
+        "Opt-in: disabled by default. When enabled with an empty DSN, game "
+        "crashes and basic release-health telemetry are sent to Mercury to "
+        "help fix engine bugs. Paste your own Sentry DSN to send reports to "
+        "your project instead.");
     proj_err_note->SetForegroundColour(
         wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
     proj_err_note->Wrap(540);
@@ -1276,6 +1282,7 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
       ch_choice->GetSelection() == 1 ? "rc" : "stable";
   scene.Settings().update_check_interval_hours = interval_ctrl->GetValue();
   scene.Settings().error_reporting_enabled = editor_err_cb->GetValue();
+  scene.Settings().error_reporting_prompted = true;
   scene.Settings().Save();
   Sentry::SetConsent(scene.Settings().error_reporting_enabled);
   if (open_project && proj_err_cb && proj_dsn_ctrl) {
@@ -2170,10 +2177,10 @@ void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
   auto* consent_note = new wxStaticText(
       &dlg, wxID_ANY,
       Sentry::HasConsent()
-          ? "Automatic crash & error reporting to Mercury is enabled (no "
-            "telemetry). Manage in File > Preferences > Crash Reporting."
-          : "Automatic crash & error reporting to Mercury is disabled. Manage "
-            "in File > Preferences > Crash Reporting.");
+          ? "Error reporting and basic anonymous telemetry to Mercury is "
+            "enabled. Manage in File > Preferences > Crash Reporting."
+          : "Error reporting and telemetry to Mercury is disabled (opt-in). "
+            "Manage in File > Preferences > Crash Reporting.");
   consent_note->SetForegroundColour(
       wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   root->Add(consent_note, 0, wxLEFT | wxRIGHT | wxTOP, 10);
@@ -2215,6 +2222,54 @@ void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
   }
   dlg.ShowModal();
   CrashReporter::MarkAllRead();
+}
+
+bool ShowErrorReportingConsentDialog(wxWindow* parent) {
+  wxDialog dlg(parent, wxID_ANY, "Help Improve Mercury Engine",
+               wxDefaultPosition, wxSize(520, -1), wxDEFAULT_DIALOG_STYLE);
+  dlg.SetName("error_reporting_consent_dialog");
+  auto* root = new wxBoxSizer(wxVERTICAL);
+
+  auto* heading = new wxStaticText(&dlg, wxID_ANY,
+                                   "Enable Crash Reporting & Basic Telemetry?");
+  wxFont heading_font = heading->GetFont();
+  heading_font.MakeBold();
+  heading_font.SetPointSize(heading_font.GetPointSize() + 1);
+  heading->SetFont(heading_font);
+  root->Add(heading, 0, wxLEFT | wxRIGHT | wxTOP, 16);
+
+  auto* body = new wxStaticText(
+      &dlg, wxID_ANY,
+      "Would you like to help improve Mercury by automatically sharing crash "
+      "reports, error diagnostics, and basic anonymous telemetry (OS, "
+      "architecture, editor version, and session health) via Sentry?\n\n"
+      "No project files, source code, or personal information are collected. "
+      "Error reporting is off unless you opt in, and you can change your mind "
+      "at any time in File > Preferences > Crash Reporting.");
+  body->Wrap(480);
+  root->Add(body, 0, wxEXPAND | wxALL, 16);
+
+  auto* btns = new wxBoxSizer(wxHORIZONTAL);
+  auto* decline_btn = new wxButton(&dlg, wxID_CANCEL, "No, Keep Disabled");
+  decline_btn->SetName("consent_decline_btn");
+  ApplyButtonPadding(decline_btn, 10);
+  auto* allow_btn =
+      new wxButton(&dlg, wxID_OK, "Allow Error Reporting & Telemetry");
+  allow_btn->SetName("consent_allow_btn");
+  ApplyButtonPadding(allow_btn, 10);
+  btns->AddStretchSpacer();
+  btns->Add(decline_btn, 0, wxRIGHT, 8);
+  btns->Add(allow_btn, 0);
+  root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 16);
+
+  dlg.SetSizerAndFit(root);
+  dlg.SetSize(wxSize(520, dlg.GetSize().y));
+  if (parent) {
+    dlg.CenterOnParent();
+  } else {
+    dlg.CentreOnScreen();
+  }
+  return dlg.ShowModal() == wxID_OK;
 }
 
 }  // namespace Mercury::EditorUI

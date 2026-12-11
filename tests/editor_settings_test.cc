@@ -301,18 +301,21 @@ TEST(EditorSettingsTest, MigratesLegacyLoreWindowFlagToVcs) {
   EXPECT_FALSE(loaded.show_vcs);
 }
 
-TEST(EditorSettingsTest, PersistsErrorReportingConsentOptOut) {
+TEST(EditorSettingsTest, PersistsErrorReportingConsentOptInAndPromptState) {
   ConfigEnvGuard env;
 
   EditorSettings defaults;
-  EXPECT_TRUE(defaults.error_reporting_enabled);
+  EXPECT_FALSE(defaults.error_reporting_enabled);
+  EXPECT_FALSE(defaults.error_reporting_prompted);
 
-  defaults.error_reporting_enabled = false;
+  defaults.error_reporting_enabled = true;
+  defaults.error_reporting_prompted = true;
   ASSERT_TRUE(defaults.Save());
 
   EditorSettings loaded;
   loaded.Load();
-  EXPECT_FALSE(loaded.error_reporting_enabled);
+  EXPECT_TRUE(loaded.error_reporting_enabled);
+  EXPECT_TRUE(loaded.error_reporting_prompted);
 }
 
 }  // namespace

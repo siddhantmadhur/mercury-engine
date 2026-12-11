@@ -37,6 +37,11 @@ std::atomic<bool>& ConsentFlag() {
   return flag;
 }
 
+std::atomic<bool>& SessionActiveFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
 std::string Trim(std::string_view text) {
   size_t start = 0;
   while (start < text.size() &&
@@ -197,9 +202,10 @@ bool Init(const Config& config) {
                                      config.database_path.string().c_str());
   }
 
-  // Strictly consensual error/crash reporting only:
-  // - Require explicit user consent (opt-out by default, revocable live).
-  // - Disable automatic session telemetry and performance tracing.
+  // Strictly opt-in error reporting and basic anonymous telemetry:
+  // - Require explicit user consent (default false; grantable/revocable live).
+  // - Start a release-health session only once consent is granted.
+  // - Keep performance tracing disabled.
   sentry_options_set_require_user_consent(options, 1);
   sentry_options_set_auto_session_tracking(options, 0);
   sentry_options_set_traces_sample_rate(options, 0.0);
@@ -218,6 +224,9 @@ bool Init(const Config& config) {
   if (config.consent_given) {
     sentry_user_consent_give();
     ConsentFlag().store(true, std::memory_order_release);
+    if (!SessionActiveFlag().exchange(true, std::memory_order_acq_rel)) {
+      sentry_start_session();
+    }
   } else {
     sentry_user_consent_revoke();
     ConsentFlag().store(false, std::memory_order_release);
@@ -245,7 +254,13 @@ void SetConsent(bool allowed) {
   if (!InitializedFlag().load(std::memory_order_acquire)) return;
   if (allowed) {
     sentry_user_consent_give();
+    if (!SessionActiveFlag().exchange(true, std::memory_order_acq_rel)) {
+      sentry_start_session();
+    }
   } else {
+    if (SessionActiveFlag().exchange(false, std::memory_order_acq_rel)) {
+      sentry_end_session();
+    }
     sentry_user_consent_revoke();
   }
 #else
@@ -322,6 +337,9 @@ void Shutdown() {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   std::lock_guard lock(StateMutex());
   if (!InitializedFlag().exchange(false, std::memory_order_acq_rel)) return;
+  if (SessionActiveFlag().exchange(false, std::memory_order_acq_rel)) {
+    sentry_end_session();
+  }
   ConsentFlag().store(false, std::memory_order_release);
   sentry_close();
 #endif

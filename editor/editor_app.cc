@@ -183,6 +183,19 @@ bool MercuryEditorApp::OnInit() {
   frame_timer_.SetOwner(this);
   Bind(wxEVT_TIMER, &MercuryEditorApp::OnTimer, this, frame_timer_.GetId());
   ScheduleNextFrame();
+  if (!scene_->Settings().error_reporting_prompted &&
+      !Mercury::Sentry::IsDisabledByEnv()) {
+    CallAfter([this]() {
+      if (shutting_down_ || !scene_) return;
+      wxWindow* win = editor_frame_ ? static_cast<wxWindow*>(editor_frame_)
+                                    : static_cast<wxWindow*>(launcher_frame_);
+      const bool allowed = ShowErrorReportingConsentDialog(win);
+      scene_->Settings().error_reporting_prompted = true;
+      scene_->Settings().error_reporting_enabled = allowed;
+      scene_->Settings().Save();
+      Mercury::Sentry::SetConsent(allowed);
+    });
+  }
   if (Mercury::CrashReporter::HasUnreadReports()) {
     CallAfter([this]() {
       if (shutting_down_) return;

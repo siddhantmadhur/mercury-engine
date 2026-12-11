@@ -5,10 +5,10 @@
 /*
  * sentry_reporting.h
  *
- * Consensual, error-only Sentry Native integration for Mercury Editor and
- * Mercury Player / games. Only crash and error reports are sent (no tracing,
- * analytics, or automatic session telemetry). All surfaces are opt-out by
- * default and respect MERCURY_DISABLE_SENTRY=1, DO_NOT_TRACK=1, or an explicit
+ * Opt-in Sentry Native error reporting and basic anonymous telemetry (OS,
+ * architecture, version, and release-health sessions) for Mercury Editor and
+ * Mercury Player / games. Disabled until the user explicitly opts in, and
+ * always respects MERCURY_DISABLE_SENTRY=1, DO_NOT_TRACK=1, or an explicit
  * empty MERCURY_SENTRY_DSN.
  */
 #ifndef MERCURY_DEBUGGER_SENTRY_REPORTING_H
@@ -41,8 +41,8 @@ struct Config {
   std::string app_name;
   std::string component;
   std::filesystem::path database_path;
-  // Consensual error reporting: opt-out by default (true = consent given).
-  bool consent_given = true;
+  // Opt-in consent: disabled (false) until explicitly granted by the user.
+  bool consent_given = false;
   bool debug = false;
 };
 
@@ -67,8 +67,9 @@ std::string ResolveEnvironment(std::string_view explicit_env,
 // custom_dsn when provided by the developer, else kGamesDefaultDsn.
 std::string ResolveGameDsn(bool enabled, std::string_view custom_dsn);
 
-// Initializes Sentry Native for error & crash reporting only (no tracing,
-// analytics, or automatic session telemetry). Returns true if initialized.
+// Initializes Sentry Native with user-consent enforcement. Nothing is uploaded
+// (no errors, crashes, or session telemetry) until consent is granted via
+// config.consent_given or SetConsent(true). Returns true if initialized.
 bool Init(const Config& config);
 
 // Dynamically grants or revokes user consent for uploading error/crash reports.

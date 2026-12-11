@@ -106,6 +106,7 @@ func NewRootCmd(app *App) *cobra.Command {
 		newUpdateCmd(app),
 		newVersionsCmd(app),
 		newVersionCmd(app),
+		newTelemetryCmd(app),
 	)
 
 	return root

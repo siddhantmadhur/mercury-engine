@@ -535,3 +535,34 @@ func TestOnCommandStartHook(t *testing.T) {
 		t.Fatalf("expected OnCommandStart=%q, got %q", "mercury version", started)
 	}
 }
+
+func TestCLITelemetryCommand(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+
+	out, _, err := runCLI(t, t.TempDir(), "telemetry", "status", "--json")
+	if err != nil {
+		t.Fatalf("telemetry status failed: %v", err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != false {
+		t.Fatalf("expected opt-in disabled by default, got: %s (%v)", out, err)
+	}
+
+	out, _, err = runCLI(t, t.TempDir(), "telemetry", "on", "--json")
+	if err != nil {
+		t.Fatalf("telemetry on failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != true || st["prompted"] != true {
+		t.Fatalf("expected enabled=true after telemetry on, got: %s (%v)", out, err)
+	}
+
+	out, _, err = runCLI(t, t.TempDir(), "telemetry", "off", "--json")
+	if err != nil {
+		t.Fatalf("telemetry off failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != true {
+		t.Fatalf("expected enabled=false after telemetry off, got: %s (%v)", out, err)
+	}
+}

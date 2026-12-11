@@ -356,7 +356,7 @@ void Project::SetPackageIcon(std::string res_path) {
 
 bool Project::GetCrashReportingEnabled() const {
   auto section = document_.Find("crash_reporting");
-  return section ? section->properties.GetBool("enabled", true) : true;
+  return section ? section->properties.GetBool("enabled", false) : false;
 }
 
 void Project::SetCrashReportingEnabled(bool enabled) {

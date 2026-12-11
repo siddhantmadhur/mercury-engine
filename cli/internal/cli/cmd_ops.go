@@ -16,6 +16,7 @@ import (
 	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"git.smadhur.dev/mercury/cli/internal/sdk"
 	"git.smadhur.dev/mercury/cli/internal/setup"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"git.smadhur.dev/mercury/cli/internal/update"
 	"git.smadhur.dev/mercury/cli/internal/version"
 	"github.com/spf13/cobra"
@@ -1010,6 +1011,68 @@ func newVersionCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Stdout, "Editor: %s\n", editorVer)
 			}
 			return nil
+		},
+	}
+}
+
+func newTelemetryCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:       "telemetry [on|off|status]",
+		Short:     "Manage opt-in crash/error reporting and basic anonymous telemetry",
+		ValidArgs: []string{"on", "off", "status"},
+		Args:      cobra.MaximumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			action := "status"
+			if len(args) == 1 {
+				action = strings.ToLower(strings.TrimSpace(args[0]))
+			}
+			switch action {
+			case "on", "enable":
+				st := telemetry.ConsentState{Prompted: true, Enabled: true}
+				if err := telemetry.SaveConsent("", st); err != nil {
+					return err
+				}
+				if app.JSON {
+					return app.writeJSON(map[string]any{"enabled": true, "prompted": true})
+				}
+				fmt.Fprintln(app.Stdout, "Mercury CLI error reporting & basic telemetry enabled (opt-in).")
+				return nil
+			case "off", "disable":
+				st := telemetry.ConsentState{Prompted: true, Enabled: false}
+				if err := telemetry.SaveConsent("", st); err != nil {
+					return err
+				}
+				if app.JSON {
+					return app.writeJSON(map[string]any{"enabled": false, "prompted": true})
+				}
+				fmt.Fprintln(app.Stdout, "Mercury CLI error reporting & basic telemetry disabled.")
+				return nil
+			case "status":
+				st, err := telemetry.LoadConsent("")
+				if err != nil {
+					return err
+				}
+				disabledByEnv := telemetry.IsDisabledByEnv()
+				effective := st.Enabled && !disabledByEnv
+				if app.JSON {
+					return app.writeJSON(map[string]any{
+						"enabled":         effective,
+						"opted_in":        st.Enabled,
+						"prompted":        st.Prompted,
+						"disabled_by_env": disabledByEnv,
+					})
+				}
+				if disabledByEnv {
+					fmt.Fprintln(app.Stdout, "Telemetry: disabled (overridden by environment variable)")
+				} else if st.Enabled {
+					fmt.Fprintln(app.Stdout, "Telemetry: enabled (opted in)")
+				} else {
+					fmt.Fprintln(app.Stdout, "Telemetry: disabled (opt-in; run `mercury telemetry on` to enable)")
+				}
+				return nil
+			default:
+				return fmt.Errorf("unknown telemetry action %q (expected on, off, or status)", action)
+			}
 		},
 	}
 }

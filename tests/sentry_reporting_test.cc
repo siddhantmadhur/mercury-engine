@@ -131,6 +131,8 @@ TEST(SentryReportingTest, ConsentRevocationBlocksCaptureWithoutNetwork) {
   fs::remove_all(db_dir, ec);
 
   Sentry::Config cfg;
+  // Opt-in by default: consent_given must default to false.
+  EXPECT_FALSE(cfg.consent_given);
   // Local loopback placeholder DSN; consent is false so nothing is uploaded.
   cfg.dsn = "http://testkey@127.0.0.1:9/1";
   cfg.release = "mercury-test@1.0.1-dev";
@@ -138,7 +140,6 @@ TEST(SentryReportingTest, ConsentRevocationBlocksCaptureWithoutNetwork) {
   cfg.app_name = "mercury_test";
   cfg.component = "test";
   cfg.database_path = db_dir;
-  cfg.consent_given = false;
 
   ASSERT_TRUE(Sentry::Init(cfg));
   EXPECT_TRUE(Sentry::IsInitialized());
@@ -164,8 +165,8 @@ TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
 
   auto created = Project::Create(mproj, "Demo");
   ASSERT_NE(created, nullptr);
-  // Opt-out by default: enabled = true, custom DSN empty (reports to Mercury).
-  EXPECT_TRUE(created->GetCrashReportingEnabled());
+  // Opt-in by default: enabled = false, custom DSN empty.
+  EXPECT_FALSE(created->GetCrashReportingEnabled());
   EXPECT_TRUE(created->GetCrashReportingSentryDsn().empty());
 
   EXPECT_FALSE(created->SetCrashReportingSentryDsn("not-a-valid-dsn"));
@@ -174,13 +175,13 @@ TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
   const std::string custom =
       "https://abcdef123456@o999999.ingest.us.sentry.io/123456";
   EXPECT_TRUE(created->SetCrashReportingSentryDsn("  " + custom + "  "));
-  created->SetCrashReportingEnabled(false);
+  created->SetCrashReportingEnabled(true);
   ASSERT_TRUE(created->Save());
 
   std::string err;
   auto loaded = Project::Load(mproj, &err);
   ASSERT_NE(loaded, nullptr) << err;
-  EXPECT_FALSE(loaded->GetCrashReportingEnabled());
+  EXPECT_TRUE(loaded->GetCrashReportingEnabled());
   EXPECT_EQ(loaded->GetCrashReportingSentryDsn(), custom);
 
   fs::remove_all(dir, ec);

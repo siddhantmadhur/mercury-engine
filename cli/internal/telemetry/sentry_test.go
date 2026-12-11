@@ -5,6 +5,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -51,11 +52,55 @@ func (m *mockTransport) Events() []*sentry.Event {
 	return out
 }
 
+func TestOptInDefaultAndFirstRunPrompt(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+
+	cfgDir := t.TempDir()
+
+	// Without prior consent, Init must remain disabled (opt-in).
+	ok, err := Init(Options{ConfigDir: cfgDir, Transport: &mockTransport{}})
+	if err != nil {
+		t.Fatalf("unexpected Init error: %v", err)
+	}
+	if ok || Enabled() {
+		t.Fatal("expected Sentry to stay disabled before user opts in")
+	}
+
+	// Answering Enter (default No) declines and persists prompted=true.
+	var stderr bytes.Buffer
+	st := PromptConsent(cfgDir, strings.NewReader("\n"), &stderr)
+	if !st.Prompted || st.Enabled {
+		t.Fatalf("expected prompted=true, enabled=false on default Enter, got %+v", st)
+	}
+
+	// Answering "y" opts in and persists enabled=true so Init activates.
+	cfgDir2 := t.TempDir()
+	stderr.Reset()
+	st = PromptConsent(cfgDir2, strings.NewReader("y\n"), &stderr)
+	if !st.Prompted || !st.Enabled {
+		t.Fatalf("expected prompted=true, enabled=true on 'y', got %+v", st)
+	}
+	loaded, err := LoadConsent(cfgDir2)
+	if err != nil || !loaded.Prompted || !loaded.Enabled {
+		t.Fatalf("persisted consent mismatch: %+v err=%v", loaded, err)
+	}
+
+	ok, err = Init(Options{ConfigDir: cfgDir2, Transport: &mockTransport{}})
+	if err != nil || !ok || !Enabled() {
+		t.Fatalf("expected Init to activate after opt-in: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestInitRespectsOptOutEnv(t *testing.T) {
 	defer Shutdown()
 
 	t.Setenv("MERCURY_DISABLE_SENTRY", "1")
-	ok, err := Init(Options{Transport: &mockTransport{}})
+	ok, err := Init(Options{ConsentGiven: true, Transport: &mockTransport{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -65,7 +110,7 @@ func TestInitRespectsOptOutEnv(t *testing.T) {
 
 	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
 	t.Setenv("DO_NOT_TRACK", "true")
-	ok, err = Init(Options{Transport: &mockTransport{}})
+	ok, err = Init(Options{ConsentGiven: true, Transport: &mockTransport{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -75,7 +120,7 @@ func TestInitRespectsOptOutEnv(t *testing.T) {
 
 	t.Setenv("DO_NOT_TRACK", "")
 	t.Setenv("MERCURY_SENTRY_DSN", "")
-	ok, err = Init(Options{Transport: &mockTransport{}})
+	ok, err = Init(Options{ConsentGiven: true, Transport: &mockTransport{}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -94,10 +139,11 @@ func TestCaptureErrorTagsAndIgnoresCancellations(t *testing.T) {
 
 	tr := &mockTransport{}
 	ok, err := Init(Options{
-		DSN:         DefaultSentryDSN,
-		Environment: "test",
-		Release:     "mercury-cli@1.0.1-test",
-		Transport:   tr,
+		DSN:          DefaultSentryDSN,
+		Environment:  "test",
+		Release:      "mercury-cli@1.0.1-test",
+		ConsentGiven: true,
+		Transport:    tr,
 	})
 	if err != nil || !ok {
 		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
@@ -163,8 +209,9 @@ func TestRecoverCapturesPanic(t *testing.T) {
 
 	tr := &mockTransport{}
 	ok, err := Init(Options{
-		DSN:       DefaultSentryDSN,
-		Transport: tr,
+		DSN:          DefaultSentryDSN,
+		ConsentGiven: true,
+		Transport:    tr,
 	})
 	if err != nil || !ok {
 		t.Fatalf("Init failed: ok=%v err=%v", ok, err)

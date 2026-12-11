@@ -2,15 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Package telemetry configures Sentry error monitoring for the Mercury CLI.
-// Only error and panic reporting is enabled (no performance tracing, profiling,
-// or log forwarding).
+// Package telemetry configures opt-in Sentry error reporting and basic
+// anonymous telemetry for the Mercury CLI. Disabled by default until the user
+// consents on first interactive startup or via `mercury telemetry on`.
 package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,24 +28,35 @@ import (
 
 const (
 	// DefaultSentryDSN is the default Sentry project DSN for Mercury CLI error
-	// monitoring. Override with MERCURY_SENTRY_DSN (or set it to empty / set
-	// MERCURY_DISABLE_SENTRY=1 or DO_NOT_TRACK=1 to opt out).
+	// reporting. Override with MERCURY_SENTRY_DSN (or disable via
+	// MERCURY_DISABLE_SENTRY=1, DO_NOT_TRACK=1, or `mercury telemetry off`).
 	DefaultSentryDSN = "https://5bcac9235b5b84901dcbc495e5018776@o4512579225845760.ingest.us.sentry.io/4512579244064768"
 
 	// DefaultFlushTimeout is the maximum time to wait for buffered Sentry events
 	// to flush before the CLI process exits.
 	DefaultFlushTimeout = 2 * time.Second
+
+	consentFilename = "telemetry.json"
 )
 
+// ConsentState stores the user's opt-in decision for CLI error reporting and
+// basic anonymous telemetry.
+type ConsentState struct {
+	Prompted bool `json:"prompted"`
+	Enabled  bool `json:"enabled"`
+}
+
 // Options configures Sentry initialization. Zero values fall back to
-// environment variables and built-in defaults.
+// persisted user consent, environment variables, and built-in defaults.
 type Options struct {
-	DSN         string
-	Environment string
-	Release     string
-	Debug       bool
-	Disabled    bool
-	Transport   sentry.Transport
+	DSN          string
+	Environment  string
+	Release      string
+	ConfigDir    string
+	ConsentGiven bool
+	Debug        bool
+	Disabled     bool
+	Transport    sentry.Transport
 }
 
 var (
@@ -50,14 +66,145 @@ var (
 	lastCommand string
 )
 
-// Init initializes the Sentry Go SDK for error monitoring. It returns (true, nil)
-// when Sentry is active, (false, nil) when disabled by configuration or
-// environment opt-out, or (false, err) if SDK initialization fails.
+// DefaultConfigDir returns the per-user Mercury config directory
+// (~/.config/mercury, $XDG_CONFIG_HOME/mercury, or %APPDATA%\Mercury).
+func DefaultConfigDir() string {
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			return filepath.Join(appData, "Mercury")
+		}
+	} else {
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+			return filepath.Join(xdg, "mercury")
+		}
+		if home := os.Getenv("HOME"); home != "" {
+			return filepath.Join(home, ".config", "mercury")
+		}
+	}
+	return ".mercury"
+}
+
+// ConsentPath returns the path to the persisted CLI telemetry consent file.
+func ConsentPath(configDir string) string {
+	if strings.TrimSpace(configDir) == "" {
+		configDir = DefaultConfigDir()
+	}
+	return filepath.Join(configDir, consentFilename)
+}
+
+// LoadConsent reads the persisted opt-in state. A missing file returns
+// ConsentState{Prompted: false, Enabled: false} (strictly opt-in).
+func LoadConsent(configDir string) (ConsentState, error) {
+	raw, err := os.ReadFile(ConsentPath(configDir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ConsentState{}, nil
+		}
+		return ConsentState{}, err
+	}
+	var st ConsentState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return ConsentState{}, err
+	}
+	return st, nil
+}
+
+// SaveConsent writes the opt-in consent state atomically.
+func SaveConsent(configDir string, state ConsentState) error {
+	path := ConsentPath(configDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// EnsureConsentInteractive prompts the user once on first interactive terminal
+// startup (defaulting to No / opt-in) and persists their choice. When running
+// non-interactively, under CI, or with opt-out env vars, it never prompts and
+// leaves telemetry disabled unless already opted in.
+func EnsureConsentInteractive(configDir string, stdin io.Reader, stderr io.Writer, allowPrompt bool) ConsentState {
+	st, _ := LoadConsent(configDir)
+	if st.Prompted {
+		return st
+	}
+	if !allowPrompt || IsDisabledByEnv() || isTruthyEnv("CI") {
+		return st
+	}
+	if !prompt.IsTerminal(stdin) || !isTerminalWriter(stderr) {
+		return st
+	}
+	return PromptConsent(configDir, stdin, stderr)
+}
+
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok || f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (info.Mode() & os.ModeCharDevice) != 0
+}
+
+// PromptConsent asks the user directly on stderr/stdin and persists the answer.
+func PromptConsent(configDir string, stdin io.Reader, stderr io.Writer) ConsentState {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	fmt.Fprintln(stderr, "Help improve Mercury Engine:")
+	fmt.Fprintln(stderr, "  Share crash/error reports and basic anonymous telemetry (OS, architecture, CLI version)?")
+	fmt.Fprintln(stderr, "  No project files or secrets are collected. Change anytime with `mercury telemetry on|off`.")
+	p := prompt.New(stdin, stderr)
+	ok, err := p.Confirm("Enable error reporting & basic telemetry?", false)
+	if err != nil {
+		ok = false
+	}
+	st := ConsentState{Prompted: true, Enabled: ok}
+	_ = SaveConsent(configDir, st)
+	return st
+}
+
+// IsDisabledByEnv reports whether environment variables explicitly disable
+// Sentry reporting.
+func IsDisabledByEnv() bool {
+	if isTruthyEnv("MERCURY_DISABLE_SENTRY") || isTruthyEnv("DO_NOT_TRACK") {
+		return true
+	}
+	if raw, ok := os.LookupEnv("MERCURY_SENTRY_DSN"); ok && strings.TrimSpace(raw) == "" {
+		return true
+	}
+	return false
+}
+
+// Init initializes the Sentry Go SDK when the user has opted in. It returns
+// (true, nil) when active, (false, nil) when not opted in or disabled, or
+// (false, err) if SDK initialization fails.
 func Init(opts Options) (bool, error) {
 	enabled.Store(false)
 	setLastCommand("")
 
-	if opts.Disabled || isDisabledByEnv() {
+	if opts.Disabled || IsDisabledByEnv() {
+		return false, nil
+	}
+
+	consented := opts.ConsentGiven || isTruthyEnv("MERCURY_ENABLE_SENTRY") || isTruthyEnv("MERCURY_TELEMETRY")
+	if !consented {
+		if st, err := LoadConsent(opts.ConfigDir); err == nil && st.Enabled {
+			consented = true
+		}
+	}
+	if !consented {
 		return false, nil
 	}
 
@@ -187,16 +334,6 @@ func Shutdown() {
 
 func shouldIgnoreError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, prompt.ErrCancelled)
-}
-
-func isDisabledByEnv() bool {
-	if isTruthyEnv("MERCURY_DISABLE_SENTRY") || isTruthyEnv("DO_NOT_TRACK") {
-		return true
-	}
-	if raw, ok := os.LookupEnv("MERCURY_SENTRY_DSN"); ok && strings.TrimSpace(raw) == "" {
-		return true
-	}
-	return false
 }
 
 func isTruthyEnv(key string) bool {

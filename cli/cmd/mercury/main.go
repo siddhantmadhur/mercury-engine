@@ -17,8 +17,21 @@ func main() {
 	os.Exit(run())
 }
 
+func shouldPromptTelemetry(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--json", "--non-interactive", "-h", "--help", "help", "telemetry", "__complete", "__completeNoDesc":
+			return false
+		}
+	}
+	return true
+}
+
 func run() int {
-	_, _ = telemetry.Init(telemetry.Options{})
+	consent := telemetry.EnsureConsentInteractive("", os.Stdin, os.Stderr, shouldPromptTelemetry(os.Args[1:]))
+	_, _ = telemetry.Init(telemetry.Options{
+		ConsentGiven: consent.Enabled,
+	})
 	defer telemetry.Flush(telemetry.DefaultFlushTimeout)
 
 	defer func() {

@@ -142,6 +142,12 @@ void ShowCheckForUpdatesDialog(wxWindow* parent, EditorScene& scene,
 // unread crash reports exist from a previous session.
 void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner = false);
 
+// First-startup opt-in prompt asking the user whether Mercury Editor may share
+// crash/error reports and basic anonymous telemetry (OS, architecture, editor
+// version, and session health). Returns true only when the user explicitly
+// opts in.
+bool ShowErrorReportingConsentDialog(wxWindow* parent);
+
 }  // namespace Mercury::EditorUI
 
 #endif  // MERCURY_EDITOR_DIALOGS_H
