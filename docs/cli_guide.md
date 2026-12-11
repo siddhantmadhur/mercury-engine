@@ -94,7 +94,18 @@ Command groups:
 Pass `--help` to any subcommand for its flags, and `--json` for machine-readable output. When
 multiple editor windows are open, select one with `--project <name>`.
 
-For coding-agent setup, see <a href="index.html#landing_ai">CLI &amp; Agents</a>.
+## Coding Agents {#cli_agents}
+
+Coding agents can drive a running editor with `mercury` commands. Generate project guides from the
+open editor and query SDK headers on demand:
+
+```sh
+mercury editor guides --write .         # write AGENTS.md, CLAUDE.md, and GEMINI.md
+mercury editor api search Behaviour     # search SDK headers
+mercury editor tools                    # list available editor tools and JSON schemas
+```
+
+Scene edits over gRPC require **Allow Scene Edits** in **File &gt; Preferences &gt; CLI / gRPC**.
 
 ## Build and Package {#cli_package}
 

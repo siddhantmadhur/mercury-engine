@@ -48,6 +48,7 @@ class MercuryAuiManager : public wxAuiManager {
 
   wxAuiFloatingFrame* CreateFloatingFrame(wxWindow* parent,
                                           const wxAuiPaneInfo& p) override;
+  bool IsCaptionOrChromeHit(const wxPoint& client_pt);
 
  private:
   EditorFrame* owner_ = nullptr;
@@ -76,6 +77,7 @@ class EditorFrame : public wxFrame {
   void DestroyChildFrames();
   void DockPane(const wxString& pane_name);
   void DockAllFloatingPanels();
+  void ShowWindowsPopupMenu(const wxPoint& screen_pos);
   void NotifyGlobalKeyUp(wxKeyEvent& evt);
 
   // --- extensions (editor/extension.h) -----------------------------------
@@ -104,6 +106,7 @@ class EditorFrame : public wxFrame {
   void SetupMenuBindings();
   void RefreshToolbarAndStatus();
   void SyncWindowMenuChecks();
+  void PopulateWindowsPopupMenu(wxMenu& menu) const;
   void CaptureWindowStates();
   void PersistWindowStates();
 #if defined(__APPLE__)
@@ -179,6 +182,7 @@ class EditorFrame : public wxFrame {
   wxButton* build_scripts_btn_ = nullptr;
   wxButton* build_game_btn_ = nullptr;
   wxButton* open_ide_btn_ = nullptr;
+  wxButton* windows_btn_ = nullptr;
   wxButton* save_btn_ = nullptr;
   wxButton* undo_btn_ = nullptr;
   wxButton* redo_btn_ = nullptr;

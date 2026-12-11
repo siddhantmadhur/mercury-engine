@@ -237,57 +237,6 @@ go-test-job:
 
 # ---------------------------------------------------------------- Tag Releases
 
-package-linux-job:
-  tags: ['linux']
-  stage: package
-  image: $BUILD_IMAGE
-  variables:
-    GIT_SUBMODULE_STRATEGY: recursive
-    GIT_SUBMODULE_FORCE_CLEAN: "true"
-    CMAKE_C_COMPILER_LAUNCHER: ccache
-    CMAKE_CXX_COMPILER_LAUNCHER: ccache
-  rules:
-    - if: $CI_COMMIT_TAG
-  cache:
-    key: "mercury-release-linux"
-    fallback_keys:
-      - "mercury-build-$CI_DEFAULT_BRANCH"
-    paths:
-      - .ccache/
-  script:
-    - VERSION="${CI_COMMIT_TAG#release/}"
-    - VERSION="${VERSION#v}"
-    - ARCH="$(go env GOARCH)"
-    - ccache --zero-stats
-    - cargo fetch --manifest-path Cargo.toml --locked
-    - go -C cli mod download
-    - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
-    - cmake --build build/release --target mercury_cli mercury_editor mercury_player mercury_materials_web
-    - mkdir -p dist
-    - tar -C build/release/bin -czf "dist/mercury-${VERSION}-linux-${ARCH}.tar.gz" mercury
-    - STAGE="dist/staging/mercury-editor"
-    - rm -rf "$STAGE"
-    - mkdir -p "$STAGE"
-    - cp build/release/bin/mercury_editor "$STAGE/mercury_editor"
-    - cp build/release/bin/mercury_player "$STAGE/mercury_player"
-    - cp -R build/release/materials "$STAGE/materials"
-    - cp -R build/release/materials_web "$STAGE/materials_web"
-    - cp -R mercury/ui/resources "$STAGE/ui"
-    - cp -R mercury/web "$STAGE/web"
-    - printf '{"version":"%s","tag":"%s"}\n' "${VERSION}" "${CI_COMMIT_TAG}" > "$STAGE/version.json"
-    - cmake --install build/release --prefix "$STAGE" --component sdk
-    - mkdir -p "$STAGE/sdk/bin"
-    - cp build/release/bin/mercury_player "$STAGE/sdk/bin/mercury_player"
-    - tar -C "$STAGE" -czf "dist/mercury-sdk-${VERSION}-linux-${ARCH}.tar.gz" sdk
-    - tar -C dist/staging -czf "dist/mercury-editor-${VERSION}-linux-${ARCH}.tar.gz" mercury-editor
-    - rm -rf dist/staging
-    - ls -lh dist/
-    - ccache --show-stats
-  artifacts:
-    expire_in: 1 week
-    paths:
-      - dist/mercury-*.tar.gz
-
 package-macos-job:
   tags: ['macos']
   stage: package
@@ -333,7 +282,6 @@ release-job:
   stage: release
   image: $BUILD_IMAGE
   needs:
-    - package-linux-job
     - package-macos-job
   variables:
     GIT_SUBMODULE_STRATEGY: none

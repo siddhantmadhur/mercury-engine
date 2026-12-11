@@ -165,6 +165,15 @@ bool IsDescendantOf(const wxWindow* win, const wxWindow* ancestor) {
 MercuryAuiManager::MercuryAuiManager(EditorFrame* owner, unsigned int flags)
     : wxAuiManager(owner, flags), owner_(owner) {}
 
+bool MercuryAuiManager::IsCaptionOrChromeHit(const wxPoint& client_pt) {
+  wxAuiDockUIPart* part = HitTest(client_pt.x, client_pt.y);
+  if (!part) return false;
+  return part->type == wxAuiDockUIPart::typeCaption ||
+         part->type == wxAuiDockUIPart::typeGripper ||
+         part->type == wxAuiDockUIPart::typeDock ||
+         part->type == wxAuiDockUIPart::typeBackground;
+}
+
 wxAuiFloatingFrame* MercuryAuiManager::CreateFloatingFrame(
     wxWindow* parent, const wxAuiPaneInfo& p) {
   wxAuiFloatingFrame* ff = wxAuiManager::CreateFloatingFrame(parent, p);
@@ -198,6 +207,12 @@ wxAuiFloatingFrame* MercuryAuiManager::CreateFloatingFrame(
     bs->Add(lbl, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
     bs->Add(dock_btn, 0, wxALIGN_CENTER_VERTICAL | wxALL, 3);
     bar->SetSizer(bs);
+
+    auto show_win_menu = [weak_owner](wxContextMenuEvent& evt) {
+      if (weak_owner) weak_owner->ShowWindowsPopupMenu(evt.GetPosition());
+    };
+    bar->Bind(wxEVT_CONTEXT_MENU, show_win_menu);
+    lbl->Bind(wxEVT_CONTEXT_MENU, show_win_menu);
 
     fm.AddPane(bar, wxAuiPaneInfo()
                         .Name("mercury_dock_bar")
@@ -336,6 +351,19 @@ EditorFrame::EditorFrame(EditorScene& scene,
   });
   aui_.Bind(wxEVT_AUI_PANE_CLOSE, &EditorFrame::OnAuiPaneClose, this);
   aui_.Bind(wxEVT_AUI_PANE_BUTTON, &EditorFrame::OnAuiPaneButton, this);
+  Bind(wxEVT_CONTEXT_MENU, [this](wxContextMenuEvent& evt) {
+    const wxPoint screen_pos = evt.GetPosition();
+    if (screen_pos == wxDefaultPosition) {
+      evt.Skip();
+      return;
+    }
+    const wxPoint client_pt = ScreenToClient(screen_pos);
+    if (aui_.IsCaptionOrChromeHit(client_pt)) {
+      ShowWindowsPopupMenu(screen_pos);
+      return;
+    }
+    evt.Skip();
+  });
 
   SyncWindowMenuChecks();
 #if defined(__APPLE__)
@@ -650,6 +678,16 @@ void EditorFrame::BuildToolbar() {
   open_ide_btn_->Bind(wxEVT_BUTTON,
                       [this](wxCommandEvent&) { scene_.OpenProjectInIDE(); });
 
+  windows_btn_ = new wxButton(toolbar_, wxID_ANY,
+                              wxString::FromUTF8("Windows \xE2\x96\xBE"));
+  windows_btn_->SetToolTip(
+      "Show or hide editor panels (Console, Version Control, Inspector, etc.)");
+  windows_btn_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    const wxPoint below =
+        windows_btn_->ClientToScreen(wxPoint(0, windows_btn_->GetSize().y));
+    ShowWindowsPopupMenu(below);
+  });
+
 #if defined(__APPLE__)
   metal_hud_cb_ = new wxCheckBox(toolbar_, wxID_ANY, "Metal HUD");
   metal_hud_cb_->SetToolTip(
@@ -695,7 +733,8 @@ void EditorFrame::BuildToolbar() {
   s->Add(play_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
   s->Add(build_scripts_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
   s->Add(build_game_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
-  s->Add(open_ide_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+  s->Add(open_ide_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+  s->Add(windows_btn_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
 #if defined(__APPLE__)
   if (metal_hud_cb_) {
     s->Add(metal_hud_cb_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
@@ -705,6 +744,13 @@ void EditorFrame::BuildToolbar() {
   s->Add(fps_lbl_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
   toolbar_->SetSizer(s);
   toolbar_->SetMinSize(wxSize(-1, 38));
+
+  auto on_toolbar_context = [this](wxContextMenuEvent& evt) {
+    ShowWindowsPopupMenu(evt.GetPosition());
+  };
+  toolbar_->Bind(wxEVT_CONTEXT_MENU, on_toolbar_context);
+  map_status_lbl_->Bind(wxEVT_CONTEXT_MENU, on_toolbar_context);
+  fps_lbl_->Bind(wxEVT_CONTEXT_MENU, on_toolbar_context);
 }
 
 void EditorFrame::BuildAuiPanes() {
@@ -1520,6 +1566,60 @@ void EditorFrame::SyncWindowMenuChecks() {
                            input_actions_frame_ != nullptr);
   mi_animator_->Check(is_shown("animator") || animator_frame_ != nullptr);
   mi_cam_preview_->Check(camera_preview_frame_ != nullptr);
+}
+
+void EditorFrame::PopulateWindowsPopupMenu(wxMenu& menu) const {
+  auto is_shown = [&](const char* name) {
+    const wxAuiPaneInfo& p = const_cast<MercuryAuiManager&>(aui_).GetPane(name);
+    return p.IsOk() && p.IsShown();
+  };
+  auto add_check = [&](int id, const wxString& label, bool checked) {
+    wxMenuItem* item = menu.AppendCheckItem(id, label);
+    if (item) item->Check(checked);
+  };
+
+  add_check(kIdWinHierarchy, "Hierarchy", is_shown("hierarchy"));
+  add_check(kIdWinScene, "Scene Viewport", is_shown("scene"));
+  add_check(kIdWinInspector, "Inspector", is_shown("inspector"));
+  add_check(kIdWinProject, "Project Browser", is_shown("project"));
+  add_check(kIdWinConsole, "Console", is_shown("console"));
+  add_check(kIdWinVcs, "Version Control", is_shown("vcs"));
+  menu.AppendSeparator();
+  add_check(kIdWinUIBuilder, "UI Builder",
+            is_shown("ui_builder") || ui_builder_frame_ != nullptr);
+  add_check(kIdWinInputActions, "Input Actions",
+            is_shown("input_actions") || input_actions_frame_ != nullptr);
+  add_check(kIdWinAnimator, "Animator",
+            is_shown("animator") || animator_frame_ != nullptr);
+  add_check(kIdWinFlamegraph, "Flamegraph Profiler", is_shown("flamegraph"));
+  add_check(kIdWinCameraPreview, "Camera Preview Floating Window",
+            camera_preview_frame_ != nullptr);
+
+  if (!extension_panes_.empty()) {
+    menu.AppendSeparator();
+    for (const ExtensionPane& entry : extension_panes_) {
+      if (!entry.window || entry.toggle_id < 0) continue;
+      const wxAuiPaneInfo& pane =
+          const_cast<MercuryAuiManager&>(aui_).GetPane(entry.window);
+      const wxString label = pane.IsOk() && !pane.caption.empty()
+                                 ? pane.caption
+                                 : wxString::FromUTF8(entry.id);
+      add_check(entry.toggle_id, label, pane.IsOk() && pane.IsShown());
+    }
+  }
+
+  menu.AppendSeparator();
+  menu.Append(kIdWinDockAll, "Dock All Floating Panels");
+  menu.Append(kIdWinResetLayout, "Reset Window Layout");
+}
+
+void EditorFrame::ShowWindowsPopupMenu(const wxPoint& screen_pos) {
+  if (closing_) return;
+  wxMenu menu;
+  PopulateWindowsPopupMenu(menu);
+  const wxPoint pos =
+      (screen_pos == wxDefaultPosition) ? wxGetMousePosition() : screen_pos;
+  PopupMenu(&menu, ScreenToClient(pos));
 }
 
 #if defined(__APPLE__)
