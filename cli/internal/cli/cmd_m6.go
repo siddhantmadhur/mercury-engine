@@ -238,12 +238,12 @@ func newPlayProfileCmd(app *App) *cobra.Command {
 				return app.writeRawJSON(raw)
 			}
 			var res struct {
-				Frames   int     `json:"frames"`
-				AvgMs    float64 `json:"avg_ms"`
-				FPS      float64 `json:"fps"`
-				P50Ms    float64 `json:"p50_ms"`
-				P95Ms    float64 `json:"p95_ms"`
-				MaxMs    float64 `json:"max_ms"`
+				Frames   int                `json:"frames"`
+				AvgMs    float64            `json:"avg_ms"`
+				FPS      float64            `json:"fps"`
+				P50Ms    float64            `json:"p50_ms"`
+				P95Ms    float64            `json:"p95_ms"`
+				MaxMs    float64            `json:"max_ms"`
 				Counters map[string]float64 `json:"counters"`
 			}
 			_ = json.Unmarshal([]byte(raw), &res)

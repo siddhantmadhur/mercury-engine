@@ -6,9 +6,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <format>
+#include <mutex>
 #include <system_error>
+#include <unordered_map>
 
 namespace Mercury {
 
@@ -42,11 +45,42 @@ fs::path VcsFindSafeExecutable(const std::string& configured,
                                const fs::path& project_root) {
   const std::string name = configured.empty() ? default_name : configured;
   if (name.empty()) return {};
+
+  const char* path_env_raw = std::getenv("PATH");
+  const std::string path_env = path_env_raw ? path_env_raw : "";
+  const std::string cache_key =
+      name + '\0' + path_env + '\0' + project_root.string();
+
+  struct CacheEntry {
+    fs::path resolved;
+    std::chrono::steady_clock::time_point timestamp;
+  };
+  static std::mutex cache_mutex;
+  static std::unordered_map<std::string, CacheEntry> cache;
+  constexpr auto kCacheTtl = std::chrono::seconds(5);
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard lock(cache_mutex);
+    if (auto it = cache.find(cache_key);
+        it != cache.end() && (now - it->second.timestamp) < kCacheTtl) {
+      return it->second.resolved;
+    }
+  }
+
+  auto store_cache = [&](const fs::path& result) -> fs::path {
+    std::lock_guard lock(cache_mutex);
+    if (cache.size() > 64) cache.clear();
+    cache[cache_key] = {result, now};
+    return result;
+  };
+
   std::error_code ec;
   const fs::path real_root = project_root.empty()
                                  ? fs::path{}
                                  : fs::weakly_canonical(project_root, ec);
-  if (!project_root.empty() && (ec || real_root.empty())) return {};
+  if (!project_root.empty() && (ec || real_root.empty())) {
+    return store_cache({});
+  }
 
   auto usable = [&](const fs::path& candidate) -> fs::path {
     std::error_code e;
@@ -73,7 +107,7 @@ fs::path VcsFindSafeExecutable(const std::string& configured,
 
   if (name.find('/') != std::string::npos ||
       name.find('\\') != std::string::npos) {
-    return usable(fs::path(name));
+    return store_cache(usable(fs::path(name)));
   }
 
 #ifdef _WIN32
@@ -83,8 +117,7 @@ fs::path VcsFindSafeExecutable(const std::string& configured,
   constexpr char kPathSeparator = ':';
   const std::string& file_name = name;
 #endif
-  const char* path_env = std::getenv("PATH");
-  std::string_view dirs = path_env ? path_env : "";
+  std::string_view dirs = path_env;
   while (!dirs.empty()) {
     const size_t separator = dirs.find(kPathSeparator);
     const std::string dir(dirs.substr(0, separator));
@@ -92,10 +125,10 @@ fs::path VcsFindSafeExecutable(const std::string& configured,
                                                : dirs.substr(separator + 1);
     if (dir.empty() || !fs::path(dir).is_absolute()) continue;
     if (auto found = usable(fs::path(dir) / file_name); !found.empty()) {
-      return found;
+      return store_cache(found);
     }
   }
-  return {};
+  return store_cache({});
 }
 
 fs::path VcsResolveProjectFile(const fs::path& root, const std::string& text) {
@@ -111,12 +144,16 @@ fs::path VcsResolveProjectFile(const fs::path& root, const std::string& text) {
   const fs::path real_root = fs::weakly_canonical(root, ec);
   if (ec || real_root.empty()) return {};
   const fs::path file = root / relative;
-  const fs::path real_parent = fs::weakly_canonical(file.parent_path(), ec);
-  if (ec) return {};
-  const fs::path inside =
-      (real_parent / file.filename()).lexically_relative(real_root);
+  // Reject leaf symlinks (e.g. an untracked symlink pointing to ~/.ssh/id_rsa)
+  // before following them.
+  const fs::file_status sym_status = fs::symlink_status(file, ec);
+  if (!ec && fs::is_symlink(sym_status)) return {};
+  ec.clear();
+  const fs::path real_file = fs::weakly_canonical(file, ec);
+  if (ec || real_file.empty()) return {};
+  const fs::path inside = real_file.lexically_relative(real_root);
   if (inside.empty() || inside == "." || *inside.begin() == "..") return {};
-  return file;
+  return real_file;
 }
 
 bool VcsIsSafeArgToken(std::string_view value) {
@@ -152,16 +189,17 @@ void VcsProcessRunner::Reset() {
   current_ = {};
   output_.clear();
   last_error_.clear();
+  in_batch_ = false;
 }
 
 void VcsProcessRunner::Run(std::vector<std::string> args, Callback done,
                            bool quiet, std::string op_label,
-                           ErrorExtractor error_extractor,
-                           bool suppress_error) {
+                           ErrorExtractor error_extractor, bool suppress_error,
+                           ResolveCommandFn custom_resolve) {
   if (working_dir_.empty()) return;
   queue_.push_back({std::move(args), std::move(done), quiet,
                     std::move(op_label), std::move(error_extractor),
-                    suppress_error});
+                    suppress_error, std::move(custom_resolve)});
 }
 
 void VcsProcessRunner::Update() {
@@ -191,7 +229,29 @@ void VcsProcessRunner::CancelCurrent() {
   current_ = {};
   console_.Add(Console::Level::kWarning, source_, "Cancelled running command");
   if (job.done) job.done(result);
+  in_batch_ = !queue_.empty();
   if (on_state_changed_) on_state_changed_();
+}
+
+void VcsProcessRunner::CancelAll() {
+  const bool had_work = process_ != nullptr || !queue_.empty();
+  queue_.clear();
+  if (process_) {
+    process_->Kill();
+    process_.reset();
+    output_.clear();
+    Result result;
+    result.cancelled = true;
+    result.error = "Command cancelled";
+    Job job = std::move(current_);
+    current_ = {};
+    if (job.done) job.done(result);
+  } else {
+    current_ = {};
+    output_.clear();
+  }
+  in_batch_ = false;
+  if (had_work && on_state_changed_) on_state_changed_();
 }
 
 void VcsProcessRunner::ClearError() {
@@ -211,19 +271,36 @@ void VcsProcessRunner::StartNext() {
     current_ = std::move(queue_.front());
     queue_.pop_front();
 
-    const CommandSpec spec = resolve_command_(working_dir_);
+    // Starting a new explicit user action clears any stale error from an
+    // earlier failed command; quiet background refreshes keep the last error
+    // visible until dismissed or superseded by a new user action.
+    if (!current_.quiet && !last_error_.empty()) {
+      last_error_.clear();
+      if (on_error_changed_) on_error_changed_(last_error_);
+    }
+
+    const CommandSpec spec = current_.custom_resolve
+                                 ? current_.custom_resolve(working_dir_)
+                                 : resolve_command_(working_dir_);
     if (spec.executable.empty()) {
       Result result;
       result.error = spec.missing_error;
-      if (last_error_ != result.error) {
-        console_.Add(Console::Level::kError, source_, result.error);
+      if (!current_.suppress_error) {
+        if (last_error_ != result.error) {
+          console_.Add(Console::Level::kError, source_, result.error);
+        }
+        last_error_ = result.error;
+        if (on_error_changed_) on_error_changed_(last_error_);
       }
-      last_error_ = result.error;
-      if (on_error_changed_) on_error_changed_(last_error_);
       Job job = std::move(current_);
       current_ = {};
       if (job.done) job.done(result);
-      if (on_state_changed_) on_state_changed_();
+      if (queue_.empty()) {
+        in_batch_ = false;
+        if (on_state_changed_) on_state_changed_();
+      } else if (!job.suppress_error) {
+        if (on_state_changed_) on_state_changed_();
+      }
       continue;
     }
 
@@ -245,8 +322,11 @@ void VcsProcessRunner::StartNext() {
     output_.clear();
     process_ = std::make_unique<os::Process>();
     std::string error;
-    if (process_->Start(args, working_dir_, &error, spec.environment)) {
-      if (on_state_changed_) on_state_changed_();
+    if (process_->Start(args, working_dir_, &error, spec.environment,
+                        /*close_stdin=*/true)) {
+      const bool notify = !in_batch_ || !current_.quiet;
+      in_batch_ = true;
+      if (notify && on_state_changed_) on_state_changed_();
       return;
     }
 
@@ -254,15 +334,22 @@ void VcsProcessRunner::StartNext() {
     Result result;
     result.error =
         error + " (set the " + spec.display_name + " executable in Options)";
-    if (last_error_ != result.error) {
-      console_.Add(Console::Level::kError, source_, result.error);
+    if (!current_.suppress_error) {
+      if (last_error_ != result.error) {
+        console_.Add(Console::Level::kError, source_, result.error);
+      }
+      last_error_ = result.error;
+      if (on_error_changed_) on_error_changed_(last_error_);
     }
-    last_error_ = result.error;
-    if (on_error_changed_) on_error_changed_(last_error_);
     Job job = std::move(current_);
     current_ = {};
     if (job.done) job.done(result);
-    if (on_state_changed_) on_state_changed_();
+    if (queue_.empty()) {
+      in_batch_ = false;
+      if (on_state_changed_) on_state_changed_();
+    } else if (!job.suppress_error) {
+      if (on_state_changed_) on_state_changed_();
+    }
   }
 }
 
@@ -297,6 +384,7 @@ void VcsProcessRunner::Finish() {
                                result.exit_code);
   }
 
+  bool surfaced_error = false;
   if (!result.error.empty()) {
     if (!current_.suppress_error) {
       if (current_.quiet && last_error_ != result.error) {
@@ -304,18 +392,27 @@ void VcsProcessRunner::Finish() {
                      CurrentOperation() + ": " + result.error);
       }
       last_error_ = result.error;
+      surfaced_error = true;
       if (on_error_changed_) on_error_changed_(last_error_);
     }
-  } else if (!current_.quiet ||
-             (!current_.args.empty() && current_.args[0] == "status")) {
-    last_error_.clear();
-    if (on_error_changed_) on_error_changed_(last_error_);
+  } else if (!current_.quiet) {
+    if (!last_error_.empty()) {
+      last_error_.clear();
+      if (on_error_changed_) on_error_changed_(last_error_);
+    }
   }
 
   Job job = std::move(current_);
   current_ = {};
   if (job.done) job.done(result);
-  if (on_state_changed_) on_state_changed_();
+
+  // Coalesce UI/observer notifications across multi-command quiet batches
+  // (such as Refresh()) so panels do not rebuild 20 times per refresh.
+  const bool batch_finished = queue_.empty();
+  if (batch_finished) in_batch_ = false;
+  if (batch_finished || !job.quiet || surfaced_error) {
+    if (on_state_changed_) on_state_changed_();
+  }
 }
 
 // --------------------------------------------------------------- VcsBackend
@@ -323,7 +420,16 @@ void VcsProcessRunner::Finish() {
 
 std::string VcsBackend::RelativePath(const fs::path& path) const {
   if (!project_) return "";
-  return path.lexically_relative(project_->GetRoot()).generic_string();
+  std::error_code ec;
+  const fs::path root = project_->GetRoot();
+  const fs::path real_root = fs::weakly_canonical(root, ec);
+  const fs::path base = (!ec && !real_root.empty()) ? real_root : root;
+  ec.clear();
+  const fs::path real_path = fs::weakly_canonical(path, ec);
+  const fs::path target = (!ec && !real_path.empty()) ? real_path : path;
+  const fs::path rel = target.lexically_relative(base);
+  if (rel.empty() || rel == "." || *rel.begin() == "..") return "";
+  return rel.generic_string();
 }
 
 bool VcsBackend::IsLocked(const fs::path& path) const {
@@ -366,14 +472,20 @@ void VcsManager::RegisterBackend(std::unique_ptr<VcsBackend> backend) {
 
 void VcsManager::SetProject(std::shared_ptr<Project> project) {
   revision_offset_ = StateRevision();
+  locks_revision_offset_ = LocksRevision();
   project_ = std::move(project);
+  canonical_project_root_ =
+      project_ ? EditorSettings::CanonicalProjectPath(project_->GetRoot()) : "";
+  auto_refreshed_ = false;
   for (auto& b : backends_) {
     b->SetProject(project_, /*auto_refresh=*/false);
   }
   SelectAutoBackend();
-  if (VcsBackend* active = Active();
-      active && project_ && active->IsRepository()) {
-    active->Refresh();
+  if (VcsBackend* active = Active(); active && project_ &&
+                                     active->IsRepository() &&
+                                     IsProjectTrustedForVcs()) {
+    auto_refreshed_ = true;
+    active->Refresh(/*include_network=*/false);
   }
 }
 
@@ -422,6 +534,11 @@ void VcsManager::SelectAutoBackend() {
 
 void VcsManager::Update() {
   if (VcsBackend* active = Active()) {
+    if (project_ && !auto_refreshed_ && IsProjectTrustedForVcs() &&
+        active->IsRepository()) {
+      auto_refreshed_ = true;
+      active->Refresh(/*include_network=*/false);
+    }
     active->Update();
   }
 }
@@ -456,9 +573,12 @@ bool VcsManager::SetActiveBackend(std::string_view id,
     if (backends_[i]->Id() == id) {
       if (i != active_index_) {
         revision_offset_ = StateRevision();
+        locks_revision_offset_ = LocksRevision();
         active_index_ = i;
-        if (backends_[i]->IsRepository()) {
-          backends_[i]->Refresh();
+        auto_refreshed_ = false;
+        if (backends_[i]->IsRepository() && IsProjectTrustedForVcs()) {
+          auto_refreshed_ = true;
+          backends_[i]->Refresh(/*include_network=*/false);
         }
       }
       if (persist_preference && settings_.vcs_backend != id) {
@@ -474,6 +594,40 @@ bool VcsManager::SetActiveBackend(std::string_view id,
 uint64_t VcsManager::StateRevision() const {
   const VcsBackend* active = Active();
   return revision_offset_ + (active ? active->StateRevision() : 1);
+}
+
+uint64_t VcsManager::LocksRevision() const {
+  const VcsBackend* active = Active();
+  return locks_revision_offset_ + (active ? active->LocksRevision() : 1);
+}
+
+void VcsManager::CancelPending() {
+  for (auto& b : backends_) {
+    if (b) b->CancelPending();
+  }
+}
+
+bool VcsManager::IsProjectTrustedForVcs() const {
+  if (!project_) return false;
+  if (const VcsBackend* active = Active();
+      active && active->WasInitializedInSession()) {
+    return true;
+  }
+  if (canonical_project_root_.empty()) return false;
+  const auto& trusted = settings_.trusted_projects;
+  return std::find(trusted.begin(), trusted.end(), canonical_project_root_) !=
+         trusted.end();
+}
+
+void VcsManager::TrustProjectAndRefresh() {
+  if (!project_) return;
+  settings_.SetProjectTrusted(project_->GetRoot(), true);
+  settings_.Save();
+  revision_offset_ = StateRevision();
+  if (VcsBackend* active = Active(); active && active->IsRepository()) {
+    auto_refreshed_ = true;
+    active->Refresh(/*include_network=*/true);
+  }
 }
 
 bool VcsManager::IsRepository() const {

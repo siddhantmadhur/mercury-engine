@@ -6,6 +6,9 @@ package setup
 
 import (
 	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -58,5 +61,56 @@ func TestDoctorRuns(t *testing.T) {
 	rep := Doctor("")
 	if len(rep.Checks) == 0 {
 		t.Fatal("expected doctor checks")
+	}
+}
+
+func TestCheckLibcurlWith(t *testing.T) {
+	// 1. Found via pkg-config.
+	var got DoctorCheck
+	checkLibcurlWith(
+		func(name string) (string, error) { return "/usr/bin/pkg-config", nil },
+		func(bin string, args ...string) ([]byte, error) {
+			if len(args) >= 2 && args[0] == "--modversion" {
+				return []byte("8.5.0\n"), nil
+			}
+			return nil, nil
+		},
+		nil,
+		func(name, status, detail, fix string) {
+			got = DoctorCheck{Name: name, Status: status, Detail: detail, Fix: fix}
+		},
+	)
+	if got.Name != "libcurl-dev" || got.Status != "ok" || got.Detail != "libcurl 8.5.0 (via pkg-config)" {
+		t.Fatalf("unexpected pkg-config libcurl check: %+v", got)
+	}
+
+	// 2. Fallback to curl/curl.h when pkg-config fails.
+	hdr := filepath.Join(t.TempDir(), "curl.h")
+	if err := os.WriteFile(hdr, []byte("// curl\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checkLibcurlWith(
+		func(name string) (string, error) { return "", errors.New("not found") },
+		nil,
+		[]string{hdr},
+		func(name, status, detail, fix string) {
+			got = DoctorCheck{Name: name, Status: status, Detail: detail, Fix: fix}
+		},
+	)
+	if got.Status != "ok" || got.Detail != hdr {
+		t.Fatalf("unexpected header fallback libcurl check: %+v", got)
+	}
+
+	// 3. Missing both -> fail.
+	checkLibcurlWith(
+		func(name string) (string, error) { return "", errors.New("not found") },
+		nil,
+		[]string{filepath.Join(t.TempDir(), "missing.h")},
+		func(name, status, detail, fix string) {
+			got = DoctorCheck{Name: name, Status: status, Detail: detail, Fix: fix}
+		},
+	)
+	if got.Status != "fail" || got.Fix == "" {
+		t.Fatalf("expected fail status when libcurl missing, got %+v", got)
 	}
 }

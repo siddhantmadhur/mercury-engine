@@ -9,9 +9,11 @@ package projectbuild
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +25,10 @@ import (
 	"git.smadhur.dev/mercury/cli/internal/sdk"
 )
 
-const editorBuildMarker = ".mercury-build"
+const (
+	editorBuildMarker   = ".mercury-build"
+	LatestLayoutVersion = 2
+)
 
 // ProjectConfig holds the build-relevant fields parsed from a .mproj file.
 type ProjectConfig struct {
@@ -79,8 +84,39 @@ type Result struct {
 	SDKCmakeDir  string `json:"sdk_cmake_dir"`
 	Configured   bool   `json:"configured"`
 	Built        bool   `json:"built"`
+	Skipped      bool   `json:"skipped,omitempty"`
+	Message      string `json:"message,omitempty"`
 	OutputPath   string `json:"output_path,omitempty"`
 	LegacyWarned bool   `json:"legacy_cmake_ignored,omitempty"`
+}
+
+// weaklyCanonical resolves symlinks like C++ std::filesystem::weakly_canonical:
+// if p exists it returns filepath.EvalSymlinks(abs), otherwise it resolves the
+// deepest existing ancestor and appends the remaining path segments.
+func weaklyCanonical(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+	}
 }
 
 // ResolveProjectFile resolves either a directory containing one .mproj or an
@@ -89,7 +125,7 @@ func ResolveProjectFile(input string) (string, error) {
 	if strings.TrimSpace(input) == "" {
 		input = "."
 	}
-	abs, err := filepath.Abs(input)
+	abs, err := weaklyCanonical(input)
 	if err != nil {
 		return "", err
 	}
@@ -137,7 +173,7 @@ func ToTargetName(name string) string {
 	}
 	out := strings.TrimRight(b.String(), "_")
 	if out == "" || (out[0] >= '0' && out[0] <= '9') {
-		out = "game" + out
+		out = "game_" + out
 	}
 	return out
 }
@@ -233,9 +269,15 @@ func IsValidBuildLibrary(lib string) bool {
 	if lib[0] == '-' || lib[0] == ':' || lib[0] == '/' || lib[0] == '\\' {
 		return false
 	}
+	// Reject Windows drive-prefixed paths (e.g. "C:/outside/foo.lib" or "C:foo.lib").
+	if len(lib) >= 2 && ((lib[0] >= 'a' && lib[0] <= 'z') || (lib[0] >= 'A' && lib[0] <= 'Z')) && lib[1] == ':' {
+		return false
+	}
 	if strings.Contains(lib, "..") {
 		return false
 	}
+	hasColon := false
+	hasSlash := false
 	for i := 0; i < len(lib); i++ {
 		c := lib[i]
 		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -243,8 +285,38 @@ func IsValidBuildLibrary(lib string) bool {
 		if !ok {
 			return false
 		}
+		if c == '/' {
+			hasSlash = true
+		}
+		if c == ':' {
+			hasColon = true
+			// Colons are only permitted in CMake imported target syntax (Foo::Bar).
+			if i+1 >= len(lib) || lib[i+1] != ':' {
+				return false
+			}
+			i++
+			if i+1 < len(lib) && lib[i+1] == ':' {
+				return false
+			}
+		}
+	}
+	if hasColon && hasSlash {
+		return false
 	}
 	return true
+}
+
+func isProjectRelativeLibrary(lib string) bool {
+	if strings.ContainsAny(lib, `/\`) {
+		return true
+	}
+	lower := strings.ToLower(lib)
+	for _, ext := range []string{".a", ".lib", ".so", ".dylib"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseProjectFile parses build settings from a format-1 or format-2 .mproj file.
@@ -253,7 +325,7 @@ func ParseProjectFile(mprojPath string) (ProjectConfig, error) {
 	if err != nil {
 		return ProjectConfig{}, err
 	}
-	absFile, err := filepath.Abs(mprojPath)
+	absFile, err := weaklyCanonical(mprojPath)
 	if err != nil {
 		return ProjectConfig{}, err
 	}
@@ -302,9 +374,15 @@ func ParseProjectFile(mprojPath string) (ProjectConfig, error) {
 					cfg.Name = s
 				}
 			case "layout_version":
-				if n, err := strconv.Atoi(strings.TrimSpace(rawVal)); err == nil && n >= 1 {
-					cfg.LayoutVersion = n
+				trimmed := strings.TrimSpace(rawVal)
+				n, err := strconv.Atoi(trimmed)
+				if err != nil || n < 1 {
+					return ProjectConfig{}, fmt.Errorf("%s: invalid layout_version %q (expected integer between 1 and %d)", absFile, trimmed, LatestLayoutVersion)
 				}
+				if n > LatestLayoutVersion {
+					return ProjectConfig{}, fmt.Errorf("%s: project layout_version %d is newer than this version of Mercury supports (max: %d); please upgrade Mercury", absFile, n, LatestLayoutVersion)
+				}
+				cfg.LayoutVersion = n
 			}
 		case "build", "build.props":
 			switch key {
@@ -363,7 +441,7 @@ func ParseProjectFile(mprojPath string) (ProjectConfig, error) {
 }
 
 func stripTOMLComment(line string) string {
-	inQuote := false
+	var quote byte
 	escaped := false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
@@ -371,15 +449,21 @@ func stripTOMLComment(line string) string {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inQuote {
+		if c == '\\' && quote == '"' {
 			escaped = true
 			continue
 		}
-		if c == '"' {
-			inQuote = !inQuote
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
 			continue
 		}
-		if c == '#' && !inQuote {
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' {
 			return line[:i]
 		}
 	}
@@ -388,7 +472,7 @@ func stripTOMLComment(line string) string {
 
 func hasBalancedBrackets(s string) bool {
 	depth := 0
-	inQuote := false
+	var quote byte
 	escaped := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -396,20 +480,24 @@ func hasBalancedBrackets(s string) bool {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inQuote {
+		if c == '\\' && quote == '"' {
 			escaped = true
 			continue
 		}
-		if c == '"' {
-			inQuote = !inQuote
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
 			continue
 		}
-		if !inQuote {
-			if c == '[' {
-				depth++
-			} else if c == ']' {
-				depth--
-			}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '[' {
+			depth++
+		} else if c == ']' {
+			depth--
 		}
 	}
 	return depth <= 0
@@ -417,14 +505,24 @@ func hasBalancedBrackets(s string) bool {
 
 func parseTOMLString(raw string) (string, bool) {
 	raw = strings.TrimSpace(raw)
-	if len(raw) < 2 || raw[0] != '"' {
+	if len(raw) < 2 {
 		return "", false
 	}
-	s, err := strconv.Unquote(raw)
-	if err != nil {
-		return "", false
+	if raw[0] == '"' {
+		s, err := strconv.Unquote(raw)
+		if err != nil {
+			return "", false
+		}
+		return s, true
 	}
-	return s, true
+	if raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		inner := raw[1 : len(raw)-1]
+		if strings.ContainsRune(inner, '\'') {
+			return "", false
+		}
+		return inner, true
+	}
+	return "", false
 }
 
 func parseTOMLStringArray(raw string) ([]string, error) {
@@ -438,7 +536,7 @@ func parseTOMLStringArray(raw string) ([]string, error) {
 	}
 	var out []string
 	var cur strings.Builder
-	inQuote := false
+	var quote byte
 	escaped := false
 	flush := func() error {
 		token := strings.TrimSpace(cur.String())
@@ -460,17 +558,24 @@ func parseTOMLStringArray(raw string) ([]string, error) {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inQuote {
+		if c == '\\' && quote == '"' {
 			cur.WriteByte(c)
 			escaped = true
 			continue
 		}
-		if c == '"' {
-			inQuote = !inQuote
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
 			cur.WriteByte(c)
 			continue
 		}
-		if c == ',' && !inQuote {
+		if c == '"' || c == '\'' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ',' {
 			if err := flush(); err != nil {
 				return nil, err
 			}
@@ -520,7 +625,7 @@ func RenderCMakeLists(cfg ProjectConfig) (string, error) {
 	if !IsValidTargetName(projectName) || !IsValidTargetName(gameTarget) || !IsValidTargetName(systemsTarget) {
 		return "", errors.New("invalid project or build target name")
 	}
-	absRoot, err := filepath.Abs(cfg.Root)
+	absRoot, err := weaklyCanonical(cfg.Root)
 	if err != nil {
 		return "", err
 	}
@@ -577,7 +682,11 @@ endif ()
 	if len(cfg.Libraries) > 0 {
 		fmt.Fprintf(&b, "\ntarget_link_libraries(%s PRIVATE", gameTarget)
 		for _, lib := range cfg.Libraries {
-			fmt.Fprintf(&b, "\n    \"%s\"", cmakeEscape(lib))
+			if isProjectRelativeLibrary(lib) {
+				fmt.Fprintf(&b, "\n    \"${MERCURY_PROJECT_DIR}/%s\"", cmakeEscape(lib))
+			} else {
+				fmt.Fprintf(&b, "\n    \"%s\"", cmakeEscape(lib))
+			}
 		}
 		b.WriteString("\n)\n")
 	}
@@ -592,17 +701,15 @@ func ResolveSDKCmakeDir(explicit string) (string, error) {
 			return ""
 		}
 		if st, err := os.Stat(filepath.Join(candidate, "MercuryConfig.cmake")); err == nil && !st.IsDir() {
-			abs, _ := filepath.Abs(candidate)
-			if abs != "" {
-				return abs
+			if canon, err := weaklyCanonical(candidate); err == nil && canon != "" {
+				return canon
 			}
 			return candidate
 		}
 		sub := filepath.Join(candidate, "cmake")
 		if st, err := os.Stat(filepath.Join(sub, "MercuryConfig.cmake")); err == nil && !st.IsDir() {
-			abs, _ := filepath.Abs(sub)
-			if abs != "" {
-				return abs
+			if canon, err := weaklyCanonical(sub); err == nil && canon != "" {
+				return canon
 			}
 			return sub
 		}
@@ -645,6 +752,9 @@ func ResolveSDKCmakeDir(explicit string) (string, error) {
 		}
 	}
 	if self, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(self); err == nil {
+			self = resolved
+		}
 		exeDir := filepath.Dir(self)
 		candidates = append(candidates,
 			filepath.Join(exeDir, "..", "Resources", "sdk", "cmake"),
@@ -655,7 +765,8 @@ func ResolveSDKCmakeDir(explicit string) (string, error) {
 	if cwd, err := os.Getwd(); err == nil {
 		addRepoCandidates(cwd)
 	}
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		candidates = append(candidates,
 			"/Applications/Mercury.app/Contents/Resources/sdk/cmake",
 			"/Applications/Mercury Editor.app/Contents/Resources/sdk/cmake",
@@ -665,6 +776,24 @@ func ResolveSDKCmakeDir(explicit string) (string, error) {
 				filepath.Join(home, "Applications", "Mercury.app", "Contents", "Resources", "sdk", "cmake"),
 				filepath.Join(home, "Applications", "Mercury Editor.app", "Contents", "Resources", "sdk", "cmake"),
 			)
+		}
+	case "linux":
+		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+			candidates = append(candidates, filepath.Join(xdg, "mercury", "editor", "sdk", "cmake"))
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, filepath.Join(home, ".local", "share", "mercury", "editor", "sdk", "cmake"))
+		}
+		candidates = append(candidates,
+			"/opt/mercury/sdk/cmake",
+			"/usr/local/share/mercury/editor/sdk/cmake",
+		)
+	case "windows":
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			candidates = append(candidates, filepath.Join(local, "Mercury", "Editor", "sdk", "cmake"))
+		}
+		if pf := os.Getenv("ProgramFiles"); pf != "" {
+			candidates = append(candidates, filepath.Join(pf, "Mercury", "sdk", "cmake"))
 		}
 	}
 
@@ -792,27 +921,52 @@ func cacheSourceOrSDKChanged(sourceDir, buildDir, sdkCmakeDir string) bool {
 	return false
 }
 
-func needsConfigure(sourceDir, buildDir, sdkCmakeDir string) bool {
+func normalizeCMakeBool(val string) string {
+	switch strings.ToUpper(strings.TrimSpace(val)) {
+	case "1", "ON", "YES", "TRUE", "Y":
+		return "ON"
+	case "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND":
+		return "OFF"
+	default:
+		return strings.ToUpper(strings.TrimSpace(val))
+	}
+}
+
+func needsConfigure(sourceDir, buildDir, sdkCmakeDir, desiredSystemsOpt string) bool {
 	cache := filepath.Join(buildDir, "CMakeCache.txt")
 	ninja := filepath.Join(buildDir, "build.ninja")
-	cacheInfo, err := os.Stat(cache)
-	if err != nil {
+	if _, err := os.Stat(cache); err != nil {
 		return true
 	}
-	if _, err := os.Stat(ninja); err != nil {
+	ninjaInfo, err := os.Stat(ninja)
+	if err != nil {
 		return true
 	}
 	if cacheSourceOrSDKChanged(sourceDir, buildDir, sdkCmakeDir) {
 		return true
 	}
-	cacheTime := cacheInfo.ModTime()
+	if desiredSystemsOpt != "" {
+		if cachedSys := readCMakeCacheValue(cache, "MERCURY_BUILD_EDITOR_SYSTEMS"); cachedSys != "" {
+			if normalizeCMakeBool(cachedSys) != normalizeCMakeBool(desiredSystemsOpt) {
+				return true
+			}
+		}
+	}
+	// Compare against build.ninja rather than CMakeCache.txt: CMake writes
+	// CMakeCache.txt with copy-if-different, so an in-place reconfigure updates
+	// build.ninja without advancing CMakeCache.txt's mtime.
+	stampTime := ninjaInfo.ModTime()
 	checkFiles := []string{
 		filepath.Join(sourceDir, "CMakeLists.txt"),
-		filepath.Join(sdkCmakeDir, "MercuryConfig.cmake"),
-		filepath.Join(sdkCmakeDir, "MercuryGame.cmake"),
+	}
+	if sdkCmakeDir != "" {
+		checkFiles = append(checkFiles,
+			filepath.Join(sdkCmakeDir, "MercuryConfig.cmake"),
+			filepath.Join(sdkCmakeDir, "MercuryGame.cmake"),
+		)
 	}
 	for _, f := range checkFiles {
-		if info, err := os.Stat(f); err == nil && info.ModTime().After(cacheTime) {
+		if info, err := os.Stat(f); err == nil && info.ModTime().After(stampTime) {
 			return true
 		}
 	}
@@ -832,7 +986,31 @@ func cleanStaleConfigure(sourceDir, buildDir, sdkCmakeDir string) {
 	}
 }
 
+func isJSONCompilationDatabase(data []byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
+		return false
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if _, hasFile := e["file"]; !hasFile {
+			return false
+		}
+		if _, hasDir := e["directory"]; !hasDir {
+			return false
+		}
+	}
+	return true
+}
+
 func refreshCompileCommandsLink(projectRoot, buildDir string) {
+	refreshCompileCommandsLinkForOS(runtime.GOOS, projectRoot, buildDir)
+}
+
+func refreshCompileCommandsLinkForOS(goos, projectRoot, buildDir string) {
 	db := filepath.Join(buildDir, "compile_commands.json")
 	st, err := os.Lstat(db)
 	if err != nil || !st.Mode().IsRegular() {
@@ -840,12 +1018,30 @@ func refreshCompileCommandsLink(projectRoot, buildDir string) {
 	}
 	link := filepath.Join(projectRoot, "compile_commands.json")
 	if lst, err := os.Lstat(link); err == nil {
-		if lst.Mode()&os.ModeSymlink == 0 {
-			return // never overwrite a user-owned regular file
+		if lst.IsDir() {
+			return
 		}
-		_ = os.Remove(link)
+		if lst.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(link)
+		} else if goos == "windows" {
+			// On Windows, Mercury writes a regular file copy instead of a symlink.
+			// Allow updating it on subsequent builds when it is a valid JSON
+			// compilation database, while refusing to clobber unrelated user files.
+			existing, rerr := os.ReadFile(link)
+			if rerr != nil || !isJSONCompilationDatabase(existing) {
+				return
+			}
+			data, derr := os.ReadFile(db)
+			if derr != nil || bytes.Equal(existing, data) {
+				return
+			}
+			_ = os.WriteFile(link, data, 0o644)
+			return
+		} else {
+			return // never overwrite a user-owned regular file on POSIX
+		}
 	}
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		if data, err := os.ReadFile(db); err == nil {
 			_ = os.WriteFile(link, data, 0o644)
 		}
@@ -856,6 +1052,34 @@ func refreshCompileCommandsLink(projectRoot, buildDir string) {
 		rel = db
 	}
 	_ = os.Symlink(rel, link)
+}
+
+// HasSystemSources reports whether projectRoot/extensionsDir contains at least
+// one .cc or .cpp editor extension source file.
+func HasSystemSources(projectRoot, extensionsDir string) bool {
+	root := filepath.Join(projectRoot, extensionsDir)
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || found {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			ext := strings.ToLower(filepath.Ext(d.Name()))
+			if ext == ".cc" || ext == ".cpp" {
+				found = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return found
 }
 
 // Build generates .mercury/cmake/CMakeLists.txt, configures CMake if needed,
@@ -893,16 +1117,29 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("%s has no [build] target (data-only project)", mproj)
 	}
 
+	systemsTarget := cfg.EffectiveSystemsTarget()
 	target := opts.Target
 	if target == "" {
 		if opts.Systems {
-			target = cfg.EffectiveSystemsTarget()
+			target = systemsTarget
 		} else {
 			target = cfg.EffectiveGameTarget()
 		}
 	}
 	if !IsValidTargetName(target) {
 		return Result{}, fmt.Errorf("invalid target name %q", target)
+	}
+
+	wantSystems := opts.Systems || target == systemsTarget
+	if wantSystems && !HasSystemSources(cfg.Root, cfg.ExtensionsDir()) {
+		return Result{
+			Project:     cfg.File,
+			ProjectRoot: cfg.Root,
+			Config:      config,
+			Target:      target,
+			Skipped:     true,
+			Message:     fmt.Sprintf("no editor system sources found in %s/; nothing to build", cfg.ExtensionsDir()),
+		}, nil
 	}
 
 	sdkCmakeDir, err := ResolveSDKCmakeDir(opts.SDKDir)
@@ -953,7 +1190,12 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 		LegacyWarned: legacyWarned,
 	}
 
-	if needsConfigure(cmakeDir, buildDir, sdkCmakeDir) {
+	desiredSystemsOpt := "ON"
+	if config == "release" && !wantSystems {
+		desiredSystemsOpt = "OFF"
+	}
+
+	if needsConfigure(cmakeDir, buildDir, sdkCmakeDir, desiredSystemsOpt) {
 		cleanStaleConfigure(cmakeDir, buildDir, sdkCmakeDir)
 		cfgArgs := []string{
 			"-S", cmakeDir,
@@ -962,12 +1204,10 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 			"-DCMAKE_BUILD_TYPE=" + cmakeBuildType,
 			"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
 			"-DMercury_DIR=" + sdkCmakeDir,
+			"-DMERCURY_BUILD_EDITOR_SYSTEMS=" + desiredSystemsOpt,
 		}
 		if runtime.GOOS == "darwin" {
 			cfgArgs = append(cfgArgs, "-DCMAKE_OSX_DEPLOYMENT_TARGET=26.0")
-		}
-		if config == "release" && !opts.Systems {
-			cfgArgs = append(cfgArgs, "-DMERCURY_BUILD_EDITOR_SYSTEMS=OFF")
 		}
 		if launcher := os.Getenv("CMAKE_C_COMPILER_LAUNCHER"); launcher != "" {
 			cfgArgs = append(cfgArgs, "-DCMAKE_C_COMPILER_LAUNCHER="+launcher)
@@ -1001,7 +1241,10 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 			return res, fmt.Errorf("cmake build failed: %w", err)
 		}
 		res.Built = true
-		if opts.Systems {
+		if config == "debug" {
+			refreshCompileCommandsLink(cfg.Root, buildDir)
+		}
+		if wantSystems {
 			res.OutputPath = filepath.Join(cfg.Root, ".mercury", "systems")
 		} else {
 			exe := filepath.Join(buildDir, "bin", target)

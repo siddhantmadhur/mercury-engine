@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,6 +66,7 @@ type Options struct {
 	SkipBuild        bool            `json:"skip_build,omitempty"`
 	BuildDir         string          `json:"build_dir,omitempty"`
 	NoEngineLibs     bool            `json:"no_engine_libs,omitempty"`
+	PrebuiltSDKDir   string          `json:"prebuilt_sdk_dir,omitempty"`
 	StripSDK         bool            `json:"strip_sdk,omitempty"`
 	Zip              bool            `json:"zip,omitempty"`
 	Verbose          bool            `json:"verbose,omitempty"`
@@ -529,22 +531,31 @@ func Package(opts Options) (Result, error) {
 		}
 		p.iconFile = iconFile
 	} else if opts.Target == "editor" && !opts.NoDefaultIcon {
-		apiURL := opts.GitLabProjectAPI
-		if apiURL == "" {
-			apiURL = DefaultGitLabProjectAPI
-		}
-		tmpIconDir, err := os.MkdirTemp("", "mercury-gitlab-icon-*")
-		if err == nil {
-			defer os.RemoveAll(tmpIconDir)
-			if fetched, ferr := FetchGitLabProjectIcon(apiURL, tmpIconDir); ferr == nil {
-				p.log("  icon    : fetched from GitLab (%s)", filepath.Base(fetched))
-				iconFile, ierr := p.installIcon(fetched)
-				if ierr != nil {
-					return Result{}, ierr
+		if localIcon := findLocalRepoIcon(p.repoRoot); localIcon != "" {
+			p.log("  icon    : %s", localIcon)
+			iconFile, ierr := p.installIcon(localIcon)
+			if ierr != nil {
+				return Result{}, ierr
+			}
+			p.iconFile = iconFile
+		} else {
+			apiURL := opts.GitLabProjectAPI
+			if apiURL == "" {
+				apiURL = DefaultGitLabProjectAPI
+			}
+			tmpIconDir, err := os.MkdirTemp("", "mercury-gitlab-icon-*")
+			if err == nil {
+				defer os.RemoveAll(tmpIconDir)
+				if fetched, ferr := FetchGitLabProjectIcon(apiURL, tmpIconDir); ferr == nil {
+					p.log("  icon    : fetched from GitLab (%s)", filepath.Base(fetched))
+					iconFile, ierr := p.installIcon(fetched)
+					if ierr != nil {
+						return Result{}, ierr
+					}
+					p.iconFile = iconFile
+				} else {
+					p.log("Warning: could not fetch editor icon from GitLab (%v); continuing without icon", ferr)
 				}
-				p.iconFile = iconFile
-			} else {
-				p.log("Warning: could not fetch editor icon from GitLab (%v); continuing without icon", ferr)
 			}
 		}
 	}
@@ -582,7 +593,14 @@ func Package(opts Options) (Result, error) {
 	}
 
 	if !opts.NoSign {
-		if err := p.signBundle(); err != nil {
+		if err := p.signBundle(p.opts.Identity); err != nil {
+			return Result{}, err
+		}
+	} else if runtime.GOARCH == "arm64" {
+		// On Apple Silicon, install_name_tool invalidates linker ad-hoc signatures
+		// and macOS immediately kills unsigned arm64 Mach-O binaries with SIGKILL.
+		p.log("Applying ad-hoc signature for Apple Silicon (--no-sign still requires ad-hoc signing on arm64)")
+		if err := p.signBundle("-"); err != nil {
 			return Result{}, err
 		}
 	}
@@ -1189,7 +1207,95 @@ func (p *packager) bundleEngineResources() error {
 	return nil
 }
 
+func findLocalRepoIcon(repoRoot string) string {
+	if repoRoot == "" {
+		return ""
+	}
+	candidates := []string{
+		filepath.Join(repoRoot, "editor", "resources", "AppIcon.icns"),
+		filepath.Join(repoRoot, "editor", "resources", "icon.icns"),
+		filepath.Join(repoRoot, "editor", "resources", "icon.png"),
+		filepath.Join(repoRoot, "assets", "AppIcon.icns"),
+		filepath.Join(repoRoot, "assets", "icon.icns"),
+		filepath.Join(repoRoot, "assets", "icon.png"),
+		filepath.Join(repoRoot, "assets", "logo.png"),
+		filepath.Join(repoRoot, "docs", "logo.png"),
+	}
+	for _, c := range candidates {
+		if _, ok := resolveRegularFile(c); ok {
+			return c
+		}
+	}
+	return ""
+}
+
+func (p *packager) stripArchivesParallel(archives []string) error {
+	if len(archives) == 0 {
+		return nil
+	}
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(archives) {
+		workers = len(archives)
+	}
+	jobs := make(chan string, len(archives))
+	for _, a := range archives {
+		jobs <- a
+	}
+	close(jobs)
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for a := range jobs {
+				errMu.Lock()
+				failed := firstErr != nil
+				errMu.Unlock()
+				if failed {
+					return
+				}
+				if err := p.runCmd("strip", "-S", a); err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					errMu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}
+
 func (p *packager) bundleSDK() error {
+	dest := filepath.Join(p.resDir, "sdk")
+	if p.opts.PrebuiltSDKDir != "" {
+		if st, err := os.Stat(p.opts.PrebuiltSDKDir); err != nil || !st.IsDir() {
+			return fmt.Errorf("prebuilt SDK directory missing at %s", p.opts.PrebuiltSDKDir)
+		}
+		count, err := p.copyTree(p.opts.PrebuiltSDKDir, dest)
+		if err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(dest, "sdk-manifest.json"))
+		behaviour := filepath.Join(dest, "include", "mercury", "scripting", "behaviour.h")
+		if _, err := os.Stat(behaviour); err != nil {
+			return fmt.Errorf("the SDK is missing %s", behaviour)
+		}
+		p.log("Reused prebuilt editor SDK (%d files)", count)
+		return nil
+	}
+
 	cmake, err := exec.LookPath("cmake")
 	if err != nil {
 		return errors.New("CMake was not found; install it with `mercury setup`")
@@ -1207,21 +1313,12 @@ func (p *packager) bundleSDK() error {
 		}
 	}
 
-	stage := filepath.Join(p.buildDir, "sdk-install")
-	_ = os.RemoveAll(stage)
-	if err := p.runCmd(cmake, "--install", p.buildDir, "--prefix", stage, "--component", "sdk"); err != nil {
+	_ = os.RemoveAll(dest)
+	if err := p.runCmd(cmake, "--install", p.buildDir, "--prefix", p.resDir, "--component", "sdk"); err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
-
-	sdkSrc := filepath.Join(stage, "sdk")
-	if st, err := os.Stat(sdkSrc); err != nil || !st.IsDir() {
-		return fmt.Errorf("the SDK was not staged at %s", sdkSrc)
-	}
-	dest := filepath.Join(p.resDir, "sdk")
-	count, err := p.copyTree(sdkSrc, dest)
-	if err != nil {
-		return err
+	if st, err := os.Stat(dest); err != nil || !st.IsDir() {
+		return fmt.Errorf("the SDK was not installed at %s", dest)
 	}
 	behaviour := filepath.Join(dest, "include", "mercury", "scripting", "behaviour.h")
 	if _, err := os.Stat(behaviour); err != nil {
@@ -1230,13 +1327,18 @@ func (p *packager) bundleSDK() error {
 	if p.opts.StripSDK {
 		archives, _ := filepath.Glob(filepath.Join(dest, "lib", "*.a"))
 		sort.Strings(archives)
-		for _, a := range archives {
-			if err := p.runCmd("strip", "-S", a); err != nil {
-				return err
-			}
+		if err := p.stripArchivesParallel(archives); err != nil {
+			return err
 		}
 		p.log("Stripped debug symbols from %d SDK archives", len(archives))
 	}
+	count := 0
+	_ = filepath.Walk(dest, func(_ string, info os.FileInfo, werr error) error {
+		if werr == nil && !info.IsDir() {
+			count++
+		}
+		return nil
+	})
 	p.log("Bundled the editor SDK (%d files)", count)
 	return nil
 }
@@ -1276,11 +1378,22 @@ func (p *packager) copyBundledRuntime() error {
 			continue
 		}
 		src := filepath.Join(rt.FrameworksDir, name)
+		dest := filepath.Join(p.fwDir, name)
+		if lst, lerr := os.Lstat(src); lerr == nil && lst.Mode()&os.ModeSymlink != 0 {
+			if target, rerr := os.Readlink(src); rerr == nil && !filepath.IsAbs(target) && filepath.Base(target) == target {
+				_ = os.Remove(dest)
+				if err := os.Symlink(target, dest); err != nil {
+					return fmt.Errorf("cannot create symlink %s -> %s: %w", dest, target, err)
+				}
+				p.bundledByName[name] = filepath.Join(p.fwDir, target)
+				copied++
+				continue
+			}
+		}
 		realSrc, ok := resolveRegularFile(src)
 		if !ok {
 			return fmt.Errorf("the editor is missing its bundled runtime library %s (%s)", name, src)
 		}
-		dest := filepath.Join(p.fwDir, name)
 		if err := copyFile(realSrc, dest, 0o644); err != nil {
 			return fmt.Errorf("cannot copy %s: %w", realSrc, err)
 		}
@@ -1489,12 +1602,31 @@ func splitNameExt(base string) (stem, ext string) {
 	return base, ""
 }
 
+func (p *packager) ensureFrameworkAlias(origBase, dest string) {
+	destBase := filepath.Base(dest)
+	if origBase == "" || origBase == destBase {
+		return
+	}
+	aliasPath := filepath.Join(p.fwDir, origBase)
+	if _, err := os.Lstat(aliasPath); err == nil {
+		return
+	}
+	if err := os.Symlink(destBase, aliasPath); err == nil {
+		if _, exists := p.bundledByName[origBase]; !exists {
+			p.bundledByName[origBase] = dest
+		}
+		p.detail("aliased %s -> %s", origBase, destBase)
+	}
+}
+
 func (p *packager) copyDependency(source string) (string, error) {
 	realSrc, ok := resolveRegularFile(source)
 	if !ok {
 		return "", fmt.Errorf("cannot resolve dependency %s", source)
 	}
+	origBase := filepath.Base(source)
 	if existing, found := p.bundledBySource[realSrc]; found {
+		p.ensureFrameworkAlias(origBase, existing)
 		return existing, nil
 	}
 	base := filepath.Base(realSrc)
@@ -1516,6 +1648,7 @@ func (p *packager) copyDependency(source string) (string, error) {
 	}
 	p.bundledBySource[realSrc] = dest
 	p.bundledByName[base] = dest
+	p.ensureFrameworkAlias(origBase, dest)
 	if err := p.runCmd("install_name_tool", "-id", "@rpath/"+base, dest); err != nil {
 		return "", err
 	}
@@ -1705,6 +1838,20 @@ func (p *packager) writePlayerManifest() error {
 	if p.moltenvkName != "" {
 		nameSet[p.moltenvkName] = true
 	}
+	// Preserve symlink aliases (e.g. libvulkan.1.dylib -> libvulkan.1.4.x.dylib)
+	// whose target is in the player's dependency closure so dlopen finds them.
+	if fwEntries, rerr := os.ReadDir(p.fwDir); rerr == nil {
+		for _, entry := range fwEntries {
+			if entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			if target, lerr := os.Readlink(filepath.Join(p.fwDir, entry.Name())); lerr == nil {
+				if nameSet[filepath.Base(target)] {
+					nameSet[entry.Name()] = true
+				}
+			}
+		}
+	}
 	names := make([]string, 0, len(nameSet))
 	for n := range nameSet {
 		names = append(names, n)
@@ -1728,9 +1875,9 @@ func (p *packager) writePlayerManifest() error {
 	return nil
 }
 
-func (p *packager) signFile(path string) error {
-	args := []string{"--force", "--sign", p.opts.Identity}
-	if p.opts.Identity == "-" {
+func (p *packager) signFile(path, identity string) error {
+	args := []string{"--force", "--sign", identity}
+	if identity == "-" {
 		args = append(args, "--timestamp=none")
 	} else {
 		args = append(args, "--timestamp", "--options", "runtime")
@@ -1739,11 +1886,11 @@ func (p *packager) signFile(path string) error {
 	return p.runCmd("codesign", args...)
 }
 
-func (p *packager) signBundle() error {
-	if p.opts.Identity == "-" {
+func (p *packager) signBundle(identity string) error {
+	if identity == "-" {
 		p.log("Signing with an ad-hoc identity")
 	} else {
-		p.log("Signing with %s", p.opts.Identity)
+		p.log("Signing with %s", identity)
 	}
 	if err := p.runCmd("xattr", "-cr", p.appDir); err != nil {
 		return err
@@ -1753,22 +1900,25 @@ func (p *packager) signBundle() error {
 		return fmt.Errorf("cannot read %s: %w", p.fwDir, err)
 	}
 	for _, entry := range fwEntries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		path := filepath.Join(p.fwDir, entry.Name())
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			if err := p.signFile(path); err != nil {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			if err := p.signFile(path, identity); err != nil {
 				return err
 			}
 		}
 	}
 	if p.playerPath != "" {
-		if err := p.signFile(p.playerPath); err != nil {
+		if err := p.signFile(p.playerPath, identity); err != nil {
 			return err
 		}
 	}
-	if err := p.signFile(p.exePath); err != nil {
+	if err := p.signFile(p.exePath, identity); err != nil {
 		return err
 	}
-	return p.signFile(p.appDir)
+	return p.signFile(p.appDir, identity)
 }
 
 func (p *packager) minimumOS(file string) string {
@@ -1794,7 +1944,7 @@ func (p *packager) verifyBundle() error {
 	if err := p.runCmd("plutil", "-lint", "-s", filepath.Join(p.contentsDir, "Info.plist")); err != nil {
 		return err
 	}
-	if !p.opts.NoSign {
+	if !p.opts.NoSign || runtime.GOARCH == "arm64" {
 		if err := p.runCmd("codesign", "--verify", "--deep", "--strict", p.appDir); err != nil {
 			return err
 		}
@@ -1815,7 +1965,7 @@ func (p *packager) verifyBundle() error {
 	sort.Strings(fwFiles)
 	var newer []string
 	for _, f := range fwFiles {
-		if info, err := os.Stat(f); err != nil || !info.Mode().IsRegular() {
+		if info, err := os.Lstat(f); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		if minOS := p.minimumOS(f); minOS != "" && VersionCmp(minOS, p.opts.MinMacOS) > 0 {
@@ -1833,7 +1983,7 @@ func (p *packager) verifyBundle() error {
 	checkFiles := append([]string{}, binaries...)
 	checkFiles = append(checkFiles, fwFiles...)
 	for _, f := range checkFiles {
-		if info, err := os.Stat(f); err != nil || !info.Mode().IsRegular() {
+		if info, err := os.Lstat(f); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		deps, err := p.otoolDependencies(f)

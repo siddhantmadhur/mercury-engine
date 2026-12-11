@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -89,12 +90,16 @@ func TestCLISetupDoctorAndVersion(t *testing.T) {
 	}
 
 	out, _, err = runCLI(t, t.TempDir(), "doctor", "--json")
-	if err != nil {
-		t.Fatalf("doctor --json failed: %v", err)
-	}
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc["checks"] == nil {
-		t.Fatalf("invalid doctor JSON: %q (%v)", out, err)
+	if jErr := json.Unmarshal([]byte(out), &doc); jErr != nil || doc["checks"] == nil {
+		t.Fatalf("invalid doctor JSON: %q (%v)", out, jErr)
+	}
+	healthy, _ := doc["healthy"].(bool)
+	if healthy && err != nil {
+		t.Fatalf("doctor --json returned error despite healthy=true: %v", err)
+	}
+	if !healthy && err == nil {
+		t.Fatalf("doctor --json exited 0 despite healthy=false: %s", out)
 	}
 
 	out, _, err = runCLI(t, t.TempDir(), "setup", "--dry-run", "--json")
@@ -565,6 +570,20 @@ func TestCLITelemetryCommand(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != true {
 		t.Fatalf("expected enabled=false after telemetry off, got: %s (%v)", out, err)
 	}
+
+	// MERCURY_ENABLE_SENTRY=1 must be reflected accurately by `mercury telemetry status`.
+	t.Setenv("MERCURY_ENABLE_SENTRY", "1")
+	out, _, err = runCLI(t, t.TempDir(), "telemetry", "status", "--json")
+	if err != nil {
+		t.Fatalf("telemetry status with MERCURY_ENABLE_SENTRY failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != true || st["enabled_by_env"] != true {
+		t.Fatalf("expected enabled=true, enabled_by_env=true with MERCURY_ENABLE_SENTRY=1, got: %s (%v)", out, err)
+	}
+	out, _, err = runCLI(t, t.TempDir(), "telemetry", "status")
+	if err != nil || !strings.Contains(out, "enabled (overridden by environment variable)") {
+		t.Fatalf("expected env override message in telemetry status, got out=%q err=%v", out, err)
+	}
 }
 
 func TestCLIUsageErrorClassification(t *testing.T) {
@@ -581,5 +600,74 @@ func TestCLIUsageErrorClassification(t *testing.T) {
 	_, _, err = runCLI(t, t.TempDir(), "version", "extra-arg")
 	if err == nil || !IsUsageError(err) {
 		t.Fatalf("expected extra arg error to be classified as UsageError, got: %v", err)
+	}
+
+	// Subcommand validation error (`mercury telemetry foo`) must be UsageError.
+	_, _, err = runCLI(t, t.TempDir(), "telemetry", "foo")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected unknown telemetry action to be classified as UsageError, got: %v", err)
+	}
+
+	// Cobra flag parse error (`invalid argument ...`) is wrapped via FlagErrorFunc.
+	_, _, err = runCLI(t, t.TempDir(), "editor", "ping", "--pid", "not-an-int")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected invalid flag value to be classified as UsageError, got: %v", err)
+	}
+
+	// Cobra required flag(s) error must be classified as UsageError.
+	if !IsUsageError(errors.New(`required flag(s) "name" not set`)) {
+		t.Fatal("expected required flag(s) error to be classified as UsageError")
+	}
+
+	// Runtime errors starting with "expected " or "invalid argument " must NOT be swallowed as usage errors.
+	if IsUsageError(errors.New("expected 42 bytes from RPC server, got 0")) {
+		t.Fatal("runtime error starting with 'expected ' must not be classified as UsageError")
+	}
+	if IsUsageError(errors.New("invalid argument returned from syscall")) {
+		t.Fatal("runtime error starting with 'invalid argument ' must not be classified as UsageError")
+	}
+}
+
+func TestCLIDoctorNonZeroExitWhenUnhealthy(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("VULKAN_SDK", "")
+
+	out, _, err := runCLI(t, t.TempDir(), "doctor", "--json")
+	if err == nil {
+		t.Fatalf("expected doctor --json to return non-nil error when unhealthy, got out=%q", out)
+	}
+	var doc map[string]any
+	if jErr := json.Unmarshal([]byte(out), &doc); jErr != nil || doc["healthy"] != false {
+		t.Fatalf("expected healthy=false JSON output, got out=%q err=%v", out, jErr)
+	}
+}
+
+func TestCLIBuildJSONErrorAndEmptySystems(t *testing.T) {
+	// Error case with --json must emit structured JSON error.
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	out, _, err := runCLI(t, t.TempDir(), "build", missingDir, "--json")
+	if err == nil {
+		t.Fatal("expected build on missing path to fail")
+	}
+	var payload map[string]any
+	if jErr := json.Unmarshal([]byte(out), &payload); jErr != nil {
+		t.Fatalf("expected structured JSON error from build --json, got %q (%v)", out, jErr)
+	}
+	if payload["ok"] != false || payload["error"] == nil || payload["error"] == "" {
+		t.Fatalf("unexpected build --json error payload: %+v", payload)
+	}
+
+	// --systems on project with empty Extensions/ returns clean skipped JSON.
+	projDir := t.TempDir()
+	mproj := filepath.Join(projDir, "demo.mproj")
+	if err := os.WriteFile(mproj, []byte("[project]\nformat = 2\n[project.props]\nname = \"Demo\"\nlayout_version = 2\n[build.props]\ntarget = \"demo\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runCLI(t, t.TempDir(), "build", projDir, "--systems", "--json")
+	if err != nil {
+		t.Fatalf("expected build --systems with empty Extensions to succeed as no-op, got err=%v out=%q", err, out)
+	}
+	if jErr := json.Unmarshal([]byte(out), &payload); jErr != nil || payload["skipped"] != true {
+		t.Fatalf("expected skipped=true JSON from build --systems, got %q (%v)", out, jErr)
 	}
 }

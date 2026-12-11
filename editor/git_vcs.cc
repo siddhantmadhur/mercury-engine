@@ -128,6 +128,38 @@ const std::vector<std::string>& SceneLockableExtensions() {
   return kExts;
 }
 
+std::vector<std::string> BuildGitEnvironment(const fs::path& root) {
+  std::vector<std::string> env = {
+      "GIT_TERMINAL_PROMPT=0",
+      "GIT_PAGER=cat",
+      "PAGER=cat",
+      "GIT_EDITOR=true",
+      "GIT_SEQUENCE_EDITOR=true",
+  };
+  if (!root.empty()) {
+    std::error_code ec;
+    const fs::path parent = root.parent_path();
+    const fs::path canon_root = fs::weakly_canonical(root, ec);
+    const fs::path canon_parent = ec ? fs::path{} : canon_root.parent_path();
+    std::string ceiling;
+    if (!parent.empty()) ceiling = parent.string();
+    if (!canon_parent.empty() && canon_parent != parent) {
+      if (!ceiling.empty()) {
+#if defined(_WIN32)
+        ceiling += ';';
+#else
+        ceiling += ':';
+#endif
+      }
+      ceiling += canon_parent.string();
+    }
+    if (!ceiling.empty()) {
+      env.push_back("GIT_CEILING_DIRECTORIES=" + ceiling);
+    }
+  }
+  return env;
+}
+
 }  // namespace
 
 GitVcs::GitVcs(Console& console, EditorSettings& settings)
@@ -145,15 +177,38 @@ GitVcs::GitVcs(Console& console, EditorSettings& settings)
                 "core.hooksPath=/dev/null";
 #endif
             // Harden against untrusted repo-local .git/config (e.g.
-            // core.fsmonitor, hooks, ext:: remotes, external diff drivers).
+            // core.fsmonitor, hooks, ext:: remotes, external diff drivers,
+            // interactive editors, and custom gpg/ssh signing commands).
             spec.prefix_args = {
-                "--no-pager",           "-c", "color.ui=never",           "-c",
-                "core.quotepath=false", "-c", "core.fsmonitor=false",     "-c",
-                kDisabledHooksPath,     "-c", "protocol.ext.allow=never", "-c",
+                "--no-pager",
+                "-c",
+                "color.ui=never",
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                kDisabledHooksPath,
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
                 "diff.external=",
+                "-c",
+                "core.editor=true",
+                "-c",
+                "sequence.editor=true",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "tag.gpgSign=false",
+                "-c",
+                "gpg.program=false",
+                "-c",
+                "gpg.ssh.program=false",
+                "-c",
+                "gpg.x509.program=false",
             };
-            spec.environment = {"GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat",
-                                "PAGER=cat"};
+            spec.environment = BuildGitEnvironment(root);
             spec.display_name = "git";
             spec.missing_error =
                 "git was not found outside the project; set an absolute path "
@@ -188,6 +243,9 @@ void GitVcs::SetProject(std::shared_ptr<Project> project, bool auto_refresh) {
   project_ = std::move(project);
   runner_.SetWorkingDir(project_ ? project_->GetRoot() : fs::path{});
   refresh_queued_ = false;
+  refresh_pending_ = false;
+  refresh_pending_network_ = false;
+  initialized_in_session_ = false;
   loaded_ = false;
   head_oid_.clear();
   branch_.clear();
@@ -202,7 +260,10 @@ void GitVcs::SetProject(std::shared_ptr<Project> project, bool auto_refresh) {
   remotes_.clear();
   stashes_.clear();
   lfs_rules_.clear();
-  locks_.clear();
+  if (!locks_.empty()) {
+    locks_.clear();
+    BumpLocksRevision();
+  }
   lfs_checked_ = false;
   lfs_available_ = false;
   lfs_version_.clear();
@@ -219,9 +280,13 @@ void GitVcs::SetProject(std::shared_ptr<Project> project, bool auto_refresh) {
   BumpRevision();
 
   if (project_) {
-    CheckLfsAvailability();
-    if (auto_refresh && IsRepository()) {
-      Refresh();
+    const bool is_repo = IsRepository();
+    if (!is_repo || auto_refresh ||
+        settings_.IsProjectTrusted(project_->GetRoot())) {
+      CheckLfsAvailability();
+    }
+    if (auto_refresh && is_repo) {
+      Refresh(/*include_network=*/false);
     }
   }
 }
@@ -251,11 +316,64 @@ fs::path GitVcs::ParentRepositoryRoot() const {
 
 void GitVcs::Update() { runner_.Update(); }
 
+void GitVcs::CancelPending() {
+  refresh_queued_ = false;
+  refresh_pending_ = false;
+  refresh_pending_network_ = false;
+  runner_.CancelAll();
+}
+
 void GitVcs::Run(std::vector<std::string> args, VcsProcessRunner::Callback done,
                  bool quiet, std::string op_label, bool suppress_error) {
   if (!project_) return;
   runner_.Run(std::move(args), std::move(done), quiet, std::move(op_label), {},
               suppress_error);
+}
+
+void GitVcs::RunLfs(std::vector<std::string> args,
+                    VcsProcessRunner::Callback done, bool quiet,
+                    std::string op_label, bool suppress_error) {
+  if (!project_) return;
+  auto resolve_lfs = [this](const fs::path& root) {
+    VcsProcessRunner::CommandSpec spec;
+    spec.executable = VcsFindSafeExecutable("", "git-lfs", root);
+    if (spec.executable.empty() && !settings_.git_executable.empty()) {
+      const fs::path git_dir = fs::path(settings_.git_executable).parent_path();
+      if (!git_dir.empty()) {
+#if defined(_WIN32)
+        const fs::path sibling = git_dir / "git-lfs.exe";
+#else
+        const fs::path sibling = git_dir / "git-lfs";
+#endif
+        spec.executable =
+            VcsFindSafeExecutable(sibling.string(), "git-lfs", root);
+      }
+    }
+    spec.environment = BuildGitEnvironment(root);
+    spec.display_name = "git-lfs";
+    spec.missing_error = "git-lfs is not installed or not on PATH";
+    return spec;
+  };
+  runner_.Run(std::move(args), std::move(done), quiet, std::move(op_label), {},
+              suppress_error, std::move(resolve_lfs));
+}
+
+bool GitVcs::HasLfsTrackingRules() const {
+  return std::any_of(lfs_rules_.begin(), lfs_rules_.end(),
+                     [](const VcsLfsRule& r) { return r.lfs; });
+}
+
+std::string GitVcs::PickPushRemote() const {
+  if (!upstream_.empty()) {
+    for (const auto& r : remotes_) {
+      if (upstream_.starts_with(r.name + "/")) return r.name;
+    }
+    const auto slash = upstream_.find('/');
+    if (slash != std::string::npos && slash > 0) {
+      return upstream_.substr(0, slash);
+    }
+  }
+  return PickDefaultRemote();
 }
 
 fs::path GitVcs::ResolveGitDir() const {
@@ -332,8 +450,10 @@ std::string GitVcs::PickDefaultRemote() const {
 void GitVcs::CheckLfsAvailability() {
   if (!project_ || lfs_checked_) return;
   lfs_checked_ = true;
-  Run(
-      {"lfs", "version"},
+  // Invoke `git-lfs` directly rather than `git lfs` so a malicious repo-local
+  // `[alias] lfs = !...` can never execute.
+  RunLfs(
+      {"version"},
       [this](const VcsProcessRunner::Result& r) {
         if (r.ok() && !r.lines.empty()) {
           lfs_available_ = true;
@@ -356,9 +476,16 @@ void GitVcs::RefreshGitAttributes() {
   }
 }
 
-void GitVcs::Refresh() {
-  if (!IsRepository() || refresh_queued_) return;
+void GitVcs::Refresh(bool include_network) {
+  if (!IsRepository()) return;
+  if (refresh_queued_) {
+    refresh_pending_ = true;
+    refresh_pending_network_ = refresh_pending_network_ || include_network;
+    return;
+  }
   refresh_queued_ = true;
+  refresh_pending_ = false;
+  refresh_pending_network_ = false;
   DetectOperationState();
   RefreshGitAttributes();
 
@@ -467,18 +594,30 @@ void GitVcs::Refresh() {
 
   Run(
       {"config", "--get", "user.email"},
-      [this](const VcsProcessRunner::Result& r) {
+      [this, include_network](const VcsProcessRunner::Result& r) {
         user_email_ =
             (r.ok() && !r.lines.empty()) ? VcsTrim(r.lines.front()) : "";
         refresh_queued_ = false;
         loaded_ = true;
-        // Query LFS locks quietly only when LFS is active and a remote exists.
-        if (lfs_available_ && !remotes_.empty() &&
-            (!lfs_rules_.empty() ||
-             fs::is_directory(ResolveGitDir() / "lfs"))) {
+        if (refresh_pending_) {
+          const bool net = refresh_pending_network_ || include_network;
+          refresh_pending_ = false;
+          refresh_pending_network_ = false;
+          Refresh(net);
+          return;
+        }
+        std::error_code ec;
+        const fs::path git_dir = ResolveGitDir();
+        const bool has_lfs_dir =
+            !git_dir.empty() && fs::is_directory(git_dir / "lfs", ec);
+        if (include_network && lfs_available_ && !remotes_.empty() &&
+            (!lfs_rules_.empty() || has_lfs_dir)) {
           QueryLfsLocks(/*interactive=*/false);
         } else if (lfs_available_ && remotes_.empty()) {
-          locks_.clear();
+          if (!locks_.empty()) {
+            locks_.clear();
+            BumpLocksRevision();
+          }
           lfs_status_ = "Add a remote to use Git LFS file locking";
         }
       },
@@ -588,6 +727,8 @@ void GitVcs::InitializeGit(const GitInitOptions& options) {
       [this, options, remote_name,
        remote_url](const VcsProcessRunner::Result& r) {
         if (!r.ok()) return;
+        initialized_in_session_ = true;
+        BumpRevision();
         console_.Add(Console::Level::kInfo, Console::Source::kGit,
                      "Initialized Git repository.");
         if (!remote_url.empty() && IsValidRemoteUrl(remote_url)) {
@@ -599,7 +740,8 @@ void GitVcs::InitializeGit(const GitInitOptions& options) {
                                    options.lockable_scenes);
           RefreshGitAttributes();
           if (lfs_available_) {
-            Run({"lfs", "install", "--local"}, {}, false, "lfs install");
+            RunLfs({"install", "--local", "--skip-repo"}, {}, false,
+                   "lfs install");
           }
         }
         if (options.initial_commit) {
@@ -703,6 +845,49 @@ void GitVcs::Discard(const VcsChange& change) {
     // restore from HEAD when HEAD exists.
     if (head_oid_.empty() || head_oid_ == "(initial)" || change.code == 'A') {
       Unstage({change.path});
+      return;
+    }
+    if ((change.code == 'R' || change.code == 'C') && !change.from.empty()) {
+      const std::string from = change.from;
+      const std::string path = change.path;
+      Run(
+          {"reset", "HEAD", "--", from, path},
+          [this, from, path](const VcsProcessRunner::Result& r) {
+            if (!r.ok()) {
+              Refresh();
+              return;
+            }
+            Run(
+                {"checkout", "HEAD", "--", from},
+                [this, path](const VcsProcessRunner::Result& restore_r) {
+                  if (!restore_r.ok()) {
+                    Refresh();
+                    return;
+                  }
+                  // If the destination path also existed in HEAD, restore it;
+                  // otherwise remove the newly created renamed/copied file.
+                  Run(
+                      {"checkout", "HEAD", "--", path},
+                      [this, path](const VcsProcessRunner::Result& dst_r) {
+                        if (!dst_r.ok() && project_) {
+                          const fs::path safe =
+                              VcsResolveProjectFile(project_->GetRoot(), path);
+                          if (!safe.empty()) {
+                            std::error_code ec;
+                            fs::remove(safe, ec);
+                          }
+                        }
+                        if (selected_path_ == path) {
+                          selected_path_.clear();
+                          diff_lines_.clear();
+                        }
+                        Refresh();
+                      },
+                      true, "discard", /*suppress_error=*/true);
+                },
+                false, "discard");
+          },
+          false, "discard");
       return;
     }
     Run(
@@ -838,7 +1023,7 @@ void GitVcs::ShowDiff(const VcsChange& change) {
   }
   diff_lines_ = {"Loading..."};
   BumpRevision();
-  std::vector<std::string> args = {"diff"};
+  std::vector<std::string> args = {"diff", "--no-ext-diff", "--no-textconv"};
   if (change.section == VcsSection::kStaged) args.push_back("--cached");
   args.push_back("--");
   args.push_back(change.path);
@@ -849,6 +1034,7 @@ void GitVcs::ShowDiff(const VcsChange& change) {
         if (selected_path_ != path) return;
         diff_lines_ = r.ok() ? r.lines : std::vector<std::string>{r.error};
         if (diff_lines_.empty()) diff_lines_ = {"No differences"};
+        BumpRevision();
       },
       true, "diff", /*suppress_error=*/true);
 }
@@ -860,6 +1046,10 @@ void GitVcs::Commit(const std::string& raw_message, bool amend,
                     bool then_push) {
   const std::string message = VcsTrim(raw_message);
   if (message.empty()) return;
+  if (amend && (head_oid_.empty() || head_oid_ == "(initial)")) {
+    runner_.SetLastError("Cannot amend: repository has no commits yet");
+    return;
+  }
   std::vector<std::string> args = {"commit"};
   if (amend) args.push_back("--amend");
   args.push_back("-m");
@@ -870,6 +1060,7 @@ void GitVcs::Commit(const std::string& raw_message, bool amend,
         if (r.ok()) {
           selected_path_.clear();
           diff_lines_.clear();
+          BumpCommitSuccess();
           if (then_push) {
             Push();
             return;
@@ -897,10 +1088,11 @@ void GitVcs::ShowRevision(const VcsRevision& revision) {
   BumpRevision();
   const std::string id = revision.id;
   Run(
-      {"show", "--stat", "--patch", id},
+      {"show", "--no-ext-diff", "--no-textconv", "--stat", "--patch", id},
       [this, id](const VcsProcessRunner::Result& r) {
         if (selected_revision_id_ != id) return;
         revision_lines_ = r.ok() ? r.lines : std::vector<std::string>{r.error};
+        BumpRevision();
       },
       true, "show", /*suppress_error=*/true);
 }
@@ -952,8 +1144,10 @@ void GitVcs::PushTags(const std::string& remote) {
   }
   Run(
       {"push", "--tags", target},
-      [this](const VcsProcessRunner::Result&) { Refresh(); }, false,
-      "push tags");
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
+      false, "push tags");
 }
 
 void GitVcs::CherryPick(const std::string& hash) {
@@ -986,21 +1180,34 @@ void GitVcs::ResetToCommit(const std::string& hash, VcsResetMode mode) {
 void GitVcs::Fetch() {
   Run(
       {"fetch", "--all", "--prune"},
-      [this](const VcsProcessRunner::Result&) { Refresh(); }, false, "fetch");
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
+      false, "fetch");
 }
 
 void GitVcs::FetchRemote(const std::string& remote) {
   if (!VcsIsSafeArgToken(remote)) return;
   Run(
       {"fetch", "--prune", remote},
-      [this](const VcsProcessRunner::Result&) { Refresh(); }, false, "fetch");
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
+      false, "fetch");
 }
 
 void GitVcs::Pull(bool rebase) {
   std::vector<std::string> args = {"pull"};
-  if (rebase) args.push_back("--rebase");
+  if (rebase) {
+    args.push_back("--rebase");
+  } else {
+    args.push_back("--no-edit");
+  }
   Run(
-      std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); },
+      std::move(args),
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
       false, rebase ? "pull --rebase" : "pull");
 }
 
@@ -1010,21 +1217,59 @@ void GitVcs::Push() {
         "Cannot push from detached HEAD; create a branch first");
     return;
   }
+  std::string remote;
+  std::vector<std::string> push_args;
   if (upstream_.empty()) {
-    const std::string remote = PickDefaultRemote();
+    remote = PickDefaultRemote();
     if (remote.empty()) {
       runner_.SetLastError("No remote configured; add a remote first");
       return;
     }
     if (!VcsIsSafeArgToken(branch_)) return;
-    Run(
-        {"push", "-u", remote, branch_},
-        [this](const VcsProcessRunner::Result&) { Refresh(); }, false, "push");
+    push_args = {"push", "-u", remote, branch_};
+  } else {
+    remote = PickPushRemote();
+    push_args = {"push"};
+  }
+
+  std::error_code ec;
+  const fs::path git_dir = ResolveGitDir();
+  const bool has_lfs_dir =
+      !git_dir.empty() && fs::is_directory(git_dir / "lfs", ec);
+  const bool should_lfs_push = lfs_available_ &&
+                               (HasLfsTrackingRules() || has_lfs_dir) &&
+                               !remote.empty() && VcsIsSafeArgToken(remote) &&
+                               !branch_.empty() && VcsIsSafeArgToken(branch_);
+
+  if (should_lfs_push) {
+    // Because GitVcs runs git with core.hooksPath=/dev/null (NUL on Windows) to
+    // block untrusted repo hooks, git's pre-push LFS hook does not fire; upload
+    // LFS binary objects explicitly before running git push.
+    RunLfs(
+        {"push", remote, branch_},
+        [this, push_args = std::move(push_args)](
+            const VcsProcessRunner::Result& r) mutable {
+          if (!r.ok()) {
+            Refresh(/*include_network=*/false);
+            return;
+          }
+          Run(
+              std::move(push_args),
+              [this](const VcsProcessRunner::Result&) {
+                Refresh(/*include_network=*/true);
+              },
+              false, "push");
+        },
+        false, "lfs push");
     return;
   }
+
   Run(
-      {"push"}, [this](const VcsProcessRunner::Result&) { Refresh(); }, false,
-      "push");
+      std::move(push_args),
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
+      false, "push");
 }
 
 void GitVcs::AddRemote(const std::string& raw_name,
@@ -1169,8 +1414,8 @@ void GitVcs::MergeBranch(const std::string& raw_name) {
   const std::string name = VcsTrim(raw_name);
   if (!VcsIsSafeArgToken(name)) return;
   Run(
-      {"merge", name}, [this](const VcsProcessRunner::Result&) { Refresh(); },
-      false, "merge");
+      {"merge", "--no-edit", name},
+      [this](const VcsProcessRunner::Result&) { Refresh(); }, false, "merge");
 }
 
 void GitVcs::RebaseBranch(const std::string& raw_onto) {
@@ -1254,7 +1499,11 @@ void GitVcs::StashPush(const std::string& raw_message, bool include_untracked) {
     args.push_back(msg);
   }
   Run(
-      std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); },
+      std::move(args),
+      [this](const VcsProcessRunner::Result& r) {
+        if (r.ok()) BumpStashSuccess();
+        Refresh();
+      },
       false, "stash push");
 }
 
@@ -1292,11 +1541,12 @@ void GitVcs::ShowStash(const std::string& ref) {
   stash_diff_lines_ = {"Loading..."};
   BumpRevision();
   Run(
-      {"stash", "show", "-p", "--stat", ref},
+      {"stash", "show", "--no-ext-diff", "--no-textconv", "-p", "--stat", ref},
       [this, ref](const VcsProcessRunner::Result& r) {
         if (selected_stash_ref_ != ref) return;
         stash_diff_lines_ =
             r.ok() ? r.lines : std::vector<std::string>{r.error};
+        BumpRevision();
       },
       true, "stash show", /*suppress_error=*/true);
 }
@@ -1309,8 +1559,8 @@ void GitVcs::InstallLfs() {
         "git-lfs is not installed or not on PATH (install git-lfs first)");
     return;
   }
-  Run(
-      {"lfs", "install", "--local"},
+  RunLfs(
+      {"install", "--local", "--skip-repo"},
       [this](const VcsProcessRunner::Result& r) {
         if (r.ok()) {
           lfs_status_ = "Git LFS installed locally";
@@ -1331,8 +1581,8 @@ void GitVcs::ApplyMercuryLfsPresets(bool lockable_binaries,
   console_.Add(Console::Level::kInfo, Console::Source::kGit,
                "Updated .gitattributes with Mercury game asset LFS rules");
   if (lfs_available_) {
-    Run(
-        {"lfs", "install", "--local"},
+    RunLfs(
+        {"install", "--local", "--skip-repo"},
         [this](const VcsProcessRunner::Result&) { Refresh(); }, false,
         "lfs install");
   } else {
@@ -1350,11 +1600,11 @@ void GitVcs::LfsTrack(const std::string& raw_pattern, bool lockable) {
     runner_.SetLastError("git-lfs is not installed or not on PATH");
     return;
   }
-  std::vector<std::string> args = {"lfs", "track"};
+  std::vector<std::string> args = {"track"};
   if (lockable) args.push_back("--lockable");
   args.push_back("--");
   args.push_back(pattern);
-  Run(
+  RunLfs(
       std::move(args),
       [this](const VcsProcessRunner::Result&) {
         RefreshGitAttributes();
@@ -1370,8 +1620,8 @@ void GitVcs::LfsUntrack(const std::string& raw_pattern) {
     runner_.SetLastError("git-lfs is not installed or not on PATH");
     return;
   }
-  Run(
-      {"lfs", "untrack", "--", pattern},
+  RunLfs(
+      {"untrack", "--", pattern},
       [this](const VcsProcessRunner::Result&) {
         RefreshGitAttributes();
         Refresh();
@@ -1384,8 +1634,11 @@ void GitVcs::LfsPull() {
     runner_.SetLastError("git-lfs is not installed or not on PATH");
     return;
   }
-  Run(
-      {"lfs", "pull"}, [this](const VcsProcessRunner::Result&) { Refresh(); },
+  RunLfs(
+      {"pull"},
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
       false, "lfs pull");
 }
 
@@ -1394,8 +1647,11 @@ void GitVcs::LfsFetch() {
     runner_.SetLastError("git-lfs is not installed or not on PATH");
     return;
   }
-  Run(
-      {"lfs", "fetch"}, [this](const VcsProcessRunner::Result&) { Refresh(); },
+  RunLfs(
+      {"fetch"},
+      [this](const VcsProcessRunner::Result&) {
+        Refresh(/*include_network=*/true);
+      },
       false, "lfs fetch");
 }
 
@@ -1406,26 +1662,32 @@ void GitVcs::QueryLfsLocks(bool interactive) {
     }
     return;
   }
-  Run(
-      {"lfs", "locks", "--verify", "--json"},
+  RunLfs(
+      {"locks", "--verify", "--json"},
       [this, interactive](const VcsProcessRunner::Result& r) {
         if (r.ok()) {
           std::map<std::string, VcsLock> parsed;
           if (ParseLfsLocksJson(JoinLines(r.lines), &parsed)) {
-            locks_ = std::move(parsed);
+            if (parsed != locks_) {
+              locks_ = std::move(parsed);
+              BumpLocksRevision();
+            }
             lfs_status_ = "Locks synced with remote";
             return;
           }
         }
         // Fallback to locally cached locks when offline or remote lacks verify.
-        Run(
-            {"lfs", "locks", "--cached", "--json"},
+        RunLfs(
+            {"locks", "--cached", "--json"},
             [this, interactive,
              err = r.error](const VcsProcessRunner::Result& cached_r) {
               if (cached_r.ok()) {
                 std::map<std::string, VcsLock> parsed;
                 if (ParseLfsLocksJson(JoinLines(cached_r.lines), &parsed)) {
-                  locks_ = std::move(parsed);
+                  if (parsed != locks_) {
+                    locks_ = std::move(parsed);
+                    BumpLocksRevision();
+                  }
                   lfs_status_ = err.empty()
                                     ? "Showing cached locks"
                                     : "Offline / cached locks (" + err + ")";
@@ -1447,25 +1709,40 @@ void GitVcs::RefreshLocks() { QueryLfsLocks(/*interactive=*/true); }
 
 void GitVcs::LockPaths(const std::vector<std::string>& paths, bool lock,
                        bool force) {
-  if (paths.empty()) return;
+  if (paths.empty() || !project_) return;
   if (!lfs_available_) {
     runner_.SetLastError("git-lfs is not installed or not on PATH");
     return;
   }
-  for (size_t i = 0; i < paths.size(); ++i) {
-    const bool is_last = (i + 1 == paths.size());
-    std::vector<std::string> args = {"lfs", lock ? "lock" : "unlock"};
+  std::vector<std::string> valid_paths;
+  valid_paths.reserve(paths.size());
+  for (const auto& raw : paths) {
+    const std::string trimmed = VcsTrim(raw);
+    const fs::path safe = VcsResolveProjectFile(project_->GetRoot(), trimmed);
+    if (safe.empty()) {
+      runner_.SetLastError("Refusing to lock/unlock path outside project: " +
+                           trimmed);
+      continue;
+    }
+    const std::string rel = RelativePath(safe);
+    if (!rel.empty()) valid_paths.push_back(rel);
+  }
+  if (valid_paths.empty()) return;
+
+  for (size_t i = 0; i < valid_paths.size(); ++i) {
+    const bool is_last = (i + 1 == valid_paths.size());
+    std::vector<std::string> args = {lock ? "lock" : "unlock"};
     if (!lock && force) args.push_back("--force");
     args.push_back("--");
-    args.push_back(paths[i]);
-    Run(std::move(args),
-        is_last ? VcsProcessRunner::Callback(
-                      [this](const VcsProcessRunner::Result&) {
-                        QueryLfsLocks(/*interactive=*/false);
-                        Refresh();
-                      })
-                : VcsProcessRunner::Callback{},
-        false, lock ? "lfs lock" : (force ? "lfs force-unlock" : "lfs unlock"));
+    args.push_back(valid_paths[i]);
+    RunLfs(std::move(args),
+           is_last ? VcsProcessRunner::Callback(
+                         [this](const VcsProcessRunner::Result&) {
+                           Refresh(/*include_network=*/true);
+                         })
+                   : VcsProcessRunner::Callback{},
+           false,
+           lock ? "lfs lock" : (force ? "lfs force-unlock" : "lfs unlock"));
   }
 }
 

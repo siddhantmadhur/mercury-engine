@@ -1393,9 +1393,14 @@ func replaceDirAtomically(dest, src string) error {
 	_ = os.RemoveAll(staged)
 	_ = os.RemoveAll(backup)
 
-	if err := copyTree(src, staged); err != nil {
+	// Prefer an instant same-filesystem rename when src is already staged on
+	// the target volume; fall back to copyTree across filesystems (EXDEV).
+	if err := os.Rename(src, staged); err != nil {
 		_ = os.RemoveAll(staged)
-		return err
+		if copyErr := copyTree(src, staged); copyErr != nil {
+			_ = os.RemoveAll(staged)
+			return copyErr
+		}
 	}
 
 	hadOld := false

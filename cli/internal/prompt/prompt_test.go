@@ -13,15 +13,15 @@ import (
 
 func TestPrompterSelectInputConfirmIntFloat(t *testing.T) {
 	input := strings.Join([]string{
-		"99",      // invalid select index -> re-prompts
-		"2",       // selects second option
-		"",        // accepts default input
-		"bad",     // fails NonEmpty? no, next is Confirm
-		"y",       // confirms yes
-		"abc",     // invalid int -> re-prompts
-		"-1",      // below min -> re-prompts
-		"512",     // valid int
-		"2.5",     // valid float
+		"99",  // invalid select index -> re-prompts
+		"2",   // selects second option
+		"",    // accepts default input
+		"bad", // fails NonEmpty? no, next is Confirm
+		"y",   // confirms yes
+		"abc", // invalid int -> re-prompts
+		"-1",  // below min -> re-prompts
+		"512", // valid int
+		"2.5", // valid float
 	}, "\n") + "\n"
 
 	var out bytes.Buffer

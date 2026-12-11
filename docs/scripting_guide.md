@@ -92,7 +92,7 @@ For Unity-style `.minput` actions, enable **Code &gt; Generate C++ Header** in
 for consumption in `OnTick`:
 
 ```cpp
-#include "generated/game_input.h"
+#include "Generated/game_input.h"
 
 void OnStart() override {
   if (auto* actions = GetInputActions()) input_.emplace(*actions);

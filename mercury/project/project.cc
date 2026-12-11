@@ -48,7 +48,9 @@ const mtext::KeySpec kImportKeys{"import", {}, {"model_convention"}};
 const mtext::KeySpec kCrashReportingKeys{
     "crash_reporting", {}, {"enabled", "sentry_dsn"}};
 
-const mtext::KeySpec* SpecFor(std::string_view tag) {
+}  // namespace
+
+const mtext::KeySpec* Project::SectionKeySpec(std::string_view tag) {
   if (tag == "project") return &kProjectKeys;
   if (tag == "window") return &kWindowKeys;
   if (tag == "build") return &kBuildKeys;
@@ -62,8 +64,6 @@ const mtext::KeySpec* SpecFor(std::string_view tag) {
   if (tag == "crash_reporting") return &kCrashReportingKeys;
   return nullptr;
 }
-
-}  // namespace
 
 std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
                                        std::string* error) {
@@ -80,7 +80,7 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
     return nullptr;
   }
   for (auto& section : project->document_.sections) {
-    const mtext::KeySpec* spec = SpecFor(section.tag);
+    const mtext::KeySpec* spec = SectionKeySpec(section.tag);
     if (!spec) continue;
     for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
       PDebug::warn("{}: {}", file.string(), issue.Message());
@@ -89,9 +89,14 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
   }
   project->file_ = file;
   project->root_ = file.parent_path();
+  {
+    std::error_code root_ec;
+    fs::path real_root = fs::weakly_canonical(project->root_, root_ec);
+    project->canonical_root_ = root_ec ? project->root_ : std::move(real_root);
+  }
   if (auto section = project->document_.Find("project")) {
     if (const mtext::Variant* lv = section->properties.Get("layout_version")) {
-      const auto parsed = lv->ToInt();
+      const auto* parsed = lv->Get<int64_t>();
       if (!parsed || *parsed < kLegacyProjectLayoutVersion) {
         if (error) {
           *error = file.string() + ": invalid [project] layout_version";
@@ -103,7 +108,8 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
           *error = file.string() + ": project layout_version " +
                    std::to_string(*parsed) +
                    " is newer than this engine supports (" +
-                   std::to_string(kLatestProjectLayoutVersion) + ")";
+                   std::to_string(kLatestProjectLayoutVersion) +
+                   "); please upgrade Mercury Editor";
         }
         return nullptr;
       }
@@ -171,6 +177,11 @@ std::shared_ptr<Project> Project::Create(const fs::path& mproj_file,
   auto project = std::shared_ptr<Project>(new Project());
   project->file_ = fs::weakly_canonical(fs::absolute(mproj_file, ec), ec);
   project->root_ = project->file_.parent_path();
+  {
+    std::error_code root_ec;
+    fs::path real_root = fs::weakly_canonical(project->root_, root_ec);
+    project->canonical_root_ = root_ec ? project->root_ : std::move(real_root);
+  }
   auto& section = project->GetOrAddSection("project");
   section.properties.Set("name", name);
   section.properties.Set("main_map", std::string(layout.default_main_map));
@@ -495,12 +506,27 @@ bool Project::IsValidBuildLibrary(std::string_view lib) {
     return false;
   }
   if (lib.find("..") != std::string_view::npos) return false;
-  for (char c : lib) {
+  bool has_colon = false;
+  bool has_slash = false;
+  for (size_t i = 0; i < lib.size(); ++i) {
+    const char c = lib[i];
     const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                          (c >= '0' && c <= '9') || c == '_' || c == '.' ||
                          c == '+' || c == '-' || c == ':' || c == '/';
     if (!allowed) return false;
+    if (c == '/') has_slash = true;
+    if (c == ':') {
+      // Allow only CMake imported target separators ('::'), never a single ':'
+      // such as a Windows drive-letter path ("C:/outside/foo.lib") or ":::".
+      if (i == 0 || i + 2 >= lib.size() || lib[i + 1] != ':' ||
+          lib[i + 2] == ':') {
+        return false;
+      }
+      has_colon = true;
+      ++i;
+    }
   }
+  if (has_colon && has_slash) return false;
   return true;
 }
 
@@ -775,8 +801,7 @@ fs::path Project::Resolve(std::string_view path) const {
   // Compare real locations so a symlink inside the project cannot lead out of
   // it. The target may not exist yet (a file about to be saved).
   std::error_code ec;
-  const fs::path real_root = fs::weakly_canonical(root_, ec);
-  if (ec) return {};
+  const fs::path& real_root = canonical_root_.empty() ? root_ : canonical_root_;
   const fs::path real = fs::weakly_canonical(candidate, ec);
   if (ec) return {};
   const fs::path relative = real.lexically_relative(real_root);
@@ -806,8 +831,7 @@ fs::path Project::Resolve(std::string_view path) const {
 
 std::string Project::ToResPath(const fs::path& path) const {
   std::error_code ec;
-  const fs::path real_root = fs::weakly_canonical(root_, ec);
-  if (ec) return "";
+  const fs::path& real_root = canonical_root_.empty() ? root_ : canonical_root_;
   const fs::path abs_path = fs::absolute(path, ec);
   if (ec) return "";
   const fs::path absolute = fs::weakly_canonical(abs_path, ec);

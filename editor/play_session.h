@@ -79,7 +79,7 @@ class PlaySession {
 
  private:
   void Begin(const Project& project, bool run);
-  bool StartBuild();
+  bool StartBuild(bool allow_configure = true);
   bool StartGame();
   bool StartSchemaDump();
   bool Launch(const std::vector<std::string>& args, Console::Source source,

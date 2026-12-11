@@ -60,12 +60,26 @@ Examples:
 				Stderr:        app.Stderr,
 			})
 			if err != nil {
+				if app.JSON {
+					_ = app.writeJSON(struct {
+						projectbuild.Result
+						OK    bool   `json:"ok"`
+						Error string `json:"error"`
+					}{
+						Result: res,
+						OK:     false,
+						Error:  err.Error(),
+					})
+					return &ToolError{Message: err.Error(), AlreadyJSON: true, Err: err}
+				}
 				return err
 			}
 			if app.JSON {
 				return app.writeJSON(res)
 			}
-			if res.Built && res.OutputPath != "" {
+			if res.Skipped && res.Message != "" {
+				fmt.Fprintln(app.Stdout, res.Message)
+			} else if res.Built && res.OutputPath != "" {
 				fmt.Fprintf(app.Stdout, "Built %s (%s): %s\n", res.Target, res.Config, res.OutputPath)
 			} else if res.Configured {
 				fmt.Fprintf(app.Stdout, "Configured %s (%s) in %s\n", res.Target, res.Config, res.BuildDir)

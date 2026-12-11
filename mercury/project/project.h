@@ -265,11 +265,17 @@ class Project {
   mtext::Document& GetDocument() { return document_; }
   const mtext::Document& GetDocument() const { return document_; }
 
+  // Key specifications for every section recognized in a .mproj file.
+  // Shared between Project::Load and introspection::ValidateProject so they
+  // stay in sync. Returns nullptr for unrecognized section tags.
+  static const mtext::KeySpec* SectionKeySpec(std::string_view tag);
+
  private:
   mtext::Section& GetOrAddSection(std::string_view tag);
 
   fs::path file_;
   fs::path root_;
+  fs::path canonical_root_;
   mtext::Document document_;
 };
 

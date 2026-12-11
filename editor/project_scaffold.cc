@@ -5,6 +5,7 @@
 #include "project_scaffold.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -95,6 +96,26 @@ bool ValidateProjectBuildConfig(const Project& project, std::string* error) {
   return true;
 }
 
+bool IsProjectRelativeLibraryPath(std::string_view lib) {
+  if (lib.find("::") != std::string_view::npos) return false;
+  if (lib.find('/') != std::string_view::npos ||
+      lib.find('\\') != std::string_view::npos) {
+    return true;
+  }
+  auto has_suffix = [lib](std::string_view suffix) {
+    if (lib.size() <= suffix.size()) return false;
+    const std::string_view tail = lib.substr(lib.size() - suffix.size());
+    for (size_t i = 0; i < suffix.size(); ++i) {
+      if (std::tolower(static_cast<unsigned char>(tail[i])) != suffix[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return has_suffix(".a") || has_suffix(".lib") || has_suffix(".so") ||
+         has_suffix(".dylib");
+}
+
 std::string CMakeListsText(const Project& project) {
   const std::string project_name = Templates::ToTargetName(project.GetName());
   const std::string target = GameTarget(project);
@@ -164,7 +185,12 @@ endif ()
   if (!libraries.empty()) {
     out += "\ntarget_link_libraries(" + target + " PRIVATE";
     for (const std::string& lib : libraries) {
-      out += "\n    \"" + CMakeEscapeString(lib) + "\"";
+      if (IsProjectRelativeLibraryPath(lib)) {
+        out +=
+            "\n    \"${MERCURY_PROJECT_DIR}/" + CMakeEscapeString(lib) + "\"";
+      } else {
+        out += "\n    \"" + CMakeEscapeString(lib) + "\"";
+      }
     }
     out += "\n)\n";
   }
@@ -327,9 +353,9 @@ void ScaffoldProject(const Project& project) {
   fs::create_directories(root, ec);
 
   EnsureProjectCmakeLists(project);
-  // The editor owns .clangd, so rewrite it every time; WriteFileAtomic never
-  // follows a link someone put in its place.
-  os::WriteFileAtomic(root / ".clangd", ClangdText(project));
+  // WriteIfChanged preserves .clangd's mtime when unchanged and falls through
+  // to WriteFileAtomic (which never follows symlinks) otherwise.
+  WriteIfChanged(root / ".clangd", ClangdText(project));
   RefreshProjectCompileCommands(root);
 }
 

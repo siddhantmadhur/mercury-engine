@@ -373,6 +373,9 @@ fs::path WebEnginePlayerBuildDir(const fs::path& source_dir) {
 }  // namespace
 
 ReleaseBuild::~ReleaseBuild() {
+  if (pack_progress_) {
+    pack_progress_->cancel.store(true, std::memory_order_relaxed);
+  }
   if (packing_.valid()) packing_.wait();
 }
 
@@ -969,25 +972,28 @@ bool ReleaseBuild::Launch(const std::vector<std::string>& args) {
   return true;
 }
 
-bool ReleaseBuild::StartBuild() {
+bool ReleaseBuild::StartBuild(bool allow_configure) {
   const bool native = config_ && config_->native;
   const bool is_web = config_ && config_->target == Target::kWeb;
-  console_.Add(
-      Console::Level::kInfo, Console::Source::kBuild,
-      is_web ? (native ? "Building the C++ game for WebAssembly with "
-                         "Emscripten; the first one takes a while."
-                       : "Building mercury_player for WebAssembly with "
-                         "Emscripten; the first one takes a while.")
-             : (native ? "Building the C++ game executable with CMake; the "
-                         "first one takes a while."
-                       : "Building a Release mercury_player with CMake; the "
-                         "first one takes a while."));
+  if (allow_configure) {
+    console_.Add(
+        Console::Level::kInfo, Console::Source::kBuild,
+        is_web ? (native ? "Building the C++ game for WebAssembly with "
+                           "Emscripten; the first one takes a while."
+                         : "Building mercury_player for WebAssembly with "
+                           "Emscripten; the first one takes a while.")
+               : (native ? "Building the C++ game executable with CMake; the "
+                           "first one takes a while."
+                         : "Building a Release mercury_player with CMake; the "
+                           "first one takes a while."));
+  }
   std::vector<std::string> args;
   configuring_ = false;
   if (is_web) {
     if (native) {
       const fs::path web_sdk_cmake = cmake_build::WebSdkCmakeDir();
-      if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, web_sdk_cmake)) {
+      if (allow_configure &&
+          cmake_build::NeedsConfigure(cmake_dir_, build_dir_, web_sdk_cmake)) {
         cmake_build::CleanStaleConfigure(cmake_dir_, build_dir_, web_sdk_cmake);
         configuring_ = true;
         args = cmake_build::WebConfigureArguments(cmake_dir_, build_dir_,
@@ -998,7 +1004,8 @@ bool ReleaseBuild::StartBuild() {
       }
     } else {
       const fs::path web_build = WebEnginePlayerBuildDir(config_->source_dir);
-      if (cmake_build::NeedsConfigure(config_->source_dir, web_build)) {
+      if (allow_configure &&
+          cmake_build::NeedsConfigure(config_->source_dir, web_build)) {
         cmake_build::CleanIncompleteConfigure(web_build);
         configuring_ = true;
         args = {"cmake",
@@ -1014,7 +1021,8 @@ bool ReleaseBuild::StartBuild() {
     }
   } else if (native) {
     const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
-    if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
+    if (allow_configure &&
+        cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
       cmake_build::CleanStaleConfigure(cmake_dir_, build_dir_, sdk_cmake);
       configuring_ = true;
       args = cmake_build::ConfigureArguments(cmake_dir_, build_dir_, sdk_cmake,
@@ -1444,6 +1452,18 @@ void ReleaseBuild::Cancel() {
       console_.Warn("Build Game cancelled; waiting for packing to stop");
     }
     cancelled_ = true;
+    if (packing_.valid()) {
+      PackResult result = packing_.get();
+      (void)result;
+    }
+    if (pack_progress_) {
+      for (auto& line : pack_progress_->TakeLines()) {
+        console_.Add(Console::Level::kInfo, Console::Source::kBuild, line);
+      }
+      pack_progress_.reset();
+    }
+    cancelled_ = false;
+    Finish("Build Game cancelled", false);
     return;
   }
   if (!process_) {
@@ -1509,7 +1529,7 @@ void ReleaseBuild::Update() {
         if (code != 0)
           return Finish("Release build configuration failed", true);
         EditorUI::RefreshProjectCompileCommands(project_root_);
-        StartBuild();
+        StartBuild(/*allow_configure=*/false);
         break;
       }
       if (code != 0) return Finish("Release build failed", true);

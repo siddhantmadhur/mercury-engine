@@ -1660,6 +1660,7 @@ void EditorFrame::HandleMigrateProject(bool auto_prompt) {
   scene_.PlayRef().Stop();
   scene_.ReleaseRef().Cancel();
   scene_.CancelScriptReconfigure();
+  scene_.VcsRef().SetProject(nullptr);
   if (on_unload_systems_) on_unload_systems_();
 
   ProjectMigrationOptions apply_opts;
@@ -1670,6 +1671,8 @@ void EditorFrame::HandleMigrateProject(bool auto_prompt) {
   const ProjectMigrationResult result =
       ApplyProjectMigration(mproj_file, apply_opts);
   if (!result.ok) {
+    scene_.VcsRef().SetProject(proj);
+    if (on_reload_systems_) on_reload_systems_();
     std::string msg = "Migration failed: " + result.error;
     if (result.rolled_back) {
       msg += "\n\nAll changes were rolled back cleanly.";

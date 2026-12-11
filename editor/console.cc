@@ -9,6 +9,21 @@
 
 namespace Mercury {
 
+namespace {
+
+bool ContainsCaseInsensitive(std::string_view haystack,
+                             std::string_view lowercase_needle) {
+  if (lowercase_needle.empty()) return true;
+  if (haystack.size() < lowercase_needle.size()) return false;
+  return std::search(haystack.begin(), haystack.end(), lowercase_needle.begin(),
+                     lowercase_needle.end(), [](char a, char b) {
+                       return std::tolower(static_cast<unsigned char>(a)) ==
+                              static_cast<unsigned char>(b);
+                     }) != haystack.end();
+}
+
+}  // namespace
+
 void Console::Add(Level level, Source source, std::string text) {
   std::lock_guard lock(mutex_);
   lines_.push_back({level, source, std::move(text)});
@@ -18,14 +33,11 @@ void Console::Add(Level level, Source source, std::string text) {
 }
 
 void Console::AddProcessOutput(Source source, std::string text) {
-  std::string lower = text;
-  std::transform(lower.begin(), lower.end(), lower.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
   Level level = Level::kInfo;
-  if (lower.find("error") != std::string::npos ||
-      lower.find("failed") != std::string::npos) {
+  if (ContainsCaseInsensitive(text, "error") ||
+      ContainsCaseInsensitive(text, "failed")) {
     level = Level::kError;
-  } else if (lower.find("warn") != std::string::npos) {
+  } else if (ContainsCaseInsensitive(text, "warn")) {
     level = Level::kWarning;
   }
   Add(level, source, std::move(text));

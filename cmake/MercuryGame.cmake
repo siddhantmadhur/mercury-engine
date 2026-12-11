@@ -32,20 +32,29 @@ function(_mercury_detect_layout_version MPROJ_FILE OUT_VAR)
     set(${OUT_VAR} "${_LAYOUT_VER}" PARENT_SCOPE)
 endfunction()
 
+function(_mercury_escape_glob INPUT OUT_VAR)
+    # Escape glob metacharacters so project paths containing '[' / ']' / '*' / '?'
+    # (for example "[Jam] Game") match literally in file(GLOB ...).
+    string(REGEX REPLACE "(\\[|\\]|\\*|\\?)" "[\\1]" _ESC "${INPUT}")
+    set(${OUT_VAR} "${_ESC}" PARENT_SCOPE)
+endfunction()
+
 function(mercury_add_game TARGET)
-    cmake_parse_arguments(GAME "" "PROJECT;SOURCE_DIR" "SOURCES" ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 1 GAME "" "PROJECT;SOURCE_DIR" "SOURCES")
     if (NOT GAME_PROJECT)
         message(FATAL_ERROR "mercury_add_game(${TARGET}) needs PROJECT <dir>")
     endif ()
     get_filename_component(GAME_PROJECT "${GAME_PROJECT}" ABSOLUTE)
 
-    file(GLOB GAME_MPROJ "${GAME_PROJECT}/*.mproj")
+    _mercury_escape_glob("${GAME_PROJECT}" _GAME_PROJECT_GLOB)
+    file(GLOB GAME_MPROJ RELATIVE "${GAME_PROJECT}" "${_GAME_PROJECT_GLOB}/*.mproj")
     list(LENGTH GAME_MPROJ GAME_MPROJ_COUNT)
     if (NOT GAME_MPROJ_COUNT EQUAL 1)
         message(FATAL_ERROR
                 "mercury_add_game(${TARGET}): expected one .mproj in ${GAME_PROJECT}")
     endif ()
-    list(GET GAME_MPROJ 0 GAME_MPROJ_FILE)
+    list(GET GAME_MPROJ 0 _GAME_MPROJ_REL)
+    set(GAME_MPROJ_FILE "${GAME_PROJECT}/${_GAME_MPROJ_REL}")
 
     if (NOT GAME_SOURCE_DIR)
         _mercury_detect_layout_version("${GAME_MPROJ_FILE}" _GAME_LAYOUT_VERSION)
@@ -56,12 +65,13 @@ function(mercury_add_game TARGET)
         endif ()
     endif ()
 
+    _mercury_escape_glob("${GAME_PROJECT}/${GAME_SOURCE_DIR}" _GAME_SOURCE_GLOB)
     file(GLOB_RECURSE GAME_SCRIPTS CONFIGURE_DEPENDS
-            "${GAME_PROJECT}/${GAME_SOURCE_DIR}/*.cc"
-            "${GAME_PROJECT}/${GAME_SOURCE_DIR}/*.cpp")
+            "${_GAME_SOURCE_GLOB}/*.cc"
+            "${_GAME_SOURCE_GLOB}/*.cpp")
     file(GLOB_RECURSE GAME_LEGACY_SCRIPTS
-            "${GAME_PROJECT}/scripts/*.cc"
-            "${GAME_PROJECT}/scripts/*.cpp")
+            "${_GAME_PROJECT_GLOB}/scripts/*.cc"
+            "${_GAME_PROJECT_GLOB}/scripts/*.cpp")
     if (GAME_LEGACY_SCRIPTS)
         message(WARNING
                 "mercury_add_game(${TARGET}): C++ files under "
@@ -120,7 +130,7 @@ function(mercury_add_editor_system TARGET)
     if (EMSCRIPTEN OR (DEFINED MERCURY_BUILD_EDITOR_SYSTEMS AND NOT MERCURY_BUILD_EDITOR_SYSTEMS))
         return()
     endif ()
-    cmake_parse_arguments(SYSTEM "" "PROJECT;EXTENSIONS_DIR" "SOURCES" ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 1 SYSTEM "" "PROJECT;EXTENSIONS_DIR" "SOURCES")
     if (NOT SYSTEM_PROJECT)
         message(FATAL_ERROR
                 "mercury_add_editor_system(${TARGET}) needs PROJECT <dir>")
@@ -132,13 +142,14 @@ function(mercury_add_editor_system TARGET)
     endif ()
     get_filename_component(SYSTEM_PROJECT "${SYSTEM_PROJECT}" ABSOLUTE)
 
+    _mercury_escape_glob("${SYSTEM_PROJECT}" _SYS_PROJECT_GLOB)
     if (NOT SYSTEM_EXTENSIONS_DIR)
-        file(GLOB _SYS_MPROJ "${SYSTEM_PROJECT}/*.mproj")
+        file(GLOB _SYS_MPROJ RELATIVE "${SYSTEM_PROJECT}" "${_SYS_PROJECT_GLOB}/*.mproj")
         list(LENGTH _SYS_MPROJ _SYS_MPROJ_COUNT)
         set(_SYS_LAYOUT_VERSION 1)
         if (_SYS_MPROJ_COUNT EQUAL 1)
-            list(GET _SYS_MPROJ 0 _SYS_MPROJ_FILE)
-            _mercury_detect_layout_version("${_SYS_MPROJ_FILE}" _SYS_LAYOUT_VERSION)
+            list(GET _SYS_MPROJ 0 _SYS_MPROJ_REL)
+            _mercury_detect_layout_version("${SYSTEM_PROJECT}/${_SYS_MPROJ_REL}" _SYS_LAYOUT_VERSION)
         endif ()
         if (_SYS_LAYOUT_VERSION GREATER_EQUAL 2)
             set(SYSTEM_EXTENSIONS_DIR "Extensions")
@@ -147,9 +158,10 @@ function(mercury_add_editor_system TARGET)
         endif ()
     endif ()
 
+    _mercury_escape_glob("${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}" _SYS_EXT_GLOB)
     file(GLOB_RECURSE SYSTEM_GLOB_SOURCES CONFIGURE_DEPENDS
-            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}/*.cc"
-            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}/*.cpp")
+            "${_SYS_EXT_GLOB}/*.cc"
+            "${_SYS_EXT_GLOB}/*.cpp")
     if (NOT SYSTEM_GLOB_SOURCES AND NOT SYSTEM_SOURCES)
         # A project without editor extensions still uses the same CMakeLists.
         return()

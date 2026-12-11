@@ -267,3 +267,173 @@ func TestRecoverCapturesPanic(t *testing.T) {
 		t.Errorf("expected command=mercury build tag, got %q", events[0].Tags["command"])
 	}
 }
+
+func TestPromptConsentPreservesBufferedStdin(t *testing.T) {
+	defer Shutdown()
+	cfgDir := t.TempDir()
+	r := strings.NewReader("y\nsecond-line\nthird-line\n")
+	var stderr bytes.Buffer
+
+	st := PromptConsent(cfgDir, r, &stderr)
+	if !st.Prompted || !st.Enabled {
+		t.Fatalf("expected prompted=true, enabled=true, got %+v", st)
+	}
+	var rest bytes.Buffer
+	if _, err := rest.ReadFrom(r); err != nil {
+		t.Fatalf("reading remaining stdin failed: %v", err)
+	}
+	if got := rest.String(); got != "second-line\nthird-line\n" {
+		t.Fatalf("PromptConsent discarded buffered stdin bytes: got %q", got)
+	}
+}
+
+func TestEnsureConsentInteractiveRequiresStdoutTerminal(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("CI", "")
+
+	cfgDir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	st := EnsureConsentInteractive(cfgDir, strings.NewReader("y\n"), &stdout, &stderr, true)
+	if st.Prompted || st.Enabled {
+		t.Fatalf("expected non-terminal stdout to skip prompt, got %+v", st)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no prompt output when stdout is not a terminal, got %q", stderr.String())
+	}
+}
+
+func TestLazySentryInitAndNoGlobalEnvTags(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+	t.Setenv("SENTRY_TAGS_SECRET_LEAK", "do-not-upload")
+
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		DSN:          DefaultSentryDSN,
+		ConsentGiven: true,
+		Transport:    tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
+	}
+	if !Enabled() {
+		t.Fatal("expected Enabled()=true after Init")
+	}
+	if SDKInitialized() {
+		t.Fatal("expected lazy sentry.Init: SDKInitialized() must be false before any error/panic")
+	}
+
+	// Ignored cancellations must not trigger SDK initialization either.
+	if id := CaptureError(context.Canceled, nil); id != nil {
+		t.Fatalf("expected context.Canceled to be ignored, got %v", *id)
+	}
+	if SDKInitialized() {
+		t.Fatal("expected SDKInitialized() to remain false after ignored error")
+	}
+
+	// Real error lazily initializes SDK and captures event without SENTRY_TAGS_*.
+	id := CaptureError(errors.New("real boom"), nil)
+	if id == nil || !SDKInitialized() {
+		t.Fatalf("expected lazy init on real error: id=%v init=%v", id, SDKInitialized())
+	}
+	Flush(time.Second)
+
+	events := tr.Events()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	if events[0].Tags["component"] != "cli" {
+		t.Errorf("expected component=cli tag, got %+v", events[0].Tags)
+	}
+	for k, v := range events[0].Tags {
+		if strings.Contains(strings.ToUpper(k), "SECRET_LEAK") || v == "do-not-upload" {
+			t.Errorf("SENTRY_TAGS_* leaked into event tags: %s=%q", k, v)
+		}
+	}
+}
+
+func TestScrubHomeAndScrubEvent(t *testing.T) {
+	// HOME="/" and bare Windows drive root must not corrupt paths.
+	if got := ScrubHome("res://Content/Maps/main.mmap", "/"); got != "res://Content/Maps/main.mmap" {
+		t.Fatalf("HOME=/ corrupted string: %q", got)
+	}
+	if got := ScrubHome(`C:\Projects\game`, `C:\`); got != `C:\Projects\game` {
+		t.Fatalf("bare drive root corrupted string: %q", got)
+	}
+
+	// Path-boundary check: /Users/al must not match /Users/alice.
+	if got := ScrubHome("/Users/alice/project", "/Users/al"); got != "/Users/alice/project" {
+		t.Fatalf("path boundary violated: %q", got)
+	}
+	if got := ScrubHome("/Users/al/project", "/Users/al"); got != "~/project" {
+		t.Fatalf("expected home scrub: %q", got)
+	}
+
+	// Windows mixed slash & case-insensitive matching.
+	if got := ScrubHome(`open c:/users/alice/game/main.mproj`, `C:\Users\Alice`); got != `open ~/game/main.mproj` {
+		t.Fatalf("expected Windows home scrub: %q", got)
+	}
+
+	// Full scrubEvent coverage: stack frames, threads, contexts, --token, URL creds.
+	home, _ := os.UserHomeDir()
+	ev := sentry.NewEvent()
+	ev.Message = "cmd --token super123 --token=super456 https://alice:hunter2@git.example.com/api?token=q789"
+	ev.Exception = []sentry.Exception{{
+		Value: "failed at " + home + "/work/file.go with --token mytok",
+		Stacktrace: &sentry.Stacktrace{
+			Frames: []sentry.Frame{{
+				AbsPath:  home + "/src/mercury/cli/main.go",
+				Filename: home + "/src/mercury/cli/main.go",
+			}},
+		},
+	}}
+	ev.Threads = []sentry.Thread{{
+		Stacktrace: &sentry.Stacktrace{
+			Frames: []sentry.Frame{{
+				AbsPath:  home + "/src/mercury/thread.go",
+				Filename: home + "/src/mercury/thread.go",
+			}},
+		},
+	}}
+	ev.Contexts = map[string]sentry.Context{
+		"cli": {
+			"endpoint": "https://user:pass@127.0.0.1:9000/?token=abc",
+			"nested": map[string]any{
+				"path": home + "/secret/proj",
+			},
+		},
+	}
+
+	t.Setenv("MERCURY_TOKEN", "")
+	scrubEvent(ev, nil)
+
+	for _, forbidden := range []string{"super123", "super456", "alice:hunter2", "q789", "mytok", "user:pass", "=abc"} {
+		if strings.Contains(ev.Message, forbidden) || strings.Contains(ev.Exception[0].Value, forbidden) {
+			t.Errorf("secret %q leaked after scrubEvent: msg=%q exc=%q", forbidden, ev.Message, ev.Exception[0].Value)
+		}
+	}
+	if home != "" {
+		if strings.Contains(ev.Exception[0].Stacktrace.Frames[0].AbsPath, home) ||
+			strings.Contains(ev.Exception[0].Stacktrace.Frames[0].Filename, home) {
+			t.Errorf("exception stack frame not scrubbed: %+v", ev.Exception[0].Stacktrace.Frames[0])
+		}
+		if strings.Contains(ev.Threads[0].Stacktrace.Frames[0].AbsPath, home) ||
+			strings.Contains(ev.Threads[0].Stacktrace.Frames[0].Filename, home) {
+			t.Errorf("thread stack frame not scrubbed: %+v", ev.Threads[0].Stacktrace.Frames[0])
+		}
+		nested := ev.Contexts["cli"]["nested"].(map[string]any)
+		if strings.Contains(nested["path"].(string), home) {
+			t.Errorf("context nested path not scrubbed: %q", nested["path"])
+		}
+	}
+	if strings.Contains(ev.Contexts["cli"]["endpoint"].(string), "user:pass") ||
+		strings.Contains(ev.Contexts["cli"]["endpoint"].(string), "=abc") {
+		t.Errorf("context endpoint credentials not scrubbed: %q", ev.Contexts["cli"]["endpoint"])
+	}
+}

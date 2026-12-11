@@ -59,7 +59,8 @@ bool HasSystemSources(const std::filesystem::path& system_dir) {
   for (auto it = std::filesystem::recursive_directory_iterator(system_dir, ec);
        !ec && it != std::filesystem::recursive_directory_iterator();
        it.increment(ec)) {
-    if (!it->is_regular_file()) continue;
+    std::error_code entry_ec;
+    if (!it->is_regular_file(entry_ec) || entry_ec) continue;
     const std::string extension = ToLower(it->path().extension().string());
     if (extension == ".cc" || extension == ".cpp") return true;
   }
@@ -368,9 +369,11 @@ bool EditorExtensionLoader::StartSystemsBuild() {
   }
   const std::string target = project->GetBuildSystemsTarget();
   if (target.empty()) {
-    const std::string error =
-        "the project has a system/ folder but no [build] target, so the "
-        "editor cannot build it";
+    const std::string ext_dir =
+        std::string(project->GetLayout().extensions_dir) + "/";
+    const std::string error = "the project has a " + ext_dir +
+                              " folder but no [build] target, so the "
+                              "editor cannot build it";
     console_.Error("Editor systems: " + error);
     errors_.push_back(error);
     return false;
@@ -548,7 +551,10 @@ void EditorExtensionLoader::LoadBuiltSystems() {
     return;
   }
   if (!fs::is_directory(dir, ec)) {
-    console_.Info("Editor systems: the system/ module built no library");
+    const std::string ext_dir =
+        std::string(project->GetLayout().extensions_dir) + "/";
+    console_.Info("Editor systems: the " + ext_dir +
+                  " module built no library");
     return;
   }
 

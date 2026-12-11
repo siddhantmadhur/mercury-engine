@@ -22,9 +22,10 @@ bench/
 
 tests/scripts/project/.mercury/
 
-# CMake files generated in the source tree
+# CMake and clangd files generated in the source tree
 CMakeUserPresets.json
 compile_commands.json
+examples/*/.clangd
 
 # Python bytecode
 __pycache__/

@@ -414,24 +414,6 @@ const mtext::KeySpec kComponentKeys{"component",
 const mtext::KeySpec kExtResourceKeys{
     "ext_resource", {"id", "path", "type"}, {}};
 
-const mtext::KeySpec kProjectKeys{
-    "project",
-    {"format", "editor_version"},
-    {"name", "version", "main_map", "engine_version", "layout_version"}};
-const mtext::KeySpec kWindowKeys{"window", {}, {"title", "width", "height"}};
-const mtext::KeySpec kBuildKeys{
-    "build", {}, {"output", "target", "systems_target"}};
-const mtext::KeySpec kRenderKeys{"render",
-                                 {},
-                                 {"anti_aliasing", "fxaa", "fsr", "fsr_quality",
-                                  "render_scale", "fsr_sharpness"}};
-const mtext::KeySpec kPhysicsKeys{
-    "physics", {}, {"gravity", "tick_rate", "queries_hit_triggers"}};
-const mtext::KeySpec kLayersKeys{"layers", {}, {"names"}};
-const mtext::KeySpec kTagsKeys{"tags", {}, {"names"}};
-const mtext::KeySpec kInputKeys{"input", {}, {"actions"}};
-const mtext::KeySpec kImportKeys{"import", {}, {"model_convention"}};
-
 const mtext::KeySpec kMassetKeys{"masset",
                                  {"format", "editor_version", "type"},
                                  {},
@@ -768,33 +750,18 @@ void ValidateProjectFile(ValidationReport& report, const Project& project,
     return mtext::GetStringKey(section, key);
   };
   for (const auto& section : document.sections) {
-    const mtext::KeySpec* spec = nullptr;
-    if (section.tag == "project") {
-      spec = &kProjectKeys;
-    } else if (section.tag == "window") {
-      spec = &kWindowKeys;
-    } else if (section.tag == "build") {
-      spec = &kBuildKeys;
-    } else if (section.tag == "render") {
-      spec = &kRenderKeys;
-    } else if (section.tag == "physics") {
-      spec = &kPhysicsKeys;
-    } else if (section.tag == "layers") {
-      spec = &kLayersKeys;
-    } else if (section.tag == "tags") {
-      spec = &kTagsKeys;
-    } else if (section.tag == "input") {
-      spec = &kInputKeys;
-    } else if (section.tag == "import") {
-      spec = &kImportKeys;
+    if (const mtext::KeySpec* spec = Project::SectionKeySpec(section.tag)) {
+      CheckSectionKeys(report, res_path, section, *spec, KeysOf(*spec));
     }
-    if (spec) CheckSectionKeys(report, res_path, section, *spec, KeysOf(*spec));
     if (section.tag == "project") {
       CheckResRef(report, project, res_path, section.line,
                   setting(section, "main_map"), all_files);
     } else if (section.tag == "input") {
       CheckResRef(report, project, res_path, section.line,
                   setting(section, "actions"), all_files);
+    } else if (section.tag == "package") {
+      CheckResRef(report, project, res_path, section.line,
+                  setting(section, "icon"), all_files);
     }
   }
 }

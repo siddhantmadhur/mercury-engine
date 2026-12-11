@@ -225,11 +225,12 @@ bool PlaySession::Launch(const std::vector<std::string>& args,
   return true;
 }
 
-bool PlaySession::StartBuild() {
+bool PlaySession::StartBuild(bool allow_configure) {
   std::vector<std::string> args;
   configuring_ = false;
   const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
-  if (cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
+  if (allow_configure &&
+      cmake_build::NeedsConfigure(cmake_dir_, build_dir_, sdk_cmake)) {
     cmake_build::CleanStaleConfigure(cmake_dir_, build_dir_, sdk_cmake);
     configuring_ = true;
     args = cmake_build::ConfigureArguments(cmake_dir_, build_dir_, sdk_cmake);
@@ -316,12 +317,12 @@ bool PlaySession::StartGame() {
     environment.emplace_back("MTL_HUD_ENABLED");
   }
 #endif
+  // Keep Play-in-editor sessions separated from shipped production builds.
+  environment.emplace_back("MERCURY_SENTRY_ENVIRONMENT=editor-play");
   if (!settings_.error_reporting_enabled) {
-    args.push_back("--no-crash-reporting");
-    environment.emplace_back("MERCURY_DISABLE_SENTRY=1");
-  } else {
-    // Keep Play-in-editor sessions separated from shipped production builds.
-    environment.emplace_back("MERCURY_SENTRY_ENVIRONMENT=editor-play");
+    // Block fallback to Mercury's default games DSN when Editor telemetry is
+    // off, while still letting developers test their own custom sentry_dsn.
+    environment.emplace_back("MERCURY_NO_DEFAULT_SENTRY=1");
   }
   if (!Launch(args, Console::Source::kGame, environment)) return false;
   state_ = State::kRunning;
@@ -395,7 +396,7 @@ void PlaySession::Update() {
         EditorUI::RefreshProjectCompileCommands(project_root_);
         // The project's CMakeLists and presets are current now; the build
         // step follows as its own child process.
-        StartBuild();
+        StartBuild(/*allow_configure=*/false);
         break;
       }
       if (code != 0) return Finish("Build failed: fix the errors above", true);

@@ -229,20 +229,25 @@ inline bool NeedsConfigure(const std::filesystem::path& source_dir,
   if (CacheSourceOrSdkChanged(source_dir, build_dir, sdk_cmake_dir)) {
     return true;
   }
-  const auto cache_time = std::filesystem::last_write_time(cache, ec);
+  // Compare against build.ninja rather than CMakeCache.txt: CMake writes
+  // CMakeCache.txt with copy-if-different, so an in-place reconfigure after
+  // editing CMakeLists.txt or SDK files updates build.ninja without changing
+  // CMakeCache.txt's mtime. build.ninja is also only written after generate
+  // succeeds, so a failed reconfigure leaves it stale.
+  const auto stamp_time = std::filesystem::last_write_time(ninja, ec);
   if (ec) return true;
   for (const char* name : {"CMakeLists.txt", "CMakePresets.json"}) {
     const std::filesystem::path file = source_dir / name;
     if (!std::filesystem::exists(file, ec)) continue;
     const auto file_time = std::filesystem::last_write_time(file, ec);
-    if (!ec && file_time > cache_time) return true;
+    if (!ec && file_time > stamp_time) return true;
   }
   if (!sdk_cmake_dir.empty()) {
     for (const char* name : {"MercuryConfig.cmake", "MercuryGame.cmake"}) {
       const std::filesystem::path file = sdk_cmake_dir / name;
       if (!std::filesystem::exists(file, ec)) continue;
       const auto file_time = std::filesystem::last_write_time(file, ec);
-      if (!ec && file_time > cache_time) return true;
+      if (!ec && file_time > stamp_time) return true;
     }
   }
   return false;

@@ -726,9 +726,16 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
           "Enter a valid Sentry DSN (e.g. "
           "https://<key>@o<org>.ingest.sentry.io/<id>) "
           "or leave empty.");
+      build_dsn_err->Wrap(500);
       build_dsn_err->Show();
     } else {
       build_dsn_err->Hide();
+    }
+    if (dlg.GetSizer()) {
+      cbox->Layout();
+      dlg.Layout();
+      dlg.Fit();
+      dlg.SetSize(wxSize(std::max(560, dlg.GetSize().x), dlg.GetSize().y));
     }
     ok->Enable(valid);
   };
@@ -1255,9 +1262,21 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
     if (!valid) {
       proj_dsn_err->SetLabel(
           "Invalid Sentry DSN (expected https://<key>@<host>/<project_id>).");
+      proj_dsn_err->Wrap(540);
       proj_dsn_err->Show();
     } else {
       proj_dsn_err->Hide();
+    }
+    if (dlg.GetSizer()) {
+      if (pc_parent) pc_parent->Layout();
+      crash_tab->Layout();
+      notebook->Layout();
+      dlg.Layout();
+      const wxSize best = dlg.GetBestSize();
+      const wxSize cur = dlg.GetSize();
+      if (best.y > cur.y) {
+        dlg.SetSize(wxSize(std::max(cur.x, 640), best.y));
+      }
     }
     ok->Enable(valid);
   };
@@ -1465,7 +1484,8 @@ ProjectMigrationDialogResult ShowProjectMigrationDialog(
   buttons->Add(migrate_btn, 0);
   sizer->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 16);
 
-  auto populate_preview = [&](const ProjectMigrationPlan& plan) {
+  auto populate_preview = [&](bool rewrite_cpp) {
+    const ProjectMigrationPlan& plan = initial_plan;
     std::string text;
     if (!plan.steps.empty()) {
       text += "Steps:\n";
@@ -1491,10 +1511,14 @@ ProjectMigrationDialogResult ShowProjectMigrationDialog(
     } else {
       text += "Folders to move: (none)\n\n";
     }
-    if (!plan.file_rewrites.empty()) {
-      text += "Files to update (" + std::to_string(plan.file_rewrites.size()) +
-              "):\n";
+    size_t rewrite_count = 0;
+    for (const PlannedFileRewrite& file : plan.file_rewrites) {
+      if (rewrite_cpp || !file.is_cpp_source) ++rewrite_count;
+    }
+    if (rewrite_count > 0) {
+      text += "Files to update (" + std::to_string(rewrite_count) + "):\n";
       for (const PlannedFileRewrite& file : plan.file_rewrites) {
+        if (!rewrite_cpp && file.is_cpp_source) continue;
         text += "  " + file.path_after + (file.is_cpp_source ? " [C++]" : "") +
                 " (" + std::to_string(file.replacement_count) +
                 (file.replacement_count == 1 ? " change" : " changes") + ")\n";
@@ -1504,9 +1528,21 @@ ProjectMigrationDialogResult ShowProjectMigrationDialog(
       }
       text += "\n";
     }
-    if (!plan.warnings.empty()) {
+    std::vector<std::string> warnings = plan.warnings;
+    if (!rewrite_cpp) {
+      for (const PlannedFileRewrite& file : plan.file_rewrites) {
+        if (!file.is_cpp_source) continue;
+        warnings.push_back(
+            file.path_after + " has " + std::to_string(file.replacement_count) +
+            " reference(s) to update manually (e.g. " +
+            (file.sample_changes.empty() ? std::string("res://...")
+                                         : file.sample_changes.front()) +
+            ")");
+      }
+    }
+    if (!warnings.empty()) {
       text += "Warnings:\n";
-      for (const std::string& warn : plan.warnings) {
+      for (const std::string& warn : warnings) {
         text += "  * " + warn + "\n";
       }
     }
@@ -1514,14 +1550,10 @@ ProjectMigrationDialogResult ShowProjectMigrationDialog(
     migrate_btn->Enable(plan.CanApply());
   };
 
-  populate_preview(initial_plan);
+  populate_preview(cpp_cb->GetValue());
 
-  cpp_cb->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
-    ProjectMigrationOptions opts;
-    opts.target_version = initial_plan.to_version;
-    opts.rewrite_cpp_sources = cpp_cb->GetValue();
-    populate_preview(PlanProjectMigration(initial_plan.mproj_file, opts));
-  });
+  cpp_cb->Bind(wxEVT_CHECKBOX,
+               [&](wxCommandEvent&) { populate_preview(cpp_cb->GetValue()); });
 
   migrate_btn->Bind(wxEVT_BUTTON,
                     [&](wxCommandEvent&) { dlg.EndModal(wxID_OK); });

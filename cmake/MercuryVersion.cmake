@@ -1,12 +1,14 @@
 # Resolves Mercury Engine's version strings from build configuration and Git tags.
 #
-# Non-Release builds keep "<PROJECT_VERSION>-dev".
-# Release builds (CMAKE_BUILD_TYPE STREQUAL "Release") inspect:
-#   1. Explicit MERCURY_RELEASE_TAG variable (if non-empty)
-#   2. CI environment tag (CI_COMMIT_TAG or GITHUB_REF_NAME when GITHUB_REF_TYPE == "tag")
-#   3. Exact Git tag on HEAD (`git describe --tags --exact-match HEAD`)
+# When MERCURY_RELEASE_TAG is explicitly set (non-empty), it stamps the version
+# on any build type (including Debug / RelWithDebInfo, e.g. from `mercury update
+# --local` passing "1.0.1-dev.<sha>").
+# Otherwise, non-Release builds keep "<PROJECT_VERSION>-dev", and Release builds
+# (CMAKE_BUILD_TYPE STREQUAL "Release") inspect:
+#   1. CI environment tag (CI_COMMIT_TAG or GITHUB_REF_NAME when GITHUB_REF_TYPE == "tag")
+#   2. Exact Git tag on HEAD (`git describe --tags --exact-match HEAD`)
 #
-# When a tag is present (e.g. "release/1.0", "1.0-rc.1", "v1.0.0"):
+# When a tag is present (e.g. "release/1.0", "1.0-rc.1", "v1.0.0", "1.0.1-dev.abc1234"):
 #   - MERCURY_VERSION_TAG holds the raw tag string.
 #   - MERCURY_VERSION_STRING strips a leading "release/" or "v" (before a digit)
 #     if the remainder starts with "<major>.<minor>", preserving extension ABI
@@ -52,6 +54,18 @@ function(mercury_resolve_version SOURCE_DIR PROJECT_VERSION BUILD_TYPE OUT_VERSI
     endif ()
     set(${OUT_COMMIT} "${GIT_COMMIT}" PARENT_SCOPE)
 
+    set(_EXPLICIT_TAG "")
+    if (DEFINED MERCURY_RELEASE_TAG)
+        string(STRIP "${MERCURY_RELEASE_TAG}" _EXPLICIT_TAG)
+    endif ()
+    if (NOT "${_EXPLICIT_TAG}" STREQUAL "")
+        mercury_normalize_release_tag("${_EXPLICIT_TAG}" "${PROJECT_VERSION}"
+                RESOLVED_VER RESOLVED_TAG)
+        set(${OUT_VERSION} "${RESOLVED_VER}" PARENT_SCOPE)
+        set(${OUT_TAG} "${RESOLVED_TAG}" PARENT_SCOPE)
+        return()
+    endif ()
+
     if (NOT BUILD_TYPE STREQUAL "Release")
         set(${OUT_VERSION} "${PROJECT_VERSION}-dev" PARENT_SCOPE)
         set(${OUT_TAG} "" PARENT_SCOPE)
@@ -59,9 +73,7 @@ function(mercury_resolve_version SOURCE_DIR PROJECT_VERSION BUILD_TYPE OUT_VERSI
     endif ()
 
     set(RAW_TAG "")
-    if (DEFINED MERCURY_RELEASE_TAG AND NOT "${MERCURY_RELEASE_TAG}" STREQUAL "")
-        set(RAW_TAG "${MERCURY_RELEASE_TAG}")
-    elseif (DEFINED ENV{CI_COMMIT_TAG} AND NOT "$ENV{CI_COMMIT_TAG}" STREQUAL "")
+    if (DEFINED ENV{CI_COMMIT_TAG} AND NOT "$ENV{CI_COMMIT_TAG}" STREQUAL "")
         set(RAW_TAG "$ENV{CI_COMMIT_TAG}")
     elseif (DEFINED ENV{GITHUB_REF_TYPE} AND "$ENV{GITHUB_REF_TYPE}" STREQUAL "tag" AND
             DEFINED ENV{GITHUB_REF_NAME} AND NOT "$ENV{GITHUB_REF_NAME}" STREQUAL "")

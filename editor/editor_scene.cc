@@ -834,10 +834,15 @@ std::vector<std::string> EditorScene::ListProjectFiles(
        it != fs::recursive_directory_iterator(); it.increment(ec)) {
     if (ec) break;
     const auto name = it->path().filename().string();
-    if (it->is_directory() && (name.starts_with(".") || name == "build")) {
-      it.disable_recursion_pending();
+    std::error_code entry_ec;
+    if (it->is_directory(entry_ec)) {
+      if (name.starts_with(".") || name == "build" || name == "Builds" ||
+          name == "target" || name.starts_with("cmake-build")) {
+        it.disable_recursion_pending();
+      }
       continue;
     }
+    if (entry_ec || !it->is_regular_file(entry_ec) || entry_ec) continue;
     std::string extension = it->path().extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return std::tolower(c); });
@@ -927,7 +932,11 @@ bool EditorScene::CreateScript(Templates::ScriptKind kind,
 }
 
 void EditorScene::StartScriptReconfigure() {
-  if (reconfigure_) return;
+  if (reconfigure_) {
+    reconfigure_pending_ = true;
+    return;
+  }
+  reconfigure_pending_ = false;
   auto project = GetProject();
   if (!project) return;
   const fs::path root = project->GetRoot();
@@ -985,9 +994,14 @@ void EditorScene::PollScriptReconfigure() {
         "files until the next build (see the output above).");
   }
   reconfigure_root_.clear();
+  if (reconfigure_pending_) {
+    reconfigure_pending_ = false;
+    StartScriptReconfigure();
+  }
 }
 
 void EditorScene::CancelScriptReconfigure() {
+  reconfigure_pending_ = false;
   if (!reconfigure_) return;
   reconfigure_->Kill();
   for (std::string& line : reconfigure_->TakeOutput()) {

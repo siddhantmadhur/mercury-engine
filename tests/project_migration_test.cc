@@ -330,3 +330,230 @@ TEST(ProjectMigration, RejectsSymlinkSourceDirectory) {
   fs::remove_all(root);
   fs::remove_all(outside);
 }
+
+TEST(ProjectMigration, BackupDirInsideProjectDoesNotRecurseAndSkipsLargeBin) {
+  const fs::path root = MakeTempDir("mercury_migrate_bkp_inside_");
+  const fs::path mproj = root / "game.mproj";
+  WriteFile(mproj,
+            "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[project.props]\nname = \"BkpInside\"\n"
+            "main_map = \"res://maps/main.mmap\"\n");
+  WriteFile(root / "maps" / "main.mmap",
+            "[mmap]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[[ext_resource]]\nid = \"1\"\npath = \"res://assets/big.bin\"\n"
+            "type = \"Binary\"\n");
+  {
+    fs::create_directories(root / "assets");
+    std::ofstream out(root / "assets" / "big.bin", std::ios::binary);
+    ASSERT_TRUE(out.good());
+    std::string payload(1024 * 1024 + 64, '\x5a');
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+  }
+
+  ProjectMigrationOptions opts;
+  // Setting backup_dir implies create_backup even when create_backup is false.
+  opts.create_backup = false;
+  opts.backup_dir = root / "backup_v1";
+
+  const ProjectMigrationResult res = ApplyProjectMigration(mproj, opts);
+  ASSERT_TRUE(res.ok) << res.error;
+  EXPECT_EQ(res.backup_path, root / "backup_v1");
+  EXPECT_TRUE(fs::is_regular_file(res.backup_path / "maps" / "main.mmap"));
+  EXPECT_FALSE(fs::exists(res.backup_path / "backup_v1"));
+  EXPECT_FALSE(fs::exists(res.backup_path / "assets" / "big.bin"));
+  EXPECT_TRUE(fs::is_regular_file(root / "Content" / "Assets" / "big.bin"));
+
+  fs::remove_all(root);
+}
+
+TEST(ProjectMigration, RejectsSymlinkMercuryBackupsDir) {
+  const fs::path root = MakeTempDir("mercury_migrate_bkp_sym_");
+  const fs::path outside = MakeTempDir("mercury_migrate_bkp_out_");
+  const fs::path mproj = root / "game.mproj";
+  WriteFile(mproj,
+            "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[project.props]\nname = \"BkpSym\"\n");
+  WriteFile(root / "maps" / "main.mmap",
+            "[mmap]\nformat = 2\neditor_version = \"1.0.0\"\n");
+  fs::create_directories(root / ".mercury");
+  std::error_code ec;
+  fs::create_directory_symlink(outside, root / ".mercury" / "backups", ec);
+  if (!ec) {
+    ProjectMigrationOptions opts;
+    opts.create_backup = true;
+    const ProjectMigrationResult res = ApplyProjectMigration(mproj, opts);
+    EXPECT_FALSE(res.ok);
+    EXPECT_TRUE(fs::is_empty(outside));
+  }
+  fs::remove_all(root);
+  fs::remove_all(outside);
+}
+
+TEST(ProjectMigration, ReadOnlyLockableAssetMigratesAndPreservesMode) {
+  const fs::path root = MakeTempDir("mercury_migrate_ro_");
+  const fs::path mproj = root / "game.mproj";
+  WriteFile(mproj,
+            "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[project.props]\nname = \"ReadOnly\"\n"
+            "main_map = \"res://maps/main.mmap\"\n");
+  const fs::path map_before = root / "maps" / "main.mmap";
+  WriteFile(map_before,
+            "[mmap]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[[ext_resource]]\nid = \"1\"\n"
+            "path = \"res://assets/mat.masset\"\ntype = \"Material\"\n");
+  WriteFile(root / "assets" / "mat.masset",
+            "[masset]\nformat = 2\neditor_version = \"1.0.0\"\n");
+
+  std::error_code ec;
+  const fs::perms ro_perms =
+      fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read;
+  fs::permissions(map_before, ro_perms, fs::perm_options::replace, ec);
+  ASSERT_FALSE(ec) << ec.message();
+
+  const ProjectMigrationResult res = ApplyProjectMigration(mproj);
+  ASSERT_TRUE(res.ok) << res.error;
+
+  const fs::path map_after = root / "Content" / "Maps" / "main.mmap";
+  const auto text = os::ReadText(map_after);
+  ASSERT_TRUE(text.has_value());
+  EXPECT_NE(text->find("res://Content/Assets/mat.masset"), std::string::npos);
+
+  const fs::file_status st = fs::symlink_status(map_after, ec);
+  ASSERT_FALSE(ec);
+  EXPECT_EQ(st.permissions() & fs::perms::owner_write, fs::perms::none);
+
+  // Restore write perms before cleanup (needed on Windows).
+  fs::permissions(map_after, fs::perms::owner_read | fs::perms::owner_write,
+                  fs::perm_options::replace, ec);
+  fs::remove_all(root, ec);
+}
+
+TEST(ProjectMigration, CaseInsensitiveContentDirectoryNormalized) {
+  const fs::path root = MakeTempDir("mercury_migrate_ci_content_");
+  const fs::path mproj = root / "game.mproj";
+  WriteFile(mproj,
+            "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[project.props]\nname = \"CaseContent\"\n"
+            "main_map = \"res://maps/main.mmap\"\n");
+  WriteFile(root / "maps" / "main.mmap",
+            "[mmap]\nformat = 2\neditor_version = \"1.0.0\"\n");
+  fs::create_directories(root / "content");
+
+  const ProjectMigrationResult res = ApplyProjectMigration(mproj);
+  ASSERT_TRUE(res.ok) << res.error;
+
+  const auto root_entries = ExactDirEntries(root);
+  EXPECT_TRUE(root_entries.count("Content"));
+  const auto content_entries = ExactDirEntries(root / "Content");
+  EXPECT_TRUE(content_entries.count("Maps"));
+  EXPECT_TRUE(fs::is_regular_file(root / "Content" / "Maps" / "main.mmap"));
+
+  fs::remove_all(root);
+}
+
+TEST(ProjectMigration, RejectsFutureAndDowngradeLayoutVersions) {
+  {
+    const fs::path root = MakeTempDir("mercury_migrate_future_");
+    const fs::path mproj = root / "future.mproj";
+    WriteFile(mproj,
+              "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+              "[project.props]\nname = \"Future\"\nlayout_version = 99\n");
+    const ProjectMigrationPlan plan = PlanProjectMigration(mproj);
+    EXPECT_FALSE(plan.AlreadyUpToDate());
+    EXPECT_FALSE(plan.CanApply());
+    EXPECT_FALSE(plan.conflicts.empty());
+    const ProjectMigrationResult res = ApplyProjectMigration(mproj);
+    EXPECT_FALSE(res.ok);
+    fs::remove_all(root);
+  }
+  {
+    const fs::path root = MakeTempDir("mercury_migrate_downgrade_");
+    const fs::path mproj = root / "v2.mproj";
+    WriteFile(mproj,
+              "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+              "[project.props]\nname = \"V2\"\nlayout_version = 2\n");
+    ProjectMigrationOptions opts;
+    opts.target_version = 1;
+    const ProjectMigrationPlan plan = PlanProjectMigration(mproj, opts);
+    EXPECT_FALSE(plan.AlreadyUpToDate());
+    EXPECT_FALSE(plan.CanApply());
+    EXPECT_FALSE(plan.conflicts.empty());
+    const ProjectMigrationResult res = ApplyProjectMigration(mproj, opts);
+    EXPECT_FALSE(res.ok);
+    fs::remove_all(root);
+  }
+}
+
+TEST(ProjectMigration, RewritesRelativeIncludesUiPathsAndBuildLibraries) {
+  const fs::path root = MakeTempDir("mercury_migrate_rel_");
+  const fs::path mproj = root / "game.mproj";
+  WriteFile(mproj,
+            "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+            "[project.props]\nname = \"Rel\"\n"
+            "main_map = \"res://maps/main.mmap\"\n\n"
+            "[[build]]\n[build.props]\n"
+            "target = \"rel\"\n"
+            "include_dirs = [\n  \"src/extra\",\n  \"src/generated\",\n]\n"
+            "libraries = [\n  \"src/vendor/libfoo.a\",\n  \"SDL2\",\n]\n");
+  WriteFile(root / "maps" / "main.mmap",
+            "[mmap]\nformat = 2\neditor_version = \"1.0.0\"\n");
+  WriteFile(root / "ui" / "hud.uxml",
+            "<ui:UXML>\n"
+            "  <ui:Image src=\"res://assets/\xC4\x85_\xC4\xA0_hero.png\" />\n"
+            "  <ui:Image src=\"../assets/albedo.png\" />\n"
+            "</ui:UXML>\n");
+  WriteFile(root / "ui" / "hud.uss",
+            ".a { background-image: url(\"../assets/bg.png\"); }\n"
+            ".b { background-image: url(../assets/icon.png); }\n");
+  WriteFile(root / "system" / "ext.cc",
+            "#include \"../generated/game_input.h\"\n"
+            "#include \"../src/player.h\"\n"
+            "#include \"../src/generated/other.h\"\n");
+  WriteFile(root / "src" / "sub" / "helper.cc",
+            "#include \"../generated/game_input.h\"\n"
+            "#include \"src/player.h\"\n");
+
+  ProjectMigrationOptions opts;
+  opts.rewrite_cpp_sources = true;
+  const ProjectMigrationResult res = ApplyProjectMigration(mproj, opts);
+  ASSERT_TRUE(res.ok) << res.error;
+
+  std::string load_err;
+  auto loaded = Project::Load(mproj, &load_err);
+  ASSERT_NE(loaded, nullptr) << load_err;
+  const auto inc_dirs = loaded->GetBuildIncludeDirs();
+  ASSERT_EQ(inc_dirs.size(), 2u);
+  EXPECT_EQ(inc_dirs[0], "Source/extra");
+  EXPECT_EQ(inc_dirs[1], "Source/Generated");
+  const auto libs = loaded->GetBuildLibraries();
+  ASSERT_EQ(libs.size(), 2u);
+  EXPECT_EQ(libs[0], "Source/vendor/libfoo.a");
+  EXPECT_EQ(libs[1], "SDL2");
+
+  const auto uxml = os::ReadText(root / "Content" / "Interface" / "hud.uxml");
+  ASSERT_TRUE(uxml.has_value());
+  EXPECT_NE(uxml->find("res://Content/Assets/\xC4\x85_\xC4\xA0_hero.png"),
+            std::string::npos);
+  EXPECT_NE(uxml->find("src=\"../Assets/albedo.png\""), std::string::npos);
+
+  const auto uss = os::ReadText(root / "Content" / "Interface" / "hud.uss");
+  ASSERT_TRUE(uss.has_value());
+  EXPECT_NE(uss->find("url(\"../Assets/bg.png\")"), std::string::npos);
+  EXPECT_NE(uss->find("url(../Assets/icon.png)"), std::string::npos);
+
+  const auto ext = os::ReadText(root / "Extensions" / "ext.cc");
+  ASSERT_TRUE(ext.has_value());
+  EXPECT_NE(ext->find("#include \"../Source/Generated/game_input.h\""),
+            std::string::npos);
+  EXPECT_NE(ext->find("#include \"../Source/player.h\""), std::string::npos);
+  EXPECT_NE(ext->find("#include \"../Source/Generated/other.h\""),
+            std::string::npos);
+
+  const auto helper = os::ReadText(root / "Source" / "sub" / "helper.cc");
+  ASSERT_TRUE(helper.has_value());
+  EXPECT_NE(helper->find("#include \"../Generated/game_input.h\""),
+            std::string::npos);
+  EXPECT_NE(helper->find("#include \"Source/player.h\""), std::string::npos);
+
+  fs::remove_all(root);
+}

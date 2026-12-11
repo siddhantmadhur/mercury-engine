@@ -121,6 +121,8 @@ struct VcsLock {
   std::string branch;     // Lore branch id (empty for Git LFS)
   std::string locked_at;  // Git LFS timestamp (empty for Lore)
   bool ours = false;
+
+  bool operator==(const VcsLock&) const = default;
 };
 
 struct GitInitOptions {
@@ -194,9 +196,11 @@ class VcsProcessRunner {
   void Reset();
   void Run(std::vector<std::string> args, Callback done = {},
            bool quiet = false, std::string op_label = {},
-           ErrorExtractor error_extractor = {}, bool suppress_error = false);
+           ErrorExtractor error_extractor = {}, bool suppress_error = false,
+           ResolveCommandFn custom_resolve = {});
   void Update();
   void CancelCurrent();
+  void CancelAll();
 
   bool IsBusy() const { return process_ != nullptr || !queue_.empty(); }
   std::string CurrentOperation() const {
@@ -215,6 +219,7 @@ class VcsProcessRunner {
     std::string op_label;
     ErrorExtractor error_extractor;
     bool suppress_error = false;
+    ResolveCommandFn custom_resolve;
   };
 
   void StartNext();
@@ -232,6 +237,7 @@ class VcsProcessRunner {
   Job current_;
   std::vector<std::string> output_;
   std::string last_error_;
+  bool in_batch_ = false;
 };
 
 // Abstract base class for version-control backends (Git, Lore, ...).
@@ -261,13 +267,19 @@ class VcsBackend {
   std::shared_ptr<Project> GetProject() const { return project_; }
 
   virtual uint64_t StateRevision() const { return state_revision_; }
+  virtual uint64_t LocksRevision() const { return locks_revision_; }
+  uint64_t CommitSuccessRevision() const { return commit_success_rev_; }
+  uint64_t AmendSuccessRevision() const { return amend_success_rev_; }
+  uint64_t StashSuccessRevision() const { return stash_success_rev_; }
+  bool WasInitializedInSession() const { return initialized_in_session_; }
   virtual bool IsBusy() const = 0;
   virtual bool IsLoaded() const = 0;
   virtual std::string CurrentOperation() const = 0;
   virtual void CancelCurrent() = 0;
+  virtual void CancelPending() { CancelCurrent(); }
   virtual const std::string& LastError() const = 0;
   virtual void ClearError() = 0;
-  virtual void Refresh() = 0;
+  virtual void Refresh(bool include_network = false) = 0;
 
   // Common status & data queries
   virtual const std::string& CurrentBranch() const = 0;
@@ -423,11 +435,29 @@ class VcsBackend {
 
  protected:
   void BumpRevision() { state_revision_++; }
+  void BumpLocksRevision() { locks_revision_++; }
+  void BumpCommitSuccess() {
+    commit_success_rev_++;
+    state_revision_++;
+  }
+  void BumpAmendSuccess() {
+    amend_success_rev_++;
+    state_revision_++;
+  }
+  void BumpStashSuccess() {
+    stash_success_rev_++;
+    state_revision_++;
+  }
 
   Console& console_;
   EditorSettings& settings_;
   std::shared_ptr<Project> project_;
   uint64_t state_revision_ = 1;
+  uint64_t locks_revision_ = 1;
+  uint64_t commit_success_rev_ = 0;
+  uint64_t amend_success_rev_ = 0;
+  uint64_t stash_success_rev_ = 0;
+  bool initialized_in_session_ = false;
 };
 
 // Owns registered VCS backends, auto-detects the open project's VCS, and
@@ -456,6 +486,19 @@ class VcsManager {
 
   // Strictly monotonic across both backend updates and backend switches.
   uint64_t StateRevision() const;
+  // Strictly monotonic counter incremented only when Locks() changes or on
+  // project/backend transitions.
+  uint64_t LocksRevision() const;
+
+  // Cancels all queued and in-flight VCS subprocesses across all backends.
+  void CancelPending();
+
+  // Whether the open project is trusted for automatic/interactive VCS commands
+  // (either trusted in EditorSettings or initialized in this session).
+  bool IsProjectTrustedForVcs() const;
+  // Marks the open project trusted in EditorSettings and refreshes the active
+  // repository.
+  void TrustProjectAndRefresh();
 
   // Convenience forwarding for ProjectBrowserPanel.
   bool HasProject() const { return project_ != nullptr; }
@@ -480,6 +523,9 @@ class VcsManager {
   std::vector<std::unique_ptr<VcsBackend>> backends_;
   size_t active_index_ = 0;
   uint64_t revision_offset_ = 0;
+  uint64_t locks_revision_offset_ = 0;
+  std::string canonical_project_root_;
+  bool auto_refreshed_ = false;
 };
 
 }  // namespace Mercury

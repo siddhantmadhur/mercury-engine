@@ -59,6 +59,9 @@ TEST(SentryReportingTest, ValidatesDsnStrings) {
   EXPECT_TRUE(Sentry::IsValidDsn(Sentry::kEditorDefaultDsn));
   EXPECT_TRUE(Sentry::IsValidDsn(Sentry::kGamesDefaultDsn));
   EXPECT_TRUE(Sentry::IsValidDsn("http://abc123@localhost:9000/1"));
+  EXPECT_TRUE(
+      Sentry::IsValidDsn("https://key:secret@sentry.example.com/sub/42"));
+  EXPECT_TRUE(Sentry::IsValidDsn("http://abc123@[::1]:9000/7"));
 
   EXPECT_FALSE(Sentry::IsValidDsn("not-a-url"));
   EXPECT_FALSE(Sentry::IsValidDsn("ftp://key@sentry.io/123"));
@@ -68,9 +71,23 @@ TEST(SentryReportingTest, ValidatesDsnStrings) {
   EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io"));
   EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/123 extra"));
   EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/123\n"));
+  // Tightened validation (#586): reject malformed DSNs sentry-native drops.
+  EXPECT_FALSE(Sentry::IsValidDsn("https://sentry.io/path/@foo"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://:secret@sentry.io/1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key:@sentry.io/1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/?a=1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/1?a=1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/1#frag"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io/notanumber"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@@sentry.io/1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@/1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io:0/1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io:99999/1"));
+  EXPECT_FALSE(Sentry::IsValidDsn("https://key@sentry.io:abc/1"));
 }
 
 TEST(SentryReportingTest, ResolvesGameDsnWithMercuryDefaultAndOptOut) {
+  EnvGuard no_default("MERCURY_NO_DEFAULT_SENTRY", std::nullopt);
   EXPECT_EQ(Sentry::ResolveGameDsn(true, ""),
             std::string(Sentry::kGamesDefaultDsn));
   EXPECT_EQ(Sentry::ResolveGameDsn(false, ""), "");
@@ -78,6 +95,13 @@ TEST(SentryReportingTest, ResolvesGameDsnWithMercuryDefaultAndOptOut) {
   EXPECT_EQ(Sentry::ResolveGameDsn(true, "  https://dev@example.com/42  "),
             "https://dev@example.com/42");
   EXPECT_EQ(Sentry::ResolveGameDsn(true, "invalid-dsn"), "");
+
+  // MERCURY_NO_DEFAULT_SENTRY=1 blocks fallback to Mercury's default games DSN
+  // while still letting a developer test their own custom sentry_dsn.
+  EnvGuard block_default("MERCURY_NO_DEFAULT_SENTRY", std::string("1"));
+  EXPECT_EQ(Sentry::ResolveGameDsn(true, ""), "");
+  EXPECT_EQ(Sentry::ResolveGameDsn(true, "https://dev@example.com/42"),
+            "https://dev@example.com/42");
 }
 
 TEST(SentryReportingTest, ResolvesEnvironment) {
@@ -96,14 +120,98 @@ TEST(SentryReportingTest, ResolvesEnvironment) {
 
 TEST(SentryReportingTest, ScrubsHomeDirectoryFromPaths) {
 #if defined(_WIN32)
-  EnvGuard home_guard("USERPROFILE", std::string("C:\\Users\\alice"));
-  EXPECT_EQ(Sentry::ScrubHomePath("failed at C:\\Users\\alice\\proj\\a.mmap"),
-            "failed at ~\\proj\\a.mmap");
+  {
+    EnvGuard home_guard("USERPROFILE", std::string("C:\\Users\\alice"));
+    Sentry::RefreshHomeDirCache();
+    EXPECT_EQ(Sentry::ScrubHomePath("failed at C:\\Users\\alice\\proj\\a.mmap"),
+              "failed at ~\\proj\\a.mmap");
+    EXPECT_EQ(Sentry::ScrubHomePath("failed at C:/Users/Alice/proj/a.mmap"),
+              "failed at ~/proj/a.mmap");
+  }
 #else
-  EnvGuard home_guard("HOME", std::string("/Users/alice"));
-  EXPECT_EQ(Sentry::ScrubHomePath("failed at /Users/alice/proj/a.mmap"),
-            "failed at ~/proj/a.mmap");
+  {
+    EnvGuard home_guard("HOME", std::string("/Users/alice"));
+    Sentry::RefreshHomeDirCache();
+    EXPECT_EQ(Sentry::ScrubHomePath("failed at /Users/alice/proj/a.mmap"),
+              "failed at ~/proj/a.mmap");
+  }
+  {
+    // Root-only HOME="/" must never corrupt path slashes (#586).
+    EnvGuard home_guard("HOME", std::string("/"));
+    Sentry::RefreshHomeDirCache();
+    EXPECT_EQ(Sentry::ScrubHomePath("res://Content/Maps/main.mmap"),
+              "res://Content/Maps/main.mmap");
+  }
 #endif
+  Sentry::RefreshHomeDirCache();
+
+  // Path-separator boundary checks: /Users/al must not match /Users/alice.
+  EXPECT_EQ(Sentry::ScrubHomePath("/Users/alice/proj/a.mmap", "/Users/al"),
+            "/Users/alice/proj/a.mmap");
+  EXPECT_EQ(Sentry::ScrubHomePath("/Users/al/proj/a.mmap", "/Users/al"),
+            "~/proj/a.mmap");
+  EXPECT_EQ(Sentry::ScrubHomePath("/Users/al", "/Users/al"), "~");
+  EXPECT_EQ(Sentry::ScrubHomePath("(/Users/al)", "/Users/al"), "(~)");
+  EXPECT_EQ(Sentry::ScrubHomePath("dir=/Users/al, next", "/Users/al"),
+            "dir=~, next");
+
+  // Root-only paths (POSIX & Windows drive root) are ignored.
+  EXPECT_EQ(Sentry::ScrubHomePath("res://Content/Maps/main.mmap", "/"),
+            "res://Content/Maps/main.mmap");
+  EXPECT_EQ(Sentry::ScrubHomePath("C:\\foo\\bar", "C:\\"), "C:\\foo\\bar");
+
+  // Windows paths match both '/' and '\\' case-insensitively with boundaries.
+  EXPECT_EQ(Sentry::ScrubHomePath("at C:/Users/Alice/proj/a.mmap",
+                                  "C:\\Users\\Alice"),
+            "at ~/proj/a.mmap");
+  EXPECT_EQ(Sentry::ScrubHomePath("at c:\\users\\alice\\proj\\a.mmap",
+                                  "C:\\Users\\Alice"),
+            "at ~\\proj\\a.mmap");
+  EXPECT_EQ(Sentry::ScrubHomePath("at C:\\Users\\AliceSmith\\proj",
+                                  "C:\\Users\\Alice"),
+            "at C:\\Users\\AliceSmith\\proj");
+}
+
+TEST(SentryReportingTest, ScrubsModulePaths) {
+#if !defined(_WIN32)
+  {
+    EnvGuard home_guard("HOME", std::string("/Users/alice"));
+    Sentry::RefreshHomeDirCache();
+    EXPECT_EQ(Sentry::ScrubModulePath(
+                  "/Users/alice/projects/secret/.mercury/systems/libext.dylib"),
+              "libext.dylib");
+    EXPECT_EQ(Sentry::ScrubModulePath(
+                  "/Volumes/Work/secret/.mercury/systems/libext.dylib"),
+              "libext.dylib");
+    EXPECT_EQ(Sentry::ScrubModulePath("/usr/lib/system/libsystem_c.dylib"),
+              "/usr/lib/system/libsystem_c.dylib");
+  }
+#endif
+  Sentry::RefreshHomeDirCache();
+}
+
+TEST(SentryReportingTest, NamespacesGameDatabasePathPerGameAndDsn) {
+  const fs::path base = fs::path("/tmp/sentry/player");
+  const fs::path a1 = Sentry::GameDatabasePath(base, "com.studio.gameA",
+                                               "https://key1@sentry.io/111");
+  const fs::path a2 = Sentry::GameDatabasePath(base, "com.studio.gameA",
+                                               "https://key2@sentry.io/222");
+  const fs::path b1 = Sentry::GameDatabasePath(base, "com.studio.gameB",
+                                               "https://key1@sentry.io/111");
+  const fs::path a1_again = Sentry::GameDatabasePath(
+      base, "com.studio.gameA", "https://key1@sentry.io/111");
+
+  EXPECT_EQ(a1, a1_again);
+  EXPECT_NE(a1, a2);
+  EXPECT_NE(a1, b1);
+  EXPECT_EQ(a1.parent_path(), base);
+
+  // Path traversal characters must be sanitized within base_dir.
+  const fs::path escaped = Sentry::GameDatabasePath(
+      base, "../../Evil Game!!", "https://key1@sentry.io/111");
+  EXPECT_EQ(escaped.parent_path(), base);
+  EXPECT_EQ(escaped.filename().string().find(".."), std::string::npos);
+  EXPECT_EQ(escaped.filename().string().find('/'), std::string::npos);
 }
 
 TEST(SentryReportingTest, RespectsOptOutEnvironmentVariables) {
@@ -133,7 +241,7 @@ TEST(SentryReportingTest, RespectsOptOutEnvironmentVariables) {
   }
 }
 
-TEST(SentryReportingTest, ConsentRevocationBlocksCaptureWithoutNetwork) {
+TEST(SentryReportingTest, LazyInitAndConsentRevocationLifecycle) {
   EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
   EnvGuard g2("DO_NOT_TRACK", std::nullopt);
   EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
@@ -154,18 +262,67 @@ TEST(SentryReportingTest, ConsentRevocationBlocksCaptureWithoutNetwork) {
   cfg.component = "test";
   cfg.database_path = db_dir;
 
-  ASSERT_TRUE(Sentry::Init(cfg));
-  EXPECT_TRUE(Sentry::IsInitialized());
+  // Lazy init (#586): Init() with consent_given == false must NOT start
+  // sentry-native or touch the database directory / installation_id on disk.
+  EXPECT_FALSE(Sentry::Init(cfg));
+  EXPECT_FALSE(Sentry::IsInitialized());
   EXPECT_FALSE(Sentry::HasConsent());
+  EXPECT_FALSE(fs::exists(db_dir, ec));
   EXPECT_FALSE(Sentry::CaptureError("test", "should not send without consent"));
 
+  // Granting consent lazily initializes sentry-native.
   Sentry::SetConsent(true);
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  EXPECT_TRUE(Sentry::IsInitialized());
   EXPECT_TRUE(Sentry::HasConsent());
+#endif
+
+  // Revoking consent shuts down sentry-native cleanly while keeping stored
+  // config so the user can opt back in during the same session.
   Sentry::SetConsent(false);
   EXPECT_FALSE(Sentry::HasConsent());
+  EXPECT_FALSE(Sentry::IsInitialized());
+
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  Sentry::SetConsent(true);
+  EXPECT_TRUE(Sentry::IsInitialized());
+  EXPECT_TRUE(Sentry::HasConsent());
+#endif
 
   Sentry::Shutdown();
   EXPECT_FALSE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::HasConsent());
+  fs::remove_all(db_dir, ec);
+}
+
+TEST(SentryReportingTest, SetConsentRespectsDoNotTrack) {
+  EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+  EnvGuard g2("DO_NOT_TRACK", std::string("1"));
+  EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+
+  const fs::path db_dir =
+      fs::temp_directory_path() / "mercury_sentry_dnt_test_db";
+  std::error_code ec;
+  fs::remove_all(db_dir, ec);
+
+  Sentry::Config cfg;
+  cfg.dsn = "http://testkey@127.0.0.1:9/1";
+  cfg.release = "mercury-test@1.0.1-dev";
+  cfg.environment = "test";
+  cfg.database_path = db_dir;
+  cfg.consent_given = true;
+
+  EXPECT_FALSE(Sentry::Init(cfg));
+  EXPECT_FALSE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::HasConsent());
+
+  // Calling SetConsent(true) while DO_NOT_TRACK=1 must keep HasConsent() false.
+  Sentry::SetConsent(true);
+  EXPECT_FALSE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::HasConsent());
+  EXPECT_FALSE(fs::exists(db_dir, ec));
+
+  Sentry::Shutdown();
   fs::remove_all(db_dir, ec);
 }
 

@@ -9,6 +9,7 @@
 #include <windows.h>
 #elif !defined(__EMSCRIPTEN__)
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -162,7 +163,8 @@ std::optional<int> Process::GetExitCode() {
 bool Process::Start(const std::vector<std::string>& /*args*/,
                     const std::filesystem::path& /*working_dir*/,
                     std::string* error,
-                    const std::vector<std::string>& /*environment*/) {
+                    const std::vector<std::string>& /*environment*/,
+                    bool /*close_stdin*/) {
   if (error) *error = "subprocesses are not supported on WebAssembly";
   return false;
 }
@@ -206,8 +208,10 @@ std::string QuoteArgument(const std::string& arg) {
 bool Process::Start(const std::vector<std::string>& args,
                     const std::filesystem::path& working_dir,
                     std::string* error,
-                    const std::vector<std::string>& environment) {
+                    const std::vector<std::string>& environment,
+                    bool close_stdin) {
   if (running_.load() || args.empty()) return false;
+  if (reader_.joinable()) reader_.join();
   SECURITY_ATTRIBUTES security = {sizeof(security), nullptr, TRUE};
   HANDLE read_pipe = nullptr;
   HANDLE write_pipe = nullptr;
@@ -216,17 +220,29 @@ bool Process::Start(const std::vector<std::string>& args,
     return false;
   }
   SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-  // The child's stdin: the parent keeps the write end, the child inherits
-  // the read end.
+  // The child's stdin: either NUL (when non-interactive) or a pipe whose
+  // write end is kept by the parent.
   HANDLE stdin_read = nullptr;
   HANDLE stdin_write = nullptr;
-  if (!CreatePipe(&stdin_read, &stdin_write, &security, 0)) {
-    CloseHandle(read_pipe);
-    CloseHandle(write_pipe);
-    if (error) *error = "CreatePipe failed";
-    return false;
+  if (close_stdin) {
+    stdin_read =
+        CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (stdin_read == INVALID_HANDLE_VALUE) {
+      CloseHandle(read_pipe);
+      CloseHandle(write_pipe);
+      if (error) *error = "CreateFileA(NUL) failed";
+      return false;
+    }
+  } else {
+    if (!CreatePipe(&stdin_read, &stdin_write, &security, 0)) {
+      CloseHandle(read_pipe);
+      CloseHandle(write_pipe);
+      if (error) *error = "CreatePipe failed";
+      return false;
+    }
+    SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
   }
-  SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
 
   std::string command_line;
   for (const auto& arg : args) {
@@ -283,7 +299,7 @@ bool Process::Start(const std::vector<std::string>& args,
   CloseHandle(stdin_read);
   if (!ok) {
     CloseHandle(read_pipe);
-    CloseHandle(stdin_write);
+    if (stdin_write) CloseHandle(stdin_write);
     if (error) *error = "could not start " + args[0];
     return false;
   }
@@ -291,6 +307,8 @@ bool Process::Start(const std::vector<std::string>& args,
   process_ = info.hProcess;
   read_pipe_ = read_pipe;
   write_pipe_ = stdin_write;
+  stop_reading_.store(false);
+  reader_done_.store(false);
   running_.store(true);
   exit_code_.reset();
   reader_ = std::thread([this] { ReadLoop(); });
@@ -300,10 +318,21 @@ bool Process::Start(const std::vector<std::string>& args,
 void Process::ReadLoop() {
   char buffer[4096];
   DWORD read = 0;
-  while (ReadFile(read_pipe_, buffer, sizeof(buffer), &read, nullptr) &&
-         read > 0) {
+  while (true) {
+    if (stop_reading_.load()) {
+      DWORD avail = 0;
+      if (!PeekNamedPipe(read_pipe_, nullptr, 0, nullptr, &avail, nullptr) ||
+          avail == 0) {
+        break;
+      }
+    }
+    if (!ReadFile(read_pipe_, buffer, sizeof(buffer), &read, nullptr) ||
+        read == 0) {
+      break;
+    }
     Append(buffer, read);
   }
+  reader_done_.store(true);
 }
 
 void Process::Reap(bool block) {
@@ -315,7 +344,22 @@ void Process::Reap(bool block) {
   GetExitCodeProcess(process_, &code);
   exit_code_ = static_cast<int>(code);
   running_.store(false);
-  if (reader_.joinable()) reader_.join();
+  stop_reading_.store(true);
+  if (reader_.joinable()) {
+    // Allow a brief grace period for normal pipe EOF draining; if a background
+    // grandchild inherited stdout/stderr, cancel the blocked ReadFile so the
+    // UI thread never hangs.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
+    while (!reader_done_.load() &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!reader_done_.load() && read_pipe_) {
+      CancelIoEx(read_pipe_, nullptr);
+    }
+    reader_.join();
+  }
   if (write_pipe_) {
     CloseHandle(write_pipe_);
     write_pipe_ = nullptr;
@@ -400,40 +444,49 @@ bool OpenWithDefaultApp(const std::filesystem::path& path) {
 bool Process::Start(const std::vector<std::string>& args,
                     const std::filesystem::path& working_dir,
                     std::string* error,
-                    const std::vector<std::string>& environment) {
+                    const std::vector<std::string>& environment,
+                    bool close_stdin) {
   if (running_.load() || args.empty()) return false;
+  if (reader_.joinable()) reader_.join();
   int fds[2];
   if (pipe(fds) != 0) {
     if (error) *error = std::string("pipe: ") + std::strerror(errno);
     return false;
   }
   fcntl(fds[0], F_SETFD, FD_CLOEXEC);
-  int input_fds[2];
-  if (pipe(input_fds) != 0) {
-    close(fds[0]);
-    close(fds[1]);
-    if (error) *error = std::string("pipe: ") + std::strerror(errno);
-    return false;
-  }
-  // The child keeps the read end as stdin; the parent writes to input_fds[1]
-  // and must not leak it into the child. Ignore SIGPIPE in the parent so a
-  // child exiting early turns write() into EPIPE instead of killing us.
-  fcntl(input_fds[1], F_SETFD, FD_CLOEXEC);
+  int input_fds[2] = {-1, -1};
+  if (!close_stdin) {
+    if (pipe(input_fds) != 0) {
+      close(fds[0]);
+      close(fds[1]);
+      if (error) *error = std::string("pipe: ") + std::strerror(errno);
+      return false;
+    }
+    // The child keeps the read end as stdin; the parent writes to input_fds[1]
+    // and must not leak it into the child. Ignore SIGPIPE in the parent so a
+    // child exiting early turns write() into EPIPE instead of killing us.
+    fcntl(input_fds[1], F_SETFD, FD_CLOEXEC);
 #if defined(F_SETNOSIGPIPE)
-  fcntl(input_fds[1], F_SETNOSIGPIPE, 1);
+    fcntl(input_fds[1], F_SETNOSIGPIPE, 1);
 #endif
-  static std::once_flag ignore_sigpipe;
-  std::call_once(ignore_sigpipe, [] { signal(SIGPIPE, SIG_IGN); });
+    static std::once_flag ignore_sigpipe;
+    std::call_once(ignore_sigpipe, [] { signal(SIGPIPE, SIG_IGN); });
+  }
 
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
   posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, input_fds[0], STDIN_FILENO);
   posix_spawn_file_actions_addclose(&actions, fds[0]);
   posix_spawn_file_actions_addclose(&actions, fds[1]);
-  posix_spawn_file_actions_addclose(&actions, input_fds[0]);
-  posix_spawn_file_actions_addclose(&actions, input_fds[1]);
+  if (close_stdin) {
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
+                                     O_RDONLY, 0);
+  } else {
+    posix_spawn_file_actions_adddup2(&actions, input_fds[0], STDIN_FILENO);
+    posix_spawn_file_actions_addclose(&actions, input_fds[0]);
+    posix_spawn_file_actions_addclose(&actions, input_fds[1]);
+  }
 #if (defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 29)) || \
     defined(__APPLE__)
   if (!working_dir.empty()) {
@@ -444,8 +497,8 @@ bool Process::Start(const std::vector<std::string>& args,
     posix_spawn_file_actions_destroy(&actions);
     close(fds[0]);
     close(fds[1]);
-    close(input_fds[0]);
-    close(input_fds[1]);
+    if (input_fds[0] >= 0) close(input_fds[0]);
+    if (input_fds[1] >= 0) close(input_fds[1]);
     if (error) *error = "working_dir is not supported on this platform";
     return false;
   }
@@ -507,10 +560,10 @@ bool Process::Start(const std::vector<std::string>& args,
   posix_spawn_file_actions_destroy(&actions);
   posix_spawnattr_destroy(&attributes);
   close(fds[1]);
-  close(input_fds[0]);
+  if (input_fds[0] >= 0) close(input_fds[0]);
   if (result != 0) {
     close(fds[0]);
-    close(input_fds[1]);
+    if (input_fds[1] >= 0) close(input_fds[1]);
     if (error)
       *error = "could not start " + args[0] + ": " + std::strerror(result);
     return false;
@@ -519,6 +572,8 @@ bool Process::Start(const std::vector<std::string>& args,
   pid_ = pid;
   read_fd_ = fds[0];
   write_fd_ = input_fds[1];
+  stop_reading_.store(false);
+  reader_done_.store(false);
   running_.store(true);
   exit_code_.reset();
   reader_ = std::thread([this] { ReadLoop(); });
@@ -527,16 +582,43 @@ bool Process::Start(const std::vector<std::string>& args,
 
 void Process::ReadLoop() {
   char buffer[4096];
+  std::optional<std::chrono::steady_clock::time_point> stop_deadline;
   while (true) {
-    ssize_t n = read(read_fd_, buffer, sizeof(buffer));
-    if (n > 0) {
-      Append(buffer, static_cast<size_t>(n));
-    } else if (n < 0 && errno == EINTR) {
-      continue;
-    } else {
+    const bool stopping = stop_reading_.load();
+    if (stopping) {
+      if (!stop_deadline) {
+        stop_deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+      } else if (std::chrono::steady_clock::now() >= *stop_deadline) {
+        break;
+      }
+    }
+    struct pollfd pfd{};
+    pfd.fd = read_fd_;
+    pfd.events = POLLIN;
+    const int ready = poll(&pfd, 1, stopping ? 0 : 20);
+    if (ready > 0) {
+      if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+        ssize_t n = read(read_fd_, buffer, sizeof(buffer));
+        if (n > 0) {
+          Append(buffer, static_cast<size_t>(n));
+          continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+      }
+      if (pfd.revents & POLLNVAL) break;
+    } else if (ready < 0) {
+      if (errno == EINTR) continue;
+      break;
+    } else if (stopping) {
+      // Child exited and no buffered data remains in the pipe (e.g. a
+      // background grandchild kept stdout/stderr open). Stop waiting so
+      // Reap() never freezes the UI thread.
       break;
     }
   }
+  reader_done_.store(true);
 }
 
 void Process::Reap(bool block) {
@@ -552,8 +634,10 @@ void Process::Reap(bool block) {
     exit_code_ = -1;
   }
   running_.store(false);
+  stop_reading_.store(true);
   pid_ = -1;
-  // The pipe closes once every process in the group has exited.
+  // Drain remaining pipe data and join ReadLoop without hanging forever if a
+  // detached grandchild kept stdout/stderr inherited.
   if (reader_.joinable()) reader_.join();
   if (read_fd_ >= 0) {
     close(read_fd_);

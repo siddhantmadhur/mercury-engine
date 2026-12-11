@@ -747,3 +747,39 @@ instance = "res://Content/Prefabs/box.mprefab"
   EXPECT_NE(inst->FindComponent("MeshRenderer"), nullptr);
   scene.CloseProject();
 }
+
+// Regression for #589: ListProjectFiles must skip Builds/target/cmake-build*
+// and never throw on dangling symlinks.
+TEST(EditorSceneFixes, ListProjectFilesSkipsBuildDirsAndDanglingSymlinks) {
+  const fs::path parent = WorkDir("editor_list_files_safety");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "ListSafety", false, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+  const fs::path root = mproj.parent_path();
+
+  fs::create_directories(root / "Builds" / "mac");
+  std::ofstream(root / "Builds" / "mac" / "packed.mmap") << "[mmap]\n";
+  fs::create_directories(root / "target");
+  std::ofstream(root / "target" / "ignored.mmap") << "[mmap]\n";
+  fs::create_directories(root / "cmake-build-debug");
+  std::ofstream(root / "cmake-build-debug" / "ignored.mmap") << "[mmap]\n";
+#if !defined(_WIN32)
+  std::error_code ec;
+  fs::create_symlink(root / "does_not_exist.mmap",
+                     root / "Content" / "Maps" / "dangling.mmap", ec);
+#endif
+
+  EditorScene scene;
+  ASSERT_TRUE(scene.OpenProject(mproj));
+  const std::vector<std::string> maps = scene.ListProjectFiles({".mmap"});
+  EXPECT_NE(std::find(maps.begin(), maps.end(), "res://Content/Maps/main.mmap"),
+            maps.end());
+  for (const std::string& path : maps) {
+    EXPECT_EQ(path.find("Builds/"), std::string::npos) << path;
+    EXPECT_EQ(path.find("target/"), std::string::npos) << path;
+    EXPECT_EQ(path.find("cmake-build-debug/"), std::string::npos) << path;
+    EXPECT_EQ(path.find("dangling.mmap"), std::string::npos) << path;
+  }
+  scene.CloseProject();
+}

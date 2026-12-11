@@ -40,7 +40,7 @@ add_custom_command(
                 "${MERCURY_GENERATED_DIR}/mercury/rpc"
         COMMAND "${CMAKE_COMMAND}" -E env
                 ${MERCURY_GO_CGO_ENV}
-                "${GO_EXECUTABLE}" build -buildvcs=false -buildmode=c-archive
+                "${GO_EXECUTABLE}" build -trimpath -buildvcs=false -buildmode=c-archive
                 -o "${MERCURY_RPC_STATICLIB}"
                 ./internal/cbridge
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -72,7 +72,7 @@ set(MERCURY_CLI_LDFLAGS
 add_custom_command(
         OUTPUT "${MERCURY_CLI_EXECUTABLE}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin"
-        COMMAND "${GO_EXECUTABLE}" build -buildvcs=false
+        COMMAND "${GO_EXECUTABLE}" build -trimpath -buildvcs=false
                 -ldflags "${MERCURY_CLI_LDFLAGS}"
                 -o "${MERCURY_CLI_EXECUTABLE}"
                 ./cmd/mercury

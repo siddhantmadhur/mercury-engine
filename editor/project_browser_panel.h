@@ -14,6 +14,7 @@
 
 #include <wx/listctrl.h>
 #include <wx/splitter.h>
+#include <wx/timer.h>
 #include <wx/treectrl.h>
 #include <wx/wx.h>
 
@@ -30,6 +31,7 @@ namespace Mercury::EditorUI {
 class ProjectBrowserPanel : public wxPanel {
  public:
   ProjectBrowserPanel(wxWindow* parent, EditorScene& scene);
+  ~ProjectBrowserPanel() override;
 
   void SyncFromController();
   void RefreshAll(bool force_tree = false);
@@ -67,7 +69,9 @@ class ProjectBrowserPanel : public wxPanel {
   std::filesystem::path current_dir_;
   std::filesystem::path last_project_root_;
   std::vector<std::filesystem::path> visible_files_;
+  std::vector<std::string> visible_res_paths_;
   std::unordered_map<std::string, wxTreeItemId> path_to_tree_;
+  wxTimer search_timer_;
 
   uint64_t last_sel_rev_ = 0;
   uint64_t last_vcs_rev_ = 0;

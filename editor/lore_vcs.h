@@ -53,9 +53,10 @@ class LoreVcs : public VcsBackend {
     return runner_.CurrentOperation();
   }
   void CancelCurrent() override { runner_.CancelCurrent(); }
+  void CancelPending() override;
   const std::string& LastError() const override { return runner_.LastError(); }
   void ClearError() override { runner_.ClearError(); }
-  void Refresh() override;
+  void Refresh(bool include_network = false) override;
 
   // Status & queries
   const std::string& CurrentBranch() const override { return branch_; }
@@ -135,6 +136,7 @@ class LoreVcs : public VcsBackend {
 
   VcsProcessRunner runner_;
   bool refresh_queued_ = false;
+  bool refresh_pending_ = false;
   bool loaded_ = false;
 
   std::string branch_;

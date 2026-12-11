@@ -41,8 +41,8 @@ std::string ToLower(std::string s) {
 }
 
 bool ShouldSkipDirName(const std::string& name) {
-  return name.starts_with(".") || name == "build" || name == "target" ||
-         name.starts_with("cmake-build");
+  return name.starts_with(".") || name == "build" || name == "Builds" ||
+         name == "target" || name.starts_with("cmake-build");
 }
 
 uint64_t NowMs() {
@@ -67,7 +67,8 @@ std::string ComputeDirSignature(const fs::path& root) {
        it != fs::recursive_directory_iterator(); it.increment(ec)) {
     if (ec) break;
     const std::string name = it->path().filename().string();
-    if (it->is_directory(ec) && ShouldSkipDirName(name)) {
+    std::error_code entry_ec;
+    if (it->is_directory(entry_ec) && !entry_ec && ShouldSkipDirName(name)) {
       it.disable_recursion_pending();
       continue;
     }
@@ -134,7 +135,9 @@ ProjectBrowserPanel::ProjectBrowserPanel(wxWindow* parent, EditorScene& scene)
     ShowCreateMenu(base, create_btn, wxPoint(0, create_btn->GetSize().y));
   });
 
-  search_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { RebuildFileList(); });
+  search_timer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { RebuildFileList(); });
+  search_->Bind(wxEVT_TEXT,
+                [this](wxCommandEvent&) { search_timer_.StartOnce(120); });
 
   dir_tree_->Bind(wxEVT_TREE_SEL_CHANGED, [this](wxTreeEvent& evt) {
     if (syncing_tree_) return;
@@ -177,7 +180,7 @@ ProjectBrowserPanel::ProjectBrowserPanel(wxWindow* parent, EditorScene& scene)
     }
     const fs::path& p = visible_files_[idx];
     if (ToLower(p.extension().string()) == kAssetExtension) {
-      scene_.SelectAsset(project->ToResPath(p));
+      scene_.SelectAsset(visible_res_paths_[idx]);
       last_sel_rev_ = scene_.SelectionRevision();
     }
   });
@@ -191,7 +194,7 @@ ProjectBrowserPanel::ProjectBrowserPanel(wxWindow* parent, EditorScene& scene)
     }
     const fs::path& p = visible_files_[idx];
     const std::string ext = ToLower(p.extension().string());
-    const std::string res_path = project->ToResPath(p);
+    const std::string& res_path = visible_res_paths_[idx];
     if (ext == kMapExtension) {
       if (res_path != scene_.GetMapPath()) {
         if (scene_.IsDirty()) scene_.SaveMap();
@@ -234,7 +237,7 @@ ProjectBrowserPanel::ProjectBrowserPanel(wxWindow* parent, EditorScene& scene)
       return;
     }
     const fs::path& abs_path = visible_files_[idx];
-    const std::string res_path = project->ToResPath(abs_path);
+    const std::string& res_path = visible_res_paths_[idx];
     std::unique_ptr<wxDataObjectComposite> drag_obj(
         MakeResourceDragObject(res_path, abs_path));
     wxDropSource source(*drag_obj, file_list_);
@@ -273,12 +276,17 @@ ProjectBrowserPanel::ProjectBrowserPanel(wxWindow* parent, EditorScene& scene)
   RefreshAll(true);
 }
 
+ProjectBrowserPanel::~ProjectBrowserPanel() { search_timer_.Stop(); }
+
 void ProjectBrowserPanel::SyncFromController() {
   auto project = scene_.GetProject();
   if (!project) {
     if (!last_project_root_.empty()) {
+      search_timer_.Stop();
       last_project_root_.clear();
       current_dir_.clear();
+      visible_files_.clear();
+      visible_res_paths_.clear();
       dir_tree_->DeleteAllItems();
       file_list_->DeleteAllItems();
       path_label_->SetLabel(wxEmptyString);
@@ -302,7 +310,7 @@ void ProjectBrowserPanel::SyncFromController() {
   // handle drag), which must not rebuild the file list. The list only depends
   // on the filesystem, the current selection and VCS lock state.
   const bool rev_changed = scene_.SelectionRevision() != last_sel_rev_ ||
-                           scene_.VcsRef().StateRevision() != last_vcs_rev_;
+                           scene_.VcsRef().LocksRevision() != last_vcs_rev_;
   if (project_changed || fs_changed) {
     RefreshAll(true);
   } else if (rev_changed) {
@@ -380,6 +388,7 @@ void ProjectBrowserPanel::PopulateFolderChildren(
 }
 
 void ProjectBrowserPanel::RebuildFileList() {
+  search_timer_.Stop();
   auto project = scene_.GetProject();
   if (!project) return;
   const fs::path target_dir =
@@ -394,10 +403,12 @@ void ProjectBrowserPanel::RebuildFileList() {
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
       if (ec) break;
       const std::string name = it->path().filename().string();
-      if (it->is_directory(ec)) {
+      std::error_code entry_ec;
+      if (it->is_directory(entry_ec)) {
         if (ShouldSkipDirName(name)) it.disable_recursion_pending();
         continue;
       }
+      if (entry_ec) continue;
       if (ToLower(name).find(needle) != std::string::npos) {
         found.push_back(it->path());
       }
@@ -406,7 +417,10 @@ void ProjectBrowserPanel::RebuildFileList() {
     for (const auto& entry : fs::directory_iterator(target_dir, ec)) {
       const std::string name = entry.path().filename().string();
       if (name.starts_with(".")) continue;
-      if (!entry.is_directory(ec)) found.push_back(entry.path());
+      std::error_code entry_ec;
+      if (!entry.is_directory(entry_ec) && !entry_ec) {
+        found.push_back(entry.path());
+      }
     }
   }
 
@@ -416,6 +430,8 @@ void ProjectBrowserPanel::RebuildFileList() {
       });
 
   visible_files_ = std::move(found);
+  visible_res_paths_.clear();
+  visible_res_paths_.reserve(visible_files_.size());
   const bool vcs_repo = scene_.VcsRef().IsRepository();
   const std::string selected_asset = scene_.GetSelectedAsset();
   const std::string map_path = scene_.GetMapPath();
@@ -425,7 +441,7 @@ void ProjectBrowserPanel::RebuildFileList() {
     const fs::path& p = visible_files_[i];
     const std::string name = p.filename().string();
     const std::string ext = ToLower(p.extension().string());
-    const std::string res_path = project->ToResPath(p);
+    std::string res_path = project->ToResPath(p);
     const bool locked = vcs_repo && scene_.VcsRef().IsLocked(p);
     const std::string lock_owner = locked ? scene_.VcsRef().LockOwner(p) : "";
     const bool selected = res_path == selected_asset || res_path == map_path;
@@ -435,7 +451,14 @@ void ProjectBrowserPanel::RebuildFileList() {
     const long row = file_list_->InsertItem(static_cast<long>(i), label);
 
     std::string meta = ext.empty() ? "file" : ext.substr(1);
-    if (!needle.empty()) meta = project->ToResPath(p.parent_path());
+    if (!needle.empty() && !res_path.empty()) {
+      const size_t slash = res_path.rfind('/');
+      if (slash != std::string::npos && slash >= kResPrefix.size()) {
+        meta = res_path.substr(0, slash);
+      } else {
+        meta = std::string(kResPrefix);
+      }
+    }
     if (locked) {
       meta +=
           lock_owner.empty() ? " (locked)" : " (locked by " + lock_owner + ")";
@@ -445,11 +468,12 @@ void ProjectBrowserPanel::RebuildFileList() {
       file_list_->SetItemState(row, wxLIST_STATE_SELECTED,
                                wxLIST_STATE_SELECTED);
     }
+    visible_res_paths_.push_back(std::move(res_path));
   }
   file_list_->Thaw();
 
   last_sel_rev_ = scene_.SelectionRevision();
-  last_vcs_rev_ = scene_.VcsRef().StateRevision();
+  last_vcs_rev_ = scene_.VcsRef().LocksRevision();
 }
 
 bool ProjectBrowserPanel::CopyExternalFilesInto(const fs::path& dest_dir,

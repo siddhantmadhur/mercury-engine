@@ -55,9 +55,10 @@ class GitVcs : public VcsBackend {
     return runner_.CurrentOperation();
   }
   void CancelCurrent() override { runner_.CancelCurrent(); }
+  void CancelPending() override;
   const std::string& LastError() const override { return runner_.LastError(); }
   void ClearError() override { runner_.ClearError(); }
-  void Refresh() override;
+  void Refresh(bool include_network = false) override;
 
   // Status & queries
   const std::string& CurrentBranch() const override { return branch_; }
@@ -223,6 +224,11 @@ class GitVcs : public VcsBackend {
   void Run(std::vector<std::string> args, VcsProcessRunner::Callback done = {},
            bool quiet = false, std::string op_label = {},
            bool suppress_error = false);
+  void RunLfs(std::vector<std::string> args,
+              VcsProcessRunner::Callback done = {}, bool quiet = false,
+              std::string op_label = {}, bool suppress_error = false);
+  bool HasLfsTrackingRules() const;
+  std::string PickPushRemote() const;
   void CheckLfsAvailability();
   void RefreshGitAttributes();
   void QueryLfsLocks(bool interactive);
@@ -234,6 +240,8 @@ class GitVcs : public VcsBackend {
 
   VcsProcessRunner runner_;
   bool refresh_queued_ = false;
+  bool refresh_pending_ = false;
+  bool refresh_pending_network_ = false;
   bool loaded_ = false;
   bool show_all_branches_ = false;
 

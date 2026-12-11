@@ -131,13 +131,34 @@ func TestNeedsConfigureAndCleanStaleConfigure(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(sdkV1, "MercuryConfig.cmake"), now.Add(-10*time.Second), now.Add(-10*time.Second))
 	_ = os.Chtimes(filepath.Join(sdkV1, "MercuryGame.cmake"), now.Add(-10*time.Second), now.Add(-10*time.Second))
 	_ = os.Chtimes(cachePath, now, now)
+	_ = os.Chtimes(ninjaPath, now, now)
 
-	if needsConfigure(src, build, sdkV1) {
+	if needsConfigure(src, build, sdkV1, "ON") {
 		t.Fatal("expected up-to-date cache to skip configure")
 	}
 
+	// Updating MercuryGame.cmake triggers reconfigure; regenerating build.ninja
+	// clears needsConfigure even if CMakeCache.txt keeps its older mtime.
+	_ = os.Chtimes(filepath.Join(sdkV1, "MercuryGame.cmake"), now.Add(5*time.Second), now.Add(5*time.Second))
+	if !needsConfigure(src, build, sdkV1, "ON") {
+		t.Fatal("expected updated SDK CMake file to trigger configure")
+	}
+	_ = os.Chtimes(ninjaPath, now.Add(10*time.Second), now.Add(10*time.Second))
+	if needsConfigure(src, build, sdkV1, "ON") {
+		t.Fatal("expected regenerated build.ninja to skip configure even when CMakeCache.txt mtime is unchanged")
+	}
+
+	// Flipping MERCURY_BUILD_EDITOR_SYSTEMS in cache triggers reconfigure.
+	write(cachePath, "CMAKE_HOME_DIRECTORY:INTERNAL="+src+"\nMercury_DIR:PATH="+sdkV1+"\nMERCURY_BUILD_EDITOR_SYSTEMS:BOOL=OFF\n")
+	if !needsConfigure(src, build, sdkV1, "ON") {
+		t.Fatal("expected MERCURY_BUILD_EDITOR_SYSTEMS=OFF -> ON to trigger configure")
+	}
+	if needsConfigure(src, build, sdkV1, "OFF") {
+		t.Fatal("expected matching MERCURY_BUILD_EDITOR_SYSTEMS=OFF to skip configure")
+	}
+
 	// SDK path upgrade triggers reconfigure and wipes stale cache.
-	if !needsConfigure(src, build, sdkV2) {
+	if !needsConfigure(src, build, sdkV2, "ON") {
 		t.Fatal("expected SDK path change to trigger configure")
 	}
 	cleanStaleConfigure(src, build, sdkV2)
@@ -149,11 +170,158 @@ func TestNeedsConfigureAndCleanStaleConfigure(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(build, "CMakeFiles"), 0o755)
 	write(cachePath, "CMAKE_HOME_DIRECTORY:INTERNAL="+legacySrc+"\nMercury_DIR:PATH="+sdkV1+"\n")
 	write(ninjaPath, "# ninja\n")
-	if !needsConfigure(src, build, sdkV1) {
+	if !needsConfigure(src, build, sdkV1, "ON") {
 		t.Fatal("expected legacy CMAKE_HOME_DIRECTORY to trigger configure")
 	}
 	cleanStaleConfigure(src, build, sdkV1)
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Fatal("expected cleanStaleConfigure to remove CMakeCache.txt on source move")
+	}
+}
+
+func TestToTargetNameMatchesCpp(t *testing.T) {
+	cases := map[string]string{
+		"My Demo": "my_demo",
+		"2048":    "game_2048",
+		"3D Game": "game_3d_game",
+		"!!!":     "game_",
+		"":        "game_",
+	}
+	for in, want := range cases {
+		if got := ToTargetName(in); got != want {
+			t.Errorf("ToTargetName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseProjectFileLayoutVersionAndSingleQuotes(t *testing.T) {
+	dir := t.TempDir()
+	// Valid v2 with single-quoted TOML literal strings and project-relative libraries.
+	mproj := filepath.Join(dir, "literal.mproj")
+	content := `[project]
+format = 2
+[project.props]
+name = 'Game #1'
+layout_version = 2
+
+[build.props]
+target = 'my_game'
+libraries = ['third_party/enet/libenet.a', 'liblocal.a', 'Foo::Bar', 'enet']
+`
+	if err := os.WriteFile(mproj, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseProjectFile(mproj)
+	if err != nil {
+		t.Fatalf("ParseProjectFile failed: %v", err)
+	}
+	if cfg.Name != "Game #1" || cfg.Target != "my_game" || cfg.LayoutVersion != 2 {
+		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+	cmakeText, err := RenderCMakeLists(cfg)
+	if err != nil {
+		t.Fatalf("RenderCMakeLists failed: %v", err)
+	}
+	for _, want := range []string{
+		`"${MERCURY_PROJECT_DIR}/third_party/enet/libenet.a"`,
+		`"${MERCURY_PROJECT_DIR}/liblocal.a"`,
+		`"Foo::Bar"`,
+		`"enet"`,
+	} {
+		if !strings.Contains(cmakeText, want) {
+			t.Errorf("CMakeLists.txt missing %q:\n%s", want, cmakeText)
+		}
+	}
+
+	// Invalid / future layout versions must be rejected.
+	for _, bad := range []string{"layout_version = 99", "layout_version = 0", `layout_version = "abc"`, "layout_version = -1"} {
+		badFile := filepath.Join(dir, "bad_layout.mproj")
+		raw := "[project]\nname = \"Bad\"\n" + bad + "\n[build]\ntarget = \"bad\"\n"
+		if err := os.WriteFile(badFile, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseProjectFile(badFile); err == nil {
+			t.Errorf("expected ParseProjectFile to reject %q", bad)
+		}
+	}
+}
+
+func TestIsValidBuildLibraryRejectsWindowsDrivePaths(t *testing.T) {
+	for _, bad := range []string{"C:/outside/foo.lib", `c:\outside\foo.lib`, "C:foo.lib", "a:b", "Foo::Bar/baz", "../lib.a"} {
+		if IsValidBuildLibrary(bad) {
+			t.Errorf("expected IsValidBuildLibrary(%q) == false", bad)
+		}
+	}
+	for _, good := range []string{"enet", "Foo::Bar", "third_party/enet/libenet.a", "libfoo.a"} {
+		if !IsValidBuildLibrary(good) {
+			t.Errorf("expected IsValidBuildLibrary(%q) == true", good)
+		}
+	}
+}
+
+func TestRefreshCompileCommandsWindowsUpdate(t *testing.T) {
+	root := t.TempDir()
+	buildDir := filepath.Join(root, ".mercury", "build", "debug")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(buildDir, "compile_commands.json")
+	link := filepath.Join(root, "compile_commands.json")
+
+	v1 := `[{"directory":"/p","command":"cc","file":"a.cc"}]`
+	v2 := `[{"directory":"/p","command":"cc","file":"b.cc"}]`
+	if err := os.WriteFile(db, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refreshCompileCommandsLinkForOS("windows", root, buildDir)
+	got, err := os.ReadFile(link)
+	if err != nil || string(got) != v1 {
+		t.Fatalf("build #1 compile_commands mismatch: got %q err=%v", string(got), err)
+	}
+
+	// Build #2 on Windows must update the existing regular compile_commands.json.
+	if err := os.WriteFile(db, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refreshCompileCommandsLinkForOS("windows", root, buildDir)
+	got, err = os.ReadFile(link)
+	if err != nil || string(got) != v2 {
+		t.Fatalf("build #2 compile_commands was not updated on Windows: got %q err=%v", string(got), err)
+	}
+
+	// Non-compile-db user file must never be overwritten.
+	if err := os.WriteFile(link, []byte("custom user notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refreshCompileCommandsLinkForOS("windows", root, buildDir)
+	got, _ = os.ReadFile(link)
+	if string(got) != "custom user notes" {
+		t.Fatalf("user file was overwritten: %q", string(got))
+	}
+}
+
+func TestBuildSystemsNoSourcesNoOp(t *testing.T) {
+	dir := t.TempDir()
+	mproj := filepath.Join(dir, "empty_ext.mproj")
+	content := "[project]\nformat = 2\n[project.props]\nname = \"EmptyExt\"\nlayout_version = 2\n[build.props]\ntarget = \"empty_ext\"\n"
+	if err := os.WriteFile(mproj, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "Extensions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if HasSystemSources(dir, "Extensions") {
+		t.Fatal("expected HasSystemSources == false for empty Extensions/")
+	}
+
+	res, err := Build(t.Context(), Options{
+		ProjectPath: dir,
+		Systems:     true,
+	})
+	if err != nil {
+		t.Fatalf("Build --systems with empty Extensions should no-op cleanly, got err: %v", err)
+	}
+	if !res.Skipped || res.Built || !strings.Contains(res.Message, "Extensions/") {
+		t.Fatalf("unexpected skipped build result: %+v", res)
 	}
 }

@@ -97,7 +97,7 @@ struct ProjectMigrationPlan {
   std::vector<std::string> warnings;
 
   bool AlreadyUpToDate() const {
-    return conflicts.empty() && from_version >= to_version && from_version > 0;
+    return conflicts.empty() && from_version == to_version && from_version > 0;
   }
   bool CanApply() const {
     return conflicts.empty() && from_version > 0 && from_version < to_version;

@@ -18,6 +18,7 @@
 #include <wx/splitter.h>
 #include <wx/wx.h>
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,8 +37,8 @@ class VcsPanel : public wxPanel {
  private:
   void RebuildUi();
   void PopulateUi();
-  void PopulateDiffText(wxTextCtrl* ctrl,
-                        const std::vector<std::string>& lines);
+  void PopulateDiffText(wxTextCtrl* ctrl, const std::vector<std::string>& lines,
+                        std::vector<std::string>* cache);
   bool ConfirmIfDirty(const wxString& action);
   bool ConfirmDestructive(const wxString& title, const wxString& message);
   void PopulateBackendChoice(wxChoice* choice);
@@ -50,7 +51,32 @@ class VcsPanel : public wxPanel {
   uint64_t last_rev_ = 0;
   bool last_was_repo_ = false;
   bool last_has_project_ = false;
+  bool last_trusted_ = false;
+  bool populating_ui_ = false;
+  std::chrono::steady_clock::time_point last_repo_check_{};
   std::string last_backend_id_;
+
+  uint64_t last_commit_success_rev_ = 0;
+  uint64_t last_amend_success_rev_ = 0;
+  uint64_t last_stash_success_rev_ = 0;
+
+  // Selected row identities preserved across PopulateUi() /
+  // RefreshHistoryListOnly() list rebuilds.
+  std::string selected_conflict_path_;
+  std::string selected_staged_path_;
+  std::string selected_unstaged_path_;
+  std::string selected_history_id_;
+  std::string selected_branch_key_;
+  std::string selected_tag_name_;
+  std::string selected_stash_ref_;
+  std::string selected_lfs_pattern_;
+  std::string selected_lock_path_;
+
+  // Last rendered diff contents per viewer to skip redundant re-renders and
+  // preserve scroll position.
+  std::vector<std::string> last_diff_lines_;
+  std::vector<std::string> last_rev_diff_lines_;
+  std::vector<std::string> last_stash_diff_lines_;
 
   wxBoxSizer* root_sizer_ = nullptr;
 

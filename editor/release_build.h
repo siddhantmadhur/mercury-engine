@@ -200,7 +200,7 @@ class ReleaseBuild {
   Config MakeConfig() const;
   // Finds the built player.
   void LocateExecutable();
-  bool StartBuild();
+  bool StartBuild(bool allow_configure = true);
   void StartPacking();
   static PackResult Pack(Config config, std::filesystem::path project_root,
                          std::filesystem::path output_dir,

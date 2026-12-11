@@ -39,7 +39,8 @@ class Process {
   bool Start(const std::vector<std::string>& args,
              const std::filesystem::path& working_dir = {},
              std::string* error = nullptr,
-             const std::vector<std::string>& environment = {});
+             const std::vector<std::string>& environment = {},
+             bool close_stdin = false);
 
   // Checks (without blocking) whether the child has exited.
   bool IsRunning();
@@ -84,6 +85,8 @@ class Process {
   int write_fd_ = -1;
 #endif
   std::atomic<bool> running_{false};
+  std::atomic<bool> stop_reading_{false};
+  std::atomic<bool> reader_done_{false};
   std::optional<int> exit_code_;
 
   std::thread reader_;

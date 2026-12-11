@@ -114,7 +114,13 @@ func newDoctorCmd(app *App) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rep := setup.Doctor(repoRoot)
 			if app.JSON {
-				return app.writeJSON(rep)
+				if err := app.writeJSON(rep); err != nil {
+					return err
+				}
+				if !rep.Healthy {
+					return &ToolError{Message: "mercury doctor found missing required dependencies", AlreadyJSON: true}
+				}
+				return nil
 			}
 			tw := newTabWriter(app.Stdout)
 			fmt.Fprintln(tw, "CHECK\tSTATUS\tDETAIL")
@@ -125,6 +131,9 @@ func newDoctorCmd(app *App) *cobra.Command {
 				}
 			}
 			_ = tw.Flush()
+			if !rep.Healthy {
+				return errors.New("mercury doctor found missing required dependencies")
+			}
 			return nil
 		},
 	}
@@ -747,13 +756,13 @@ package, and install Mercury directly from local sources.`,
 			if localMode {
 				for _, name := range remoteOnlyFlags {
 					if cmd.Flags().Changed(name) {
-						return fmt.Errorf("--%s cannot be used with --local", name)
+						return &UsageError{Err: fmt.Errorf("--%s cannot be used with --local", name)}
 					}
 				}
 			} else {
 				for _, name := range localOnlyFlags {
 					if cmd.Flags().Changed(name) {
-						return fmt.Errorf("--%s requires --local", name)
+						return &UsageError{Err: fmt.Errorf("--%s requires --local", name)}
 					}
 				}
 			}
@@ -1053,17 +1062,21 @@ func newTelemetryCmd(app *App) *cobra.Command {
 					return err
 				}
 				disabledByEnv := telemetry.IsDisabledByEnv()
-				effective := st.Enabled && !disabledByEnv
+				enabledByEnv := telemetry.IsEnabledByEnv()
+				effective := !disabledByEnv && (st.Enabled || enabledByEnv)
 				if app.JSON {
 					return app.writeJSON(map[string]any{
 						"enabled":         effective,
 						"opted_in":        st.Enabled,
 						"prompted":        st.Prompted,
 						"disabled_by_env": disabledByEnv,
+						"enabled_by_env":  enabledByEnv,
 					})
 				}
 				if disabledByEnv {
 					fmt.Fprintln(app.Stdout, "Telemetry: disabled (overridden by environment variable)")
+				} else if enabledByEnv && !st.Enabled {
+					fmt.Fprintln(app.Stdout, "Telemetry: enabled (overridden by environment variable)")
 				} else if st.Enabled {
 					fmt.Fprintln(app.Stdout, "Telemetry: enabled (opted in)")
 				} else {
@@ -1071,7 +1084,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 				}
 				return nil
 			default:
-				return fmt.Errorf("unknown telemetry action %q (expected on, off, or status)", action)
+				return &UsageError{Err: fmt.Errorf("unknown telemetry action %q (expected on, off, or status)", action)}
 			}
 		},
 	}

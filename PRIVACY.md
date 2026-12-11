@@ -1,6 +1,6 @@
 # Privacy & Error Reporting Policy
 
-Mercury Engine respects your privacy. All crash reporting and basic telemetry in Mercury is **strictly opt-in** — nothing is sent over the network unless you explicitly say yes.
+Mercury Engine respects your privacy. Crash reporting and basic telemetry in **Mercury Editor** and the **`mercury` CLI** are **strictly opt-in** — nothing is sent over the network unless you explicitly say yes. For **games built with Mercury**, crash reporting starts **disabled by default** in new projects and is controlled by the game's project settings (and can always be disabled locally by players via `--no-crash-reporting`, `MERCURY_DISABLE_SENTRY=1`, or `DO_NOT_TRACK=1`).
 
 This document explains, in plain English, what data is collected if you choose to opt in, why it is collected, what is never collected, and how you can turn it on or off at any time.
 
@@ -39,7 +39,7 @@ If you opt in, Mercury Editor sends the following to Mercury's Sentry project (`
 | --- | --- | --- |
 | **Crash reports & stack traces** | Native crash signals (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL`), unhandled C++ exceptions (`std::terminate`), and call-stack addresses. | Identifies the exact code path that crashed. |
 | **Recent breadcrumbs** | Short internal editor status messages recorded right before a crash. | Provides context leading up to a crash. |
-| **Basic anonymous telemetry (Release Health)** | Session start/end status (healthy vs. crashed session). | Measures crash-free session rates per release. |
+| **Basic anonymous telemetry (Release Health)** | Session start/end status (healthy vs. crashed session) paired with a local random anonymous installation UUID (`did`) generated only once you opt in. Crash events themselves do not attach a user ID (`sentry_set_user(null)`). | Measures crash-free session rates per release. |
 | **App & system metadata** | Editor version / release tag, environment (`development` or `production`), operating system, OS version, and CPU architecture (`arm64` / `x86_64`). | Separates bugs by version and platform. |
 | **Open project & map names** | Short project name and active map `res://` path (or bare filename if outside `res://`; full local paths are never sent). | Helps identify whether crashes happen in the launcher vs. an open map. |
 
@@ -53,17 +53,17 @@ If you opt in, the `mercury` CLI sends the following to Mercury's Sentry project
 | **Command name** | The subcommand path that ran (for example, `mercury build` or `mercury editor ping`). **Raw arguments and flag values are never tagged.** | Shows which CLI command failed without leaking file paths or flags. |
 | **App & system metadata** | CLI version, git commit, Go runtime version, OS, and CPU architecture. | Identifies which CLI build had the bug. |
 
-As an extra safeguard, both the CLI and native components automatically scrub your home directory path (replacing it with `~`) before sending events, the CLI scrubs `MERCURY_TOKEN` (replacing it with `[REDACTED]`) and sets a generic server name (`mercury-cli`) instead of your machine hostname, and CLI typos (unknown flags/commands) are filtered out.
+As an extra safeguard, both the CLI and native components automatically scrub your home directory path (replacing it with `~`) before sending events, native crash events scrub loaded module/PDB paths under your home directory or project `.mercury/` folder (`debug_meta.images`) down to their basename, the CLI scrubs `MERCURY_TOKEN` (replacing it with `[REDACTED]`) and sets a generic server name (`mercury-cli`) instead of your machine hostname, and CLI typos (unknown flags/commands) are filtered out.
 
 ### C. Games Built With Mercury (`mercury_player` & Packaged Games)
 
 Game projects have an opt-in `[crash_reporting]` setting in their `.mproj` file (editable in **Preferences > Crash Reporting** and **Build & Package Game**):
 
 - **Disabled (default):** The game sends nothing to Sentry.
-- **Enabled with no custom Sentry DSN:** Crash reports, stack traces, basic release-health sessions, and game/engine metadata (`game_name`, `game_version`, `engine_version`, OS, CPU architecture) are sent to **Mercury's `mercury-games` Sentry project** so Mercury's maintainer can identify and fix engine bugs affecting games.
-- **Enabled with a custom Sentry DSN:** Reports are sent **only to the game developer's own Sentry project**, not to Mercury. In that case, the game developer is responsible for how they handle and disclose crash reports to their players.
+- **Enabled with no custom Sentry DSN:** Crash reports, stack traces, basic release-health sessions, and game/engine metadata (`game_name`, `game_version`, `engine_version`, OS, CPU architecture) are sent to **Mercury's `mercury-games` Sentry project** so Mercury's maintainer can identify and fix engine bugs affecting games. (When running via Play inside Mercury Editor with Editor telemetry turned off, fallback to Mercury's default games DSN is automatically suppressed.)
+- **Enabled with a custom Sentry DSN:** Reports are sent **only to the game developer's own Sentry project**, not to Mercury. Per-game Sentry caches are isolated by game identifier and DSN so crash reports from one game are never uploaded to another game's or Mercury's project.
 
-Players can always disable game crash reporting locally regardless of the game's `.mproj` setting (see below).
+Packaged games do not show a built-in end-user consent dialog; game developers who enable `[crash_reporting]` are responsible for disclosing crash reporting and obtaining any required player consent. Players can always disable game crash reporting locally regardless of the game's `.mproj` setting using `--no-crash-reporting`, `MERCURY_DISABLE_SENTRY=1`, or `DO_NOT_TRACK=1`.
 
 ---
 
@@ -86,7 +86,7 @@ Mercury does **not** collect or send:
 - **Local consent & cache files:**
   - Editor preference: `~/.config/mercury/editor.cfg` (`error_reporting_enabled`, `error_reporting_prompted`).
   - CLI preference: `~/.config/mercury/telemetry.json`.
-  - Sentry local cache: `~/.config/mercury/sentry/`.
+  - Sentry local cache (created only when opted in / enabled): `~/.config/mercury/sentry/editor/` for the editor and isolated per-game/per-DSN directories under `~/.config/mercury/sentry/player/<game>-<hash>/` for games.
 - **Third-party processor (Sentry):** When you opt in, reports sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). **"Prevent storing of IP addresses" (`scrubIPAddresses`) is enabled** on all Mercury Sentry projects (`mercury`, `mercury-editor`, and `mercury-games`). See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
 
 ---

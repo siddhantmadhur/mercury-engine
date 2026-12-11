@@ -22,6 +22,35 @@ namespace fs = std::filesystem;
 
 namespace {
 
+constexpr size_t kMaxDiffViewLines = 2000;
+
+struct ScopedFlag {
+  bool& flag;
+  bool prev;
+  explicit ScopedFlag(bool& f) : flag(f), prev(f) { flag = true; }
+  ~ScopedFlag() { flag = prev; }
+};
+
+void RestoreListSelection(wxListCtrl* list, long row) {
+  if (list && row >= 0 && row < list->GetItemCount()) {
+    list->SetItemState(row, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED,
+                       wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
+  }
+}
+
+void UnstageChange(VcsBackend* backend, const VcsChange& ch) {
+  if (!backend) return;
+  std::vector<std::string> paths = {ch.path};
+  if (!ch.from.empty() && ch.from != ch.path) {
+    paths.push_back(ch.from);
+  }
+  backend->Unstage(paths);
+}
+
+std::string BranchSelectionKey(const VcsBranch& b) {
+  return (b.is_remote ? "R:" : "L:") + b.name;
+}
+
 std::string ToLowerStr(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(),
                  [](unsigned char c) { return std::tolower(c); });
@@ -107,6 +136,7 @@ bool ShowLoreOptionsModal(wxWindow* parent, VcsBackend& vcs) {
   }
   vcs.Settings().lore_executable = exe_ctrl->GetValue().ToStdString();
   vcs.Settings().Save();
+  vcs.ClearError();
   vcs.Refresh();
   return true;
 }
@@ -152,12 +182,16 @@ bool ShowGitOptionsModal(wxWindow* parent, EditorScene& scene,
     auto* open_attrs = new wxButton(&dlg, wxID_ANY, "Edit .gitattributes");
     open_ignore->Bind(wxEVT_BUTTON, [&scene, &vcs](wxCommandEvent&) {
       if (auto proj = vcs.GetProject()) {
-        scene.OpenInExternalEditor(proj->GetRoot() / ".gitignore");
+        const fs::path safe =
+            VcsResolveProjectFile(proj->GetRoot(), ".gitignore");
+        if (!safe.empty()) scene.OpenInExternalEditor(safe);
       }
     });
     open_attrs->Bind(wxEVT_BUTTON, [&scene, &vcs](wxCommandEvent&) {
       if (auto proj = vcs.GetProject()) {
-        scene.OpenInExternalEditor(proj->GetRoot() / ".gitattributes");
+        const fs::path safe =
+            VcsResolveProjectFile(proj->GetRoot(), ".gitattributes");
+        if (!safe.empty()) scene.OpenInExternalEditor(safe);
       }
     });
     files_row->Add(open_ignore, 0, wxRIGHT, 8);
@@ -186,6 +220,7 @@ bool ShowGitOptionsModal(wxWindow* parent, EditorScene& scene,
 
   const std::string new_name = name_ctrl->GetValue().ToStdString();
   const std::string new_email = email_ctrl->GetValue().ToStdString();
+  vcs.ClearError();
   if (vcs.IsRepository() &&
       (new_name != vcs.ReadUserName() || new_email != vcs.ReadUserEmail())) {
     vcs.WriteUserIdentity(new_name, new_email, /*global=*/false);
@@ -404,13 +439,27 @@ VcsPanel::VcsPanel(wxWindow* parent, EditorScene& scene)
 
 void VcsPanel::SyncFromController() {
   const bool has_proj = vcs_.HasProject();
-  const bool is_repo = vcs_.IsRepository();
   const VcsBackend* active = vcs_.Active();
   const std::string backend_id = active ? active->Id() : "";
   const uint64_t rev = vcs_.StateRevision();
+  const bool trusted = vcs_.IsProjectTrustedForVcs();
+
+  // Avoid hitting the filesystem on every render frame to probe `.git` /
+  // `.lore`; re-check immediately when state/project/backend changes, or at
+  // most once per second to notice repositories created externally.
+  bool is_repo = last_was_repo_;
+  const auto now = std::chrono::steady_clock::now();
+  const bool state_changed =
+      rev != last_rev_ || has_proj != last_has_project_ ||
+      backend_id != last_backend_id_ || trusted != last_trusted_;
+  if (state_changed || last_repo_check_.time_since_epoch().count() == 0 ||
+      (now - last_repo_check_) >= std::chrono::seconds(1)) {
+    is_repo = vcs_.IsRepository();
+    last_repo_check_ = now;
+  }
 
   if (has_proj != last_has_project_ || is_repo != last_was_repo_ ||
-      backend_id != last_backend_id_) {
+      trusted != last_trusted_ || backend_id != last_backend_id_) {
     RebuildUi();
     return;
   }
@@ -466,8 +515,16 @@ void VcsPanel::RebuildUi() {
   VcsBackend* active = vcs_.Active();
   last_has_project_ = vcs_.HasProject();
   last_was_repo_ = vcs_.IsRepository();
+  last_trusted_ = vcs_.IsProjectTrustedForVcs();
+  last_repo_check_ = std::chrono::steady_clock::now();
   last_backend_id_ = active ? active->Id() : "";
   last_rev_ = vcs_.StateRevision();
+  last_commit_success_rev_ = active ? active->CommitSuccessRevision() : 0;
+  last_amend_success_rev_ = active ? active->AmendSuccessRevision() : 0;
+  last_stash_success_rev_ = active ? active->StashSuccessRevision() : 0;
+  last_diff_lines_.clear();
+  last_rev_diff_lines_.clear();
+  last_stash_diff_lines_.clear();
 
   Freeze();
   root_sizer_->Clear(true);
@@ -755,6 +812,58 @@ void VcsPanel::RebuildUi() {
     init_panel_->SetSizer(wrap);
     root_sizer_->Add(init_panel_, 1, wxEXPAND);
     PopulateUi();
+    Layout();
+    Thaw();
+    return;
+  }
+
+  // ------------------------------------------------ Untrusted Repo Gate ---
+  if (!last_trusted_) {
+    auto* gate_panel = new wxPanel(this, wxID_ANY);
+    gate_panel->SetName("vcs_untrusted_panel");
+    auto* s = new wxBoxSizer(wxVERTICAL);
+
+    auto* hdr_row = new wxBoxSizer(wxHORIZONTAL);
+    auto* h = new wxStaticText(
+        gate_panel, wxID_ANY,
+        wxString::Format("Trust Project to Enable %s Version Control",
+                         wxString::FromUTF8(active->DisplayName())));
+    h->SetFont(HeaderFont(1));
+    hdr_row->Add(h, 1, wxALIGN_CENTER_VERTICAL);
+
+    auto* backend_lbl = new wxStaticText(gate_panel, wxID_ANY, "Backend:");
+    hdr_row->Add(backend_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    auto* gate_choice = new wxChoice(gate_panel, wxID_ANY);
+    gate_choice->SetName("vcs_backend_choice");
+    PopulateBackendChoice(gate_choice);
+    BindBackendChoice(gate_choice);
+    hdr_row->Add(gate_choice, 0, wxALIGN_CENTER_VERTICAL);
+    s->Add(hdr_row, 0, wxEXPAND | wxBOTTOM, 10);
+
+    auto* desc = new wxStaticText(
+        gate_panel, wxID_ANY,
+        "This project contains a Version Control repository, but the project "
+        "is not trusted yet. Repository configuration, filters, and remote "
+        "helpers are not run automatically for untrusted projects.\n\n"
+        "Trust this project to inspect status, diffs, history, and locks.");
+    desc->Wrap(420);
+    desc->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    s->Add(desc, 0, wxBOTTOM, 12);
+
+    auto* trust_btn = new wxButton(gate_panel, wxID_ANY,
+                                   "Trust Project & Enable Version Control");
+    trust_btn->SetName("vcs_trust_project_btn");
+    trust_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+      vcs_.TrustProjectAndRefresh();
+      SyncFromController();
+    });
+    s->Add(trust_btn, 0);
+
+    auto* wrap = new wxBoxSizer(wxVERTICAL);
+    wrap->Add(s, 0, wxEXPAND | wxALL, 14);
+    gate_panel->SetSizer(wrap);
+    root_sizer_->Add(gate_panel, 1, wxEXPAND);
     Layout();
     Thaw();
     return;
@@ -1123,10 +1232,9 @@ void VcsPanel::RebuildUi() {
     amend_bar_->Hide();
     hts->Add(amend_bar_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
     amend_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-      const std::string m = amend_msg_->GetValue().ToStdString();
+      const std::string m = VcsTrim(amend_msg_->GetValue().ToStdString());
       if (!m.empty()) {
         if (VcsBackend* b = vcs_.Active()) b->AmendMessage(m);
-        amend_msg_->Clear();
       }
     });
   }
@@ -1228,6 +1336,13 @@ void VcsPanel::RebuildUi() {
         }
       }
     });
+    branches_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+      if (populating_ui_) return;
+      const long idx = e.GetIndex();
+      if (idx >= 0 && idx < static_cast<long>(branch_rows_.size())) {
+        selected_branch_key_ = BranchSelectionKey(branch_rows_[idx]);
+      }
+    });
     branches_list_->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this](wxListEvent& e) {
       const long idx = e.GetIndex();
       if (idx < 0 || idx >= static_cast<long>(branch_rows_.size())) return;
@@ -1271,6 +1386,13 @@ void VcsPanel::RebuildUi() {
       }
     });
 
+    tags_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+      if (populating_ui_) return;
+      const long idx = e.GetIndex();
+      if (idx >= 0 && idx < static_cast<long>(tag_rows_.size())) {
+        selected_tag_name_ = tag_rows_[idx].name;
+      }
+    });
     t_new->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
       if (auto name =
               PromptTextDialog(this, "Create Tag", "Tag name at HEAD")) {
@@ -1353,7 +1475,6 @@ void VcsPanel::RebuildUi() {
       if (VcsBackend* b = vcs_.Active()) {
         b->StashPush(stash_msg_ctrl_->GetValue().ToStdString(),
                      stash_untracked_cb_->GetValue());
-        stash_msg_ctrl_->Clear();
       }
     });
     auto sel_stash = [this]() -> std::string {
@@ -1363,8 +1484,10 @@ void VcsPanel::RebuildUi() {
       return stash_rows_[idx].ref;
     };
     stashes_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+      if (populating_ui_) return;
       const long idx = e.GetIndex();
       if (idx >= 0 && idx < static_cast<long>(stash_rows_.size())) {
+        selected_stash_ref_ = stash_rows_[idx].ref;
         if (VcsBackend* b = vcs_.Active()) b->ShowStash(stash_rows_[idx].ref);
       }
     });
@@ -1483,6 +1606,13 @@ void VcsPanel::RebuildUi() {
           lfs_pattern_ctrl_->Clear();
         }
       });
+      lfs_rules_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+        if (populating_ui_) return;
+        const long idx = e.GetIndex();
+        if (idx >= 0 && idx < static_cast<long>(lfs_rule_rows_.size())) {
+          selected_lfs_pattern_ = lfs_rule_rows_[idx].pattern;
+        }
+      });
       untrack_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         const long idx = lfs_rules_list_->GetNextItem(-1, wxLIST_NEXT_ALL,
                                                       wxLIST_STATE_SELECTED);
@@ -1556,11 +1686,23 @@ void VcsPanel::RebuildUi() {
     locks_tab_idx_ = static_cast<int>(notebook_->GetPageCount());
     notebook_->AddPage(locks_tab, caps.lfs ? "LFS & Locks (0)" : "Locks (0)");
 
+    locks_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+      if (populating_ui_) return;
+      const long idx = e.GetIndex();
+      if (idx >= 0 && idx < static_cast<long>(lock_keys_.size())) {
+        selected_lock_path_ = lock_keys_[idx];
+      }
+    });
     lock_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-      const std::string p = lock_path_ctrl_->GetValue().ToStdString();
+      const std::string p = VcsTrim(lock_path_ctrl_->GetValue().ToStdString());
       if (!p.empty()) {
-        if (VcsBackend* b = vcs_.Active()) b->LockPaths({p}, true, false);
-        lock_path_ctrl_->Clear();
+        if (VcsBackend* b = vcs_.Active()) {
+          const bool valid =
+              b->GetProject() &&
+              !VcsResolveProjectFile(b->GetProject()->GetRoot(), p).empty();
+          b->LockPaths({p}, true, false);
+          if (valid) lock_path_ctrl_->Clear();
+        }
       }
     });
     unlock_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -1627,7 +1769,10 @@ void VcsPanel::RebuildUi() {
     if (VcsBackend* b = vcs_.Active()) b->Push();
   });
   refresh_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-    if (VcsBackend* b = vcs_.Active()) b->Refresh();
+    if (VcsBackend* b = vcs_.Active()) {
+      b->ClearError();
+      b->Refresh(/*include_network=*/true);
+    }
   });
   if (remotes_btn_) {
     remotes_btn_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -1662,9 +1807,7 @@ void VcsPanel::RebuildUi() {
     const long idx =
         staged_list_->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
     if (idx >= 0 && idx < static_cast<long>(staged_items_.size())) {
-      if (VcsBackend* b = vcs_.Active()) {
-        b->Unstage({staged_items_[idx].path});
-      }
+      UnstageChange(vcs_.Active(), staged_items_[idx]);
     }
   });
   if (unstage_all_btn) {
@@ -1676,8 +1819,10 @@ void VcsPanel::RebuildUi() {
   // Conflicts list events
   if (conflicts_list_) {
     conflicts_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+      if (populating_ui_) return;
       const long idx = e.GetIndex();
       if (idx >= 0 && idx < static_cast<long>(conflict_items_.size())) {
+        selected_conflict_path_ = conflict_items_[idx].path;
         if (VcsBackend* b = vcs_.Active()) b->ShowDiff(conflict_items_[idx]);
       }
     });
@@ -1700,8 +1845,11 @@ void VcsPanel::RebuildUi() {
           b->ResolveConflictTheirs(ch.path);
         else if (evt.GetId() == 3)
           b->MarkResolved(ch.path);
-        else if (evt.GetId() == 4 && b->GetProject())
-          scene_.OpenInExternalEditor(b->GetProject()->GetRoot() / ch.path);
+        else if (evt.GetId() == 4 && b->GetProject()) {
+          const fs::path safe =
+              VcsResolveProjectFile(b->GetProject()->GetRoot(), ch.path);
+          if (!safe.empty()) scene_.OpenInExternalEditor(safe);
+        }
       });
       conflicts_list_->PopupMenu(&menu);
     });
@@ -1709,15 +1857,17 @@ void VcsPanel::RebuildUi() {
 
   // Staged list events
   staged_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+    if (populating_ui_) return;
     const long idx = e.GetIndex();
     if (idx >= 0 && idx < static_cast<long>(staged_items_.size())) {
+      selected_staged_path_ = staged_items_[idx].path;
       if (VcsBackend* b = vcs_.Active()) b->ShowDiff(staged_items_[idx]);
     }
   });
   staged_list_->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this](wxListEvent& e) {
     const long idx = e.GetIndex();
     if (idx >= 0 && idx < static_cast<long>(staged_items_.size())) {
-      if (VcsBackend* b = vcs_.Active()) b->Unstage({staged_items_[idx].path});
+      UnstageChange(vcs_.Active(), staged_items_[idx]);
     }
   });
   staged_list_->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK, [this](wxListEvent& e) {
@@ -1738,7 +1888,7 @@ void VcsPanel::RebuildUi() {
       VcsBackend* cur = vcs_.Active();
       if (!cur) return;
       if (evt.GetId() == 1) {
-        cur->Unstage({ch.path});
+        UnstageChange(cur, ch);
       } else if (evt.GetId() == 2) {
         if (ConfirmDestructive("Discard Changes",
                                wxString::Format("Discard changes to '%s'?",
@@ -1748,7 +1898,9 @@ void VcsPanel::RebuildUi() {
       } else if (evt.GetId() == 3) {
         cur->LockPaths({ch.path}, !locked, false);
       } else if (evt.GetId() == 4 && cur->GetProject()) {
-        scene_.OpenInExternalEditor(cur->GetProject()->GetRoot() / ch.path);
+        const fs::path safe =
+            VcsResolveProjectFile(cur->GetProject()->GetRoot(), ch.path);
+        if (!safe.empty()) scene_.OpenInExternalEditor(safe);
       }
     });
     staged_list_->PopupMenu(&menu);
@@ -1756,8 +1908,10 @@ void VcsPanel::RebuildUi() {
 
   // Unstaged list events
   unstaged_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+    if (populating_ui_) return;
     const long idx = e.GetIndex();
     if (idx >= 0 && idx < static_cast<long>(unstaged_items_.size())) {
+      selected_unstaged_path_ = unstaged_items_[idx].path;
       if (VcsBackend* b = vcs_.Active()) b->ShowDiff(unstaged_items_[idx]);
     }
   });
@@ -1806,22 +1960,23 @@ void VcsPanel::RebuildUi() {
       } else if (evt.GetId() == 5) {
         cur->LockPaths({ch.path}, !locked, false);
       } else if (evt.GetId() == 6 && cur->GetProject()) {
-        scene_.OpenInExternalEditor(cur->GetProject()->GetRoot() / ch.path);
+        const fs::path safe =
+            VcsResolveProjectFile(cur->GetProject()->GetRoot(), ch.path);
+        if (!safe.empty()) scene_.OpenInExternalEditor(safe);
       }
     });
     unstaged_list_->PopupMenu(&menu);
   });
 
-  // Commit buttons
+  // Commit buttons (do not clear commit_msg_ until Commit succeeds).
   auto do_commit = [this](bool then_push) {
     VcsBackend* b = vcs_.Active();
     if (!b) return;
     const std::string msg = commit_msg_->GetValue().ToStdString();
     if (VcsTrim(msg).empty()) return;
-    const bool amend = amend_cb_ && amend_cb_->GetValue();
+    const bool amend =
+        amend_cb_ && amend_cb_->IsEnabled() && amend_cb_->GetValue();
     b->Commit(msg, amend, then_push);
-    commit_msg_->Clear();
-    if (amend_cb_) amend_cb_->SetValue(false);
   };
   commit_btn_->Bind(wxEVT_BUTTON,
                     [do_commit](wxCommandEvent&) { do_commit(false); });
@@ -1830,8 +1985,10 @@ void VcsPanel::RebuildUi() {
 
   // History list events
   history_list_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) {
+    if (populating_ui_) return;
     const long idx = e.GetIndex();
     if (idx >= 0 && idx < static_cast<long>(visible_history_.size())) {
+      selected_history_id_ = visible_history_[idx].id;
       if (VcsBackend* b = vcs_.Active()) {
         b->ShowRevision(visible_history_[idx]);
       }
@@ -1901,28 +2058,67 @@ void VcsPanel::RebuildUi() {
 }
 
 void VcsPanel::PopulateDiffText(wxTextCtrl* ctrl,
-                                const std::vector<std::string>& lines) {
+                                const std::vector<std::string>& lines,
+                                std::vector<std::string>* cache) {
   if (!ctrl) return;
+  if (cache && *cache == lines) return;
+  if (cache) *cache = lines;
+
   ctrl->Freeze();
   ctrl->Clear();
   const wxColour win_bg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
   const bool dark_theme = (win_bg.Red() * 299 + win_bg.Green() * 587 +
                            win_bg.Blue() * 114) < 128000;
-  for (const auto& line : lines) {
-    wxColour col = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+  const wxColour fg_col = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+  const wxColour gray_col = wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT);
+  const wxColour add_col =
+      dark_theme ? wxColour(106, 204, 117) : wxColour(30, 130, 45);
+  const wxColour del_col =
+      dark_theme ? wxColour(235, 102, 102) : wxColour(185, 35, 35);
+  const wxColour hunk_col =
+      dark_theme ? wxColour(95, 165, 245) : wxColour(35, 95, 190);
+
+  const size_t limit = std::min(lines.size(), kMaxDiffViewLines);
+  std::string chunk;
+  wxColour chunk_col;
+  bool has_chunk = false;
+
+  auto flush = [&]() {
+    if (!has_chunk || chunk.empty()) return;
+    ctrl->SetDefaultStyle(wxTextAttr(chunk_col));
+    ctrl->AppendText(wxString::FromUTF8(chunk));
+    chunk.clear();
+  };
+
+  for (size_t i = 0; i < limit; ++i) {
+    const auto& line = lines[i];
+    wxColour col = fg_col;
     if (line.rfind("+++", 0) == 0 || line.rfind("---", 0) == 0 ||
         line.rfind("diff ", 0) == 0 || line.rfind("Index:", 0) == 0 ||
         line.rfind("index ", 0) == 0) {
-      col = wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT);
+      col = gray_col;
     } else if (!line.empty() && line[0] == '+') {
-      col = dark_theme ? wxColour(106, 204, 117) : wxColour(30, 130, 45);
+      col = add_col;
     } else if (!line.empty() && line[0] == '-') {
-      col = dark_theme ? wxColour(235, 102, 102) : wxColour(185, 35, 35);
+      col = del_col;
     } else if (line.rfind("@@", 0) == 0) {
-      col = dark_theme ? wxColour(95, 165, 245) : wxColour(35, 95, 190);
+      col = hunk_col;
     }
-    ctrl->SetDefaultStyle(wxTextAttr(col));
-    ctrl->AppendText(wxString::FromUTF8(line + "\n"));
+    if (!has_chunk || col != chunk_col) {
+      flush();
+      chunk_col = col;
+      has_chunk = true;
+    }
+    chunk += line;
+    chunk += '\n';
+  }
+  flush();
+
+  if (lines.size() > kMaxDiffViewLines) {
+    ctrl->SetDefaultStyle(wxTextAttr(gray_col));
+    ctrl->AppendText(
+        wxString::Format("... (diff truncated: showing %zu of %zu lines)\n",
+                         kMaxDiffViewLines, lines.size()));
   }
   ctrl->ShowPosition(0);
   ctrl->Thaw();
@@ -1931,6 +2127,14 @@ void VcsPanel::PopulateDiffText(wxTextCtrl* ctrl,
 void VcsPanel::RefreshHistoryListOnly() {
   VcsBackend* active = vcs_.Active();
   if (!active || !history_list_) return;
+  ScopedFlag guard(populating_ui_);
+
+  const long prev_sel =
+      history_list_->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+  if (prev_sel >= 0 && prev_sel < static_cast<long>(visible_history_.size())) {
+    selected_history_id_ = visible_history_[prev_sel].id;
+  }
+
   const VcsCapabilities caps = active->Capabilities();
   const std::string needle =
       history_filter_ ? ToLowerStr(history_filter_->GetValue().ToStdString())
@@ -1947,6 +2151,7 @@ void VcsPanel::RefreshHistoryListOnly() {
     visible_history_.push_back(rev);
   }
 
+  long restore_row = -1;
   history_list_->Freeze();
   history_list_->DeleteAllItems();
   for (long i = 0; i < static_cast<long>(visible_history_.size()); ++i) {
@@ -1960,13 +2165,19 @@ void VcsPanel::RefreshHistoryListOnly() {
     } else {
       history_list_->SetItem(i, 3, wxString::FromUTF8(rev.message));
     }
+    if (!selected_history_id_.empty() && rev.id == selected_history_id_) {
+      restore_row = i;
+    }
   }
+  RestoreListSelection(history_list_, restore_row);
+  if (restore_row < 0) selected_history_id_.clear();
   history_list_->Thaw();
 }
 
 void VcsPanel::PopulateUi() {
   VcsBackend* active = vcs_.Active();
   if (!active) return;
+  ScopedFlag guard(populating_ui_);
 
   if (!last_was_repo_) {
     if (init_err_) {
@@ -1985,6 +2196,23 @@ void VcsPanel::PopulateUi() {
       git_init_lfs_->SetLabel(lfs_label);
     }
     return;
+  }
+  if (!last_trusted_) return;
+
+  // Clear message inputs only after their corresponding async command
+  // succeeded, so failed commits/amends/stashes never discard user text.
+  if (active->CommitSuccessRevision() != last_commit_success_rev_) {
+    last_commit_success_rev_ = active->CommitSuccessRevision();
+    if (commit_msg_) commit_msg_->Clear();
+    if (amend_cb_) amend_cb_->SetValue(false);
+  }
+  if (active->AmendSuccessRevision() != last_amend_success_rev_) {
+    last_amend_success_rev_ = active->AmendSuccessRevision();
+    if (amend_msg_) amend_msg_->Clear();
+  }
+  if (active->StashSuccessRevision() != last_stash_success_rev_) {
+    last_stash_success_rev_ = active->StashSuccessRevision();
+    if (stash_msg_ctrl_) stash_msg_ctrl_->Clear();
   }
 
   const VcsCapabilities caps = active->Capabilities();
@@ -2101,34 +2329,65 @@ void VcsPanel::PopulateUi() {
       conflicts_lbl_->SetLabel(
           wxString::Format("Merge Conflicts (%zu)", conflict_items_.size()));
     }
+    long restore_row = -1;
     conflicts_list_->Freeze();
     conflicts_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(conflict_items_.size()); ++i) {
       conflicts_list_->InsertItem(i,
                                   FormatChangeRow(conflict_items_[i], locks));
+      if (!selected_conflict_path_.empty() &&
+          conflict_items_[i].path == selected_conflict_path_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(conflicts_list_, restore_row);
+    if (restore_row < 0) selected_conflict_path_.clear();
     conflicts_list_->Thaw();
   }
   if (staged_list_) {
+    long restore_row = -1;
     staged_list_->Freeze();
     staged_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(staged_items_.size()); ++i) {
       staged_list_->InsertItem(i, FormatChangeRow(staged_items_[i], locks));
+      if (!selected_staged_path_.empty() &&
+          staged_items_[i].path == selected_staged_path_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(staged_list_, restore_row);
+    if (restore_row < 0) selected_staged_path_.clear();
     staged_list_->Thaw();
   }
   if (unstaged_list_) {
+    long restore_row = -1;
     unstaged_list_->Freeze();
     unstaged_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(unstaged_items_.size()); ++i) {
       unstaged_list_->InsertItem(i, FormatChangeRow(unstaged_items_[i], locks));
+      if (!selected_unstaged_path_.empty() &&
+          unstaged_items_[i].path == selected_unstaged_path_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(unstaged_list_, restore_row);
+    if (restore_row < 0) selected_unstaged_path_.clear();
     unstaged_list_->Thaw();
+  }
+
+  const bool can_amend =
+      !active->History().empty() && active->HeadSummary() != "unborn";
+  if (amend_cb_) {
+    if (!can_amend && amend_cb_->GetValue()) {
+      amend_cb_->SetValue(false);
+    }
+    amend_cb_->Enable(!busy && can_amend);
   }
 
   const bool allow_commit =
       !busy && conflict_items_.empty() &&
-      (!staged_items_.empty() || (amend_cb_ && amend_cb_->GetValue()) ||
+      (!staged_items_.empty() ||
+       (amend_cb_ && can_amend && amend_cb_->GetValue()) ||
        active->OperationState() == VcsOperationState::kMerging);
   if (commit_btn_) commit_btn_->Enable(allow_commit);
   if (commit_push_btn_) {
@@ -2143,16 +2402,18 @@ void VcsPanel::PopulateUi() {
                                      : wxString("Changes"));
   }
 
-  PopulateDiffText(diff_view_, active->DiffLines());
+  PopulateDiffText(diff_view_, active->DiffLines(), &last_diff_lines_);
 
   // History tab
   RefreshHistoryListOnly();
   if (amend_bar_) amend_bar_->Show(active->HasUnpushedCommit());
-  PopulateDiffText(rev_diff_view_, active->RevisionLines());
+  PopulateDiffText(rev_diff_view_, active->RevisionLines(),
+                   &last_rev_diff_lines_);
 
   // Branches & Tags tab
   if (branches_list_) {
     branch_rows_ = active->BranchList();
+    long restore_row = -1;
     branches_list_->Freeze();
     branches_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(branch_rows_.size()); ++i) {
@@ -2163,11 +2424,18 @@ void VcsPanel::PopulateUi() {
       branches_list_->SetItem(i, 2, wxString::FromUTF8(b.upstream));
       branches_list_->SetItem(i, 3, wxString::FromUTF8(b.track_summary));
       branches_list_->SetItem(i, 4, wxString::FromUTF8(b.short_id));
+      if (!selected_branch_key_.empty() &&
+          BranchSelectionKey(b) == selected_branch_key_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(branches_list_, restore_row);
+    if (restore_row < 0) selected_branch_key_.clear();
     branches_list_->Thaw();
   }
   if (tags_list_) {
     tag_rows_ = active->Tags();
+    long restore_row = -1;
     tags_list_->Freeze();
     tags_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(tag_rows_.size()); ++i) {
@@ -2176,22 +2444,35 @@ void VcsPanel::PopulateUi() {
       tags_list_->SetItem(i, 1, wxString::FromUTF8(t.short_id));
       tags_list_->SetItem(i, 2, wxString::FromUTF8(t.date));
       tags_list_->SetItem(i, 3, wxString::FromUTF8(t.message));
+      if (!selected_tag_name_.empty() && t.name == selected_tag_name_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(tags_list_, restore_row);
+    if (restore_row < 0) selected_tag_name_.clear();
     tags_list_->Thaw();
   }
 
   // Stashes tab
   if (stashes_list_) {
     stash_rows_ = active->Stashes();
+    long restore_row = -1;
     stashes_list_->Freeze();
     stashes_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(stash_rows_.size()); ++i) {
       stashes_list_->InsertItem(i, wxString::FromUTF8(stash_rows_[i].ref));
       stashes_list_->SetItem(i, 1, wxString::FromUTF8(stash_rows_[i].date));
       stashes_list_->SetItem(i, 2, wxString::FromUTF8(stash_rows_[i].message));
+      if (!selected_stash_ref_.empty() &&
+          stash_rows_[i].ref == selected_stash_ref_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(stashes_list_, restore_row);
+    if (restore_row < 0) selected_stash_ref_.clear();
     stashes_list_->Thaw();
-    PopulateDiffText(stash_diff_view_, active->StashDiffLines());
+    PopulateDiffText(stash_diff_view_, active->StashDiffLines(),
+                     &last_stash_diff_lines_);
     if (notebook_ && stashes_tab_idx_ >= 0) {
       notebook_->SetPageText(
           stashes_tab_idx_,
@@ -2211,6 +2492,7 @@ void VcsPanel::PopulateUi() {
   }
   if (lfs_rules_list_) {
     lfs_rule_rows_ = active->LfsRules();
+    long restore_row = -1;
     lfs_rules_list_->Freeze();
     lfs_rules_list_->DeleteAllItems();
     for (long i = 0; i < static_cast<long>(lfs_rule_rows_.size()); ++i) {
@@ -2218,11 +2500,18 @@ void VcsPanel::PopulateUi() {
           i, wxString::FromUTF8(lfs_rule_rows_[i].pattern));
       lfs_rules_list_->SetItem(i, 1, lfs_rule_rows_[i].lfs ? "yes" : "no");
       lfs_rules_list_->SetItem(i, 2, lfs_rule_rows_[i].lockable ? "yes" : "no");
+      if (!selected_lfs_pattern_.empty() &&
+          lfs_rule_rows_[i].pattern == selected_lfs_pattern_) {
+        restore_row = i;
+      }
     }
+    RestoreListSelection(lfs_rules_list_, restore_row);
+    if (restore_row < 0) selected_lfs_pattern_.clear();
     lfs_rules_list_->Thaw();
   }
   lock_keys_.clear();
   if (locks_list_) {
+    long restore_row = -1;
     locks_list_->Freeze();
     locks_list_->DeleteAllItems();
     long row = 0;
@@ -2236,8 +2525,13 @@ void VcsPanel::PopulateUi() {
       } else {
         locks_list_->SetItem(row, 2, wxString::FromUTF8(info.branch));
       }
+      if (!selected_lock_path_.empty() && path == selected_lock_path_) {
+        restore_row = row;
+      }
       ++row;
     }
+    RestoreListSelection(locks_list_, restore_row);
+    if (restore_row < 0) selected_lock_path_.clear();
     locks_list_->Thaw();
   }
   if (notebook_ && locks_tab_idx_ >= 0) {

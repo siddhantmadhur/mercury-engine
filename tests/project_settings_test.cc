@@ -11,6 +11,7 @@
 #include <random>
 #include <string>
 
+#include "introspection/introspection.h"
 #include "project/project.h"
 #include "serialization/mtext.h"
 
@@ -175,12 +176,20 @@ TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
   EXPECT_FALSE(reloaded->SetBuildLibraries({"-Wl,--evil"}));
   EXPECT_FALSE(reloaded->SetBuildLibraries({"enet)\nexecute_process(x)"}));
   EXPECT_FALSE(reloaded->SetBuildLibraries({"../libevil.a"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"C:/outside/foo.lib"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"D:foo.lib"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"Foo::"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"Foo:::Bar"}));
+  EXPECT_FALSE(reloaded->SetBuildLibraries({"Foo::Bar/baz"}));
+  EXPECT_TRUE(
+      reloaded->SetBuildLibraries({"enet", "Foo::Bar", "third_party/liba.a"}));
 
   // Malformed entries on disk fail Project::Load.
   for (const std::string& snippet : {
            "defines = [\"BAD=1;evil\"]\n",
            "include_dirs = [\"../escape\"]\n",
            "libraries = [\"-lbad\"]\n",
+           "libraries = [\"C:/outside/foo.lib\"]\n",
        }) {
     const auto bad = dir / "bad_fields.mproj";
     {
@@ -194,6 +203,90 @@ TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
     EXPECT_EQ(Project::Load(bad, &load_err), nullptr) << snippet;
     EXPECT_NE(load_err.find("invalid [build]"), std::string::npos) << load_err;
   }
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST(ProjectSettings, ValidateProjectAcceptsBuildPackageAndCrashReportingKeys) {
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("mercury_validate_project_keys_" +
+                    std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir / "Content" / "Maps");
+  {
+    std::ofstream map(dir / "Content" / "Maps" / "main.mmap");
+    map << "[mmap]\nformat = 2\neditor_version = \"1.0.1\"\n\n"
+           "[[node]]\nname = \"Root\"\n";
+  }
+  const auto file = dir / "game.mproj";
+  auto project = Project::Create(file, "Validated Game");
+  ASSERT_NE(project, nullptr);
+  ASSERT_TRUE(project->SetBuildTarget("validated_game"));
+  ASSERT_TRUE(project->SetBuildDefines({"ENABLE_HUD=1", "DEMO_MODE"}));
+  ASSERT_TRUE(project->SetBuildIncludeDirs({"third_party/enet/include"}));
+  ASSERT_TRUE(
+      project->SetBuildLibraries({"enet", "third_party/enet/libenet.a"}));
+  project->SetPackageTitle("Validated Game");
+  project->SetPackagePublisher("Studio");
+  project->SetPackageVersion("1.0.1");
+  project->SetPackageBundleId("com.studio.validated");
+  project->SetPackageDescription("Test package");
+  project->SetCrashReportingEnabled(true);
+  ASSERT_TRUE(project->SetCrashReportingSentryDsn(
+      "https://public@o12345.ingest.sentry.io/67890"));
+  ASSERT_TRUE(project->Save());
+
+  std::string error;
+  auto loaded = Project::Load(file, &error);
+  ASSERT_NE(loaded, nullptr) << error;
+
+  const auto report = introspection::ValidateProject(*loaded);
+  EXPECT_FALSE(report.HasErrors()) << report.ToText();
+
+  // Typos in [crash_reporting] and [package] must be flagged by
+  // ValidateProject.
+  {
+    std::ofstream out(file, std::ios::app);
+    out << "\n[[crash_reporting]]\n[crash_reporting.props]\n"
+           "sentry_dsnn = \"typo\"\n"
+           "\n[[package]]\n[package.props]\n"
+           "pubisher = \"typo\"\n";
+  }
+  const auto bad_report = introspection::ValidateProject(*loaded);
+  EXPECT_TRUE(bad_report.HasErrors()) << bad_report.ToText();
+  const std::string text = bad_report.ToText();
+  EXPECT_NE(text.find("sentry_dsnn"), std::string::npos) << text;
+  EXPECT_NE(text.find("pubisher"), std::string::npos) << text;
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST(ProjectSettings, RejectsFutureAndNonIntegerLayoutVersion) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_future_layout_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+
+  const auto future = dir / "future.mproj";
+  {
+    std::ofstream out(future);
+    out << "[project]\nformat = 2\neditor_version = \"3.0.0\"\n"
+           "[project.props]\nname = \"Future\"\nlayout_version = 99\n";
+  }
+  std::string error;
+  EXPECT_EQ(Project::Load(future, &error), nullptr);
+  EXPECT_NE(error.find("layout_version 99"), std::string::npos) << error;
+  EXPECT_NE(error.find("upgrade"), std::string::npos) << error;
+
+  const auto non_int = dir / "non_int.mproj";
+  {
+    std::ofstream out(non_int);
+    out << "[project]\nformat = 2\neditor_version = \"1.0.1\"\n"
+           "[project.props]\nname = \"BadFloat\"\nlayout_version = 2.5\n";
+  }
+  error.clear();
+  EXPECT_EQ(Project::Load(non_int, &error), nullptr);
+  EXPECT_NE(error.find("invalid [project] layout_version"), std::string::npos)
+      << error;
 
   std::filesystem::remove_all(dir);
 }

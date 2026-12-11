@@ -56,11 +56,12 @@ use `res://` paths relative to that folder:
 ```text
 my_game/
   my_game.mproj          project settings (name, main map, [build] target)
-  maps/main.mmap         scene nodes and components (TOML format 2)
-  src/                   C++ gameplay behaviours and systems
-  system/                optional C++ editor extension modules
-  assets/                materials, physics materials, data assets (.masset)
-  ui/                    optional UI Toolkit documents (.uxml, .uss)
+  Content/
+    Maps/main.mmap       scene nodes and components (TOML format 2)
+    Materials/           materials, physics materials, data assets (.masset)
+    Interface/           optional UI Toolkit documents (.uxml, .uss)
+  Source/                C++ gameplay behaviours and systems
+  Extensions/            optional C++ editor extension modules
   .mercury/              generated CMake, build & schema cache (do not commit)
 ```
 
@@ -70,10 +71,10 @@ new projects include a `.gitignore` covering them.
 ## 3\. Write Your First C++ Script {#gs_script}
 
 In the Project Browser, click **+ Create &gt; Script...**, pick **C++ Behaviour**,
-and name it `Spinner` (or create `src/spinner.h` and `src/spinner.cc` manually):
+and name it `Spinner` (or create `Source/spinner.h` and `Source/spinner.cc` manually):
 
 ```cpp
-// src/spinner.h
+// Source/spinner.h
 #pragma once
 #include <scripting/behaviour.h>
 
@@ -98,7 +99,7 @@ class Spinner : public Mercury::Behaviour {
 ```
 
 ```cpp
-// src/spinner.cc
+// Source/spinner.cc
 #include "spinner.h"
 
 MERCURY_SCRIPT(Spinner);
@@ -126,7 +127,7 @@ directly from the terminal:
 
 ```sh
 ./build/release/bin/my_game my_game/my_game.mproj
-./build/release/bin/my_game my_game/my_game.mproj --map res://maps/level2.mmap
+./build/release/bin/my_game my_game/my_game.mproj --map res://Content/Maps/level2.mmap
 ```
 
 | Flag | Purpose |
@@ -145,7 +146,7 @@ Complete working projects live in `examples/`:
 - `examples/roll_a_ball` — 3D physics, generated Input Actions, and HUD.
 - `examples/monkey_ball` — 3D stage with hazards, collectibles, HUD, and pause menu.
 - `examples/breakout` &amp; `examples/space_invaders` — 2D collisions and spawning.
-- `examples/cpp_hello` — C++ `Behaviour`, `System`, `EventBus`, `AppHook`, `RenderHooks`, and an Editor Extension panel in `system/`.
+- `examples/cpp_hello` — C++ `Behaviour`, `System`, `EventBus`, `AppHook`, `RenderHooks`, and an Editor Extension panel in `Extensions/`.
 
 ---
 

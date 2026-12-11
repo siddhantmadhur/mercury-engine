@@ -125,9 +125,9 @@ fs::path ResolveCrashDir() {
   fs::path base;
 #if defined(_WIN32)
   if (const char* appdata = std::getenv("APPDATA"); appdata && appdata[0]) {
-    base = fs::path(appdata) / "mercury";
+    base = fs::path(appdata) / "Mercury";
   } else {
-    base = fs::temp_directory_path() / "mercury";
+    base = fs::temp_directory_path() / "Mercury";
   }
 #else
   if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0]) {
@@ -294,6 +294,10 @@ void PosixSignalHandler(int sig, siginfo_t* info, void* /*ucontext*/) {
 #endif
 
 void TerminateHandler() {
+  // Prevent PosixSignalHandler(SIGABRT) from writing a duplicate local crash
+  // report when std::abort() runs below.
+  GetCrashState().handling.store(true, std::memory_order_release);
+
   std::string detail = "unhandled C++ exception or std::terminate()";
   if (auto ex = std::current_exception()) {
     try {
@@ -306,6 +310,7 @@ void TerminateHandler() {
   }
   WriteReport("std::terminate", detail);
   if (Sentry::CaptureError("std::terminate", detail)) {
+    Sentry::EndSessionCrashed();
     Sentry::Flush(Sentry::kDefaultFlushTimeoutMs);
     // Avoid duplicate SIGABRT crash event from Sentry's inproc signal handler.
     Sentry::SuppressNextSignalCrash();
@@ -369,11 +374,15 @@ void SetContext(std::string_view project_name, std::string_view map_path) {
 
 void RecordBreadcrumb(std::string_view message) {
   auto& s = GetCrashState();
-  std::lock_guard lock(s.crumb_mutex);
-  const uint32_t idx = s.crumb_count.fetch_add(1, std::memory_order_relaxed);
-  auto& slot = s.crumbs[idx % kMaxBreadcrumbs];
-  CopyFixed(slot.data(), slot.size(), message);
-  Sentry::AddBreadcrumb("mercury", message);
+  {
+    std::lock_guard lock(s.crumb_mutex);
+    const uint32_t idx = s.crumb_count.fetch_add(1, std::memory_order_relaxed);
+    auto& slot = s.crumbs[idx % kMaxBreadcrumbs];
+    CopyFixed(slot.data(), slot.size(), message);
+  }
+  if (Sentry::IsInitialized() && Sentry::HasConsent()) {
+    Sentry::AddBreadcrumb("mercury", message);
+  }
 }
 
 fs::path WriteReport(std::string_view reason, std::string_view detail) {
@@ -487,8 +496,26 @@ std::vector<ReportInfo> ListReports(size_t max_count) {
 }
 
 bool HasUnreadReports() {
-  for (const auto& r : ListReports(10)) {
-    if (r.unread) return true;
+  const fs::path dir = ResolveCrashDir();
+  std::error_code ec;
+  if (!fs::exists(dir, ec)) return false;
+
+  const fs::path marker = dir / ".last_seen";
+  fs::file_time_type last_seen{};
+  bool has_marker = false;
+  if (fs::exists(marker, ec)) {
+    last_seen = fs::last_write_time(marker, ec);
+    has_marker = !ec;
+  }
+
+  for (const auto& de : fs::directory_iterator(dir, ec)) {
+    std::error_code item_ec;
+    if (!de.is_regular_file(item_ec) || item_ec) continue;
+    const auto name = de.path().filename().string();
+    if (!name.starts_with("crash_") || !name.ends_with(".txt")) continue;
+    if (!has_marker) return true;
+    const auto mtime = de.last_write_time(item_ec);
+    if (!item_ec && mtime > last_seen) return true;
   }
   return false;
 }

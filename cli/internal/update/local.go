@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"git.smadhur.dev/mercury/cli/internal/macospack"
@@ -196,17 +197,23 @@ func ResolveLocalVersion(repoRoot, explicitVersion string) (LocalVersionInfo, er
 		return info, nil
 	}
 
-	// If HEAD sits directly on a clean git tag, honor its normalized version.
-	if info.Tag != "" && !info.Dirty {
+	// If HEAD sits directly on a git tag, honor its normalized version even
+	// when the working tree is dirty (appending -dev.<sha>.dirty rather than
+	// falling back to CMakeLists.txt's base version).
+	base := ""
+	includeBranchSlug := true
+	if info.Tag != "" {
 		if norm := normalizeTag(info.Tag); validateLocalVersion(norm) == nil {
-			info.Version = norm
-			return info, nil
+			if !info.Dirty {
+				info.Version = norm
+				return info, nil
+			}
+			base = norm
+			includeBranchSlug = false
 		}
 	}
 
-	base := ""
-	includeBranchSlug := true
-	if strings.HasPrefix(info.Branch, "release/") {
+	if base == "" && strings.HasPrefix(info.Branch, "release/") {
 		cand := strings.TrimPrefix(info.Branch, "release/")
 		if semverBaseRe.MatchString(cand) {
 			base = cand
@@ -320,14 +327,29 @@ func RunLocal(opts LocalOptions) (Result, error) {
 	}
 
 	if !opts.SkipBuild {
-		if err := buildLocalTargets(repoRoot, buildDir, opts.Preset, usedPreset, verInfo.Version, components, opts); err != nil {
+		if err := buildLocalTargets(repoRoot, buildDir, opts.Preset, usedPreset, verInfo, components, opts); err != nil {
 			return Result{}, err
 		}
 	} else {
 		logf("Skipping CMake build (--skip-build); using %s", buildDir)
 	}
 
+	// Check the running-editor guard BEFORE mutating cli or sdk so a running
+	// editor never leaves a partially updated / version-skewed installation.
+	if hasComponent(components, "editor") {
+		guardOpts := Options{
+			Force:        opts.Force,
+			WaitPID:      opts.WaitPID,
+			WaitTimeout:  opts.WaitTimeout,
+			InstancesDir: opts.InstancesDir,
+		}
+		if err := ensureNoRunningEditor(guardOpts); err != nil {
+			return Result{}, fmt.Errorf("installing local editor: %w", err)
+		}
+	}
+
 	anyUpdated := false
+	installedSDKPath := ""
 	for _, comp := range components {
 		var rep ComponentReport
 		switch comp {
@@ -335,8 +357,11 @@ func RunLocal(opts LocalOptions) (Result, error) {
 			rep, err = installLocalCLI(buildDir, verInfo, opts)
 		case "sdk":
 			rep, err = installLocalSDK(buildDir, verInfo, opts)
+			if err == nil && rep.TargetPath != "" {
+				installedSDKPath = rep.TargetPath
+			}
 		case "editor":
-			rep, err = installLocalEditor(repoRoot, buildDir, verInfo, opts)
+			rep, err = installLocalEditor(repoRoot, buildDir, verInfo, installedSDKPath, opts)
 		}
 		if err != nil {
 			return Result{}, fmt.Errorf("installing local %s: %w", comp, err)
@@ -424,6 +449,15 @@ func resolveLocalEditorTargetPath(goos, appDir, detectedPath string) string {
 	return ""
 }
 
+func hasComponent(components []string, target string) bool {
+	for _, c := range components {
+		if c == target {
+			return true
+		}
+	}
+	return false
+}
+
 func cmakeTargetsForComponents(components []string) []string {
 	need := map[string]bool{}
 	for _, c := range components {
@@ -435,15 +469,92 @@ func cmakeTargetsForComponents(components []string) []string {
 		case "editor":
 			need["mercury_editor"] = true
 			need["mercury_player"] = true
+			need["mercury_materials_web"] = true
 		}
 	}
 	var targets []string
-	for _, t := range []string{"mercury_cli", "mercury_editor", "mercury_player"} {
+	for _, t := range []string{"mercury_cli", "mercury_editor", "mercury_player", "mercury_materials_web"} {
 		if need[t] {
 			targets = append(targets, t)
 		}
 	}
 	return targets
+}
+
+func normalizeCMakeBool(val string) string {
+	switch strings.ToUpper(strings.TrimSpace(val)) {
+	case "1", "ON", "YES", "TRUE", "Y":
+		return "ON"
+	case "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND":
+		return "OFF"
+	default:
+		return strings.ToUpper(strings.TrimSpace(val))
+	}
+}
+
+const localCommitStampFile = ".mercury-local-commit"
+
+func readLocalCommitStamp(buildDir string) string {
+	data, err := os.ReadFile(filepath.Join(buildDir, localCommitStampFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func writeLocalCommitStamp(buildDir, commit string) {
+	if commit == "" {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(buildDir, localCommitStampFile), []byte(commit+"\n"), 0o644)
+}
+
+func localNeedsReconfigure(buildDir, preset, ver, commit, buildEditorFlag, goos, minMacOS string) bool {
+	if _, err := os.Stat(filepath.Join(buildDir, "CMakeCache.txt")); err != nil {
+		return true
+	}
+	if cmakeCacheValue(buildDir, "MERCURY_RELEASE_TAG") != ver {
+		return true
+	}
+	if wantType := cmakeBuildTypeForPreset(preset); cmakeCacheValue(buildDir, "CMAKE_BUILD_TYPE") != wantType {
+		return true
+	}
+	if goos == "darwin" && minMacOS != "" && cmakeCacheValue(buildDir, "CMAKE_OSX_DEPLOYMENT_TARGET") != minMacOS {
+		return true
+	}
+	if cachedEditor := cmakeCacheValue(buildDir, "MERCURY_BUILD_EDITOR"); cachedEditor != "" {
+		if normalizeCMakeBool(cachedEditor) != normalizeCMakeBool(buildEditorFlag) {
+			return true
+		}
+	}
+	if commit != "" && readLocalCommitStamp(buildDir) != commit {
+		return true
+	}
+	return false
+}
+
+func buildLocalConfigureArgs(repoRoot, buildDir, preset string, usedPreset, existingCache bool, ver, buildEditorFlag, goos, minMacOS string) []string {
+	common := []string{
+		"-DMERCURY_RELEASE_TAG=" + ver,
+		"-DMERCURY_BUILD_EDITOR=" + buildEditorFlag,
+		"-DMERCURY_BUILD_TESTS=OFF",
+		"-DMERCURY_BUILD_EXAMPLES=OFF",
+	}
+	if goos == "darwin" && minMacOS != "" {
+		common = append(common, "-DCMAKE_OSX_DEPLOYMENT_TARGET="+minMacOS)
+	}
+	if !existingCache && usedPreset && fileExists(filepath.Join(repoRoot, "CMakePresets.json")) {
+		return append([]string{"--preset", preset}, common...)
+	}
+	args := []string{
+		"-S", repoRoot,
+		"-B", buildDir,
+		"-DCMAKE_BUILD_TYPE=" + cmakeBuildTypeForPreset(preset),
+	}
+	if !existingCache {
+		args = append(args, "-G", "Ninja")
+	}
+	return append(args, common...)
 }
 
 func cmakeCacheValue(buildDir, key string) string {
@@ -473,7 +584,7 @@ func cmakeBuildTypeForPreset(preset string) string {
 	}
 }
 
-func buildLocalTargets(repoRoot, buildDir, preset string, usedPreset bool, ver string, components []string, opts LocalOptions) error {
+func buildLocalTargets(repoRoot, buildDir, preset string, usedPreset bool, verInfo LocalVersionInfo, components []string, opts LocalOptions) error {
 	cmakeBin, err := exec.LookPath("cmake")
 	if err != nil {
 		return errors.New("cmake not found on PATH; install build tools with `mercury setup`")
@@ -515,38 +626,26 @@ func buildLocalTargets(repoRoot, buildDir, preset string, usedPreset bool, ver s
 		return nil
 	}
 
+	ver := verInfo.Version
+	buildEditorFlag := "OFF"
+	if hasComponent(components, "editor") {
+		buildEditorFlag = "ON"
+	}
+
 	cachePath := filepath.Join(buildDir, "CMakeCache.txt")
 	_, cacheErr := os.Stat(cachePath)
-	if cacheErr != nil {
-		logf("Configuring CMake build at %s (version %s)...", buildDir, ver)
-		if usedPreset && fileExists(filepath.Join(repoRoot, "CMakePresets.json")) {
-			cfgArgs := []string{"--preset", preset, "-DMERCURY_RELEASE_TAG=" + ver}
-			if opts.OS == "darwin" && opts.MinMacOS != "" {
-				cfgArgs = append(cfgArgs, "-DCMAKE_OSX_DEPLOYMENT_TARGET="+opts.MinMacOS)
-			}
-			if err := runCMake(repoRoot, cfgArgs...); err != nil {
-				return err
-			}
+	existingCache := cacheErr == nil
+	if !existingCache || localNeedsReconfigure(buildDir, preset, ver, verInfo.Commit, buildEditorFlag, opts.OS, opts.MinMacOS) {
+		if !existingCache {
+			logf("Configuring CMake build at %s (version %s)...", buildDir, ver)
 		} else {
-			cfgArgs := []string{
-				"-S", repoRoot,
-				"-B", buildDir,
-				"-G", "Ninja",
-				"-DCMAKE_BUILD_TYPE=" + cmakeBuildTypeForPreset(preset),
-				"-DMERCURY_RELEASE_TAG=" + ver,
-			}
-			if opts.OS == "darwin" && opts.MinMacOS != "" {
-				cfgArgs = append(cfgArgs, "-DCMAKE_OSX_DEPLOYMENT_TARGET="+opts.MinMacOS)
-			}
-			if err := runCMake(repoRoot, cfgArgs...); err != nil {
-				return err
-			}
+			logf("Reconfiguring CMake build at %s (version %s)...", buildDir, ver)
 		}
-	} else if cmakeCacheValue(buildDir, "MERCURY_RELEASE_TAG") != ver {
-		logf("Updating CMake version stamp in %s -> %s...", buildDir, ver)
-		if err := runCMake(repoRoot, "-S", repoRoot, "-B", buildDir, "-DMERCURY_RELEASE_TAG="+ver); err != nil {
+		cfgArgs := buildLocalConfigureArgs(repoRoot, buildDir, preset, usedPreset, existingCache, ver, buildEditorFlag, opts.OS, opts.MinMacOS)
+		if err := runCMake(repoRoot, cfgArgs...); err != nil {
 			return err
 		}
+		writeLocalCommitStamp(buildDir, verInfo.Commit)
 	}
 
 	logf("Building %s in %s...", strings.Join(targets, ", "), buildDir)
@@ -652,7 +751,41 @@ func installLocalSDK(buildDir string, verInfo LocalVersionInfo, opts LocalOption
 	return rep, nil
 }
 
-func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, opts LocalOptions) (ComponentReport, error) {
+func findLocalEditorIcon(repoRoot, existingApp string) string {
+	candidates := []string{
+		filepath.Join(repoRoot, "editor", "resources", "AppIcon.icns"),
+		filepath.Join(repoRoot, "editor", "resources", "icon.icns"),
+		filepath.Join(repoRoot, "editor", "resources", "icon.png"),
+		filepath.Join(repoRoot, "assets", "AppIcon.icns"),
+		filepath.Join(repoRoot, "assets", "icon.icns"),
+		filepath.Join(repoRoot, "assets", "icon.png"),
+		filepath.Join(repoRoot, "assets", "logo.png"),
+		filepath.Join(repoRoot, "docs", "logo.png"),
+	}
+	if existingApp != "" {
+		candidates = append(candidates, filepath.Join(existingApp, "Contents", "Resources", "AppIcon.icns"))
+	}
+	for _, c := range candidates {
+		if fileExists(c) {
+			return c
+		}
+	}
+	return ""
+}
+
+func makeStagingTempDir(targetPath string) (string, error) {
+	if targetPath != "" {
+		parent := filepath.Dir(targetPath)
+		if err := os.MkdirAll(parent, 0o755); err == nil {
+			if dir, err := os.MkdirTemp(parent, ".mercury-local-editor-*"); err == nil {
+				return dir, nil
+			}
+		}
+	}
+	return os.MkdirTemp("", "mercury-local-editor-*")
+}
+
+func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, prebuiltSDKDir string, opts LocalOptions) (ComponentReport, error) {
 	curVer, detectedPath := DetectInstalledEditorVersion(opts.OS, opts.AppDir)
 	rep := ComponentReport{
 		Component:      "editor",
@@ -670,29 +803,36 @@ func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, opt
 		InstancesDir: opts.InstancesDir,
 	}
 
-	tmpDir, err := os.MkdirTemp("", "mercury-local-editor-*")
-	if err != nil {
-		return rep, err
-	}
-	defer os.RemoveAll(tmpDir)
-
 	if opts.OS == "darwin" {
+		destApp := resolveLocalEditorTargetPath(opts.OS, opts.AppDir, detectedPath)
+		tmpDir, err := makeStagingTempDir(destApp)
+		if err != nil {
+			return rep, err
+		}
+		defer os.RemoveAll(tmpDir)
+
+		iconPath := opts.IconPath
+		if iconPath == "" && !opts.NoDefaultIcon {
+			iconPath = findLocalEditorIcon(repoRoot, destApp)
+		}
+
 		packRes, err := macospack.Package(macospack.Options{
-			Target:        "editor",
-			RepoRoot:      repoRoot,
-			BuildDir:      buildDir,
-			OutputDir:     tmpDir,
-			Version:       verInfo.Version,
-			MinMacOS:      opts.MinMacOS,
-			IconPath:      opts.IconPath,
-			NoDefaultIcon: opts.NoDefaultIcon,
-			Identity:      opts.Identity,
-			NoSign:        opts.NoSign,
-			SkipBuild:     true,
-			StripSDK:      opts.StripSDK,
-			Zip:           false,
-			Verbose:       opts.Verbose,
-			LogFn:         opts.LogFn,
+			Target:         "editor",
+			RepoRoot:       repoRoot,
+			BuildDir:       buildDir,
+			OutputDir:      tmpDir,
+			Version:        verInfo.Version,
+			MinMacOS:       opts.MinMacOS,
+			IconPath:       iconPath,
+			NoDefaultIcon:  true, // never block --local on live GitLab API calls
+			Identity:       opts.Identity,
+			NoSign:         opts.NoSign,
+			SkipBuild:      true,
+			PrebuiltSDKDir: prebuiltSDKDir,
+			StripSDK:       opts.StripSDK,
+			Zip:            false,
+			Verbose:        opts.Verbose,
+			LogFn:          opts.LogFn,
 		})
 		if err != nil {
 			return rep, err
@@ -702,7 +842,6 @@ func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, opt
 			return rep, err
 		}
 
-		destApp := resolveLocalEditorTargetPath(opts.OS, opts.AppDir, detectedPath)
 		if err := replaceDirAtomically(destApp, packRes.AppDir); err != nil {
 			if errors.Is(err, os.ErrPermission) {
 				return rep, fmt.Errorf("install %s: %w (try --app-dir ~/Applications)", destApp, err)
@@ -714,8 +853,18 @@ func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, opt
 		return rep, nil
 	}
 
+	destDir := resolveLocalEditorTargetPath(opts.OS, opts.AppDir, detectedPath)
+	if destDir == "" {
+		return rep, errors.New("could not determine editor install directory; pass --app-dir <path>")
+	}
+	tmpDir, err := makeStagingTempDir(destDir)
+	if err != nil {
+		return rep, err
+	}
+	defer os.RemoveAll(tmpDir)
+
 	stageDir := filepath.Join(tmpDir, "mercury-editor")
-	if err := stageLocalEditorDir(repoRoot, buildDir, stageDir, verInfo, opts); err != nil {
+	if err := stageLocalEditorDir(repoRoot, buildDir, stageDir, prebuiltSDKDir, verInfo, opts); err != nil {
 		return rep, err
 	}
 
@@ -723,10 +872,6 @@ func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, opt
 		return rep, err
 	}
 
-	destDir := resolveLocalEditorTargetPath(opts.OS, opts.AppDir, detectedPath)
-	if destDir == "" {
-		return rep, errors.New("could not determine editor install directory; pass --app-dir <path>")
-	}
 	if err := replaceDirAtomically(destDir, stageDir); err != nil {
 		return rep, err
 	}
@@ -737,7 +882,7 @@ func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, opt
 
 // stageLocalEditorDir assembles a self-contained non-macOS editor directory
 // matching the CI release layout (binaries, materials, ui, web, sdk, version.json).
-func stageLocalEditorDir(repoRoot, buildDir, stageDir string, verInfo LocalVersionInfo, opts LocalOptions) error {
+func stageLocalEditorDir(repoRoot, buildDir, stageDir, prebuiltSDKDir string, verInfo LocalVersionInfo, opts LocalOptions) error {
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return err
 	}
@@ -793,7 +938,22 @@ func stageLocalEditorDir(repoRoot, buildDir, stageDir string, verInfo LocalVersi
 		}
 	}
 
-	if fileExists(filepath.Join(buildDir, "CMakeCache.txt")) {
+	if prebuiltSDKDir != "" && dirExists(prebuiltSDKDir) {
+		sdkDest := filepath.Join(stageDir, "sdk")
+		if err := copyTree(prebuiltSDKDir, sdkDest); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(sdkDest, "sdk-manifest.json"))
+		sdkBinDir := filepath.Join(sdkDest, "bin")
+		if !fileExists(filepath.Join(sdkBinDir, playerName)) {
+			if err := os.MkdirAll(sdkBinDir, 0o755); err != nil {
+				return err
+			}
+			if err := copySingleFile(playerSrc, filepath.Join(sdkBinDir, playerName), 0o755); err != nil {
+				return err
+			}
+		}
+	} else if fileExists(filepath.Join(buildDir, "CMakeCache.txt")) {
 		cmakeBin, err := exec.LookPath("cmake")
 		if err != nil {
 			return errors.New("cmake not found on PATH; cannot install bundled SDK")
@@ -828,13 +988,53 @@ func stripLocalArchives(libDir string) error {
 	if err != nil {
 		return err
 	}
-	sort.Strings(archives)
-	for _, a := range archives {
-		if out, err := exec.Command(stripBin, "-S", a).CombinedOutput(); err != nil {
-			return fmt.Errorf("strip %s: %w\n%s", a, err, string(out))
-		}
+	if len(archives) == 0 {
+		return nil
 	}
-	return nil
+	sort.Strings(archives)
+
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(archives) {
+		workers = len(archives)
+	}
+	jobs := make(chan string, len(archives))
+	for _, a := range archives {
+		jobs <- a
+	}
+	close(jobs)
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for a := range jobs {
+				errMu.Lock()
+				failed := firstErr != nil
+				errMu.Unlock()
+				if failed {
+					return
+				}
+				if out, err := exec.Command(stripBin, "-S", a).CombinedOutput(); err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("strip %s: %w\n%s", a, err, string(out))
+					}
+					errMu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func writeLocalVersionJSON(dir string, verInfo LocalVersionInfo) error {

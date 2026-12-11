@@ -59,7 +59,7 @@ option(MERCURY_ENABLE_PCH "Enable precompiled headers for faster C++ builds" ON)
 # present (e.g. release/1.0 or 1.0-rc.1). Extension compatibility compares
 # major.minor, so pre-release/tag suffixes never reject a module.
 set(MERCURY_RELEASE_TAG "" CACHE STRING
-        "Optional release tag override (used on Release builds)")
+        "Optional release tag override (stamps version on any build type)")
 include(cmake/MercuryVersion.cmake)
 mercury_resolve_version("${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_VERSION}"
         "${CMAKE_BUILD_TYPE}" MERCURY_VERSION_STRING MERCURY_VERSION_TAG
@@ -487,6 +487,9 @@ if (MERCURY_BUILD_EDITOR)
 
     add_executable(mercury_editor editor/main.cc)
     add_dependencies(mercury_editor mercury_player)
+    if (TARGET mercury_materials_web)
+        add_dependencies(mercury_editor mercury_materials_web)
+    endif ()
     target_link_libraries(mercury_editor PRIVATE mercury_editor_lib)
     mercury_link_rpc_tools(mercury_editor)
     mercury_link_rust(mercury_editor)
@@ -994,64 +997,75 @@ if (EMSCRIPTEN)
             libzstd.a
             libmercury_rust.a)
 else ()
+    set(_MERCURY_LIB_PRE "${CMAKE_STATIC_LIBRARY_PREFIX}")
+    set(_MERCURY_LIB_SUF "${CMAKE_STATIC_LIBRARY_SUFFIX}")
     if (UNIX AND NOT APPLE)
         set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE
-                libmercury_rust.a
-                libmercury.a)
+                "${_MERCURY_LIB_PRE}mercury_rust${_MERCURY_LIB_SUF}"
+                "${_MERCURY_LIB_PRE}mercury${_MERCURY_LIB_SUF}")
         set(MERCURY_SDK_TRAILING_RUST "")
     else ()
         set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE "")
-        set(MERCURY_SDK_TRAILING_RUST libmercury_rust.a)
+        set(MERCURY_SDK_TRAILING_RUST
+                "${_MERCURY_LIB_PRE}mercury_rust${_MERCURY_LIB_SUF}")
     endif ()
     set(MERCURY_SDK_SENTRY_ARCHIVE "")
     if (TARGET sentry)
-        list(APPEND MERCURY_SDK_SENTRY_ARCHIVE libsentry.a)
+        list(APPEND MERCURY_SDK_SENTRY_ARCHIVE
+                "${_MERCURY_LIB_PRE}sentry${_MERCURY_LIB_SUF}")
         if (TARGET unwind)
-            list(APPEND MERCURY_SDK_SENTRY_ARCHIVE libunwind.a)
+            list(APPEND MERCURY_SDK_SENTRY_ARCHIVE
+                    "${_MERCURY_LIB_PRE}unwind${_MERCURY_LIB_SUF}")
         endif ()
     endif ()
     set(MERCURY_SDK_LIBRARY_NAMES
-            libmercury.a
+            "${_MERCURY_LIB_PRE}mercury${_MERCURY_LIB_SUF}"
             ${MERCURY_SDK_RUST_AND_MERCURY_CYCLE}
             ${MERCURY_SDK_SENTRY_ARCHIVE}
-            libmercury_jolt.a
-            libmercury_meshoptimizer.a
-            libmercury_miniaudio.a
-            libtinyxml2.a
-            libmercury_yoga.a
-            libassimp.a
-            libzlibstatic.a
-            libglfw3.a
-            libfilament.a
-            libbackend.a
-            libbluevk.a
-            libfilaflat.a
-            libfilabridge.a
-            libfilament-iblprefilter.a
-            libgeometry.a
-            libibl.a
-            libimage.a
-            libsmol-v.a
-            libutils.a
-            libzstd.a
+            "${_MERCURY_LIB_PRE}mercury_jolt${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}mercury_meshoptimizer${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}mercury_miniaudio${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}tinyxml2${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}mercury_yoga${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}assimp${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}zlibstatic${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}glfw3${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}filament${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}backend${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}bluevk${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}filaflat${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}filabridge${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}filament-iblprefilter${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}geometry${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}ibl${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}image${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}smol-v${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}utils${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}zstd${_MERCURY_LIB_SUF}"
             ${MERCURY_SDK_TRAILING_RUST})
 endif ()
 
 # Archives that Filament builds in its own tree; everything else is in
 # ${CMAKE_BINARY_DIR}/lib.
+set(_MERCURY_FILAMENT_PRE "${CMAKE_STATIC_LIBRARY_PREFIX}")
+set(_MERCURY_FILAMENT_SUF "${CMAKE_STATIC_LIBRARY_SUFFIX}")
+if (EMSCRIPTEN)
+    set(_MERCURY_FILAMENT_PRE "lib")
+    set(_MERCURY_FILAMENT_SUF ".a")
+endif ()
 set(MERCURY_FILAMENT_SDK_ARCHIVES
-        libfilament.a
-        libbackend.a
-        libbluevk.a
-        libfilaflat.a
-        libfilabridge.a
-        libfilament-iblprefilter.a
-        libgeometry.a
-        libibl.a
-        libimage.a
-        libsmol-v.a
-        libutils.a
-        libzstd.a)
+        "${_MERCURY_FILAMENT_PRE}filament${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}backend${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}bluevk${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}filaflat${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}filabridge${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}filament-iblprefilter${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}geometry${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}ibl${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}image${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}smol-v${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}utils${_MERCURY_FILAMENT_SUF}"
+        "${_MERCURY_FILAMENT_PRE}zstd${_MERCURY_FILAMENT_SUF}")
 
 # Static archives. Install only MERCURY_SDK_LIBRARY_NAMES so editor-only,
 # test, stale, and Filament build-tool archives stay out of the SDK.
@@ -1152,33 +1166,52 @@ foreach (NAME ${MERCURY_SDK_LIBRARY_NAMES})
     list(APPEND MERCURY_DEV_SDK_LIBRARIES "${ARCHIVE}")
 endforeach ()
 
-file(WRITE "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
-        "# Generated for this engine build tree; do not edit.\n"
-        "# The editor passes -DMercury_DIR=<this folder> to project builds.\n")
-file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
-        "set(Mercury_INCLUDE_DIRS\n")
+set(_MERCURY_DEV_SDK_CONTENT
+        "# Generated for this engine build tree; do not edit.\n# The editor passes -DMercury_DIR=<this folder> to project builds.\nset(Mercury_INCLUDE_DIRS\n")
 foreach (DIR ${MERCURY_DEV_SDK_INCLUDE_DIRS})
-    file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake" "  \"${DIR}\"\n")
+    file(TO_CMAKE_PATH "${DIR}" _DIR_CMAKE)
+    string(REPLACE "\\" "\\\\" _DIR_CMAKE "${_DIR_CMAKE}")
+    string(REPLACE "\"" "\\\"" _DIR_CMAKE "${_DIR_CMAKE}")
+    string(APPEND _MERCURY_DEV_SDK_CONTENT "  \"${_DIR_CMAKE}\"\n")
 endforeach ()
-file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
-        ")\nset(Mercury_LIBRARIES\n")
+string(APPEND _MERCURY_DEV_SDK_CONTENT ")\nset(Mercury_LIBRARIES\n")
 foreach (LIB ${MERCURY_DEV_SDK_LIBRARIES})
-    file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake" "  \"${LIB}\"\n")
+    file(TO_CMAKE_PATH "${LIB}" _LIB_CMAKE)
+    string(REPLACE "\\" "\\\\" _LIB_CMAKE "${_LIB_CMAKE}")
+    string(REPLACE "\"" "\\\"" _LIB_CMAKE "${_LIB_CMAKE}")
+    string(APPEND _MERCURY_DEV_SDK_CONTENT "  \"${_LIB_CMAKE}\"\n")
 endforeach ()
-file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake" ")\n")
+string(APPEND _MERCURY_DEV_SDK_CONTENT ")\n")
 if (NOT EMSCRIPTEN)
-    file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
+    string(APPEND _MERCURY_DEV_SDK_CONTENT
             "include(CMakeFindDependencyMacro)\n"
             "find_dependency(Threads)\n"
             "find_dependency(Vulkan)\n")
     if (UNIX)
-        file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
+        string(APPEND _MERCURY_DEV_SDK_CONTENT
                 "find_dependency(CURL)\n")
     endif ()
 endif ()
-file(APPEND "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake"
-        "include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryWeb.cmake\")\n"
-        "include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryGameSdk.cmake\")\n")
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" _MERCURY_SOURCE_DIR_CMAKE)
+string(REPLACE "\\" "\\\\" _MERCURY_SOURCE_DIR_CMAKE "${_MERCURY_SOURCE_DIR_CMAKE}")
+string(REPLACE "\"" "\\\"" _MERCURY_SOURCE_DIR_CMAKE "${_MERCURY_SOURCE_DIR_CMAKE}")
+string(APPEND _MERCURY_DEV_SDK_CONTENT
+        "include(\"${_MERCURY_SOURCE_DIR_CMAKE}/cmake/MercuryWeb.cmake\")\n"
+        "include(\"${_MERCURY_SOURCE_DIR_CMAKE}/cmake/MercuryGameSdk.cmake\")\n")
+
+# Write only when content changes so engine reconfigures do not bump
+# MercuryConfig.cmake's mtime and trigger unnecessary project reconfigures.
+set(_MERCURY_DEV_SDK_CONFIG "${MERCURY_DEV_SDK_DIR}/MercuryConfig.cmake")
+set(_MERCURY_WRITE_DEV_SDK TRUE)
+if (EXISTS "${_MERCURY_DEV_SDK_CONFIG}")
+    file(READ "${_MERCURY_DEV_SDK_CONFIG}" _MERCURY_EXISTING_DEV_SDK)
+    if ("${_MERCURY_EXISTING_DEV_SDK}" STREQUAL "${_MERCURY_DEV_SDK_CONTENT}")
+        set(_MERCURY_WRITE_DEV_SDK FALSE)
+    endif ()
+endif ()
+if (_MERCURY_WRITE_DEV_SDK)
+    file(WRITE "${_MERCURY_DEV_SDK_CONFIG}" "${_MERCURY_DEV_SDK_CONTENT}")
+endif ()
 
 # --------------------------------------------------------------------------
 # Developer convenience

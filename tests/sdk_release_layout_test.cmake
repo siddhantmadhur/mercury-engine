@@ -45,7 +45,7 @@ if (EXISTS "${SDK_DIR}/examples")
     message(FATAL_ERROR "sdk/examples must not be installed")
 endif ()
 
-file(GLOB ACTUAL_ARCHIVES "${SDK_DIR}/lib/*.a")
+file(GLOB ACTUAL_ARCHIVES "${SDK_DIR}/lib/*.a" "${SDK_DIR}/lib/*.lib")
 set(ACTUAL_NAMES "")
 foreach (ARCHIVE ${ACTUAL_ARCHIVES})
     get_filename_component(NAME "${ARCHIVE}" NAME)
@@ -149,6 +149,101 @@ endif ()
 if (NOT EXISTS "${NATIVE_EXE}")
     message(FATAL_ERROR "tiny_game executable missing at ${NATIVE_EXE}")
 endif ()
+
+# ---------------------------------------------------------------------------
+# 2b. Configure, compile, and link a layout v2 (Source/) game against the SDK,
+#     and verify paths containing glob brackets ('[' / ']') configure cleanly.
+# ---------------------------------------------------------------------------
+set(TINY_GAME_V2 "${WORK}/tiny_game_v2")
+set(TINY_GAME_V2_CMAKE "${TINY_GAME_V2}/.mercury/cmake")
+file(MAKE_DIRECTORY "${TINY_GAME_V2}/Source" "${TINY_GAME_V2_CMAKE}")
+file(WRITE "${TINY_GAME_V2}/tiny_game_v2.mproj" [=[
+[project]
+format = 2
+editor_version = "1.0.1"
+
+[project.props]
+name = "Tiny Game V2"
+layout_version = 2
+
+[[build]]
+[build.props]
+target = "tiny_game_v2"
+]=])
+file(WRITE "${TINY_GAME_V2}/Source/spin.cc" [=[
+#include "scripting/behaviour.h"
+
+class TinySpinV2 : public Mercury::Behaviour {
+ public:
+  void OnFrame(double) override {}
+};
+
+MERCURY_SCRIPT(TinySpinV2);
+]=])
+file(WRITE "${TINY_GAME_V2_CMAKE}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(tiny_game_v2 LANGUAGES C CXX)
+find_package(Mercury CONFIG REQUIRED)
+mercury_add_game(tiny_game_v2 PROJECT "@TINY_GAME_V2@")
+]=])
+configure_file("${TINY_GAME_V2_CMAKE}/CMakeLists.txt"
+        "${TINY_GAME_V2_CMAKE}/CMakeLists.txt" @ONLY)
+
+set(NATIVE_V2_BUILD "${WORK}/build-native-v2")
+run_checked("configure layout v2 tiny_game_v2 against installed native SDK"
+        "${CMAKE_COMMAND}" -S "${TINY_GAME_V2_CMAKE}" -B "${NATIVE_V2_BUILD}"
+        -G "${MERCURY_GENERATOR}"
+        -DCMAKE_BUILD_TYPE=Release
+        "-DMercury_DIR=${SDK_DIR}/cmake"
+        ${NATIVE_EXTRA})
+run_checked("build layout v2 tiny_game_v2 against installed native SDK"
+        "${CMAKE_COMMAND}" --build "${NATIVE_V2_BUILD}" --target tiny_game_v2)
+set(NATIVE_V2_EXE "${NATIVE_V2_BUILD}/bin/tiny_game_v2")
+if (CMAKE_HOST_WIN32)
+    set(NATIVE_V2_EXE "${NATIVE_V2_BUILD}/bin/tiny_game_v2.exe")
+endif ()
+if (NOT EXISTS "${NATIVE_V2_EXE}")
+    message(FATAL_ERROR "tiny_game_v2 executable missing at ${NATIVE_V2_EXE}")
+endif ()
+
+set(BRACKET_GAME "${WORK}/[Jam] Bracket Game")
+set(BRACKET_GAME_CMAKE "${BRACKET_GAME}/.mercury/cmake")
+file(MAKE_DIRECTORY "${BRACKET_GAME}/Source" "${BRACKET_GAME_CMAKE}")
+file(WRITE "${BRACKET_GAME}/bracket.mproj" [=[
+[project]
+format = 2
+editor_version = "1.0.1"
+
+[project.props]
+name = "Bracket Game"
+layout_version = 2
+
+[[build]]
+[build.props]
+target = "bracket_game"
+]=])
+file(WRITE "${BRACKET_GAME}/Source/spin.cc" [=[
+#include "scripting/behaviour.h"
+class BracketSpin : public Mercury::Behaviour {
+ public:
+  void OnFrame(double) override {}
+};
+MERCURY_SCRIPT(BracketSpin);
+]=])
+file(WRITE "${BRACKET_GAME_CMAKE}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(bracket_game LANGUAGES C CXX)
+find_package(Mercury CONFIG REQUIRED)
+mercury_add_game(bracket_game PROJECT "@BRACKET_GAME@")
+]=])
+configure_file("${BRACKET_GAME_CMAKE}/CMakeLists.txt"
+        "${BRACKET_GAME_CMAKE}/CMakeLists.txt" @ONLY)
+run_checked("configure game in bracketed path against installed native SDK"
+        "${CMAKE_COMMAND}" -S "${BRACKET_GAME_CMAKE}" -B "${WORK}/build-bracket"
+        -G "${MERCURY_GENERATOR}"
+        -DCMAKE_BUILD_TYPE=Release
+        "-DMercury_DIR=${SDK_DIR}/cmake"
+        ${NATIVE_EXTRA})
 
 # ---------------------------------------------------------------------------
 # 3. Verify sibling sdk-web resolves ../sdk/include and omits include-glfw.

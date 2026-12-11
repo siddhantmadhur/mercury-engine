@@ -310,12 +310,16 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
           game_name.empty()
               ? (std::string("mercury-player@") + MERCURY_VERSION_STRING)
               : (game_name + "@" + game_ver);
-      sentry_cfg.environment =
-          Sentry::ResolveEnvironment({}, MERCURY_VERSION_STRING);
+      const std::string env_version =
+          game_ver.empty() ? std::string(MERCURY_VERSION_STRING) : game_ver;
+      sentry_cfg.environment = Sentry::ResolveEnvironment({}, env_version);
       sentry_cfg.app_name = "mercury_player";
       sentry_cfg.component = "player";
-      sentry_cfg.database_path =
-          CrashReporter::CrashDirectory().parent_path() / "sentry" / "player";
+      std::string game_id = project->GetPackageBundleId();
+      if (game_id.empty()) game_id = game_name;
+      sentry_cfg.database_path = Sentry::GameDatabasePath(
+          CrashReporter::CrashDirectory().parent_path() / "sentry" / "player",
+          game_id, effective_dsn);
       sentry_cfg.consent_given = true;
       if (Sentry::Init(sentry_cfg)) {
         Sentry::SetTag("game_name", game_name);

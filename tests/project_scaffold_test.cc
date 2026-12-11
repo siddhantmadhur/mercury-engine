@@ -49,7 +49,8 @@ TEST(ProjectScaffold, WritesManagedCmakeAndClangdWithoutRootCmakeFiles) {
   ASSERT_TRUE(project);
   ASSERT_TRUE(project->SetBuildDefines({"ENABLE_HUD=1", "DEMO_MODE"}));
   ASSERT_TRUE(project->SetBuildIncludeDirs({"third_party/foo/include"}));
-  ASSERT_TRUE(project->SetBuildLibraries({"enet", "z"}));
+  ASSERT_TRUE(project->SetBuildLibraries(
+      {"enet", "z", "Foo::Bar", "third_party/enet/libenet.a", "local.lib"}));
   ASSERT_TRUE(project->Save());
 
   EditorUI::ScaffoldProject(*project);
@@ -75,6 +76,13 @@ TEST(ProjectScaffold, WritesManagedCmakeAndClangdWithoutRootCmakeFiles) {
       << cmake;
   EXPECT_NE(cmake.find("\"enet\""), std::string::npos) << cmake;
   EXPECT_NE(cmake.find("\"z\""), std::string::npos) << cmake;
+  EXPECT_NE(cmake.find("\"Foo::Bar\""), std::string::npos) << cmake;
+  EXPECT_NE(cmake.find("\"${MERCURY_PROJECT_DIR}/third_party/enet/libenet.a\""),
+            std::string::npos)
+      << cmake;
+  EXPECT_NE(cmake.find("\"${MERCURY_PROJECT_DIR}/local.lib\""),
+            std::string::npos)
+      << cmake;
 
   const std::string clangd = Read(root / ".clangd");
   EXPECT_NE(clangd.find("CompilationDatabase: .mercury/build/debug"),
@@ -95,21 +103,26 @@ TEST(ProjectScaffold, WritesManagedCmakeAndClangdWithoutRootCmakeFiles) {
         << "missing " << dir << " in .clangd";
   }
 
-  // Re-scaffolding with unchanged settings preserves the CMakeLists mtime so
-  // CMake does not reconfigure unnecessarily.
+  // Re-scaffolding with unchanged settings preserves both CMakeLists.txt and
+  // .clangd mtimes so CMake and clangd do not reload unnecessarily.
+  const fs::path clangd_file = root / ".clangd";
   const auto past =
       fs::last_write_time(managed_cmake) - std::chrono::seconds(30);
   fs::last_write_time(managed_cmake, past);
+  fs::last_write_time(clangd_file, past);
   EditorUI::ScaffoldProject(*project);
   EXPECT_EQ(fs::last_write_time(managed_cmake), past);
+  EXPECT_EQ(fs::last_write_time(clangd_file), past);
 
-  // Changing a [build] setting regenerates .mercury/cmake/CMakeLists.txt.
+  // Changing a [build] setting regenerates both .mercury/cmake/CMakeLists.txt
+  // and .clangd.
   ASSERT_TRUE(project->SetBuildDefines({"ENABLE_HUD=2"}));
   EditorUI::ScaffoldProject(*project);
   const std::string updated_cmake = Read(managed_cmake);
   EXPECT_NE(updated_cmake.find("ENABLE_HUD=2"), std::string::npos)
       << updated_cmake;
   EXPECT_GT(fs::last_write_time(managed_cmake), past);
+  EXPECT_GT(fs::last_write_time(clangd_file), past);
 
   // A leftover root CMakeLists.txt is detected by HasLegacyProjectCMakeLists
   // and never touched or overwritten.

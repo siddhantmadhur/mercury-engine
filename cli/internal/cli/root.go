@@ -46,6 +46,7 @@ type ToolError struct {
 	Message     string
 	Suggestion  string
 	AlreadyJSON bool
+	Err         error
 }
 
 func (e *ToolError) Error() string {
@@ -54,6 +55,8 @@ func (e *ToolError) Error() string {
 	}
 	return e.Message
 }
+
+func (e *ToolError) Unwrap() error { return e.Err }
 
 // UsageError wraps CLI flag/argument usage errors so telemetry filters out
 // user typos instead of reporting them as bugs.
@@ -86,11 +89,12 @@ func IsUsageError(err error) bool {
 		"unknown flag: ",
 		"unknown shorthand flag: ",
 		"flag needs an argument: ",
-		"invalid argument ",
+		"required flag(s) ",
 		"accepts ",
 		"requires at least ",
 		"requires at most ",
-		"expected ",
+		"if any flags in the group ",
+		"at least one of the flags in the group ",
 	} {
 		if strings.HasPrefix(msg, prefix) {
 			return true

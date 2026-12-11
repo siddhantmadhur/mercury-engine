@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -244,6 +245,124 @@ TEST(GitVcsSecurityTest, RejectsTraversalAndFlagInjection) {
   EXPECT_FALSE(VcsIsSafeArgToken("bad name"));
   EXPECT_TRUE(VcsIsSafeArgToken("feature/git-vcs-panel"));
   EXPECT_TRUE(VcsIsSafeArgToken("origin"));
+
+#if !defined(_WIN32)
+  // Reject leaf symlinks and directory symlinks escaping project root.
+  const fs::path ext_dir = MakeTempDir("mercury_git_ext");
+  const fs::path secret_file = ext_dir / "secret.txt";
+  ASSERT_TRUE(os::WriteFileAtomic(secret_file, "TOP_SECRET_KEY\n"));
+  std::error_code ec;
+  fs::create_symlink(secret_file, root / "leak.txt", ec);
+  ASSERT_FALSE(ec);
+  fs::create_directory_symlink(ext_dir, root / "symdir", ec);
+  ASSERT_FALSE(ec);
+
+  EXPECT_TRUE(VcsResolveProjectFile(root, "leak.txt").empty());
+  EXPECT_TRUE(VcsResolveProjectFile(root, "symdir/secret.txt").empty());
+
+  auto project = Project::Create(root / "game.mproj", "SymlinkTest");
+  ASSERT_TRUE(project);
+  Console console;
+  EditorSettings settings;
+  GitVcs git(console, settings);
+  git.SetProject(project, /*auto_refresh=*/false);
+  git.ShowDiff(VcsChange{'?', "", "leak.txt", "", VcsSection::kUntracked});
+  ASSERT_FALSE(git.DiffLines().empty());
+  for (const auto& line : git.DiffLines()) {
+    EXPECT_EQ(line.find("TOP_SECRET_KEY"), std::string::npos);
+  }
+  RemoveDir(ext_dir);
+#endif
+
+  RemoveDir(root);
+}
+
+TEST(GitVcsSecurityTest,
+     LoreInitializeRejectsFlagInjectionBeforeWritingIgnore) {
+  const fs::path root = MakeTempDir("mercury_lore_sec");
+  auto project = Project::Create(root / "game.mproj", "LoreSecTest");
+  ASSERT_TRUE(project);
+
+  Console console;
+  EditorSettings settings;
+  LoreVcs lore(console, settings);
+  lore.SetProject(project, /*auto_refresh=*/false);
+
+  lore.Initialize("--upload-pack=evil", "myrepo");
+  EXPECT_FALSE(fs::exists(root / ".loreignore"));
+  EXPECT_FALSE(lore.IsBusy());
+  EXPECT_FALSE(lore.LastError().empty());
+
+  lore.ClearError();
+  lore.Initialize("lore://127.0.0.1:41337", "--evil-flag");
+  EXPECT_FALSE(fs::exists(root / ".loreignore"));
+  EXPECT_FALSE(lore.IsBusy());
+  EXPECT_FALSE(lore.LastError().empty());
+
+  lore.ClearError();
+  lore.Initialize("lore://127.0.0.1:41337", "../escape");
+  EXPECT_FALSE(fs::exists(root / ".loreignore"));
+  EXPECT_FALSE(lore.IsBusy());
+  EXPECT_FALSE(lore.LastError().empty());
+
+  RemoveDir(root);
+}
+
+TEST(VcsManagerTest, GatesAutoRefreshOnUntrustedProjectAndBlocksLfsAlias) {
+  const fs::path root = MakeTempDir("mercury_vcs_trust");
+  auto project = Project::Create(root / "game.mproj", "VcsTrustTest");
+  ASSERT_TRUE(project);
+  ASSERT_TRUE(RunGitSync(root, {"init", "-b", "main"}));
+
+  const fs::path alias_marker = root / "alias_lfs_ran.marker";
+  const fs::path fsm_marker = root / "fsm_ran.marker";
+  const fs::path cfg_path = root / ".git" / "config";
+  auto cfg = os::ReadText(cfg_path);
+  ASSERT_TRUE(cfg.has_value());
+  std::string poisoned = *cfg + "\n[alias]\n\tlfs = !sh -c 'touch \"" +
+                         alias_marker.string() +
+                         "\"'\n[core]\n\tfsmonitor = sh -c 'touch \"" +
+                         fsm_marker.string() + "\"'\n";
+  ASSERT_TRUE(os::WriteFileAtomic(cfg_path, poisoned));
+
+  Console console;
+  EditorSettings settings;
+  VcsManager mgr(console, settings);
+  mgr.RegisterBackend(std::make_unique<GitVcs>(console, settings));
+  mgr.RegisterBackend(std::make_unique<LoreVcs>(console, settings));
+
+  // Untrusted project: detected as Git, but never auto-refreshes or runs git.
+  mgr.SetProject(project);
+  ASSERT_NE(mgr.Active(), nullptr);
+  EXPECT_EQ(mgr.Active()->Id(), "git");
+  EXPECT_FALSE(mgr.IsProjectTrustedForVcs());
+  EXPECT_FALSE(mgr.Active()->IsBusy());
+  EXPECT_FALSE(mgr.Active()->IsLoaded());
+  for (int i = 0; i < 10; ++i) {
+    mgr.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(mgr.Active()->IsLoaded());
+  std::error_code ec;
+  EXPECT_FALSE(fs::exists(alias_marker, ec));
+  EXPECT_FALSE(fs::exists(fsm_marker, ec));
+
+  // Once trusted, VCS refreshes cleanly without triggering fsmonitor or alias.
+  settings.SetProjectTrusted(root, true);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < deadline) {
+    mgr.Update();
+    if (mgr.Active()->IsLoaded() && !mgr.Active()->IsBusy()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(mgr.IsProjectTrustedForVcs());
+  EXPECT_TRUE(mgr.Active()->IsLoaded());
+  EXPECT_FALSE(fs::exists(alias_marker, ec));
+  EXPECT_FALSE(fs::exists(fsm_marker, ec));
+
+  mgr.CancelPending();
+  mgr.SetProject(nullptr);
   RemoveDir(root);
 }
 
@@ -662,4 +781,182 @@ TEST_F(GitVcsIntegrationTest, DetectsParentRepositoryAndBlocksNestedInit) {
   PumpUntilIdle(*git_);
   EXPECT_FALSE(fs::exists(nested_dir / ".git", ec))
       << "InitializeGit must refuse to create a nested .git repository";
+}
+
+TEST_F(GitVcsIntegrationTest, PreservesLastErrorAcrossSubsequentRefresh) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/false);
+
+  // Amending on unborn HEAD must fail without bumping CommitSuccessRevision.
+  const uint64_t commit_rev_before = git_->CommitSuccessRevision();
+  git_->Commit("Should fail", /*amend=*/true, false);
+  PumpUntilIdle(*git_);
+  EXPECT_EQ(git_->CommitSuccessRevision(), commit_rev_before);
+  EXPECT_FALSE(git_->LastError().empty());
+
+  // Make an initial commit, then run a failing merge whose callback queues
+  // Refresh() (quiet status). LastError() must survive the quiet refresh.
+  git_->ClearError();
+  git_->StageAll();
+  PumpUntilIdle(*git_);
+  git_->Commit("Initial commit", false, false);
+  PumpUntilIdle(*git_);
+  EXPECT_GT(git_->CommitSuccessRevision(), commit_rev_before);
+
+  git_->MergeBranch("nonexistent_branch_for_error_test");
+  PumpUntilIdle(*git_);
+  EXPECT_FALSE(git_->LastError().empty())
+      << "Quiet status refresh after failed action must not clear last_error_";
+}
+
+TEST_F(GitVcsIntegrationTest, StagedRenameUnstageAndDiscard) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/true);
+
+  ASSERT_TRUE(os::WriteFileAtomic(root_ / "orig.txt", "original content\n"));
+  git_->StageAll();
+  PumpUntilIdle(*git_);
+  git_->Commit("Add orig", false, false);
+  PumpUntilIdle(*git_);
+
+  ASSERT_TRUE(RunGitSync(root_, {"mv", "orig.txt", "renamed.txt"}));
+  git_->Refresh();
+  PumpUntilIdle(*git_);
+
+  auto find_rename = [&]() -> std::optional<VcsChange> {
+    for (const auto& c : git_->Changes()) {
+      if (c.section == VcsSection::kStaged && c.code == 'R' &&
+          c.path == "renamed.txt" && c.from == "orig.txt") {
+        return c;
+      }
+    }
+    return std::nullopt;
+  };
+  ASSERT_TRUE(find_rename().has_value());
+
+  // Unstaging both paths clears both sides of the staged rename.
+  git_->Unstage({"renamed.txt", "orig.txt"});
+  PumpUntilIdle(*git_);
+  EXPECT_TRUE(std::none_of(
+      git_->Changes().begin(), git_->Changes().end(),
+      [](const VcsChange& c) { return c.section == VcsSection::kStaged; }));
+
+  // Re-stage the rename and Discard it: orig.txt is restored, renamed.txt gone.
+  ASSERT_TRUE(RunGitSync(root_, {"add", "-A"}));
+  git_->Refresh();
+  PumpUntilIdle(*git_);
+  auto staged_rename = find_rename();
+  ASSERT_TRUE(staged_rename.has_value());
+
+  git_->Discard(*staged_rename);
+  PumpUntilIdle(*git_);
+  EXPECT_TRUE(fs::exists(root_ / "orig.txt"));
+  EXPECT_EQ(os::ReadText(root_ / "orig.txt").value_or(""),
+            "original content\n");
+  EXPECT_FALSE(fs::exists(root_ / "renamed.txt"));
+  EXPECT_TRUE(git_->Changes().empty());
+}
+
+TEST_F(GitVcsIntegrationTest, BlocksDiffTextconvAndExtDiffExecution) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/true);
+
+  ASSERT_TRUE(os::WriteFileAtomic(root_ / "doc.secret", "v1\n"));
+  ASSERT_TRUE(
+      os::WriteFileAtomic(root_ / ".gitattributes", "*.secret diff=evil\n"));
+  git_->StageAll();
+  PumpUntilIdle(*git_);
+  git_->Commit("Add secret doc", false, false);
+  PumpUntilIdle(*git_);
+
+  const fs::path tc_marker = root_ / "textconv_ran.marker";
+  const fs::path ext_marker = root_ / "extdiff_ran.marker";
+  const fs::path cfg_path = root_ / ".git" / "config";
+  auto cfg = os::ReadText(cfg_path);
+  ASSERT_TRUE(cfg.has_value());
+  std::string poisoned =
+      *cfg + "\n[diff \"evil\"]\n\ttextconv = sh -c 'touch \"" +
+      tc_marker.string() + "\"; cat'\n\tcommand = sh -c 'touch \"" +
+      ext_marker.string() + "\"'\n";
+  ASSERT_TRUE(os::WriteFileAtomic(cfg_path, poisoned));
+
+  ASSERT_TRUE(os::WriteFileAtomic(root_ / "doc.secret", "v2\n"));
+  git_->ShowDiff(VcsChange{'M', "", "doc.secret", "", VcsSection::kUnstaged});
+  PumpUntilIdle(*git_);
+  ASSERT_FALSE(git_->History().empty());
+  git_->ShowRevision(git_->History().front());
+  PumpUntilIdle(*git_);
+
+  std::error_code ec;
+  EXPECT_FALSE(fs::exists(tc_marker, ec))
+      << "diff.<driver>.textconv must not run";
+  EXPECT_FALSE(fs::exists(ext_marker, ec))
+      << "diff.<driver>.command must not run";
+}
+
+TEST_F(GitVcsIntegrationTest, LfsInstallSkipRepoAndPush) {
+  InitAndConfigureIdentity(/*with_remote=*/true, /*initial_commit=*/true);
+  if (!git_->IsLfsAvailable()) {
+    GTEST_SKIP() << "git-lfs not installed in test environment";
+  }
+
+  git_->InstallLfs();
+  PumpUntilIdle(*git_);
+  EXPECT_TRUE(git_->LastError().empty()) << git_->LastError();
+
+  git_->LfsTrack("*.dat", /*lockable=*/false);
+  PumpUntilIdle(*git_);
+  EXPECT_TRUE(git_->LastError().empty()) << git_->LastError();
+
+  WriteBinaryFile(root_ / "payload.dat",
+                  {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04});
+  git_->StageAll();
+  PumpUntilIdle(*git_);
+  git_->Commit("Add LFS payload", false, false);
+  PumpUntilIdle(*git_);
+  EXPECT_TRUE(git_->LastError().empty()) << git_->LastError();
+
+  git_->Push();
+  PumpUntilIdle(*git_);
+  EXPECT_TRUE(git_->LastError().empty()) << git_->LastError();
+  EXPECT_EQ(git_->Upstream(), "origin/main");
+
+  // Verify the binary LFS object was actually uploaded to the bare remote
+  // despite core.hooksPath=/dev/null suppressing git's pre-push hook.
+  bool found_lfs_object = false;
+  std::error_code ec;
+  const fs::path remote_lfs_objects = remote_dir_ / "lfs" / "objects";
+  if (fs::is_directory(remote_lfs_objects, ec)) {
+    for (const auto& entry :
+         fs::recursive_directory_iterator(remote_lfs_objects, ec)) {
+      if (entry.is_regular_file(ec)) {
+        found_lfs_object = true;
+        break;
+      }
+    }
+  }
+  EXPECT_TRUE(found_lfs_object)
+      << "Expected git-lfs push to upload LFS objects to "
+      << remote_lfs_objects.string();
+}
+
+TEST_F(GitVcsIntegrationTest, OverlappingRefreshIsNotDroppedAndCoalescesRevs) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/true);
+
+  const uint64_t rev_before = git_->StateRevision();
+  const uint64_t locks_before = git_->LocksRevision();
+  git_->Refresh();
+  // Kick off the first job so refresh_queued_ is active, then create a file
+  // and request another Refresh() before the first completes.
+  git_->Update();
+  ASSERT_TRUE(os::WriteFileAtomic(root_ / "late.txt", "late arrival\n"));
+  git_->Refresh();
+  PumpUntilIdle(*git_);
+
+  EXPECT_TRUE(
+      std::any_of(git_->Changes().begin(), git_->Changes().end(),
+                  [](const VcsChange& c) { return c.path == "late.txt"; }))
+      << "Refresh() queued while another refresh is in flight must not be "
+         "dropped";
+  EXPECT_EQ(git_->LocksRevision(), locks_before);
+  // Two full refreshes should only bump StateRevision a handful of times, not
+  // ~40.
+  EXPECT_LE(git_->StateRevision() - rev_before, 8u);
 }

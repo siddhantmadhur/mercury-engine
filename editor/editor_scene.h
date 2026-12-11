@@ -482,6 +482,7 @@ class EditorScene : public MapScene {
   ReleaseBuild release_{console_, settings_};
   std::unique_ptr<os::Process> reconfigure_;
   std::filesystem::path reconfigure_root_;
+  bool reconfigure_pending_ = false;
   UIBuilder ui_builder_{console_};
   InputActionsWindow input_actions_{console_};
   AnimatorWindow animator_{console_};

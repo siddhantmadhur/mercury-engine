@@ -104,7 +104,7 @@ func TestResolveLocalVersion(t *testing.T) {
 		t.Fatalf("expected 1.0.1 from tag v1.0.1, got %+v", info)
 	}
 
-	// 5. Dirty working tree -> appends .dirty even if HEAD is tagged
+	// 5. Dirty working tree -> keeps tag version and appends .dirty even if HEAD is tagged
 	if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("wip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +112,8 @@ func TestResolveLocalVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveLocalVersion on dirty tree: %v", err)
 	}
-	if !info.Dirty || !strings.HasSuffix(info.Version, ".dirty") {
-		t.Fatalf("expected dirty suffix, got %+v", info)
+	if !info.Dirty || !strings.HasPrefix(info.Version, "1.0.1-dev.") || !strings.HasSuffix(info.Version, ".dirty") {
+		t.Fatalf("expected 1.0.1-dev.<sha>.dirty when HEAD is on v1.0.1 with dirty tree, got %+v", info)
 	}
 
 	// 6. Explicit version override and validation
@@ -333,5 +333,150 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 	}
 	if !after.EditorUpdateAvail {
 		t.Fatalf("expected EditorUpdateAvail=true since 1.0.1-dev.abc1234 < 1.0.1")
+	}
+}
+
+func TestCMakeTargetsAndConfigureDetection(t *testing.T) {
+	// Editor builds must include mercury_materials_web.
+	edTargets := cmakeTargetsForComponents([]string{"editor"})
+	hasWebMats := false
+	for _, tgt := range edTargets {
+		if tgt == "mercury_materials_web" {
+			hasWebMats = true
+		}
+	}
+	if !hasWebMats {
+		t.Fatalf("expected mercury_materials_web in editor targets, got %v", edTargets)
+	}
+
+	// Headless CLI-only build sets MERCURY_BUILD_EDITOR=OFF and disables tests/examples.
+	repo := initFakeMercuryRepo(t, false)
+	buildDir := filepath.Join(repo, "build", "release")
+	args := buildLocalConfigureArgs(repo, buildDir, "release", false, false, "1.0.1", "OFF", "linux", "")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-DMERCURY_BUILD_EDITOR=OFF",
+		"-DMERCURY_BUILD_TESTS=OFF",
+		"-DMERCURY_BUILD_EXAMPLES=OFF",
+		"-DMERCURY_RELEASE_TAG=1.0.1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("configure args missing %q: %s", want, joined)
+		}
+	}
+
+	// Reconfigure detection covers tag, build type, min-macos, MERCURY_BUILD_EDITOR, and git commit.
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(buildDir, "CMakeCache.txt")
+	baseCache := "MERCURY_RELEASE_TAG:STRING=1.0.1\nCMAKE_BUILD_TYPE:STRING=Release\nCMAKE_OSX_DEPLOYMENT_TARGET:STRING=26.0\nMERCURY_BUILD_EDITOR:BOOL=ON\n"
+	if err := os.WriteFile(cache, []byte(baseCache), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeLocalCommitStamp(buildDir, "abc1234")
+
+	if localNeedsReconfigure(buildDir, "release", "1.0.1", "abc1234", "ON", "darwin", "26.0") {
+		t.Fatal("expected matching cache + commit stamp to skip reconfigure")
+	}
+	if !localNeedsReconfigure(buildDir, "debug", "1.0.1", "abc1234", "ON", "darwin", "26.0") {
+		t.Fatal("expected preset/build type change to trigger reconfigure")
+	}
+	if !localNeedsReconfigure(buildDir, "release", "1.0.1", "abc1234", "ON", "darwin", "15.0") {
+		t.Fatal("expected --min-macos change to trigger reconfigure")
+	}
+	if !localNeedsReconfigure(buildDir, "release", "1.0.1", "abc1234", "OFF", "darwin", "26.0") {
+		t.Fatal("expected MERCURY_BUILD_EDITOR change to trigger reconfigure")
+	}
+	if !localNeedsReconfigure(buildDir, "release", "1.0.1", "def5678", "ON", "darwin", "26.0") {
+		t.Fatal("expected git commit change to trigger reconfigure")
+	}
+}
+
+func TestRunningEditorGuardBlocksBeforeCLIUpdate(t *testing.T) {
+	repo := initFakeMercuryRepo(t, false)
+	buildDir := filepath.Join(repo, "build", "release")
+	builtCLI := filepath.Join(buildDir, "bin", "mercury")
+	if err := os.MkdirAll(filepath.Dir(builtCLI), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(builtCLI, []byte("#!/bin/sh\necho new\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installedCLI := filepath.Join(t.TempDir(), "mercury")
+	if err := os.WriteFile(installedCLI, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	instancesDir := t.TempDir()
+	rawInst, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "endpoint": "http://127.0.0.1:12345"})
+	if err := os.WriteFile(filepath.Join(instancesDir, "editor-self.json"), rawInst, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := RunLocal(LocalOptions{
+		RepoRoot:     repo,
+		BuildDir:     buildDir,
+		Version:      "1.0.1-dev.abc1234",
+		Component:    "all",
+		SkipBuild:    true,
+		ExePath:      installedCLI,
+		InstancesDir: instancesDir,
+		OS:           "linux",
+	})
+	if err == nil || !strings.Contains(err.Error(), "currently running") {
+		t.Fatalf("expected running-editor guard error, got: %v", err)
+	}
+
+	// Verify CLI was NOT overwritten before failing on the running editor!
+	got, _ := os.ReadFile(installedCLI)
+	if string(got) != "#!/bin/sh\necho old\n" {
+		t.Fatalf("CLI binary was torn/updated despite running editor: %q", string(got))
+	}
+}
+
+func TestStageLocalEditorReusesPrebuiltSDK(t *testing.T) {
+	repo := initFakeMercuryRepo(t, false)
+	buildDir := filepath.Join(repo, "build", "release")
+	for rel, content := range map[string]string{
+		"bin/mercury_editor":    "#!/bin/sh\n",
+		"bin/mercury_player":    "#!/bin/sh\n",
+		"materials/pbr.filamat": "mat",
+	} {
+		full := filepath.Join(buildDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prebuiltSDK := t.TempDir()
+	for rel, content := range map[string]string{
+		"include/mercury/scripting/behaviour.h": "// h\n",
+		"lib/libmercury.a":                      "stripped-archive",
+		"bin/mercury_player":                    "#!/bin/sh\n",
+		"sdk-manifest.json":                     "{}",
+	} {
+		full := filepath.Join(prebuiltSDK, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stageDir := filepath.Join(t.TempDir(), "staged")
+	err := stageLocalEditorDir(repo, buildDir, stageDir, prebuiltSDK, LocalVersionInfo{Version: "1.0.1"}, LocalOptions{OS: "linux"})
+	if err != nil {
+		t.Fatalf("stageLocalEditorDir with prebuilt SDK failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "sdk", "lib", "libmercury.a")); err != nil {
+		t.Fatalf("expected reused SDK archive in staged editor: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "sdk", "sdk-manifest.json")); !os.IsNotExist(err) {
+		t.Fatal("sdk-manifest.json should be excluded from bundled editor SDK")
 	}
 }

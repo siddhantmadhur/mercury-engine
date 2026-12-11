@@ -434,19 +434,28 @@ TEST(ReleaseBuildTest,
   const auto src_time = fs::last_write_time(src / "CMakeLists.txt");
   fs::last_write_time(build / "CMakeCache.txt",
                       src_time + std::chrono::seconds(5));
+  fs::last_write_time(build / "build.ninja",
+                      src_time + std::chrono::seconds(5));
   EXPECT_FALSE(cmake_build::NeedsConfigure(src, build));
   cmake_build::CleanIncompleteConfigure(build);
   EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
   EXPECT_TRUE(fs::exists(build / "CMakeFiles"));
 
-  // Editing CMakeLists.txt newer than a complete cache triggers reconfigure,
-  // while CleanIncompleteConfigure preserves the valid cache because
-  // build.ninja exists.
+  // Editing CMakeLists.txt newer than build.ninja triggers reconfigure, while
+  // CleanIncompleteConfigure preserves the valid cache because build.ninja
+  // exists.
   fs::last_write_time(src / "CMakeLists.txt",
                       src_time + std::chrono::seconds(10));
   EXPECT_TRUE(cmake_build::NeedsConfigure(src, build));
   cmake_build::CleanIncompleteConfigure(build);
   EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
+
+  // An in-place reconfigure rewrites build.ninja without modifying
+  // CMakeCache.txt when no cache variables changed; NeedsConfigure must not
+  // keep triggering configure in a loop.
+  fs::last_write_time(build / "build.ninja",
+                      src_time + std::chrono::seconds(15));
+  EXPECT_FALSE(cmake_build::NeedsConfigure(src, build));
 
   fs::remove_all(dir);
 }
@@ -485,14 +494,22 @@ TEST(ReleaseBuildTest,
   fs::last_write_time(sdk_v1 / "MercuryGame.cmake", base_time);
   fs::last_write_time(build / "CMakeCache.txt",
                       base_time + std::chrono::seconds(5));
+  fs::last_write_time(build / "build.ninja",
+                      base_time + std::chrono::seconds(5));
   EXPECT_FALSE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
 
-  // 2. Updating MercuryGame.cmake inside the same SDK triggers reconfigure.
+  // 2. Updating MercuryGame.cmake inside the same SDK triggers reconfigure,
+  // and regenerating build.ninja clears NeedsConfigure even when CMakeCache.txt
+  // keeps its original mtime.
   fs::last_write_time(sdk_v1 / "MercuryGame.cmake",
                       base_time + std::chrono::seconds(10));
   EXPECT_TRUE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
   cmake_build::CleanStaleConfigure(managed_src, build, sdk_v1);
   EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
+
+  fs::last_write_time(build / "build.ninja",
+                      base_time + std::chrono::seconds(15));
+  EXPECT_FALSE(cmake_build::NeedsConfigure(managed_src, build, sdk_v1));
 
   // Reset mtime so only SDK/source changes are under test.
   fs::last_write_time(sdk_v1 / "MercuryGame.cmake", base_time);

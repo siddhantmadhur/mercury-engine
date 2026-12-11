@@ -450,3 +450,115 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 		t.Fatalf("bundled game executable failed to launch after external dylib removal: %v\n%s", err, runOut)
 	}
 }
+
+func TestCopyDependencyPreservesSymlinkAliasAndArm64AdHocSign(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Mach-O / codesign / otool test")
+	}
+	tmp := t.TempDir()
+	extLibDir := filepath.Join(tmp, "homebrew")
+	vkDir := filepath.Join(tmp, "vulkan-sdk")
+	icdDir := filepath.Join(vkDir, "etc", "vulkan", "icd.d")
+	vkLibDir := filepath.Join(vkDir, "lib")
+	packsDir := filepath.Join(tmp, "packs")
+	outDir := filepath.Join(tmp, "out")
+	for _, d := range []string{extLibDir, icdDir, vkLibDir, packsDir, outDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Build libfakevk.1.4.0.dylib with symlink libfakevk.1.dylib -> libfakevk.1.4.0.dylib.
+	extReal := filepath.Join(extLibDir, "libfakevk.1.4.0.dylib")
+	extSymlink := filepath.Join(extLibDir, "libfakevk.1.dylib")
+	compileTestC(t, "int fake_vk_init(void) { return 7; }\n", extReal, "-shared", "-install_name", extSymlink)
+	if err := os.Symlink(extReal, extSymlink); err != nil {
+		t.Fatal(err)
+	}
+
+	mvkPath := filepath.Join(vkLibDir, "libMoltenVK.dylib")
+	compileTestC(t, "int fake_mvk(void) { return 42; }\n", mvkPath, "-shared", "-install_name", "@rpath/libMoltenVK.dylib")
+	if err := os.WriteFile(filepath.Join(icdDir, "MoltenVK_icd.json"),
+		[]byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../../lib/libMoltenVK.dylib","api_version":"1.2.0"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VULKAN_SDK", vkDir)
+
+	gameExe := filepath.Join(tmp, "game_exe")
+	compileTestC(t, "int fake_vk_init(void);\nint main(void) { return fake_vk_init() == 7 ? 0 : 1; }\n",
+		gameExe, "-L"+extLibDir, "-lfakevk.1")
+
+	for _, f := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
+		if err := os.WriteFile(filepath.Join(packsDir, f), []byte("pack"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := Package(Options{
+		Target:     "player",
+		Name:       "AliasGame",
+		BundleID:   "com.mercury.aliasgame.test",
+		Executable: gameExe,
+		PacksDir:   packsDir,
+		OutputDir:  outDir,
+		SkipBuild:  true,
+		NoSign:     true, // on arm64, must still apply ad-hoc signature
+	})
+	if err != nil {
+		t.Fatalf("Package failed: %v", err)
+	}
+
+	// Verify symlink alias libfakevk.1.dylib -> libfakevk.1.4.0.dylib was preserved in Frameworks.
+	aliasPath := filepath.Join(res.AppDir, "Contents", "Frameworks", "libfakevk.1.dylib")
+	lst, err := os.Lstat(aliasPath)
+	if err != nil || lst.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink alias %s in Frameworks, err=%v", aliasPath, err)
+	}
+	target, err := os.Readlink(aliasPath)
+	if err != nil || target != "libfakevk.1.4.0.dylib" {
+		t.Fatalf("unexpected symlink target %q (err=%v)", target, err)
+	}
+
+	// On Apple Silicon, bundle must pass codesign verification even with NoSign=true.
+	if runtime.GOARCH == "arm64" {
+		if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", res.AppDir).CombinedOutput(); err != nil {
+			t.Fatalf("expected arm64 --no-sign bundle to carry valid ad-hoc signature: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestBundleSDKReusesPrebuiltDir(t *testing.T) {
+	tmp := t.TempDir()
+	prebuilt := filepath.Join(tmp, "prebuilt-sdk")
+	for rel, body := range map[string]string{
+		"include/mercury/scripting/behaviour.h": "// h\n",
+		"lib/libmercury.a":                      "archive",
+		"sdk-manifest.json":                     "{}",
+	} {
+		full := filepath.Join(prebuilt, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resDir := filepath.Join(tmp, "Resources")
+	if err := os.MkdirAll(resDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &packager{
+		opts:   Options{PrebuiltSDKDir: prebuilt},
+		resDir: resDir,
+	}
+	if err := p.bundleSDK(); err != nil {
+		t.Fatalf("bundleSDK with PrebuiltSDKDir failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(resDir, "sdk", "lib", "libmercury.a")); err != nil {
+		t.Fatalf("expected copied archive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(resDir, "sdk", "sdk-manifest.json")); !os.IsNotExist(err) {
+		t.Fatal("sdk-manifest.json must be removed from bundled SDK")
+	}
+}

@@ -5,9 +5,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 
 	"git.smadhur.dev/mercury/cli/internal/cli"
 	"git.smadhur.dev/mercury/cli/internal/telemetry"
@@ -17,10 +21,35 @@ func main() {
 	os.Exit(run())
 }
 
+func isTruthyFlagArg(arg, name string) bool {
+	if arg == name {
+		return true
+	}
+	prefix := name + "="
+	if !strings.HasPrefix(arg, prefix) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(arg[len(prefix):])) {
+	case "1", "t", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 func shouldPromptTelemetry(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
 	for _, a := range args {
 		switch a {
-		case "--json", "--non-interactive", "-h", "--help", "help", "telemetry", "__complete", "__completeNoDesc":
+		case "-h", "--help", "help", "telemetry", "completion", "__complete", "__completeNoDesc", "version":
+			return false
+		}
+		if isTruthyFlagArg(a, "--json") ||
+			isTruthyFlagArg(a, "--non-interactive") ||
+			isTruthyFlagArg(a, "--quiet") ||
+			isTruthyFlagArg(a, "-q") {
 			return false
 		}
 	}
@@ -28,9 +57,10 @@ func shouldPromptTelemetry(args []string) bool {
 }
 
 func run() int {
-	consent := telemetry.EnsureConsentInteractive("", os.Stdin, os.Stderr, shouldPromptTelemetry(os.Args[1:]))
+	consent := telemetry.EnsureConsentInteractive("", os.Stdin, os.Stdout, os.Stderr, shouldPromptTelemetry(os.Args[1:]))
 	_, _ = telemetry.Init(telemetry.Options{
-		ConsentGiven: consent.Enabled,
+		ConsentGiven:  consent.Enabled,
+		ConsentLoaded: true,
 	})
 	defer telemetry.Flush(telemetry.DefaultFlushTimeout)
 
@@ -41,11 +71,14 @@ func run() int {
 		}
 	}()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	app := &cli.App{
 		OnCommandStart: telemetry.SetCommand,
 	}
 	cmd := cli.NewRootCmd(app)
-	executedCmd, err := cmd.ExecuteC()
+	executedCmd, err := cmd.ExecuteContextC(ctx)
 	if err != nil {
 		tags := map[string]string{
 			"error_kind": "cli_error",

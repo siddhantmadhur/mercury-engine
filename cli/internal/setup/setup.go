@@ -199,6 +199,10 @@ func Doctor(repoRoot string) DoctorReport {
 		}
 	}
 
+	if runtime.GOOS == "linux" {
+		checkLinuxLibcurl(add)
+	}
+
 	if sdkPath, err := sdk.CurrentPath(""); err != nil {
 		add("mercury-sdk", "warn", "no active installed SDK", "Run `mercury sdk install`, `mercury sdk install --from-build build/release`, or `mercury sdk link-editor`.")
 	} else {
@@ -611,6 +615,58 @@ func (r *runner) setupWeb() error {
 		}
 	}
 	return nil
+}
+
+func checkLinuxLibcurl(add func(name, status, detail, fix string)) {
+	candidates := []string{
+		"/usr/include/curl/curl.h",
+		"/usr/local/include/curl/curl.h",
+		"/usr/include/x86_64-linux-gnu/curl/curl.h",
+		"/usr/include/aarch64-linux-gnu/curl/curl.h",
+	}
+	if globbed, err := filepath.Glob("/usr/include/*/curl/curl.h"); err == nil {
+		candidates = append(candidates, globbed...)
+	}
+	checkLibcurlWith(
+		exec.LookPath,
+		func(bin string, args ...string) ([]byte, error) {
+			return exec.Command(bin, args...).CombinedOutput()
+		},
+		candidates,
+		add,
+	)
+}
+
+func checkLibcurlWith(
+	lookPath func(string) (string, error),
+	runCmd func(string, ...string) ([]byte, error),
+	headerCandidates []string,
+	add func(name, status, detail, fix string),
+) {
+	if pkgCfg, err := lookPath("pkg-config"); err == nil {
+		if _, err := runCmd(pkgCfg, "--exists", "libcurl"); err == nil {
+			detail := "found via pkg-config"
+			if verOut, verr := runCmd(pkgCfg, "--modversion", "libcurl"); verr == nil {
+				if v := strings.TrimSpace(string(verOut)); v != "" {
+					detail = fmt.Sprintf("libcurl %s (via pkg-config)", v)
+				}
+			}
+			add("libcurl-dev", "ok", detail, "")
+			return
+		}
+	}
+	for _, cand := range headerCandidates {
+		if fileExists(cand) {
+			add("libcurl-dev", "ok", cand, "")
+			return
+		}
+	}
+	add(
+		"libcurl-dev",
+		"fail",
+		"libcurl development headers/pkg-config not found (required by MercuryConfig.cmake)",
+		"Run `mercury setup` or install libcurl4-openssl-dev (Debian/Ubuntu) / curl (Arch).",
+	)
 }
 
 func findCargo() string {

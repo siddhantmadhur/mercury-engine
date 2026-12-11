@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <format>
 #include <optional>
+#include <set>
+#include <utility>
 
 #include "os/filesystem.h"
 
@@ -129,13 +131,18 @@ void LoreVcs::SetProject(std::shared_ptr<Project> project, bool auto_refresh) {
   project_ = std::move(project);
   runner_.SetWorkingDir(project_ ? project_->GetRoot() : fs::path{});
   refresh_queued_ = false;
+  refresh_pending_ = false;
+  initialized_in_session_ = false;
   loaded_ = false;
   branch_.clear();
   local_revision_ = remote_revision_ = -1;
   sync_state_.clear();
   changes_.clear();
   history_.clear();
-  locks_.clear();
+  if (!locks_.empty()) {
+    locks_.clear();
+    BumpLocksRevision();
+  }
   branches_.clear();
   remote_branches_.clear();
   branch_list_.clear();
@@ -156,6 +163,12 @@ bool LoreVcs::IsRepository() const {
 
 void LoreVcs::Update() { runner_.Update(); }
 
+void LoreVcs::CancelPending() {
+  refresh_queued_ = false;
+  refresh_pending_ = false;
+  runner_.CancelAll();
+}
+
 void LoreVcs::Run(std::vector<std::string> args,
                   VcsProcessRunner::Callback done, bool quiet) {
   if (!project_) return;
@@ -166,9 +179,14 @@ std::string LoreVcs::HeadSummary() const {
   return "r" + std::to_string(std::max(0, local_revision_));
 }
 
-void LoreVcs::Refresh() {
-  if (!IsRepository() || refresh_queued_) return;
+void LoreVcs::Refresh(bool /*include_network*/) {
+  if (!IsRepository()) return;
+  if (refresh_queued_) {
+    refresh_pending_ = true;
+    return;
+  }
   refresh_queued_ = true;
+  refresh_pending_ = false;
   Run(
       {"status", "--scan"},
       [this](const VcsProcessRunner::Result& r) {
@@ -199,6 +217,10 @@ void LoreVcs::Refresh() {
         if (r.ok()) ParseInfo(r.lines);
         refresh_queued_ = false;
         loaded_ = true;
+        if (refresh_pending_) {
+          refresh_pending_ = false;
+          Refresh();
+        }
       },
       true);
 }
@@ -213,7 +235,11 @@ void LoreVcs::Initialize(const std::string& server_url,
   std::string server = VcsTrim(server_url);
   while (server.ends_with('/')) server.pop_back();
   const std::string name = VcsTrim(repo_name);
-  if (server.empty() || name.empty()) return;
+  if (!VcsIsSafeArgToken(server) || !VcsIsSafeArgToken(name) ||
+      name.find("..") != std::string::npos) {
+    runner_.SetLastError("Invalid Lore server URL or repository name");
+    return;
+  }
 
   // Keep generated files out of the repository from the first commit.
   const fs::path ignore = project_->GetRoot() / kIgnoreFile;
@@ -221,9 +247,11 @@ void LoreVcs::Initialize(const std::string& server_url,
   if (!fs::exists(ignore, ec)) {
     os::WriteFileAtomic(ignore, kDefaultIgnore);
   }
-  Run({"repository", "create", server + "/" + name},
+  Run({"repository", "create", "--", server + "/" + name},
       [this, server](const VcsProcessRunner::Result& r) {
         if (!r.ok()) return;
+        initialized_in_session_ = true;
+        BumpRevision();
         settings_.lore_server = server;
         settings_.Save();
         console_.Add(Console::Level::kInfo, Console::Source::kLore,
@@ -291,6 +319,7 @@ void LoreVcs::Commit(const std::string& raw_message, bool /*amend*/,
         if (r.ok()) {
           selected_path_.clear();
           diff_lines_.clear();
+          BumpCommitSuccess();
           if (then_push) {
             Push();
             return;
@@ -330,6 +359,7 @@ void LoreVcs::AmendMessage(const std::string& message) {
         if (r.ok()) {
           selected_revision_ = -1;
           selected_revision_id_.clear();
+          BumpAmendSuccess();
         }
         Refresh();
       });
@@ -351,6 +381,7 @@ void LoreVcs::ShowDiff(const std::string& path) {
           diff_lines_.erase(diff_lines_.begin());
         }
         if (diff_lines_.empty()) diff_lines_ = {"No differences"};
+        BumpRevision();
       },
       true);
 }
@@ -366,15 +397,30 @@ void LoreVcs::ShowRevision(const VcsRevision& revision) {
       [this, number](const VcsProcessRunner::Result& r) {
         if (selected_revision_ != number) return;
         revision_lines_ = r.ok() ? r.lines : std::vector<std::string>{r.error};
+        BumpRevision();
       },
       true);
 }
 
 void LoreVcs::LockPaths(const std::vector<std::string>& paths, bool lock,
                         bool /*force*/) {
-  if (paths.empty()) return;
+  if (paths.empty() || !project_) return;
+  std::vector<std::string> valid_paths;
+  valid_paths.reserve(paths.size());
+  for (const auto& raw : paths) {
+    const std::string trimmed = VcsTrim(raw);
+    const fs::path safe = VcsResolveProjectFile(project_->GetRoot(), trimmed);
+    if (safe.empty()) {
+      runner_.SetLastError("Refusing to lock/unlock path outside project: " +
+                           trimmed);
+      continue;
+    }
+    const std::string rel = RelativePath(safe);
+    if (!rel.empty()) valid_paths.push_back(rel);
+  }
+  if (valid_paths.empty()) return;
   std::vector<std::string> args = {"lock", lock ? "acquire" : "release", "--"};
-  args.insert(args.end(), paths.begin(), paths.end());
+  args.insert(args.end(), valid_paths.begin(), valid_paths.end());
   Run(std::move(args), [this](const VcsProcessRunner::Result&) { Refresh(); });
 }
 
@@ -518,13 +564,15 @@ void LoreVcs::ParseStatus(const std::vector<std::string>& lines) {
       changes_.push_back(std::move(change));
     }
   }
-  std::erase_if(changes_, [this](const VcsChange& change) {
+  std::set<std::pair<VcsSection, std::string>> moved_paths;
+  for (const auto& c : changes_) {
+    if (c.code == 'V') {
+      moved_paths.emplace(c.section, c.path);
+    }
+  }
+  std::erase_if(changes_, [&moved_paths](const VcsChange& change) {
     return change.code == 'D' &&
-           std::any_of(
-               changes_.begin(), changes_.end(), [&](const VcsChange& other) {
-                 return other.code == 'V' && other.path == change.path &&
-                        other.section == change.section;
-               });
+           moved_paths.contains({change.section, change.path});
   });
   RebuildBranchList();
   if (!selected_path_.empty() && std::none_of(changes_.begin(), changes_.end(),
@@ -560,7 +608,7 @@ void LoreVcs::ParseHistory(const std::vector<std::string>& lines) {
 }
 
 void LoreVcs::ParseLocks(const std::vector<std::string>& lines) {
-  locks_.clear();
+  std::map<std::string, VcsLock> parsed;
   for (const auto& line : lines) {
     // <path> by <owner> on branch <id>
     const auto on = line.rfind(" on branch ");
@@ -570,7 +618,11 @@ void LoreVcs::ParseLocks(const std::vector<std::string>& lines) {
     VcsLock lock;
     lock.owner = line.substr(by + 4, on - by - 4);
     lock.branch = line.substr(on + 11);
-    locks_[line.substr(0, by)] = std::move(lock);
+    parsed[line.substr(0, by)] = std::move(lock);
+  }
+  if (parsed != locks_) {
+    locks_ = std::move(parsed);
+    BumpLocksRevision();
   }
 }
 

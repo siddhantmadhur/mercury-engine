@@ -120,6 +120,24 @@ verify-license-job:
     - perl scripts/addlicenses.pl
     - git diff --exit-code
 
+gofmt-job:
+  tags: ['us-east-2b']
+  stage: format
+  image: $BUILD_IMAGE
+  needs:
+    - job: build-image-job
+      optional: true
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - "cli/**/*.go"
+  script:
+    - echo "Checking Go formatting..."
+    - UNFORMATTED="$(gofmt -l cli)"
+    - 'if [ -n "$UNFORMATTED" ]; then printf "Unformatted Go files:\n%s\n" "$UNFORMATTED"; exit 1; fi'
+
 ctest-build-job:
   tags: ['us-east-2b']
   stage: build
@@ -173,6 +191,7 @@ ctest-build-job:
         - "**/*.cmake"
         - "**/*.cmake.in"
         - "cmake/**/*"
+        - "cli/**/*"
         - "mercury/**/*"
         - "editor/**/*"
         - "examples/**/*"
@@ -243,7 +262,7 @@ package-linux-job:
     - cargo fetch --manifest-path Cargo.toml --locked
     - go -C cli mod download
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
-    - cmake --build build/release --target mercury_cli mercury_editor mercury_player
+    - cmake --build build/release --target mercury_cli mercury_editor mercury_player mercury_materials_web
     - mkdir -p dist
     - tar -C build/release/bin -czf "dist/mercury-${VERSION}-linux-${ARCH}.tar.gz" mercury
     - STAGE="dist/staging/mercury-editor"
@@ -252,6 +271,7 @@ package-linux-job:
     - cp build/release/bin/mercury_editor "$STAGE/mercury_editor"
     - cp build/release/bin/mercury_player "$STAGE/mercury_player"
     - cp -R build/release/materials "$STAGE/materials"
+    - cp -R build/release/materials_web "$STAGE/materials_web"
     - cp -R mercury/ui/resources "$STAGE/ui"
     - cp -R mercury/web "$STAGE/web"
     - printf '{"version":"%s","tag":"%s"}\n' "${VERSION}" "${CI_COMMIT_TAG}" > "$STAGE/version.json"
@@ -284,7 +304,7 @@ package-macos-job:
     - cargo fetch --manifest-path Cargo.toml --locked
     - go -C cli mod download
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
-    - cmake --build build/release --target mercury_cli mercury_editor mercury_player
+    - cmake --build build/release --target mercury_cli mercury_editor mercury_player mercury_materials_web
     - mkdir -p dist
     - tar -C build/release/bin -czf "dist/mercury-${VERSION}-macos-${ARCH}.tar.gz" mercury
     - |

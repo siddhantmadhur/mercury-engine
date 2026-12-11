@@ -43,8 +43,11 @@ Examples:
 			opts := projectmigrate.Options{
 				TargetVersion:     targetVersion,
 				RewriteCppSources: !noCpp,
-				CreateBackup:      backup,
+				CreateBackup:      backup || backupDir != "",
 				BackupDir:         backupDir,
+			}
+			if cmd.Flags().Changed("target-version") && targetVersion <= 0 {
+				return fmt.Errorf("unsupported target layout version %d", targetVersion)
 			}
 
 			if dryRun {
@@ -53,7 +56,13 @@ Examples:
 					return err
 				}
 				if app.JSON {
-					return app.writeJSON(plan)
+					if writeErr := app.writeJSON(plan); writeErr != nil {
+						return writeErr
+					}
+					if len(plan.Conflicts) > 0 {
+						return fmt.Errorf("migration blocked by %d conflict(s)", len(plan.Conflicts))
+					}
+					return nil
 				}
 				if plan.AlreadyUpToDate() {
 					fmt.Fprintf(app.Stdout, "Project is already on layout v%d (%s).\n", plan.FromVersion, plan.MprojFile)
@@ -101,7 +110,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			if res.FromVersion >= res.ToVersion {
+			if res.FromVersion == res.ToVersion {
 				fmt.Fprintf(app.Stdout, "Project is already on layout v%d (%s).\n", res.FromVersion, res.MprojFile)
 				return nil
 			}
@@ -120,7 +129,7 @@ Examples:
 	f := cmd.Flags()
 	f.BoolVar(&dryRun, "dry-run", false, "Preview folder moves, file rewrites, and conflicts without modifying files")
 	f.BoolVar(&backup, "backup", false, "Create a backup under .mercury/backups/ before migrating")
-	f.StringVar(&backupDir, "backup-dir", "", "Custom directory path for the pre-migration backup (implies --backup when set with --backup)")
+	f.StringVar(&backupDir, "backup-dir", "", "Custom directory path for the pre-migration backup (implies --backup)")
 	f.BoolVar(&noCpp, "no-cpp", false, "Do not rewrite C++ source files (report C++ references as warnings instead)")
 	f.IntVar(&targetVersion, "target-version", projectmigrate.LatestLayoutVersion, "Target layout version to migrate to")
 	return cmd

@@ -155,10 +155,10 @@ func TestInstallSDKFromEditorBundleLayouts(t *testing.T) {
 	store := t.TempDir()
 	macZip := filepath.Join(t.TempDir(), "mercury-editor-1.0-rc.3-macos-arm64.zip")
 	macSHA := createTestZipArchive(t, macZip, map[string]string{
-		"Mercury Editor.app/Contents/MacOS/mercury_player":                        "#!/bin/sh\n",
+		"Mercury Editor.app/Contents/MacOS/mercury_player":                                "#!/bin/sh\n",
 		"Mercury Editor.app/Contents/Resources/sdk/include/mercury/scripting/behaviour.h": "// h",
-		"Mercury Editor.app/Contents/Resources/sdk/cmake/MercuryConfig.cmake":     "# cfg",
-		"Mercury Editor.app/Contents/Resources/sdk/lib/libmercury.a":              "lib",
+		"Mercury Editor.app/Contents/Resources/sdk/cmake/MercuryConfig.cmake":             "# cfg",
+		"Mercury Editor.app/Contents/Resources/sdk/lib/libmercury.a":                      "lib",
 	})
 	installed, err := InstallFromArchiveWithSource(store, macZip, "1.0-rc.3", macSHA, "", "gitlab")
 	if err != nil {
@@ -174,9 +174,9 @@ func TestInstallSDKFromEditorBundleLayouts(t *testing.T) {
 	// 2. Linux editor tarball with legacy double-nested sdk/sdk layout
 	linuxTar := filepath.Join(t.TempDir(), "mercury-editor-1.0-rc.2-linux-amd64.tar.gz")
 	linuxSHA := createTestSDKArchive(t, linuxTar, map[string]string{
-		"mercury-editor/mercury_player":                            "#!/bin/sh\n",
+		"mercury-editor/mercury_player":                                "#!/bin/sh\n",
 		"mercury-editor/sdk/sdk/include/mercury/scripting/behaviour.h": "// h",
-		"mercury-editor/sdk/sdk/cmake/MercuryConfig.cmake":         "# cfg",
+		"mercury-editor/sdk/sdk/cmake/MercuryConfig.cmake":             "# cfg",
 	})
 	customPrefix := filepath.Join(t.TempDir(), "custom-sdk")
 	installedLinux, err := InstallFromArchiveWithSource(store, linuxTar, "1.0-rc.2", linuxSHA, customPrefix, "gitlab")
