@@ -96,13 +96,26 @@ multiple editor windows are open, select one with `--project <name>`.
 
 ## Coding Agents {#cli_agents}
 
-Coding agents can drive a running editor with `mercury` commands. Generate project guides from the
-open editor and query SDK headers on demand:
+Install the Mercury Agent Skill globally so coding agents (Claude Code, Codex, Gemini CLI,
+Antigravity, Cursor) know how to use `mercury` across every project:
 
 ```sh
-mercury editor guides --write .         # write AGENTS.md, CLAUDE.md, and GEMINI.md
+mercury skill install                   # install SKILL.md + references/ globally for detected agents
+mercury skill list                      # inspect installed agent skill locations
+mercury skill show [cpp|cli|formats]    # print embedded reference docs offline
+```
+
+While an editor is running, agents can query anything about the project, scene, schemas, or SDK on
+demand:
+
+```sh
+mercury editor state --json             # open project, active map, selection, build/trust state
+mercury editor project structure --json # project files grouped by kind
+mercury editor schema [Type] --json     # built-in and reflected C++ component/asset schemas
 mercury editor api search Behaviour     # search SDK headers
-mercury editor tools                    # list available editor tools and JSON schemas
+mercury editor api get Behaviour        # read an exact C++ API signature and doc comment
+mercury editor tools --json             # list available editor tools and JSON schemas
+mercury editor resources list --json    # list mercury:// resources and URI templates
 ```
 
 Scene edits over gRPC require **Allow Scene Edits** in **File &gt; Preferences &gt; CLI / gRPC**.

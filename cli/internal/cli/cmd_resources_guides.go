@@ -6,9 +6,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
@@ -16,10 +13,9 @@ import (
 )
 
 func newGuidesCmd(app *App) *cobra.Command {
-	var writeDir string
 	cmd := &cobra.Command{
 		Use:   "guides [AGENTS.md|CLAUDE.md|GEMINI.md|cpp]...",
-		Short: "Fetch generated Mercury agent/C++ guides from the running editor",
+		Short: "Query generated Mercury project/C++ guides from the running editor",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			req := map[string]any{}
 			if len(args) > 0 {
@@ -35,28 +31,6 @@ func newGuidesCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if writeDir != "" {
-				if err := os.MkdirAll(writeDir, 0o755); err != nil {
-					return err
-				}
-				for _, f := range res.Files {
-					name := f.Name
-					if !strings.HasSuffix(name, ".md") {
-						name += ".md"
-					}
-					target := filepath.Join(writeDir, name)
-					if err := os.WriteFile(target, []byte(f.Content), 0o644); err != nil {
-						return err
-					}
-					if !app.JSON {
-						fmt.Fprintf(app.Stdout, "Wrote %s\n", target)
-					}
-				}
-				if app.JSON {
-					return app.writeRawJSON(raw)
-				}
-				return nil
-			}
 			if app.JSON {
 				return app.writeRawJSON(raw)
 			}
@@ -69,7 +43,6 @@ func newGuidesCmd(app *App) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&writeDir, "write", "", "Write fetched guide markdown files into this directory")
 	return cmd
 }
 
@@ -118,7 +91,15 @@ func newAPICmd(app *App) *cobra.Command {
 		},
 	}
 	searchCmd.Flags().Uint32Var(&limit, "limit", 10, "Maximum results (1..100)")
-	cmd.AddCommand(searchCmd)
+	getCmd := &cobra.Command{
+		Use:   "get <symbol>",
+		Short: "Read the exact C++ API signature, header, and doc comment (mercury://api/<symbol>)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return readAndPrintResource(app, cmd, "mercury://api/"+args[0])
+		},
+	}
+	cmd.AddCommand(searchCmd, getCmd)
 	return cmd
 }
 

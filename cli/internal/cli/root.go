@@ -159,6 +159,7 @@ func NewRootCmd(app *App) *cobra.Command {
 		newSetupCmd(app),
 		newDoctorCmd(app),
 		newSDKCmd(app),
+		newSkillCmd(app),
 		newUpdateCmd(app),
 		newVersionsCmd(app),
 		newVersionCmd(app),

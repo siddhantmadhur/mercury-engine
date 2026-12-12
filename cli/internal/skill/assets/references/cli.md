@@ -1,0 +1,99 @@
+# Mercury CLI & Editor gRPC Reference
+
+Global flags on every `mercury` command:
+- `--json` — machine-readable JSON output
+- `-i` / `--interactive` — prompt for omitted flags
+- `--non-interactive` — never prompt; use defaults (recommended in scripts/agents)
+
+Editor-targeting flags on `mercury editor <subcommand>`:
+- `--project <name-or-path>` — select a specific running editor
+- `--pid <pid>` — target by editor PID
+- `--endpoint <url>` / `--token <bearer>` — direct gRPC connection
+- `--timeout <duration>` — override per-call deadline (e.g. `60s`)
+
+## Standalone / Offline Commands
+
+| Command | Purpose |
+|---|---|
+| `mercury new <name> [--2d\|--3d] [--dir <path>]` | Scaffold a new layout-v2 Mercury project |
+| `mercury build [dir-or-mproj] [--config debug\|release]` | Compile a C++ game project from the terminal |
+| `mercury package` | Package a release build (macOS `.app`, Web) |
+| `mercury editor [project.mproj] [-d]` | Launch Mercury Editor (or Project Launcher) |
+| `mercury bench [dir-or-mproj]` | Run map benchmarks with profiling & captures |
+| `mercury flamegraph <input>` | Generate HTML/SVG flamegraphs from profiles |
+| `mercury migrate [dir-or-mproj]` | Migrate legacy layout-v1 projects to v2 |
+| `mercury update [--check] [--component all\|cli\|editor\|sdk]` | Install or update prebuilt binaries from releases |
+| `mercury versions` / `mercury version` | List published releases / print CLI version |
+| `mercury doctor` | Check CMake, Ninja, SDK, and running editors |
+| `mercury setup [--web] [--dry-run]` | Install system build dependencies (source builds) |
+| `mercury sdk list\|versions\|install\|use\|link-editor\|env` | Manage installed Mercury C++ SDKs |
+| `mercury skill install\|uninstall\|list\|show` | Manage global Agent Skills for coding agents |
+| `mercury telemetry ...` | View or configure crash/usage telemetry |
+
+## Live Editor Discovery & Introspection (Read-Only)
+
+Use these to query anything about the running editor, project, scene, schemas, or C++ SDK:
+
+| Command | Purpose |
+|---|---|
+| `mercury editor list` | List all running Mercury Editor instances |
+| `mercury editor ping` / `info` | Verify connection and RPC server metadata |
+| `mercury editor state` | Open project, active map, selection, camera, console summary, `build.trusted` |
+| `mercury editor tools [name]` | List every available RPC tool or inspect one tool's JSON schema |
+| `mercury editor call <tool> [json\|@file\|-]` | Invoke any RPC tool directly with raw JSON arguments |
+| `mercury editor project structure` | All project files grouped by kind (`res://` paths) |
+| `mercury editor project schema` | Full JSON schema for every component, script, and asset type |
+| `mercury editor schema [Type]` | List all component/asset types or inspect one type's fields, defaults, enums |
+| `mercury editor api search <query> [--limit N]` | Search public SDK C++ headers for symbols & doc comments |
+| `mercury editor api get <Symbol>` | Read exact C++ API signature, header, and docs (`mercury://api/<Symbol>`) |
+| `mercury editor resources list` | List all `mercury://` resources and URI templates |
+| `mercury editor resources read <uri>` | Read any resource (`mercury://project/...`, `mercury://api/...`, `mercury://asset/...`, `mercury://guides/cpp`) |
+| `mercury editor guides [cpp]` | Print live project/C++ guide markdown to stdout (read-only) |
+| `mercury editor console [-f]` | Read or stream editor Console output |
+| `mercury editor crashes` | Inspect recent crash reports |
+| `mercury editor panel ...` | Inspect or toggle editor panels |
+| `mercury editor profile ...` | Inspect editor/runtime frame profiler timings |
+
+## Scene, Assets & Authoring
+
+Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI / gRPC**.
+
+| Command | Purpose |
+|---|---|
+| `mercury editor scene find [--name '...']` | Query nodes in the open map |
+| `mercury editor scene get --path '...'\|--uid N` | Inspect a node and all its components |
+| `mercury editor scene apply [--dry-run] ...` | Atomically apply a batch of scene operations |
+| `mercury editor scene save` | Save the open map to disk |
+| `mercury editor wire-event ...` | Wire/clear reflected `Event` callbacks on a component |
+| `mercury editor prefab ...` | Create/instantiate/inspect `.mprefab` assets |
+| `mercury editor spatial ...` | Edit-mode OBB spatial queries (not runtime physics) |
+| `mercury editor assets list [--path-glob '...']` | List assets (default cap 100 — pass `--path-glob` on large projects) |
+| `mercury editor assets inspect <res_path>` | Read a parsed `.masset`/asset file |
+| `mercury editor assets write <res_path> ...` | Create or update a `.masset` (validated against live schema) |
+| `mercury editor script new <Name> --kind ... [--build]` | Scaffold `cpp_behaviour`, `cpp_system`, or `cpp_editor_system` |
+| `mercury editor build` | Compile project C++ code and refresh script schemas |
+| `mercury editor validate` | Validate every project file through engine loaders |
+| `mercury editor input show\|create-file\|add-map\|add-action\|add-binding\|add-composite\|set-header` | Manage `.minput` action maps and generated `GameInput` C++ header |
+| `mercury editor map create\|open\|set-main` | Create, switch, or set the project's main `.mmap` |
+| `mercury editor settings update ...` | Update `.mproj` project settings |
+| `mercury editor ui ...` | Inspect or preview `.uxml`/`.uss` UI documents |
+| `mercury editor animator ...` | Inspect or edit `.manim` animator controllers |
+| `mercury editor light-probes ...` | Bake or inspect room-capture light probes / GI |
+| `mercury editor package --target macos\|web [--zip]` | Package the open project |
+
+## Playtesting & Visual Verification
+
+| Command | Purpose |
+|---|---|
+| `mercury editor capture -o shot.png [--detail low\|medium\|high\|max]` | Capture editor viewport (default `low` = 672×378; use higher detail only for small text) |
+| `mercury editor play start [--save]` | Start Play in a separate process |
+| `mercury editor play status` | Check `frames`, `fps`, `map_loading` (use this to distinguish idle from hung) |
+| `mercury editor play logs [--follow]` | Read game stdout/stderr (silent while a healthy game is idle) |
+| `mercury editor play input "<cmd>"` | Send input command (`press`, `release`, `tap`, `hold`, `mouse`, `look`, `wait map`) |
+| `mercury editor play dump` | Dump live world transforms, rigidbodies, reflected script fields, and UI text |
+| `mercury editor play capture -o frame.png` | Capture next Play frame as PNG |
+| `mercury editor play record ...` | Record a 30 fps H.264 MP4 gameplay clip via `ffmpeg` |
+| `mercury editor play stop` | Stop the running Play session |
+| `mercury editor play inspect --frames N` | Run headlessly for 1–3600 frames with optional input script & dumps |
+
+Run `mercury <command> --help` for exact flags on any subcommand.

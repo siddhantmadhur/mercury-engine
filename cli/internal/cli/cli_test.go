@@ -841,3 +841,73 @@ func TestInteractiveUpdateSkipsReleaseChannelAndInfersFromVersion(t *testing.T) 
 		t.Fatalf("expected Release 1.0.2 with inferred stable channel, got stdout=%q", stdout)
 	}
 }
+
+func TestSkillCLIAndGuidesNoWriteFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// mercury skill install --json installs to ~/.agents/skills/mercury and ~/.claude/skills/mercury.
+	var stdout, stderr bytes.Buffer
+	app := &App{Stdout: &stdout, Stderr: &stderr, InstancesDir: t.TempDir()}
+	cmd := NewRootCmd(app)
+	cmd.SetArgs([]string{"skill", "install", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("mercury skill install failed: %v stderr=%q", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"status": "installed"`) {
+		t.Fatalf("expected installed status in JSON output, got %s", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "mercury", "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md in ~/.agents/skills/mercury: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "mercury", "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md in ~/.claude/skills/mercury: %v", err)
+	}
+
+	// mercury skill list shows installed targets.
+	stdout.Reset()
+	stderr.Reset()
+	cmd = NewRootCmd(&App{Stdout: &stdout, Stderr: &stderr, InstancesDir: t.TempDir()})
+	cmd.SetArgs([]string{"skill", "list"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("mercury skill list failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "installed") {
+		t.Fatalf("expected installed in skill list output, got %q", stdout.String())
+	}
+
+	// mercury skill show cpp prints C++ reference offline.
+	stdout.Reset()
+	cmd = NewRootCmd(&App{Stdout: &stdout, Stderr: &stderr, InstancesDir: t.TempDir()})
+	cmd.SetArgs([]string{"skill", "show", "cpp"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("mercury skill show cpp failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "MERCURY_SCRIPT") {
+		t.Fatalf("expected C++ reference content, got %q", stdout.String())
+	}
+
+	// mercury skill uninstall removes installed directories.
+	stdout.Reset()
+	cmd = NewRootCmd(&App{Stdout: &stdout, Stderr: &stderr, InstancesDir: t.TempDir()})
+	cmd.SetArgs([]string{"skill", "uninstall"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("mercury skill uninstall failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "mercury")); !os.IsNotExist(err) {
+		t.Fatalf("expected ~/.claude/skills/mercury to be removed")
+	}
+
+	// mercury editor guides --write . must no longer exist.
+	stdout.Reset()
+	stderr.Reset()
+	cmd = NewRootCmd(&App{Stdout: &stdout, Stderr: &stderr, InstancesDir: t.TempDir()})
+	cmd.SetArgs([]string{"editor", "guides", "--write", t.TempDir()})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "unknown flag: --write") {
+		t.Fatalf("expected unknown flag error for `guides --write`, got %v", err)
+	}
+}

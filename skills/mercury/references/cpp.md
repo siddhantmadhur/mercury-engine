@@ -1,0 +1,152 @@
+# Mercury C++ Gameplay, Systems & Extensions Reference
+
+## Project Build Target
+
+A C++ game project declares its CMake target in `<name>.mproj`:
+
+```toml
+[[build]]
+[build.props]
+target = "my_game"
+```
+
+The editor builds into `.mercury/build/debug/bin/<target>` (or `release`) and runs the binary with `--dump-schema` to refresh `.mercury/scripts.mschema`. There is **no hot reload** for game code; Play restarts the game process.
+
+## `Mercury::Behaviour` (Per-Object Gameplay)
+
+Place headers and sources in `Source/` (legacy layout v1: `src/`), or scaffold via `mercury editor script new <ClassName> --kind cpp_behaviour [--build]`:
+
+```cpp
+// Source/player_controller.h
+#pragma once
+#include <scripting/behaviour.h>
+
+class PlayerController : public Mercury::Behaviour {
+ public:
+  void Reflect(Mercury::Reflector& r) override {
+    r.Field("speed", speed_).Tooltip("Movement speed in m/s");
+  }
+
+  void OnStart() override;
+  void OnFrame(double dt) override;
+  void OnTick(double dt) override;
+
+ private:
+  float speed_ = 5.0f;
+};
+```
+
+```cpp
+// Source/player_controller.cc
+#include "player_controller.h"
+
+MERCURY_SCRIPT(PlayerController);
+```
+
+- `MERCURY_SCRIPT(ClassName)` registers the component for maps and the Inspector.
+- Fields exposed via `Reflect(Mercury::Reflector&)` appear in the Inspector, serialize to `.mmap`, and appear in runtime JSON dumps.
+- **Never call engine APIs in a constructor** — use `Awake()` or `OnStart()`.
+
+### Lifecycle Order
+
+1. `Awake()` — once when created (or at scene start).
+2. `OnEnable()` / `OnDisable()` — active state transitions.
+3. `OnStart()` — once before the first frame, after all objects exist.
+4. `OnFrame(double dt)` — every rendered frame.
+5. `OnLateFrame(double dt)` — after all `OnFrame` calls and animation.
+6. `OnTick(double dt)` — fixed-step simulation before physics (`Mercury::Time::GetFixedDeltaTime()`).
+7. `OnTriggerEnter/Stay/Exit` and `OnCollisionEnter/Stay/Leave` — around physics.
+8. `OnDestroy()` — object or scene teardown.
+
+## `Mercury::System` & `Mercury::EditorUI::EditorExtension`
+
+- **Runtime system (`Source/`):** Subclass `Mercury::System` for scene-wide phase logic (`kPreFrame`, `kOnFrame`, `kPostPhysics`, etc.) and register with `MERCURY_SYSTEM(ClassName)`.
+- **Editor extension (`Extensions/`):** Subclass `Mercury::EditorUI::EditorExtension` (`OnLoad(EditorContext&)`) and register with `MERCURY_EDITOR_EXTENSION(ClassName)`. Can add dockable panels, menu items, custom inspectors, viewport tools, and asset importers. Rebuild and reload live via **Project > Reload Systems**.
+
+## Common Runtime APIs
+
+Query exact signatures anytime with `mercury editor api search <Symbol>` or `mercury editor api get <Symbol>`.
+
+| Call | Purpose |
+|---|---|
+| `GetTransform()` | This object's `Transform` |
+| `GetComponent<T>()` | Component on this object |
+| `GetScene().Find("A/B")` | Find node by path from root |
+| `GetScene().FindWithTag("Player")` | Find node by tag |
+| `GetScene().Instantiate(prefab, pos, rot, parent)` | Clone a `.mprefab` |
+| `GetScene().CreateGameObject(name, parent)` | Create empty node |
+| `GetScene().Destroy(object)` | Destroy at end of frame |
+| `GetScene().LoadMap("res://Content/Maps/x.mmap")` | Switch map (safe during callbacks) |
+| `GetScene().IsLoadingMap()` | True while background models load |
+| `GetScene().GetMapPath()` | Current map `res://` path |
+| `GetScene().QuitScene()` | End the run |
+
+### Input Actions
+
+Prefer project input actions (`.minput`) over raw key codes:
+
+```cpp
+#include <input/input_actions.h>
+
+auto* move = GetInputActions()->Find("Player/Move");
+const glm::vec2 axis = move->ReadValue<glm::vec2>();
+```
+
+- `ReadValue<T>()` supports `bool`, `float`, `glm::vec2`, and `glm::vec3`.
+- Read input in `OnFrame` for camera/look and in `OnTick` for physics-coupled movement.
+- `IsKeyJustPressed` is true once in `OnFrame` and once in `OnTick` per press; key repeat never starts a fresh press (`WasPressedThisFrame`).
+
+### Physics
+
+- `GetScene().Physics().Raycast(origin, direction, max_distance, layer_mask, query_triggers)` → closest `RaycastHit` (`entity`, `point`, `normal`, `distance`, `is_trigger`). Default mask excludes layer 2 (`Ignore Raycast`).
+- `RaycastAll(...)` returns every hit; `OverlapSphere(center, radius, ...)` returns overlapping bodies.
+- **Trigger pairing rules:** Two triggers never pair; a static trigger and static collider never pair. At least one side needs a `Rigidbody` or `CharacterController`.
+- **`CharacterController`:** Has no built-in gravity. `Move(motion)` slides and returns collision flags; `IsGrounded()` is valid after `Move`. Use `SetCollideWithCharacters(false)` to prevent character-character blocking while keeping world collision.
+
+### UI Toolkit (`.uxml` / `.uss`)
+
+```cpp
+#include <ui/ui_document.h>
+#include <ui/controls.h>
+
+auto* root = document->rootVisualElement();
+root->Q<Label>("score")->SetText("Score: 10");
+```
+
+- Use `ui/binding.h` + `ReflectData` for data binding.
+- Runtime dumps (`mercury editor play dump` / `play inspect`) include all `UIDocument` text elements (`name`, `class`, `text`), so HUD state can be verified directly in JSON without OCR.
+
+### Events & Runtime-Only APIs
+
+- Use `scripting/event.h` (`Event` fields, wireable via `mercury editor wire-event`) or scene-wide `EventBus`.
+- `MeshRenderer.SetModel("res://...")` swaps a model at runtime through the model cache.
+- `BoneAttachment` attaches a node to an animated bone (`animator`, `bone`, and transform offsets).
+- Runtime-writable render fields: `SpriteRenderer` and `MeshRenderer` `color` and `visible`, plus `SpriteRenderer.sorting_order` (`-16384..16383`). Changing alpha on an opaque `MeshRenderer` material does not enable transparency.
+- `Mercury::Random::Range(int min, int max)` excludes `max`; `Range(float min, float max)` includes `max`.
+
+## Headless Runner & Input Scripts
+
+Run any compiled game executable (or `mercury_player`) directly:
+
+```sh
+./my_game/.mercury/build/debug/bin/my_game my_game/my_game.mproj \
+  --map res://Content/Maps/main.mmap --headless --frames 120
+```
+
+Flags: `--map res://...`, `--headless`, `--frames N`, `--validate [--json]`, `--dump-schema <file>`, `--dump-engine-schema [file|-]`, `--inspect-asset res://...`, `--metal-hud`.
+
+### `MERCURY_INPUT_SCRIPT=<file>`
+
+One command per line: `<frame> <command> ...`
+
+- `press <key>`, `release <key>`, `tap <key>`, `hold <key> <frames>`
+- `mouse <left|right|middle> <down|up>`, `look <dx> <dy>`
+- `wait map` (pause script until `IsLoadingMap()` is false)
+- `dump <file.json> [path; path; ...]`
+- `capture <file.png>`
+- `record start <file.mp4> [w h [fps]]`, `record clip <file.mp4> <frames> [w h [fps]]`, `record stop`
+- `log <text...>`, `quit`
+
+One-shot environment variables without a script:
+- `MERCURY_CAPTURE=<file.png>`, `MERCURY_CAPTURE_FRAME=<app_frame>`, `MERCURY_CAPTURE_QUIT=1`
+- `MERCURY_RECORD=<file.mp4>`, `MERCURY_RECORD_WIDTH=640`, `MERCURY_RECORD_HEIGHT=360`, `MERCURY_RECORD_FPS=30`, `MERCURY_RECORD_FRAMES=N`, `MERCURY_RECORD_QUIT=1`

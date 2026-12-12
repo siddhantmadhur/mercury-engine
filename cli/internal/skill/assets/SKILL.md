@@ -1,0 +1,71 @@
+---
+name: mercury
+description: Build, edit, script, test, and package games with Mercury Engine using the `mercury` CLI and C++20 SDK. Use whenever working on a Mercury project (`.mproj`, `.mmap`, `.masset`, `.mprefab`, `.manim`, `.minput`, `.uxml`, `.uss`), writing `Mercury::Behaviour`/`Mercury::System`/`EditorExtension` C++ code, driving a running Mercury Editor over gRPC, or installing/updating Mercury.
+---
+
+# Mercury Engine
+
+Mercury is an open-source (MPL-2.0) C++20 game engine, desktop editor, and CLI.
+Rendering runs on Google Filament (native Metal on macOS; Vulkan on Linux source builds; WebGL2 on Web exports), physics on Jolt Physics, scenes on EnTT + GLM, UI on Yoga (`.uxml`/`.uss`), and audio on miniaudio.
+
+## Quick Setup & Project Commands
+
+```sh
+# Install CLI (~/.local/bin, no sudo) and prebuilt Editor + SDK (macOS Apple Silicon)
+curl -fsSL https://reocelot.com/mercury/install.sh | bash
+mercury update --component all --non-interactive
+mercury doctor --json
+
+# Create, open, build, package, benchmark
+mercury new MyGame [--2d|--3d] [--dir <path>]
+mercury editor MyGame/my_game.mproj -d
+mercury build ./MyGame [--config debug|release]
+mercury editor package --target macos --zip
+mercury editor package --target web
+mercury bench ./MyGame
+```
+
+## Required Human Permissions
+
+Never try to bypass these:
+1. **Scene & project edits:** Write/Exec editor commands are blocked until the user sets **File > Preferences > CLI / gRPC → Access Mode: Allow Scene Edits**.
+2. **Building / playing C++ projects:** The user must trust the project once via **Project > Trust Editor Systems**. Inspect `mercury editor state --json` (`build.trusted`) first.
+
+## Query Anything Live (Never Guess)
+
+Always pass `--json` (and `--non-interactive`) when automating. If multiple editors are open, select one with `--project <name>` or `--pid <pid>`.
+
+| What you want to know | Command |
+|---|---|
+| Running editor, open project/map, selection, camera, trust/build state | `mercury editor state --json` |
+| Every RPC tool & exact JSON parameter schema in this editor | `mercury editor tools --json` / `mercury editor tools <name> --json` |
+| All project files grouped by kind (`maps`, `scripts`, `assets`, ...) | `mercury editor project structure --json` |
+| Every built-in + custom C++ component & asset type | `mercury editor schema --json` / `mercury editor schema <Type> --json` |
+| Search or fetch C++ SDK header signatures & doc comments | `mercury editor api search <query>` / `mercury editor api get <Symbol>` |
+| List or inspect project assets (`res://...`) | `mercury editor assets list --path-glob '...' --json` / `mercury editor assets inspect <res>` |
+| Find or inspect scene nodes & components | `mercury editor scene find --name '...' --json` / `mercury editor scene get --path '...' --json` |
+| Query edit-mode spatial bounds / overlaps | `mercury editor spatial --help` |
+| Read editor Console logs or crash reports | `mercury editor console --json` / `mercury editor crashes --json` |
+| List or read any `mercury://` resource URI | `mercury editor resources list --json` / `mercury editor resources read <uri>` |
+| Inspect live Play status, logs, or runtime entity/UI dump | `mercury editor play status --json` / `play logs --json` / `play dump --json` |
+| Deterministic headless simulation & dump (1–3600 frames) | `mercury editor play inspect --frames 60 --json` |
+| Capture viewport or Play screenshot | `mercury editor capture -o shot.png` / `mercury editor play capture -o play.png` |
+| Read Mercury reference docs offline (no editor needed) | `mercury skill show [SKILL.md\|cpp\|cli\|formats]` |
+
+## Recommended Agent Workflow
+
+1. **Inspect state:** `mercury editor state --json` and `mercury editor project structure --json`.
+2. **Look up schemas & APIs:** use `mercury editor schema <Type> --json`, `mercury editor tools <name> --json`, and `mercury editor api search <Symbol>` instead of guessing field names or C++ signatures.
+3. **Read before editing:** `mercury editor scene find` / `mercury editor scene get` or `mercury editor assets inspect <res>`.
+4. **Batch edits safely:** dry-run scene batches with `mercury editor scene apply --dry-run` (prefer `{"uid": n}` in dry runs) before applying.
+5. **Scaffold & compile C++:** `mercury editor script new <Name> --kind cpp_behaviour|cpp_system|cpp_editor_system --build` and `mercury editor build --json`. Note: no hot reload for game code (Play restarts the game).
+6. **Validate every file:** `mercury editor validate --json` — fix all reported errors.
+7. **Test & visually verify:** `mercury editor play start --save` → `play status` / `play input` / `play dump` / `play capture` / `play stop`, or headless `mercury editor play inspect --frames 60 --json`, plus `mercury editor capture -o shot.png` (use `--detail medium|high|max` only when reading small text).
+8. **Save the map:** `mercury editor scene save` (edits stay unsaved until saved).
+
+## Deep References
+
+Read these bundled reference files only when needed:
+- `references/cli.md` — full CLI & gRPC command catalog and flags.
+- `references/cpp.md` — C++ `Behaviour`, `System`, `EditorExtension`, lifecycle, input, physics, UI Toolkit, events, and headless input scripts.
+- `references/formats.md` — layout-v2 project structure, TOML format-2 file syntax, coordinates/units, and common gotchas.
