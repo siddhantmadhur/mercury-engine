@@ -27,10 +27,12 @@
 #include "application/filament/filament_ui.h"
 #include "application/filament_application.h"
 #include "os/process.h"
+#include "project/project.h"
 #include "properties/camera.h"
 #include "properties/model.h"
 #include "properties/render_mesh.h"
 #include "properties/transform.h"
+#include "scene/map_scene.h"
 #include "scene/scene.h"
 
 using namespace Mercury;
@@ -960,4 +962,39 @@ TEST(FilamentSmokeTest, SdfTextAndUnlitRenderWithSoftShadowsWithoutAbort) {
   EXPECT_EQ(w, kWidth);
   EXPECT_EQ(h, kHeight);
   EXPECT_EQ(rgba.size(), static_cast<size_t>(kWidth * kHeight * 4));
+}
+
+TEST(FilamentSmokeTest, RelativeInputScriptResolvesAgainstProjectRoot) {
+  ScopedTempDir tmp("mercury_rel_input_script");
+  const std::filesystem::path proj_dir = tmp.path() / "proj";
+  const std::filesystem::path other_cwd = tmp.path() / "other_cwd";
+  std::filesystem::create_directories(proj_dir / ".mercury");
+  std::filesystem::create_directories(other_cwd);
+  {
+    std::ofstream out(proj_dir / ".mercury" / "run.txt");
+    ASSERT_TRUE(out);
+    out << "1 quit\n";
+  }
+  auto project = Project::Create(proj_dir / "rel.mproj", "RelTest");
+  ASSERT_NE(project, nullptr);
+  ASSERT_TRUE(project->Save());
+
+  const std::filesystem::path saved_cwd = std::filesystem::current_path();
+  std::filesystem::current_path(other_cwd);
+  struct CwdGuard {
+    std::filesystem::path prev;
+    ~CwdGuard() {
+      std::error_code ec;
+      std::filesystem::current_path(prev, ec);
+    }
+  } cwd_guard{saved_cwd};
+
+  ScopedEnvVar env_script("MERCURY_INPUT_SCRIPT", ".mercury/run.txt");
+  DefaultApplication app("Relative Input Script", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::make_unique<MapScene>(project, MapScene::Mode::kPlay));
+  ASSERT_TRUE(app.StartHosted());
+  app.StepFrame();
+  app.StepFrame();
+  EXPECT_TRUE(app.ShouldQuit());
 }

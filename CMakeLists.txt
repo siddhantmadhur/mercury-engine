@@ -1105,6 +1105,13 @@ endforeach ()
 install(FILES ${MERCURY_SDK_INSTALL_ARCHIVES}
         DESTINATION sdk/lib
         COMPONENT sdk)
+install(DIRECTORY "${CMAKE_BINARY_DIR}/materials/"
+        DESTINATION sdk/materials
+        COMPONENT sdk
+        FILES_MATCHING PATTERN "*.filamat")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources/"
+        DESTINATION sdk/ui
+        COMPONENT sdk)
 
 if (MERCURY_BUILD_TESTS AND NOT EMSCRIPTEN)
     list(JOIN MERCURY_SDK_INSTALL_NAMES "," MERCURY_EXPECTED_SDK_LIBS_CSV)
@@ -1221,10 +1228,18 @@ if (NOT EMSCRIPTEN)
                 "find_dependency(CURL)\n")
     endif ()
 endif ()
+file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}/materials" _MERCURY_DEV_MATERIALS_CMAKE)
+string(REPLACE "\\" "\\\\" _MERCURY_DEV_MATERIALS_CMAKE "${_MERCURY_DEV_MATERIALS_CMAKE}")
+string(REPLACE "\"" "\\\"" _MERCURY_DEV_MATERIALS_CMAKE "${_MERCURY_DEV_MATERIALS_CMAKE}")
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources" _MERCURY_DEV_UI_CMAKE)
+string(REPLACE "\\" "\\\\" _MERCURY_DEV_UI_CMAKE "${_MERCURY_DEV_UI_CMAKE}")
+string(REPLACE "\"" "\\\"" _MERCURY_DEV_UI_CMAKE "${_MERCURY_DEV_UI_CMAKE}")
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" _MERCURY_SOURCE_DIR_CMAKE)
 string(REPLACE "\\" "\\\\" _MERCURY_SOURCE_DIR_CMAKE "${_MERCURY_SOURCE_DIR_CMAKE}")
 string(REPLACE "\"" "\\\"" _MERCURY_SOURCE_DIR_CMAKE "${_MERCURY_SOURCE_DIR_CMAKE}")
 string(APPEND _MERCURY_DEV_SDK_CONTENT
+        "set(Mercury_SDK_MATERIALS_DIR \"${_MERCURY_DEV_MATERIALS_CMAKE}\")\n"
+        "set(Mercury_SDK_UI_DIR \"${_MERCURY_DEV_UI_CMAKE}\")\n"
         "include(\"${_MERCURY_SOURCE_DIR_CMAKE}/cmake/MercuryWeb.cmake\")\n"
         "include(\"${_MERCURY_SOURCE_DIR_CMAKE}/cmake/MercuryGameSdk.cmake\")\n")
 

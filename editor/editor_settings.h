@@ -71,8 +71,10 @@
 #ifndef MERCURY_EDITOR_EDITOR_SETTINGS_H
 #define MERCURY_EDITOR_EDITOR_SETTINGS_H
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "debugger/sentry_reporting.h"
@@ -222,11 +224,21 @@ struct EditorSettings {
   static std::filesystem::path ConfigDir();
   static std::filesystem::path HomeDir();
   void Load();
+  // Reloads [trust] from editor.cfg when another editor instance changed it on
+  // disk. Returns true if the in-memory trust lists were updated.
+  bool ReloadTrustIfChanged() const;
   // Writes the settings file. Returns false when it could not be written (for
   // example because the config folder is read-only); the in-memory settings
   // are unchanged in that case.
   bool Save() const;
   void AddRecentProject(const std::filesystem::path& mproj);
+
+ private:
+  mutable bool loaded_from_disk_ = false;
+  mutable bool has_disk_cfg_stamp_ = false;
+  mutable std::filesystem::file_time_type disk_cfg_mtime_{};
+  mutable std::uintmax_t disk_cfg_size_ = 0;
+  mutable std::vector<std::pair<std::string, bool>> dirty_trust_decisions_;
 };
 
 }  // namespace Mercury

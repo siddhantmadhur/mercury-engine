@@ -8,7 +8,7 @@
 # Usage:
 #   curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 #   curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
-#   curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+#   curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 
 set -euo pipefail
 
@@ -16,7 +16,7 @@ set -euo pipefail
 GITLAB_HOST="${GITLAB_HOST:-https://git.smadhur.dev}"
 PROJECT_PATH="${PROJECT_PATH:-mercury/mercury}"
 BINARY_NAME="mercury"
-INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+INSTALL_DIR="${INSTALL_DIR:-${HOME}/.local/bin}"
 
 TMP_DIR=""
 cleanup() {
@@ -171,33 +171,69 @@ main() {
 
   chmod 0755 "$binary_path"
 
-  # 6. Install Binary atomically (use sudo only if INSTALL_DIR isn't writable)
+  # 6. Install Binary atomically without elevated privileges
   info "Installing to ${INSTALL_DIR}/${BINARY_NAME}..."
   local dest="${INSTALL_DIR}/${BINARY_NAME}"
   local tmp_dest="${INSTALL_DIR}/.${BINARY_NAME}.tmp.$$"
 
-  if mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ]; then
-    cp "$binary_path" "$tmp_dest"
-    chmod 0755 "$tmp_dest"
-    mv -f "$tmp_dest" "$dest"
-  else
-    if ! command -v sudo >/dev/null 2>&1; then
-      err "Cannot write to ${INSTALL_DIR} and 'sudo' is not available. Re-run with INSTALL_DIR=\"\$HOME/.local/bin\"."
-    fi
-    info "Elevated permissions required to write to ${INSTALL_DIR}..."
-    sudo mkdir -p "$INSTALL_DIR"
-    sudo cp "$binary_path" "$tmp_dest"
-    sudo chmod 0755 "$tmp_dest"
-    sudo mv -f "$tmp_dest" "$dest"
+  if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [ ! -w "$INSTALL_DIR" ]; then
+    err "Cannot write to ${INSTALL_DIR}. Re-run with a user-writable directory, e.g. INSTALL_DIR=\"\$HOME/.local/bin\"."
   fi
+
+  cp "$binary_path" "$tmp_dest"
+  chmod 0755 "$tmp_dest"
+  mv -f "$tmp_dest" "$dest"
 
   info "Successfully installed ${BINARY_NAME} (${tag}) to ${dest}!"
 
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;
     *)
-      warn "${INSTALL_DIR} is not on your PATH. Add it to your shell profile:"
-      printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
+      local path_expr="\"${INSTALL_DIR}:\$PATH\""
+      if [ -n "${HOME:-}" ] && [ "${INSTALL_DIR#"${HOME}/"}" != "$INSTALL_DIR" ]; then
+        path_expr="\"\$HOME/${INSTALL_DIR#"${HOME}/"}:\$PATH\""
+      fi
+      local export_line="export PATH=${path_expr}"
+      local rc_file=""
+      if [ -n "${HOME:-}" ]; then
+        local shell_name
+        shell_name="$(basename "${SHELL:-}")"
+        case "$shell_name" in
+          zsh) rc_file="${HOME}/.zshrc" ;;
+          bash)
+            if [ "$os" = "macos" ] && [ -f "${HOME}/.bash_profile" ] && [ ! -f "${HOME}/.bashrc" ]; then
+              rc_file="${HOME}/.bash_profile"
+            else
+              rc_file="${HOME}/.bashrc"
+            fi
+            ;;
+          *)
+            if [ "$os" = "macos" ]; then
+              rc_file="${HOME}/.zshrc"
+            elif [ -f "${HOME}/.bashrc" ]; then
+              rc_file="${HOME}/.bashrc"
+            else
+              rc_file="${HOME}/.profile"
+            fi
+            ;;
+        esac
+      fi
+
+      local rc_updated=0
+      if [ -n "$rc_file" ]; then
+        if [ -f "$rc_file" ] && grep -Fqs "$export_line" "$rc_file" 2>/dev/null; then
+          rc_updated=1
+          info "${INSTALL_DIR} is already configured in ${rc_file}. Restart your terminal or run: source ${rc_file}"
+        elif ( printf '\n# Added by Mercury installer\n%s\n' "$export_line" >> "$rc_file" ) 2>/dev/null; then
+          rc_updated=1
+          info "Added ${INSTALL_DIR} to PATH in ${rc_file}. Restart your terminal or run: source ${rc_file}"
+        fi
+      fi
+
+      if [ "$rc_updated" -eq 0 ]; then
+        warn "${INSTALL_DIR} is not on your PATH. Add it to your shell profile:"
+        printf '  %s\n' "$export_line"
+      fi
       ;;
   esac
 }

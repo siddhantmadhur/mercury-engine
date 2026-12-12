@@ -69,10 +69,13 @@ TEST(RpcToolsSceneReadTest, EditorStateDescribesTheOpenProject) {
   EXPECT_EQ(build["cpp_active"], true);
   EXPECT_EQ(build["target"], "roll_a_ball");
   EXPECT_TRUE(build["editor_version"].is_string());
-  EXPECT_TRUE(build["build_type"].is_string());
+  EXPECT_EQ(build["build_type"], "debug");
   EXPECT_TRUE(build["player_path"].is_string());
   EXPECT_TRUE(build["trusted"].is_boolean());
-  EXPECT_TRUE(build["configure_command"].is_string());
+  ASSERT_TRUE(build["configure_command"].is_string());
+  const std::string cfg_cmd = build["configure_command"].get<std::string>();
+  EXPECT_NE(cfg_cmd.find(".mercury/cmake"), std::string::npos);
+  EXPECT_NE(cfg_cmd.find("-DCMAKE_BUILD_TYPE=Debug"), std::string::npos);
 
   // Effective settings, including defaults the project file omits.
   const json& settings = state["settings"];

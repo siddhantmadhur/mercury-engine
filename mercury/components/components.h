@@ -89,6 +89,17 @@ struct SpriteRenderer {
             "Draw order among sprites (-16384..16383); higher draws on top")
         .RuntimeWritable();
   }
+
+  // Runtime setters that immediately sync changes into the renderer.
+  void SetVisible(bool value);
+  void SetColor(const glm::vec4& value);
+  void SetSortingOrder(int order);
+
+  MapScene* scene_ = nullptr;
+  kEntityId entity_ = entt::null;
+  glm::vec4 synced_color_ = glm::vec4(1.0f);
+  bool synced_visible_ = true;
+  int synced_sorting_order_ = 0;
 };
 
 enum class MeshShape {
@@ -148,15 +159,24 @@ struct MeshRenderer {
   // Runtime model swap (loads through the scene's model cache, like the
   // initial attach). Sets mesh = kModel and rebuilds the RenderMesh.
   void SetModel(std::string res_path);
+  // Runtime setters that immediately sync changes into the renderer.
+  void SetVisible(bool value);
+  void SetColor(const glm::vec4& value);
 
   MapScene* scene_ = nullptr;
   kEntityId entity_ = entt::null;
+  glm::vec4 synced_color_ = glm::vec4(1.0f);
+  bool synced_visible_ = true;
 };
 
 // Rebuilds the RenderMesh of an entity from its MeshRenderer. Used by
 // MeshRenderer::SetModel at run time.
 void RebuildMeshRenderer(MapScene& scene, kEntityId entity,
                          const MeshRenderer& renderer);
+
+// Propagates direct C++ mutations to runtime-writable MeshRenderer and
+// SpriteRenderer fields into their RenderMesh properties.
+void SyncRendererComponents(MapScene& scene);
 
 /**
  * @brief Perspective camera looking along -Z of its Transform's rotation

@@ -172,6 +172,7 @@ json EventCallToJson(const EventCall& call) {
 }
 
 ToolResult WireEventCallbackTool(EditorScene& scene, const json& args) {
+  scene.RefreshScriptSchemaIfChanged();
   if (!scene.GetProject() || !scene.GetMap().GetRoot()) {
     return Error("no map is open");
   }
@@ -512,6 +513,7 @@ bool PopulateSpecNode(const json& spec, Map& map, MapNode* node,
 }
 
 ToolResult CreatePrefabFromNodeTool(EditorScene& scene, const json& args) {
+  scene.RefreshScriptSchemaIfChanged();
   auto project = scene.GetProject();
   if (!project) return Error("no project is open");
 

@@ -114,3 +114,31 @@ func TestCheckLibcurlWith(t *testing.T) {
 		t.Fatalf("expected fail status when libcurl missing, got %+v", got)
 	}
 }
+
+func TestDoctorHealthyWithOnlyGameBuildTools(t *testing.T) {
+	binDir := t.TempDir()
+	for _, tool := range []string{"cmake", "ninja"} {
+		p := filepath.Join(binDir, tool)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho "+tool+" 1.0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CARGO_HOME", t.TempDir())
+	t.Setenv("VULKAN_SDK", "")
+
+	rep := Doctor(t.TempDir())
+	if !rep.Healthy {
+		t.Fatalf("expected Doctor to be healthy with cmake and ninja only, got checks=%+v", rep.Checks)
+	}
+	seen := map[string]string{}
+	for _, c := range rep.Checks {
+		seen[c.Name] = c.Status
+	}
+	for _, opt := range []string{"go", "cargo", "cxxbridge", "dxc"} {
+		if seen[opt] != "warn" {
+			t.Fatalf("expected %s status to be warn when missing, got %q (checks=%+v)", opt, seen[opt], rep.Checks)
+		}
+	}
+}

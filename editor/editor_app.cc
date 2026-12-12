@@ -11,6 +11,7 @@
 
 #include <wx/display.h>
 #include <wx/image.h>
+#include <wx/msgdlg.h>
 
 #if defined(__APPLE__)
 #include <objc/message.h>
@@ -27,6 +28,7 @@
 #include "editor_icons.h"
 #include "extension_loader.h"
 #include "os/filesystem.h"
+#include "project_trust.h"
 #include "wx_theme.h"
 
 namespace Mercury::EditorUI {
@@ -343,8 +345,28 @@ void MercuryEditorApp::ShowEditorFrame() {
           project->GetRoot() / std::string(project->GetLayout().extensions_dir),
           extensions_->IsProjectTrusted(), false);
       if (!choice) return;
-      extensions_->SetProjectTrusted(*choice);
+      std::string trust_error;
+      if (!SetProjectTrust(scene_->Settings(), project->GetRoot(), *choice,
+                           scene_->ConsoleRef(), &trust_error)) {
+        wxMessageBox(wxString::FromUTF8(trust_error.empty()
+                                            ? "Could not update project trust."
+                                            : trust_error),
+                     "Editor System Trust", wxOK | wxICON_ERROR, editor_frame_);
+        return;
+      }
+      if (!trust_error.empty()) {
+        wxMessageBox(wxString::FromUTF8(trust_error), "Editor System Trust",
+                     wxOK | wxICON_WARNING, editor_frame_);
+      }
       extensions_->Reload();
+      if (*choice && !cmake_build::IsProjectBuildBusy()) {
+        scene_->CancelScriptReconfigure();
+        if (!project->GetBuildTarget().empty() && !scene_->PlayRef().IsBusy()) {
+          scene_->PlayRef().Build(*project);
+        } else {
+          scene_->StartScriptReconfigure();
+        }
+      }
     });
     extensions_->SetTrustPrompt([this](const std::filesystem::path& root) {
       auto project = scene_ ? scene_->GetProject() : nullptr;

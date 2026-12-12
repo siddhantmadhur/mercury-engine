@@ -496,10 +496,22 @@ bool Application::StartHosted() {
   // Debug/capture environment variables are disabled in shipped packed games
   // so local env vars cannot redirect output to arbitrary paths.
   if (!os::HasMounts()) {
-    if (const char* script = std::getenv("MERCURY_INPUT_SCRIPT")) {
+    if (const char* script = std::getenv("MERCURY_INPUT_SCRIPT");
+        script && *script) {
+      std::filesystem::path script_path(script);
+      std::error_code ec;
+      if (!script_path.is_absolute() &&
+          !std::filesystem::exists(script_path, ec)) {
+        if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+          if (const auto project = map_scene->GetProject()) {
+            const std::filesystem::path resolved = project->Resolve(script);
+            if (!resolved.empty()) script_path = resolved;
+          }
+        }
+      }
       std::string error;
-      if (input_script_.Load(script, &error)) {
-        PDebug::info("Replaying input from {}", script);
+      if (input_script_.Load(script_path.string(), &error)) {
+        PDebug::info("Replaying input from {}", script_path.string());
       } else {
         PDebug::error("Input script: {}", error);
       }

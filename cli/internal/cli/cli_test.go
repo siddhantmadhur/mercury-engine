@@ -706,3 +706,76 @@ func TestCLIBuildJSONErrorAndEmptySystems(t *testing.T) {
 		t.Fatalf("expected skipped=true JSON from build --systems, got %q (%v)", out, jErr)
 	}
 }
+
+func TestCLINewProjectAndNonTTYUpdate(t *testing.T) {
+	parent := t.TempDir()
+	out, _, err := runCLI(t, t.TempDir(), "new", "AtelierTest", "--dir", parent, "--json")
+	if err != nil {
+		t.Fatalf("mercury new --json failed: out=%q err=%v", out, err)
+	}
+	var newRes map[string]any
+	if jErr := json.Unmarshal([]byte(out), &newRes); jErr != nil {
+		t.Fatalf("invalid new JSON: %q (%v)", out, jErr)
+	}
+	if newRes["target"] != "ateliertest" || newRes["mode"] != "3d" {
+		t.Fatalf("unexpected new result: %+v", newRes)
+	}
+	if _, err := os.Stat(filepath.Join(parent, "AtelierTest", "ateliertest.mproj")); err != nil {
+		t.Fatalf("missing .mproj: %v", err)
+	}
+
+	// Mutual exclusion of --2d and --3d.
+	if _, _, err := runCLI(t, t.TempDir(), "new", "BadFlags", "--dir", parent, "--2d", "--3d"); err == nil {
+		t.Fatal("expected --2d and --3d together to fail")
+	}
+
+	// Non-TTY /dev/null stdin on `mercury update` (no flags) must proceed non-interactively
+	// instead of halting at a prompt with ErrCancelled.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]update.Release{
+			{
+				Tag:    "1.0.2",
+				Name:   "1.0.2",
+				Assets: []update.Asset{},
+			},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Stdout:       &stdout,
+		Stderr:       &stderr,
+		Stdin:        devNull,
+		InstancesDir: t.TempDir(),
+	}
+	t.Setenv("MERCURY_SDK_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cmd := NewRootCmd(app)
+	updateCmd, _, findErr := cmd.Find([]string{"update"})
+	if findErr != nil {
+		t.Fatal(findErr)
+	}
+	if app.canPrompt() {
+		t.Fatal("expected app.canPrompt() to be false with /dev/null stdin")
+	}
+	if app.shouldPromptAll(updateCmd) {
+		t.Fatal("expected app.shouldPromptAll(updateCmd) to be false with /dev/null stdin and no flags")
+	}
+	cmd.SetArgs([]string{"update", "--check", "--source", srv.URL + "/releases.json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected non-TTY update --check with /dev/null stdin to succeed, got err=%v stderr=%q", err, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "Component to update") {
+		t.Fatalf("expected no interactive prompt on /dev/null stdin, got stderr=%q", stderr.String())
+	}
+}

@@ -1046,6 +1046,7 @@ void MapScene::OnStart() {
   AwakeBehaviours();
   StartPendingBehaviours();
   StartSystems();
+  SyncRendererComponents(*this);
   // A map may already be loaded when the application starts the scene.
   if (root_entity_ != entt::null) NotifyMapLoaded();
 }
@@ -1117,6 +1118,7 @@ void MapScene::OnFrame(double delta_t) {
     // audio), so a renderer system sees the final pose for this frame.
     for (auto& system : systems_) system->OnLateFrame(*this, dt);
   }
+  SyncRendererComponents(*this);
   // Lights may have moved.
   GatherPointLights();
   // ...and bindings pick up what the scripts changed before drawing.

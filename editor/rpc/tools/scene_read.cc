@@ -145,6 +145,7 @@ ToolResult GetEditorState(EditorScene& scene, const json&) {
     const std::string target = project->GetBuildTarget();
     const fs::path build_dir =
         project->GetRoot() / ".mercury" / "build" / "debug";
+    const fs::path cmake_dir = cmake_build::ProjectCmakeDir(project->GetRoot());
     json build = {
         {"target", target},
         {"cpp_active", !target.empty()},
@@ -152,7 +153,7 @@ ToolResult GetEditorState(EditorScene& scene, const json&) {
         {"build_dir", build_dir.generic_string()},
         {"sdk_cmake_dir", cmake_build::SdkCmakeDir().generic_string()},
         {"editor_version", MERCURY_VERSION_STRING},
-        {"build_type", cmake_build::IsDebugBuild() ? "debug" : "release"},
+        {"build_type", "debug"},
         {"player_path", PlaySession::PlayerPath().generic_string()},
         {"trusted", scene.Settings().IsProjectTrusted(project->GetRoot())}};
     if (!target.empty()) {
@@ -161,11 +162,11 @@ ToolResult GetEditorState(EditorScene& scene, const json&) {
     }
     const fs::path sdk_cmake = cmake_build::SdkCmakeDir();
     if (!sdk_cmake.empty()) {
-      build["configure_command"] =
-          "cmake -S " + project->GetRoot().generic_string() + " -B " +
-          build_dir.generic_string() + " -G Ninja -DCMAKE_BUILD_TYPE=" +
-          (cmake_build::IsDebugBuild() ? "Debug" : "Release") +
-          " -DMercury_DIR=" + sdk_cmake.generic_string();
+      build["configure_command"] = "cmake -S " + cmake_dir.generic_string() +
+                                   " -B " + build_dir.generic_string() +
+                                   " -G Ninja -DCMAKE_BUILD_TYPE=Debug"
+                                   " -DMercury_DIR=" +
+                                   sdk_cmake.generic_string();
       build["build_command"] =
           "cmake --build " + build_dir.generic_string() +
           (target.empty() ? std::string() : " --target " + target);

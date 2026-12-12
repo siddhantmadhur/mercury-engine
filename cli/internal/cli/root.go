@@ -149,6 +149,7 @@ func NewRootCmd(app *App) *cobra.Command {
 	rootPkgCmd.Flags().DurationVar(&app.Timeout, "timeout", 0, "Override the per-tool gRPC call deadline (e.g. 60s)")
 
 	root.AddCommand(
+		newNewCmd(app),
 		newEditorCmd(app),
 		newProjectBuildCmd(app),
 		newBenchCmd(app),

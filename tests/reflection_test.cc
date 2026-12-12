@@ -161,6 +161,79 @@ TEST(Reflection, SettingSpriteColorReachesRenderMeshAndBumpsRevision) {
   std::filesystem::remove_all(dir);
 }
 
+TEST(Reflection, DirectCppRendererWritesSyncOnFrameAndViaSetters) {
+  RegisterBuiltinTypes();
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_renderer_sync_test_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+  auto project = Project::Create(dir / "test.mproj", "RendererSyncTest");
+  MapScene scene(project, MapScene::Mode::kPlay);
+
+  const kEntityId mesh_entity = scene.Objects().NewObject();
+  ASSERT_TRUE(
+      scene.AddComponent(scene.GetGameObject(mesh_entity), "MeshRenderer"));
+  auto* mesh = scene.Objects().GetProperty<MeshRenderer>(mesh_entity);
+  auto* mesh_render = scene.Objects().GetProperty<RenderMesh>(mesh_entity);
+  ASSERT_NE(mesh, nullptr);
+  ASSERT_NE(mesh_render, nullptr);
+
+  const kEntityId sprite_entity = scene.Objects().NewObject();
+  ASSERT_TRUE(
+      scene.AddComponent(scene.GetGameObject(sprite_entity), "SpriteRenderer"));
+  auto* sprite = scene.Objects().GetProperty<SpriteRenderer>(sprite_entity);
+  auto* sprite_render = scene.Objects().GetProperty<RenderMesh>(sprite_entity);
+  ASSERT_NE(sprite, nullptr);
+  ASSERT_NE(sprite_render, nullptr);
+
+  // Direct C++ field mutations sync on OnStart / OnFrame.
+  const glm::vec4 tint(0.9f, 0.2f, 0.4f, 0.8f);
+  mesh->visible = false;
+  mesh->color = tint;
+  sprite->visible = false;
+  sprite->color = tint;
+  sprite->sorting_order = 12;
+  scene.OnStart();
+
+  EXPECT_FALSE(mesh_render->visible);
+  ASSERT_EQ(mesh_render->materials.size(), 1u);
+  EXPECT_EQ(mesh_render->materials[0].color, tint);
+  EXPECT_EQ(mesh_render->revision, 2u);
+
+  EXPECT_FALSE(sprite_render->visible);
+  ASSERT_EQ(sprite_render->materials.size(), 1u);
+  EXPECT_EQ(sprite_render->materials[0].color, tint);
+  EXPECT_EQ(sprite_render->blend_order, static_cast<uint16_t>(16384 + 12));
+  EXPECT_EQ(sprite_render->revision, 3u);
+
+  // Direct writes between frames sync on OnFrame.
+  const glm::vec4 tint2(0.1f, 0.8f, 0.3f, 1.0f);
+  mesh->visible = true;
+  mesh->color = tint2;
+  scene.OnFrame(16.0);
+  EXPECT_TRUE(mesh_render->visible);
+  EXPECT_EQ(mesh_render->materials[0].color, tint2);
+  EXPECT_EQ(mesh_render->revision, 4u);
+
+  // Explicit setters sync immediately without waiting for OnFrame.
+  const glm::vec4 tint3(0.3f, 0.4f, 0.5f, 0.6f);
+  mesh->SetVisible(false);
+  mesh->SetColor(tint3);
+  EXPECT_FALSE(mesh_render->visible);
+  EXPECT_EQ(mesh_render->materials[0].color, tint3);
+  EXPECT_EQ(mesh_render->revision, 6u);
+
+  sprite->SetVisible(true);
+  sprite->SetColor(tint3);
+  sprite->SetSortingOrder(-4);
+  EXPECT_TRUE(sprite_render->visible);
+  EXPECT_EQ(sprite_render->materials[0].color, tint3);
+  EXPECT_EQ(sprite_render->blend_order, static_cast<uint16_t>(16384 - 4));
+  EXPECT_EQ(sprite_render->revision, 6u);
+
+  std::filesystem::remove_all(dir);
+}
+
 TEST(Reflection, WriteThenReadRestoresValues) {
   Everything original;
   original.flag = false;

@@ -246,6 +246,7 @@ package-macos-job:
     - if: $CI_COMMIT_TAG
   script:
     - export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$HOME/.cargo/bin:$PATH"
+    - export COPYFILE_DISABLE=1
     - VERSION="${CI_COMMIT_TAG#release/}"
     - VERSION="${VERSION#v}"
     - ARCH="$(go env GOARCH)"
@@ -254,7 +255,7 @@ package-macos-job:
     - cmake --preset release -DMERCURY_BUILD_EXAMPLES=OFF -DMERCURY_BUILD_TESTS=OFF
     - cmake --build build/release --target mercury_cli mercury_editor mercury_player mercury_materials_web
     - mkdir -p dist
-    - tar -C build/release/bin -czf "dist/mercury-${VERSION}-macos-${ARCH}.tar.gz" mercury
+    - tar --no-mac-metadata -C build/release/bin -czf "dist/mercury-${VERSION}-macos-${ARCH}.tar.gz" mercury
     - |
       AVATAR_URL="$(curl -fsSL "https://git.smadhur.dev/api/v4/projects/mercury%2Fmercury" | python3 -c "import json, sys, urllib.parse; u = json.load(sys.stdin).get('avatar_url') or ''; print(urllib.parse.urljoin('https://git.smadhur.dev/', u) if u else '')")"
       test -n "$AVATAR_URL"
@@ -267,7 +268,7 @@ package-macos-job:
     - mkdir -p dist/sdk-stage/sdk/bin
     - cp build/release/bin/mercury_player dist/sdk-stage/sdk/bin/mercury_player
     - find dist/sdk-stage/sdk/lib -name '*.a' -exec strip -S {} +
-    - tar -C dist/sdk-stage -czf "dist/mercury-sdk-${VERSION}-macos-${ARCH}.tar.gz" sdk
+    - tar --no-mac-metadata -C dist/sdk-stage -czf "dist/mercury-sdk-${VERSION}-macos-${ARCH}.tar.gz" sdk
     - rm -rf dist/macos-editor dist/sdk-stage dist/mercury-icon.png
     - ls -lh dist/
   artifacts:

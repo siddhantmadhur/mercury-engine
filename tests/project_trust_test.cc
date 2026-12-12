@@ -378,3 +378,59 @@ TEST(ProjectTrust, DataOnlyProjectBuildsWithoutADecision) {
   fs::remove_all(root);
   fs::remove_all(config);
 }
+
+TEST(ProjectTrust, TrustSyncsAcrossInstancesWithoutClobbering) {
+  const fs::path config = TempDir("mercury_trust_sync_config");
+  const fs::path root_a = TempDir("mercury_trust_sync_a");
+  const fs::path root_b = TempDir("mercury_trust_sync_b");
+  XdgConfigScope scope(config);
+
+  Console console;
+  EditorSettings instance_a;
+  EditorSettings instance_b;
+  instance_a.Load();
+  instance_b.Load();
+
+  // Instance B trusts project B and saves to editor.cfg.
+  ASSERT_TRUE(EditorUI::SetProjectTrust(instance_b, root_b, true, console));
+  EXPECT_TRUE(instance_b.IsProjectTrusted(root_b));
+
+  // Instance A observes project B's trust decision without manual restart.
+  EXPECT_TRUE(instance_a.IsProjectTrusted(root_b));
+  EXPECT_TRUE(instance_a.HasProjectTrustDecision(root_b));
+
+  // Instance A trusting project A preserves project B on disk.
+  ASSERT_TRUE(EditorUI::SetProjectTrust(instance_a, root_a, true, console));
+  EditorSettings reloaded;
+  reloaded.Load();
+  EXPECT_TRUE(reloaded.IsProjectTrusted(root_a));
+  EXPECT_TRUE(reloaded.IsProjectTrusted(root_b));
+
+  fs::remove_all(root_a);
+  fs::remove_all(root_b);
+  fs::remove_all(config);
+}
+
+TEST(ProjectTrust, SetProjectTrustReturnsFalseAndErrorOnFailure) {
+#if defined(_WIN32)
+  GTEST_SKIP() << "the test uses symlinks";
+#else
+  const fs::path config = TempDir("mercury_trust_err_config");
+  const fs::path root = TempDir("mercury_trust_err_proj");
+  const fs::path outside = TempDir("mercury_trust_err_outside");
+  XdgConfigScope scope(config);
+  fs::create_symlink(outside, root / ".mercury");
+
+  Console console;
+  EditorSettings settings;
+  std::string error;
+  EXPECT_FALSE(
+      EditorUI::SetProjectTrust(settings, root, true, console, &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_FALSE(settings.IsProjectTrusted(root));
+
+  fs::remove_all(root);
+  fs::remove_all(outside);
+  fs::remove_all(config);
+#endif
+}

@@ -13,6 +13,7 @@
 #ifndef MERCURY_EDITOR_EDITOR_SCENE_H
 #define MERCURY_EDITOR_EDITOR_SCENE_H
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <glm/gtc/quaternion.hpp>
@@ -270,6 +271,10 @@ class EditorScene : public MapScene {
   // `open_after_create` is set.
   bool CreateScript(Templates::ScriptKind kind, const std::string& class_name,
                     bool open_after_create);
+  // A background `cmake -S ... -B ...` after creating C++ files or granting
+  // trust, so compile_commands.json (and clangd) sees them without waiting
+  // for Play. Only trusted projects are configured; shares the build lock.
+  void StartScriptReconfigure();
   // Stop any opportunistic CMake configure started by CreateScript so an
   // explicit Build or Play can acquire the project build lock immediately.
   void CancelScriptReconfigure();
@@ -430,10 +435,6 @@ class EditorScene : public MapScene {
   };
 
   void FinishModelImport();
-  // A background `cmake -S ... -B ...` after creating C++ files, so
-  // compile_commands.json (and clangd) sees them without waiting for Play.
-  // Only trusted projects are configured; it shares the project-build lock.
-  void StartScriptReconfigure();
   void PollScriptReconfigure();
 
   // Scene view math & overlay drawing
@@ -510,6 +511,7 @@ class EditorScene : public MapScene {
   uint64_t selection_revision_ = 1;
   uint64_t schema_revision_ = 1;
   std::filesystem::file_time_type script_schema_mtime_{};
+  std::chrono::steady_clock::time_point last_external_sync_{};
   uint64_t hierarchy_revision_ = 1;
   uint64_t view_revision_ = 1;
   // The editor camera transform only needs syncing into the scene after the

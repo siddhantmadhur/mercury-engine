@@ -14,6 +14,7 @@
 #define MERCURY_EDITOR_PROJECT_TRUST_H
 
 #include <filesystem>
+#include <string>
 
 namespace Mercury {
 
@@ -28,10 +29,12 @@ namespace EditorUI {
  * When `trusted` is newly granted, the project's .mercury/build and
  * .mercury/systems folders are removed (symlinks are removed as links, never
  * followed) and a line is logged. Repeating the decision is cheap.
+ * Returns false if the trust decision was aborted (e.g., cache purge failed);
+ * if `error_out` is provided, receives an explanatory error message.
  */
-void SetProjectTrust(EditorSettings& settings,
+bool SetProjectTrust(EditorSettings& settings,
                      const std::filesystem::path& root, bool trusted,
-                     Console& console);
+                     Console& console, std::string* error_out = nullptr);
 
 }  // namespace EditorUI
 }  // namespace Mercury

@@ -1468,8 +1468,9 @@ std::optional<bool> ShowTrustSystemsDialog(
   auto* sizer = new wxBoxSizer(wxVERTICAL);
 
   wxString message =
-      "This project contains editor systems (native code). Building and "
-      "loading them runs arbitrary code with your user permissions.\n\n"
+      "This project contains native C++ code (gameplay scripts and/or editor "
+      "systems). Building and loading them runs arbitrary code with your user "
+      "permissions.\n\n"
       "Only trust projects you trust. The decision is remembered for future "
       "changes to this project; you can change it later with Project > Trust "
       "Editor Systems.";

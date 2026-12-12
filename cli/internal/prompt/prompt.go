@@ -50,7 +50,8 @@ func New(r io.Reader, w io.Writer) *Prompter {
 	}
 }
 
-// IsTerminal reports whether r is an interactive terminal character device.
+// IsTerminal reports whether r is an interactive terminal character device
+// (excluding non-TTY character devices such as /dev/null).
 func IsTerminal(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok || f == nil {
@@ -60,7 +61,10 @@ func IsTerminal(r io.Reader) bool {
 	if err != nil {
 		return false
 	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	if (info.Mode() & os.ModeCharDevice) == 0 {
+		return false
+	}
+	return isTTY(f.Fd())
 }
 
 // Header prints a section header for a multi-step interactive wizard.

@@ -15,12 +15,12 @@ curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
 The script fetches the latest release from GitLab, verifies its SHA-256 digest against
-`SHA256SUMS`, and installs `mercury` into `/usr/local/bin` (invoking `sudo` only if needed). Pin a
-version or override the install directory:
+`SHA256SUMS`, and installs `mercury` into `~/.local/bin` without requiring `sudo` (automatically
+updating your shell profile if needed). Pin a version or override the install directory:
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
-curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 ```
 
 Prebuilt binaries are also published on

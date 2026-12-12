@@ -1367,3 +1367,24 @@ TEST(RpcToolsSceneWriteTest, AppliedBatchNotifiesTheEditorPanels) {
       << "the hierarchy panel rebuilds only when this moves";
   EXPECT_TRUE(scene.IsDirty());
 }
+
+TEST(RpcToolsSceneWriteTest, SceneOpsRefreshesUpdatedScriptSchema) {
+  RpcToolFixture fixture;
+  const fs::path schema = fixture.Root() / ".mercury" / "scripts.mschema";
+  std::filesystem::create_directories(schema.parent_path());
+  {
+    std::ofstream out(schema);
+    ASSERT_TRUE(out);
+    out << "[mschema]\nformat = 2\n\n[[script]]\nname = \"ExternalScript\"\n";
+  }
+  const ToolResult result = Apply(
+      fixture,
+      json::array({json{
+          {"op", "create"},
+          {"name", "Scripted"},
+          {"components", json::array({json{{"type", "ExternalScript"}}})}}}));
+  ASSERT_TRUE(result.ok) << result.result.dump();
+  const json node = NodeAt(fixture, "RollABall/Scripted");
+  EXPECT_TRUE(HasComponent(node, "ExternalScript"));
+  TypeRegistry::Instance().ClearSchemaScripts();
+}

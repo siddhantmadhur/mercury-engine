@@ -1252,8 +1252,34 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 				exe += ".exe"
 			}
 			res.OutputPath = exe
+			refreshScriptSchema(ctx, cfg.File, cfg.Root, exe, opts.Stderr)
 		}
 	}
 
 	return res, nil
+}
+
+func refreshScriptSchema(ctx context.Context, mprojFile, projectRoot, exe string, stderr io.Writer) {
+	info, err := os.Stat(exe)
+	if err != nil || info.IsDir() {
+		return
+	}
+	cacheDir := filepath.Join(projectRoot, ".mercury")
+	if err := ensureRealDir(cacheDir); err != nil {
+		return
+	}
+	schemaPath := filepath.Join(cacheDir, "scripts.mschema")
+	if lst, err := os.Lstat(schemaPath); err == nil && lst.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(schemaPath)
+	}
+	cmd := exec.CommandContext(ctx, exe, mprojFile, "--dump-schema", schemaPath)
+	cmd.Dir = projectRoot
+	if out, err := cmd.CombinedOutput(); err != nil && stderr != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			fmt.Fprintf(stderr, "warning: could not refresh .mercury/scripts.mschema: %v (%s)\n", err, msg)
+		} else {
+			fmt.Fprintf(stderr, "warning: could not refresh .mercury/scripts.mschema: %v\n", err)
+		}
+	}
 }

@@ -65,6 +65,22 @@ if (NOT EMSCRIPTEN AND @MERCURY_HAS_EMBREE_FLAG@ AND TARGET embree)
     list(APPEND Mercury_LIBRARIES embree)
 endif ()
 
+set(Mercury_SDK_MATERIALS_DIR "")
+if (EXISTS "${Mercury_SDK_DIR}/materials")
+    set(Mercury_SDK_MATERIALS_DIR "${Mercury_SDK_DIR}/materials")
+elseif (EXISTS "${Mercury_SDK_DIR}/../materials")
+    get_filename_component(Mercury_SDK_MATERIALS_DIR
+            "${Mercury_SDK_DIR}/../materials" ABSOLUTE)
+endif ()
+
+set(Mercury_SDK_UI_DIR "")
+if (EXISTS "${Mercury_SDK_DIR}/ui")
+    set(Mercury_SDK_UI_DIR "${Mercury_SDK_DIR}/ui")
+elseif (EXISTS "${Mercury_SDK_DIR}/../ui")
+    get_filename_component(Mercury_SDK_UI_DIR
+            "${Mercury_SDK_DIR}/../ui" ABSOLUTE)
+endif ()
+
 if (EXISTS "${CMAKE_CURRENT_LIST_DIR}/MercuryWeb.cmake")
     include("${CMAKE_CURRENT_LIST_DIR}/MercuryWeb.cmake")
 endif ()

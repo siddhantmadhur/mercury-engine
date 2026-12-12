@@ -189,43 +189,65 @@ std::vector<RenderMaterial> MakeMeshMaterials(
   return materials;
 }
 
+bool SyncSpriteRendererField(MapScene& scene, SpriteRenderer& sprite,
+                             RenderMesh& mesh, std::string_view field) {
+  if (field == "visible") {
+    mesh.visible = sprite.visible;
+    sprite.synced_visible_ = sprite.visible;
+  } else if (field == "color") {
+    const auto material =
+        scene.Assets().LoadAs<MaterialAsset>(sprite.material.path);
+    for (RenderMaterial& surface : mesh.materials)
+      surface.color = sprite.color * material.color;
+    sprite.synced_color_ = sprite.color;
+  } else if (field == "sorting_order") {
+    mesh.blend_order = BlendOrderFor(sprite.sorting_order);
+    sprite.synced_sorting_order_ = sprite.sorting_order;
+  } else {
+    return false;
+  }
+  mesh.revision++;
+  return true;
+}
+
+bool SyncMeshRendererField(MapScene& scene, kEntityId entity,
+                           MeshRenderer& renderer, RenderMesh& mesh,
+                           std::string_view field) {
+  if (field == "visible") {
+    mesh.visible = renderer.visible;
+    renderer.synced_visible_ = renderer.visible;
+  } else if (field == "color") {
+    mesh.materials = MakeMeshMaterials(scene, renderer,
+                                       scene.GetGameObject(entity).GetPath());
+    renderer.synced_color_ = renderer.color;
+  } else {
+    return false;
+  }
+  mesh.revision++;
+  return true;
+}
+
 void SyncRendererField(MapScene& scene, kEntityId entity,
                        std::string_view field) {
   RenderMesh* mesh = scene.Objects().GetProperty<RenderMesh>(entity);
   if (!mesh) return;
   if (auto* sprite = scene.Objects().GetProperty<SpriteRenderer>(entity)) {
-    if (field == "visible") {
-      mesh->visible = sprite->visible;
-    } else if (field == "color") {
-      const auto material =
-          scene.Assets().LoadAs<MaterialAsset>(sprite->material.path);
-      for (RenderMaterial& surface : mesh->materials)
-        surface.color = sprite->color * material.color;
-    } else if (field == "sorting_order") {
-      mesh->blend_order = BlendOrderFor(sprite->sorting_order);
-    } else {
-      return;
-    }
+    SyncSpriteRendererField(scene, *sprite, *mesh, field);
   } else if (auto* renderer =
                  scene.Objects().GetProperty<MeshRenderer>(entity)) {
-    if (field == "visible") {
-      mesh->visible = renderer->visible;
-    } else if (field == "color") {
-      mesh->materials = MakeMeshMaterials(
-          scene, *renderer, scene.GetGameObject(entity).GetPath());
-    } else {
-      return;
-    }
-  } else {
-    return;
+    SyncMeshRendererField(scene, entity, *renderer, *mesh, field);
   }
-  mesh->revision++;
 }
 
 void AttachSprite(MapScene& scene, kEntityId entity,
                   const mtext::PropertyList& properties) {
   auto sprite = ReadFields<SpriteRenderer>(
       properties, scene.GetGameObject(entity).GetPath() + ".SpriteRenderer");
+  sprite.scene_ = &scene;
+  sprite.entity_ = entity;
+  sprite.synced_color_ = sprite.color;
+  sprite.synced_visible_ = sprite.visible;
+  sprite.synced_sorting_order_ = sprite.sorting_order;
   scene.Objects().AddProperty(entity, sprite);
 
   const auto material =
@@ -289,7 +311,7 @@ void BuildRenderMesh(MapScene& scene, kEntityId entity,
 }
 
 void RebuildMeshRendererInPlace(MapScene& scene, kEntityId entity,
-                                const MeshRenderer& renderer) {
+                                MeshRenderer& renderer) {
   auto* mesh = scene.Objects().GetProperty<RenderMesh>(entity);
   if (!mesh) return;
   const kEntityId pose_entity = mesh->pose_entity;
@@ -299,13 +321,91 @@ void RebuildMeshRendererInPlace(MapScene& scene, kEntityId entity,
   // across a model swap.
   mesh->pose_entity = pose_entity;
   mesh->revision++;
+  renderer.synced_color_ = renderer.color;
+  renderer.synced_visible_ = renderer.visible;
 }
 
 }  // namespace
 
 void RebuildMeshRenderer(MapScene& scene, kEntityId entity,
                          const MeshRenderer& renderer) {
-  RebuildMeshRendererInPlace(scene, entity, renderer);
+  auto* mesh = scene.Objects().GetProperty<RenderMesh>(entity);
+  if (!mesh) return;
+  const kEntityId pose_entity = mesh->pose_entity;
+  *mesh = RenderMesh();
+  BuildRenderMesh(scene, entity, renderer, mesh);
+  mesh->pose_entity = pose_entity;
+  mesh->revision++;
+}
+
+void SyncRendererComponents(MapScene& scene) {
+  auto& registry = scene.Objects().GetRegistry();
+  auto mesh_view = registry.view<MeshRenderer, RenderMesh>();
+  for (auto [entity, renderer, mesh] : mesh_view.each()) {
+    if (renderer.visible != renderer.synced_visible_) {
+      SyncMeshRendererField(scene, entity, renderer, mesh, "visible");
+    }
+    if (renderer.color != renderer.synced_color_) {
+      SyncMeshRendererField(scene, entity, renderer, mesh, "color");
+    }
+  }
+  auto sprite_view = registry.view<SpriteRenderer, RenderMesh>();
+  for (auto [entity, sprite, mesh] : sprite_view.each()) {
+    if (sprite.visible != sprite.synced_visible_) {
+      SyncSpriteRendererField(scene, sprite, mesh, "visible");
+    }
+    if (sprite.color != sprite.synced_color_) {
+      SyncSpriteRendererField(scene, sprite, mesh, "color");
+    }
+    if (sprite.sorting_order != sprite.synced_sorting_order_) {
+      SyncSpriteRendererField(scene, sprite, mesh, "sorting_order");
+    }
+  }
+}
+
+void SpriteRenderer::SetVisible(bool value) {
+  visible = value;
+  if (scene_ && entity_ != entt::null) {
+    if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
+      SyncSpriteRendererField(*scene_, *this, *mesh, "visible");
+    }
+  }
+}
+
+void SpriteRenderer::SetColor(const glm::vec4& value) {
+  color = value;
+  if (scene_ && entity_ != entt::null) {
+    if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
+      SyncSpriteRendererField(*scene_, *this, *mesh, "color");
+    }
+  }
+}
+
+void SpriteRenderer::SetSortingOrder(int order) {
+  sorting_order = order;
+  if (scene_ && entity_ != entt::null) {
+    if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
+      SyncSpriteRendererField(*scene_, *this, *mesh, "sorting_order");
+    }
+  }
+}
+
+void MeshRenderer::SetVisible(bool value) {
+  visible = value;
+  if (scene_ && entity_ != entt::null) {
+    if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
+      SyncMeshRendererField(*scene_, entity_, *this, *mesh, "visible");
+    }
+  }
+}
+
+void MeshRenderer::SetColor(const glm::vec4& value) {
+  color = value;
+  if (scene_ && entity_ != entt::null) {
+    if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
+      SyncMeshRendererField(*scene_, entity_, *this, *mesh, "color");
+    }
+  }
 }
 
 void MeshRenderer::SetModel(std::string res_path) {
@@ -324,6 +424,8 @@ void AttachMeshRenderer(MapScene& scene, kEntityId entity,
   auto renderer = ReadFields<MeshRenderer>(properties, path + ".MeshRenderer");
   renderer.scene_ = &scene;
   renderer.entity_ = entity;
+  renderer.synced_color_ = renderer.color;
+  renderer.synced_visible_ = renderer.visible;
   scene.Objects().AddProperty(entity, renderer);
   RenderMesh mesh;
   BuildRenderMesh(scene, entity, renderer, &mesh);

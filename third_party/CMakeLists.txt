@@ -29,7 +29,7 @@ target_include_directories(mercury_nanosvg INTERFACE
         "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_library(mercury_entt INTERFACE)
-target_include_directories(mercury_entt INTERFACE
+target_include_directories(mercury_entt SYSTEM INTERFACE
         "${CMAKE_CURRENT_SOURCE_DIR}/entt/src")
 
 # TOML parsing for Mercury's text formats (.mproj/.mmap/.masset/...). Kept out

@@ -169,10 +169,11 @@ function(mercury_add_editor_system TARGET)
 
     add_library(${TARGET} MODULE ${SYSTEM_GLOB_SOURCES} ${SYSTEM_SOURCES})
     target_compile_features(${TARGET} PRIVATE cxx_std_20)
+    target_include_directories(${TARGET} SYSTEM PRIVATE
+            $<TARGET_PROPERTY:mercury,INTERFACE_INCLUDE_DIRECTORIES>)
     target_include_directories(${TARGET} PRIVATE
             "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}"
-            "${MERCURY_ENGINE_SOURCE_DIR}/editor"
-            $<TARGET_PROPERTY:mercury,INTERFACE_INCLUDE_DIRECTORIES>)
+            "${MERCURY_ENGINE_SOURCE_DIR}/editor")
     target_compile_definitions(${TARGET} PRIVATE
             $<TARGET_PROPERTY:mercury,INTERFACE_COMPILE_DEFINITIONS>)
     target_link_libraries(${TARGET} PRIVATE mercury_wx_headers)

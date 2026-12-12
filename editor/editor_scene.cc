@@ -133,6 +133,14 @@ void EditorScene::OnFrame(double /*delta_t*/) {
     vcs_.Update();
   }
   if (play_.TakeSchemaUpdated()) LoadScriptSchema();
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_external_sync_ >= std::chrono::milliseconds(500)) {
+      last_external_sync_ = now;
+      settings_.ReloadTrustIfChanged();
+      RefreshScriptSchemaIfChanged();
+    }
+  }
 
   if (IsModelPreloading() && PollModelPreload() && !pending_import_.empty()) {
     FinishModelImport();

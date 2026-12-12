@@ -17,7 +17,57 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr size_t kMaxRecentProjects = 10;
+
+bool ReadCfgStamp(const fs::path& path, fs::file_time_type& mtime,
+                  std::uintmax_t& size) {
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec) || ec) return false;
+  const auto mt = fs::last_write_time(path, ec);
+  if (ec) return false;
+  const auto sz = fs::file_size(path, ec);
+  if (ec) return false;
+  mtime = mt;
+  size = sz;
+  return true;
 }
+
+bool ReadTrustFromFile(const fs::path& path, std::vector<std::string>& trusted,
+                       std::vector<std::string>& distrusted) {
+  mtext::Document document;
+  mtext::ParseError error;
+  if (!mtext::LoadFile(path, document, &error)) return false;
+  trusted.clear();
+  distrusted.clear();
+  if (auto trust = document.Find("trust")) {
+    auto read_list = [&](const char* key, std::vector<std::string>& out) {
+      const mtext::Variant* list = trust->properties.Get(key);
+      if (!list) return;
+      if (auto array = list->Get<mtext::Array>()) {
+        for (const auto& item : *array) {
+          if (auto p = item.ToString()) out.push_back(*p);
+        }
+      }
+    };
+    read_list("trusted", trusted);
+    read_list("distrusted", distrusted);
+  }
+  return true;
+}
+
+void ApplyTrustOverrides(
+    std::vector<std::string>& trusted, std::vector<std::string>& distrusted,
+    const std::vector<std::pair<std::string, bool>>& overrides) {
+  for (const auto& [path, decision] : overrides) {
+    std::erase(trusted, path);
+    std::erase(distrusted, path);
+    if (decision) {
+      trusted.push_back(path);
+    } else {
+      distrusted.push_back(path);
+    }
+  }
+}
+}  // namespace
 
 fs::path EditorSettings::ConfigDir() {
 #if defined(_WIN32)
@@ -46,9 +96,16 @@ fs::path EditorSettings::HomeDir() {
 
 void EditorSettings::Load() {
   const fs::path path = ConfigDir() / "editor.cfg";
+  loaded_from_disk_ = true;
+  dirty_trust_decisions_.clear();
   // A missing file is the first run, not an error.
   std::error_code exists_ec;
-  if (!fs::exists(path, exists_ec)) return;
+  if (!fs::exists(path, exists_ec)) {
+    has_disk_cfg_stamp_ = false;
+    return;
+  }
+
+  has_disk_cfg_stamp_ = ReadCfgStamp(path, disk_cfg_mtime_, disk_cfg_size_);
 
   mtext::Document document;
   mtext::ParseError error;
@@ -228,7 +285,52 @@ void EditorSettings::Load() {
   }
 }
 
+bool EditorSettings::ReloadTrustIfChanged() const {
+  if (!loaded_from_disk_) return false;
+  const fs::path path = ConfigDir() / "editor.cfg";
+  fs::file_time_type mtime{};
+  std::uintmax_t size = 0;
+  if (!ReadCfgStamp(path, mtime, size)) return false;
+  if (has_disk_cfg_stamp_ && mtime == disk_cfg_mtime_ &&
+      size == disk_cfg_size_) {
+    return false;
+  }
+  std::vector<std::string> disk_trusted;
+  std::vector<std::string> disk_distrusted;
+  if (!ReadTrustFromFile(path, disk_trusted, disk_distrusted)) return false;
+  ApplyTrustOverrides(disk_trusted, disk_distrusted, dirty_trust_decisions_);
+  auto* self = const_cast<EditorSettings*>(this);
+  const bool changed = (disk_trusted != trusted_projects) ||
+                       (disk_distrusted != distrusted_projects);
+  self->trusted_projects = std::move(disk_trusted);
+  self->distrusted_projects = std::move(disk_distrusted);
+  disk_cfg_mtime_ = mtime;
+  disk_cfg_size_ = size;
+  has_disk_cfg_stamp_ = true;
+  return changed;
+}
+
 bool EditorSettings::Save() const {
+  const fs::path cfg_path = ConfigDir() / "editor.cfg";
+  std::vector<std::string> save_trusted = trusted_projects;
+  std::vector<std::string> save_distrusted = distrusted_projects;
+  if (loaded_from_disk_) {
+    fs::file_time_type mtime{};
+    std::uintmax_t size = 0;
+    if (ReadCfgStamp(cfg_path, mtime, size) &&
+        (!has_disk_cfg_stamp_ || mtime != disk_cfg_mtime_ ||
+         size != disk_cfg_size_)) {
+      std::vector<std::string> disk_trusted;
+      std::vector<std::string> disk_distrusted;
+      if (ReadTrustFromFile(cfg_path, disk_trusted, disk_distrusted)) {
+        ApplyTrustOverrides(disk_trusted, disk_distrusted,
+                            dirty_trust_decisions_);
+        save_trusted = std::move(disk_trusted);
+        save_distrusted = std::move(disk_distrusted);
+      }
+    }
+  }
+
   mtext::Document document;
   auto& editor = document.Add("editor").properties;
   editor.Set("external_editor", external_editor);
@@ -259,9 +361,9 @@ bool EditorSettings::Save() const {
   document.Add("recent").properties.Set("projects", projects);
   auto& trust = document.Add("trust").properties;
   mtext::Array trusted;
-  for (const std::string& path : trusted_projects) trusted.emplace_back(path);
+  for (const std::string& path : save_trusted) trusted.emplace_back(path);
   mtext::Array distrusted;
-  for (const std::string& path : distrusted_projects) {
+  for (const std::string& path : save_distrusted) {
     distrusted.emplace_back(path);
   }
   trust.Set("trusted", trusted);
@@ -319,7 +421,14 @@ bool EditorSettings::Save() const {
                                                 : std::string("stable"));
   updates.Set("interval_hours", static_cast<int64_t>(std::clamp(
                                     update_check_interval_hours, 1, 168)));
-  return mtext::SaveFile(ConfigDir() / "editor.cfg", document);
+  if (!mtext::SaveFile(cfg_path, document)) return false;
+  auto* self = const_cast<EditorSettings*>(this);
+  self->trusted_projects = std::move(save_trusted);
+  self->distrusted_projects = std::move(save_distrusted);
+  loaded_from_disk_ = true;
+  dirty_trust_decisions_.clear();
+  has_disk_cfg_stamp_ = ReadCfgStamp(cfg_path, disk_cfg_mtime_, disk_cfg_size_);
+  return true;
 }
 
 Sentry::TelemetryPreferences EditorSettings::EffectiveTelemetryPreferences()
@@ -353,6 +462,7 @@ std::string EditorSettings::CanonicalProjectPath(const fs::path& root) {
 }
 
 bool EditorSettings::HasProjectTrustDecision(const fs::path& root) const {
+  ReloadTrustIfChanged();
   const std::string path = CanonicalProjectPath(root);
   return std::find(trusted_projects.begin(), trusted_projects.end(), path) !=
              trusted_projects.end() ||
@@ -361,6 +471,7 @@ bool EditorSettings::HasProjectTrustDecision(const fs::path& root) const {
 }
 
 bool EditorSettings::IsProjectTrusted(const fs::path& root) const {
+  ReloadTrustIfChanged();
   const std::string path = CanonicalProjectPath(root);
   return std::find(trusted_projects.begin(), trusted_projects.end(), path) !=
          trusted_projects.end();
@@ -375,6 +486,9 @@ void EditorSettings::SetProjectTrusted(const fs::path& root, bool trusted) {
   } else {
     distrusted_projects.push_back(path);
   }
+  std::erase_if(dirty_trust_decisions_,
+                [&](const auto& entry) { return entry.first == path; });
+  dirty_trust_decisions_.emplace_back(path, trusted);
 }
 
 bool EditorSettings::IsLayoutMigrationDismissed(const fs::path& root,

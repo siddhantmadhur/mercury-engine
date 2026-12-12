@@ -4,6 +4,8 @@
 
 #include "vcs_backend.h"
 
+#include "project_trust.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -621,8 +623,10 @@ bool VcsManager::IsProjectTrustedForVcs() const {
 
 void VcsManager::TrustProjectAndRefresh() {
   if (!project_) return;
-  settings_.SetProjectTrusted(project_->GetRoot(), true);
-  settings_.Save();
+  if (!EditorUI::SetProjectTrust(settings_, project_->GetRoot(), true,
+                                 console_)) {
+    return;
+  }
   revision_offset_ = StateRevision();
   if (VcsBackend* active = Active(); active && active->IsRepository()) {
     auto_refreshed_ = true;

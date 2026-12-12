@@ -53,23 +53,27 @@ WipeResult RemoveEntry(const fs::path& path, std::string* error) {
 // Saving can fail (a read-only config folder, for example) while the decision
 // stays in memory; without this the user would be asked again on the next
 // launch with no explanation.
-void SaveDecision(EditorSettings& settings, Console& console) {
-  if (settings.Save()) return;
-  console.Error(
+bool SaveDecision(EditorSettings& settings, Console& console,
+                  std::string* error_out) {
+  if (settings.Save()) return true;
+  const std::string msg =
       "Could not save the trust decision to " +
       (EditorSettings::ConfigDir() / "editor.cfg").string() +
-      "; the editor will ask again next time. Check the folder's permissions.");
+      "; the editor will ask again next time. Check the folder's permissions.";
+  console.Error(msg);
+  if (error_out) *error_out = msg;
+  return false;
 }
 
 }  // namespace
 
-void SetProjectTrust(EditorSettings& settings, const fs::path& root,
-                     bool trusted, Console& console) {
+bool SetProjectTrust(EditorSettings& settings, const fs::path& root,
+                     bool trusted, Console& console, std::string* error_out) {
   const bool was_trusted = settings.IsProjectTrusted(root);
   if (!trusted || was_trusted) {
     settings.SetProjectTrusted(root, trusted);
-    SaveDecision(settings, console);
-    return;
+    SaveDecision(settings, console, error_out);
+    return true;
   }
 
   // First grant: the cache must be a real directory, and any build output
@@ -77,11 +81,13 @@ void SetProjectTrust(EditorSettings& settings, const fs::path& root,
   std::string error;
   const fs::path cache = os::EnsureProjectCacheDir(root, &error);
   if (cache.empty()) {
-    console.Error("Cannot trust this project: " + error);
+    const std::string msg = "Cannot trust this project: " + error;
+    console.Error(msg);
     console.Error(
         "The trust decision was not saved; fix or remove .mercury and try "
         "again.");
-    return;
+    if (error_out) *error_out = msg;
+    return false;
   }
 
   bool removed = false;
@@ -93,11 +99,13 @@ void SetProjectTrust(EditorSettings& settings, const fs::path& root,
         removed = true;
         break;
       case WipeResult::kFailed:
-        console.Error("Cannot trust this project: " + error);
+        const std::string msg = "Cannot trust this project: " + error;
+        console.Error(msg);
         console.Error(
             "The trust decision was not saved; remove that folder and try "
             "again.");
-        return;
+        if (error_out) *error_out = msg;
+        return false;
     }
   }
   if (removed) {
@@ -106,7 +114,8 @@ void SetProjectTrust(EditorSettings& settings, const fs::path& root,
   }
 
   settings.SetProjectTrusted(root, true);
-  SaveDecision(settings, console);
+  SaveDecision(settings, console, error_out);
+  return true;
 }
 
 }  // namespace Mercury::EditorUI

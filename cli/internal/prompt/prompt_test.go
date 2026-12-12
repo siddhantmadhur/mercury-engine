@@ -7,6 +7,7 @@ package prompt
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -71,5 +72,26 @@ func TestPrompterSelectByValueAndEOF(t *testing.T) {
 	_, err = pEOF.Input("Name", "", nil)
 	if !errors.Is(err, ErrCancelled) {
 		t.Fatalf("expected ErrCancelled on EOF, got %v", err)
+	}
+}
+
+func TestIsTerminalRejectsDevNullAndPipes(t *testing.T) {
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	if IsTerminal(devNull) {
+		t.Fatalf("expected IsTerminal(%s) to be false", os.DevNull)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if IsTerminal(r) {
+		t.Fatal("expected IsTerminal(pipe) to be false")
 	}
 }

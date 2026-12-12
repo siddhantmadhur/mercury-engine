@@ -161,9 +161,27 @@ func Doctor(repoRoot string) DoctorReport {
 		add(name, "ok", detail, "")
 	}
 
+	checkOptionalCmd := func(name, fix string, args ...string) {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			add(name, "warn", "not found on PATH (optional; only required when building Mercury Engine from source)", fix)
+			return
+		}
+		detail := path
+		if len(args) > 0 {
+			if out, err := exec.Command(path, args...).CombinedOutput(); err == nil {
+				firstLine := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+				if firstLine != "" {
+					detail = fmt.Sprintf("%s (%s)", path, firstLine)
+				}
+			}
+		}
+		add(name, "ok", detail, "")
+	}
+
 	checkCmd("cmake", "Run `mercury setup` to install CMake.", "--version")
 	checkCmd("ninja", "Run `mercury setup` to install Ninja.", "--version")
-	checkCmd("go", "Install Go from https://go.dev/dl/.", "version")
+	checkOptionalCmd("go", "Install Go from https://go.dev/dl/ if building Mercury Engine from source.", "version")
 
 	if path, err := exec.LookPath("ccache"); err != nil {
 		add("ccache", "warn", "not found (optional, speeds up rebuilds)", "Run `mercury setup` to install ccache.")
@@ -171,10 +189,10 @@ func Doctor(repoRoot string) DoctorReport {
 		add("ccache", "ok", path, "")
 	}
 
-	checkCmd("cargo", "Run `mercury setup` to install Rust via rustup.", "--version")
+	checkOptionalCmd("cargo", "Run `mercury setup` to install Rust via rustup if building Mercury Engine from source.", "--version")
 
 	if cxxPath := findCxxbridge(); cxxPath == "" {
-		add("cxxbridge", "fail", "not found", "Run `mercury setup` (installs cxxbridge-cmd "+CxxbridgeVersion+").")
+		add("cxxbridge", "warn", "not found (optional; only required when building Mercury Engine from source)", "Run `mercury setup` (installs cxxbridge-cmd "+CxxbridgeVersion+") if building Mercury Engine from source.")
 	} else {
 		out, _ := exec.Command(cxxPath, "--version").CombinedOutput()
 		ver := strings.TrimSpace(string(out))
@@ -186,7 +204,7 @@ func Doctor(repoRoot string) DoctorReport {
 	}
 
 	if dxc := findDXC(repoRoot); dxc == "" {
-		add("dxc", "fail", "not found on PATH, VULKAN_SDK, or bin/", "Run `mercury setup` to download and verify DXC.")
+		add("dxc", "warn", "not found on PATH, VULKAN_SDK, or bin/ (optional; only required when building Mercury Engine from source)", "Run `mercury setup` to download and verify DXC if building Mercury Engine from source.")
 	} else {
 		add("dxc", "ok", dxc, "")
 	}

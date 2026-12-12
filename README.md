@@ -110,7 +110,8 @@ curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 
 The installer downloads the latest release archive from GitLab, verifies its
 SHA-256 checksum against `SHA256SUMS`, and installs `mercury` to
-`/usr/local/bin` (prompting for `sudo` only if needed).
+`~/.local/bin` without requiring `sudo` (automatically adding it to your shell
+profile if needed).
 
 Optional overrides:
 
@@ -118,8 +119,8 @@ Optional overrides:
 # Install a specific release tag
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
 
-# Install to a user-writable directory (no sudo)
-curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/.local/bin" bash
+# Install to a custom directory
+curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 ```
 
 You can also download prebuilt CLI, Editor, and SDK archives manually from

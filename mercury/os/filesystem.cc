@@ -575,6 +575,22 @@ fs::path FirstExistingDir(const std::vector<fs::path>& candidates) {
 std::vector<fs::path> ResourceCandidates(const char* folder,
                                          const fs::path& compiled) {
   std::vector<fs::path> candidates;
+  if (!HasMounts()) {
+    if (std::string_view(folder) == "materials") {
+      if (const char* env = std::getenv("MERCURY_MATERIAL_PATH"); env && *env) {
+        candidates.push_back(fs::path(env));
+      }
+    } else if (std::string_view(folder) == "ui") {
+      if (const char* env = std::getenv("MERCURY_UI_RESOURCE_PATH");
+          env && *env) {
+        candidates.push_back(fs::path(env));
+      }
+    }
+    if (const char* sdk = std::getenv("MERCURY_SDK"); sdk && *sdk) {
+      candidates.push_back(fs::path(sdk) / folder);
+      candidates.push_back(fs::path(sdk).parent_path() / folder);
+    }
+  }
   const fs::path resources = BundleResourcesDir();
   if (!resources.empty()) candidates.push_back(resources / folder);
   const fs::path exe_dir = ExecutableDir();
