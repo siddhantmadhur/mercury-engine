@@ -101,7 +101,8 @@ std::string ResolveEnvironment(std::string_view explicit_env,
 
 // Resolves the traces sample rate in [0.0, 1.0], honoring
 // MERCURY_SENTRY_TRACES_SAMPLE_RATE when set to a valid finite number.
-double ResolveTracesSampleRate(double configured_rate = kDefaultTracesSampleRate);
+double ResolveTracesSampleRate(
+    double configured_rate = kDefaultTracesSampleRate);
 
 // Refreshes the cached home directory path used by ScrubHomePath().
 void RefreshHomeDirCache();

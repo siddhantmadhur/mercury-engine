@@ -1240,9 +1240,9 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   policy_hdr->Add(view_policy_btn, 0, wxALIGN_CENTER_VERTICAL);
   editor_cr_box->Add(policy_hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
 
-  auto add_telemetry_toggle =
-      [&](const char* name, const char* label, const char* desc,
-          bool checked) -> wxCheckBox* {
+  auto add_telemetry_toggle = [&](const char* name, const char* label,
+                                  const char* desc,
+                                  bool checked) -> wxCheckBox* {
     auto* cb = new wxCheckBox(ec_parent, wxID_ANY, label);
     cb->SetName(name);
     cb->SetValue(checked);

@@ -1489,9 +1489,9 @@ void ReleaseBuild::EndBuildTrace(Sentry::SpanStatus status,
 
 void ReleaseBuild::Finish(const std::string& message, bool error) {
   const Sentry::SpanStatus status =
-      trace_cancelled_ ? Sentry::SpanStatus::kCancelled
-                       : (error ? Sentry::SpanStatus::kError
-                                : Sentry::SpanStatus::kOk);
+      trace_cancelled_
+          ? Sentry::SpanStatus::kCancelled
+          : (error ? Sentry::SpanStatus::kError : Sentry::SpanStatus::kOk);
   const std::string_view outcome =
       trace_cancelled_ ? "cancelled" : (error ? "failed" : "ok");
   trace_cancelled_ = false;

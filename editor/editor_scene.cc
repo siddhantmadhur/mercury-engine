@@ -246,15 +246,15 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   const bool has_cpp = !project->GetBuildTarget().empty();
   const std::string layout_ver = std::to_string(project->GetLayoutVersion());
   tx.SetData("has_cpp_scripts", has_cpp);
-  tx.SetData("layout_version", static_cast<int64_t>(project->GetLayoutVersion()));
+  tx.SetData("layout_version",
+             static_cast<int64_t>(project->GetLayoutVersion()));
   tx.SetTag("vcs_backend", settings_.vcs_backend);
   tx.SetStatus(Sentry::SpanStatus::kOk);
   tx.Finish();
-  Sentry::RecordUsageCount(
-      "mercury.editor.project.opened", 1,
-      {{"has_cpp", has_cpp ? "true" : "false"},
-       {"vcs_backend", settings_.vcs_backend},
-       {"layout_version", layout_ver}});
+  Sentry::RecordUsageCount("mercury.editor.project.opened", 1,
+                           {{"has_cpp", has_cpp ? "true" : "false"},
+                            {"vcs_backend", settings_.vcs_backend},
+                            {"layout_version", layout_ver}});
   return true;
 }
 
@@ -858,9 +858,8 @@ MapNode* EditorScene::CreatePreset(MapNode* parent, Preset preset) {
   Select(node);
   MarkChanged();
   ++hierarchy_revision_;
-  Sentry::RecordUsageCount(
-      "mercury.editor.preset.created", 1,
-      {{"preset", kNames[static_cast<int>(preset)]}});
+  Sentry::RecordUsageCount("mercury.editor.preset.created", 1,
+                           {{"preset", kNames[static_cast<int>(preset)]}});
   return node;
 }
 

@@ -438,7 +438,8 @@ TEST(SentryReportingTest, GranularTelemetryCategoriesGateIndependently) {
   EXPECT_FALSE(Sentry::SessionHealthEnabled());
   EXPECT_TRUE(Sentry::PerformanceTracesEnabled());
   EXPECT_FALSE(Sentry::ProductUsageEnabled());
-  EXPECT_FALSE(Sentry::CaptureError("test", "blocked when crash_reports=false"));
+  EXPECT_FALSE(
+      Sentry::CaptureError("test", "blocked when crash_reports=false"));
   EXPECT_FALSE(Sentry::RecordUsageCount("mercury.test.count", 1));
   {
     Sentry::ScopedTransaction tx("test.tx", "test.op");
@@ -469,8 +470,8 @@ TEST(SentryReportingTest, GranularTelemetryCategoriesGateIndependently) {
   }
   EXPECT_TRUE(Sentry::RecordUsageCount("mercury.test.feature", 1,
                                        {{"panel", "ui_builder"}}));
-  EXPECT_TRUE(Sentry::RecordUsageDistribution("mercury.test.ms", 12.5,
-                                              "millisecond"));
+  EXPECT_TRUE(
+      Sentry::RecordUsageDistribution("mercury.test.ms", 12.5, "millisecond"));
   EXPECT_TRUE(Sentry::RecordUsageGauge("mercury.test.gauge", 3.0));
 #endif
 

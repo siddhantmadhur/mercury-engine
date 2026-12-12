@@ -147,8 +147,7 @@ bool MercuryEditorApp::OnInit() {
     sentry_cfg.component = "editor";
     sentry_cfg.database_path =
         Mercury::EditorSettings::ConfigDir() / "sentry" / "editor";
-    sentry_cfg.preferences =
-        scene_->Settings().EffectiveTelemetryPreferences();
+    sentry_cfg.preferences = scene_->Settings().EffectiveTelemetryPreferences();
     Mercury::Sentry::Init(sentry_cfg);
   }
   Mercury::Sentry::ScopedTransaction startup_tx("editor.startup",
@@ -178,8 +177,7 @@ bool MercuryEditorApp::OnInit() {
       (scene_->GetProject() != nullptr) ? "editor" : "launcher";
   startup_tx.SetTag("initial_view", initial_view);
   {
-    auto frame_span =
-        startup_tx.StartChild("editor.show_frame", initial_view);
+    auto frame_span = startup_tx.StartChild("editor.show_frame", initial_view);
     if (scene_->GetProject() != nullptr) {
       ShowEditorFrame();
     } else {

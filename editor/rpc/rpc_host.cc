@@ -141,28 +141,27 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
           auto rpc_tx = std::make_shared<Sentry::ScopedTransaction>(
               "rpc." + name, "rpc.tool");
           rpc_tx->SetTag("tool", name);
-          ToolDone done = self->tracker_->Track(
-              [self, finish_raw, finish_error, rpc_tx,
-               tool_name = name](ToolResult result) {
-                if (rpc_tx) {
-                  rpc_tx->SetStatus(result.ok ? Sentry::SpanStatus::kOk
-                                              : Sentry::SpanStatus::kError);
-                  rpc_tx->Finish();
-                }
-                Sentry::RecordUsageCount(
-                    "mercury.editor.rpc.tool", 1,
-                    {{"tool", tool_name}, {"ok", result.ok ? "true" : "false"}});
-                try {
-                  if (!self->alive_->load()) {
-                    finish_error("editor shutting down");
-                    return;
-                  }
-                  finish_raw(result.ok, SafeDumpJson(result.result),
-                             result.images);
-                } catch (...) {
-                  finish_error("internal error serializing tool result");
-                }
-              });
+          ToolDone done = self->tracker_->Track([self, finish_raw, finish_error,
+                                                 rpc_tx, tool_name = name](
+                                                    ToolResult result) {
+            if (rpc_tx) {
+              rpc_tx->SetStatus(result.ok ? Sentry::SpanStatus::kOk
+                                          : Sentry::SpanStatus::kError);
+              rpc_tx->Finish();
+            }
+            Sentry::RecordUsageCount(
+                "mercury.editor.rpc.tool", 1,
+                {{"tool", tool_name}, {"ok", result.ok ? "true" : "false"}});
+            try {
+              if (!self->alive_->load()) {
+                finish_error("editor shutting down");
+                return;
+              }
+              finish_raw(result.ok, SafeDumpJson(result.result), result.images);
+            } catch (...) {
+              finish_error("internal error serializing tool result");
+            }
+          });
           ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
                                                std::move(done));
         } catch (const std::exception& e) {

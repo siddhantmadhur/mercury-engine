@@ -94,8 +94,8 @@ void EditorSettings::Load() {
         editor->properties.GetBool("error_reporting_enabled", false);
     error_reporting_prompted =
         editor->properties.GetBool("error_reporting_prompted", false);
-    privacy_policy_version = static_cast<int>(
-        std::max<int64_t>(0, editor->properties.GetInt("privacy_policy_version", 0)));
+    privacy_policy_version = static_cast<int>(std::max<int64_t>(
+        0, editor->properties.GetInt("privacy_policy_version", 0)));
     const bool has_granular_telemetry =
         editor->properties.Get("telemetry_crash_reports") != nullptr ||
         editor->properties.Get("telemetry_session_health") != nullptr ||

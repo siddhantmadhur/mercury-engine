@@ -121,19 +121,20 @@ class RpcPrefsSmokeApp : public wxApp {
   void Run() {
     // Cancel drops the flipped settings and keeps defaults intact.
     OpenDialog(Mode::kCancel);
-    const bool cancel_is_clean = scene_->Settings().rpc_enabled &&
-                                 scene_->Settings().rpc_port == 49152 &&
-                                 scene_->Settings().rpc_ephemeral &&
-                                 scene_->Settings().rpc_allow_edits &&
-                                 !scene_->Settings().telemetry_crash_reports &&
-                                 !scene_->Settings().telemetry_session_health &&
-                                 !scene_->Settings().telemetry_performance_traces &&
-                                 !scene_->Settings().telemetry_product_usage &&
-                                 scene_->Settings().privacy_policy_version == 0 &&
+    const bool cancel_is_clean =
+        scene_->Settings().rpc_enabled &&
+        scene_->Settings().rpc_port == 49152 &&
+        scene_->Settings().rpc_ephemeral &&
+        scene_->Settings().rpc_allow_edits &&
+        !scene_->Settings().telemetry_crash_reports &&
+        !scene_->Settings().telemetry_session_health &&
+        !scene_->Settings().telemetry_performance_traces &&
+        !scene_->Settings().telemetry_product_usage &&
+        scene_->Settings().privacy_policy_version == 0 &&
 #if defined(__APPLE__)
-                                 !scene_->Settings().show_metal_hud &&
+        !scene_->Settings().show_metal_hud &&
 #endif
-                                 scene_->Settings().console_text_scale == 100;
+        scene_->Settings().console_text_scale == 100;
     if (!cancel_is_clean) {
       wxPrintf("FAIL: Cancel applied RPC or telemetry settings\n");
       exit_code_ = 1;
@@ -148,7 +149,8 @@ class RpcPrefsSmokeApp : public wxApp {
         settings.telemetry_session_health ||
         !settings.telemetry_performance_traces ||
         settings.telemetry_product_usage ||
-        settings.privacy_policy_version != Sentry::kCurrentPrivacyPolicyVersion ||
+        settings.privacy_policy_version !=
+            Sentry::kCurrentPrivacyPolicyVersion ||
         settings.console_text_scale != 160
 #if defined(__APPLE__)
         || !settings.show_metal_hud

@@ -4,10 +4,10 @@
 
 // Package telemetry configures granular opt-in Sentry telemetry for the Mercury
 // CLI across four categories:
-//   1. crash_reports      (unhandled errors and panics)
-//   2. session_health     (anonymous invocation outcome & platform diagnostics)
-//   3. performance_traces (Sentry transactions for CLI command timing)
-//   4. product_usage      (anonymous command usage counters via Sentry Metrics)
+//  1. crash_reports      (unhandled errors and panics)
+//  2. session_health     (anonymous invocation outcome & platform diagnostics)
+//  3. performance_traces (Sentry transactions for CLI command timing)
+//  4. product_usage      (anonymous command usage counters via Sentry Metrics)
 //
 // All categories are disabled by default until the user explicitly opts in and
 // agrees to CurrentPrivacyPolicyVersion on first interactive startup or via

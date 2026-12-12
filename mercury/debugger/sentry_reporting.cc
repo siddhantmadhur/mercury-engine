@@ -1332,7 +1332,8 @@ ScopedSpan ScopedTransaction::StartChild(std::string_view op,
 void ScopedTransaction::Finish() {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   if (!handle_) return;
-  auto* tx = static_cast<sentry_transaction_t*>(std::exchange(handle_, nullptr));
+  auto* tx =
+      static_cast<sentry_transaction_t*>(std::exchange(handle_, nullptr));
   if (InitializedFlag().load(std::memory_order_acquire) &&
       PerformanceTracesFlag().load(std::memory_order_acquire)) {
     (void)sentry_transaction_finish(tx);
@@ -1347,7 +1348,8 @@ void ScopedTransaction::Finish() {
 void ScopedTransaction::Discard() {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   if (!handle_) return;
-  auto* tx = static_cast<sentry_transaction_t*>(std::exchange(handle_, nullptr));
+  auto* tx =
+      static_cast<sentry_transaction_t*>(std::exchange(handle_, nullptr));
   sentry_transaction_discard(tx);
 #else
   handle_ = nullptr;
@@ -1410,10 +1412,10 @@ bool RecordUsageGauge(std::string_view name, double value,
   }
   const std::string metric_name(name);
   const std::string unit_str(unit);
-  return sentry_metrics_gauge(
-             metric_name.c_str(), value,
-             unit_str.empty() ? nullptr : unit_str.c_str(),
-             BuildMetricAttributes(attrs)) == SENTRY_METRICS_RESULT_SUCCESS;
+  return sentry_metrics_gauge(metric_name.c_str(), value,
+                              unit_str.empty() ? nullptr : unit_str.c_str(),
+                              BuildMetricAttributes(attrs)) ==
+         SENTRY_METRICS_RESULT_SUCCESS;
 #else
   (void)name;
   (void)value;
