@@ -5,15 +5,16 @@
 #ifndef MERCURYENGINE_DEFAULT_APPLICATION_H
 #define MERCURYENGINE_DEFAULT_APPLICATION_H
 
-#if defined(MERCURY_GRAPHICS_VULKAN) || defined(MERCURY_GRAPHICS_WEBGL)
+#if defined(MERCURY_GRAPHICS_VULKAN) || defined(MERCURY_GRAPHICS_METAL) || \
+    defined(MERCURY_GRAPHICS_WEBGL)
 #include "application/filament_application.h"
 namespace Mercury {
 /**
  * @brief The application backend selected when Mercury was built
  *
- * This is @ref Mercury::FilamentApplication (Filament over Vulkan on desktop
- * or WebGL2 on WebAssembly), so game code can construct
- * `Mercury::DefaultApplication` without naming a renderer.
+ * This is @ref Mercury::FilamentApplication (Filament over Metal on macOS,
+ * Vulkan on Windows/Linux, or WebGL2 on WebAssembly), so game code can
+ * construct `Mercury::DefaultApplication` without naming a renderer.
  */
 using DefaultApplication = FilamentApplication;
 }  // namespace Mercury

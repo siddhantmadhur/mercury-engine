@@ -101,30 +101,33 @@ function(mercury_add_game TARGET)
         target_link_libraries(${TARGET} PRIVATE ${Mercury_LIBRARIES})
         mercury_apply_emscripten_link_options(${TARGET})
     else ()
-        target_compile_definitions(${TARGET} PRIVATE
-                MERCURY_GRAPHICS_VULKAN=1
-                GLFW_INCLUDE_VULKAN=1
-                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
-
         if (APPLE)
+            target_compile_definitions(${TARGET} PRIVATE
+                    MERCURY_GRAPHICS_METAL=1
+                    GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Vulkan::Vulkan Threads::Threads CURL::libcurl
+                    Threads::Threads CURL::libcurl
                     "-framework AppKit" "-framework Cocoa"
-                    "-framework CoreFoundation" "-framework IOKit"
-                    "-framework Metal" "-framework QuartzCore" "-lobjc")
-            if (Vulkan_LIBRARY)
-                get_filename_component(MERCURY_VK_DIR "${Vulkan_LIBRARY}" DIRECTORY)
-                target_link_options(${TARGET} PRIVATE "-Wl,-rpath,${MERCURY_VK_DIR}")
-            endif ()
+                    "-framework CoreFoundation" "-framework CoreVideo"
+                    "-framework IOKit" "-framework Metal"
+                    "-framework QuartzCore" "-lobjc")
             target_link_options(${TARGET} PRIVATE
                     $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
         elseif (WIN32)
+            target_compile_definitions(${TARGET} PRIVATE
+                    MERCURY_GRAPHICS_VULKAN=1
+                    GLFW_INCLUDE_VULKAN=1
+                    GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
                     Vulkan::Vulkan Threads::Threads
                     winhttp dbghelp shlwapi version synchronization)
         else ()
+            target_compile_definitions(${TARGET} PRIVATE
+                    MERCURY_GRAPHICS_VULKAN=1
+                    GLFW_INCLUDE_VULKAN=1
+                    GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
                     Vulkan::Vulkan Threads::Threads CURL::libcurl ${CMAKE_DL_LIBS})
@@ -186,12 +189,18 @@ function(mercury_add_editor_system TARGET)
     target_compile_features(${TARGET} PRIVATE cxx_std_20)
     target_include_directories(${TARGET} PRIVATE
             ${Mercury_INCLUDE_DIRS}
-            ${Vulkan_INCLUDE_DIRS}
             "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}")
-    target_compile_definitions(${TARGET} PRIVATE
-            MERCURY_GRAPHICS_VULKAN=1
-            GLFW_INCLUDE_VULKAN=1
-            GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
+    if (APPLE)
+        target_compile_definitions(${TARGET} PRIVATE
+                MERCURY_GRAPHICS_METAL=1
+                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
+    else ()
+        target_include_directories(${TARGET} PRIVATE ${Vulkan_INCLUDE_DIRS})
+        target_compile_definitions(${TARGET} PRIVATE
+                MERCURY_GRAPHICS_VULKAN=1
+                GLFW_INCLUDE_VULKAN=1
+                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
+    endif ()
     # Definitions come from a local wx install when there is one; otherwise the
     # headers shipped in the SDK plus the macOS defaults.
     if (wxWidgets_FOUND)

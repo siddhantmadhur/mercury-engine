@@ -136,7 +136,9 @@ endif ()
 
 if (NOT EMSCRIPTEN)
     find_package(Threads REQUIRED)
-    find_package(Vulkan REQUIRED)
+    if (NOT APPLE)
+        find_package(Vulkan REQUIRED)
+    endif ()
 endif ()
 
 # --------------------------------------------------------------------------
@@ -201,6 +203,8 @@ target_compile_definitions(mercury PUBLIC
 if (EMSCRIPTEN)
     target_compile_definitions(mercury PUBLIC MERCURY_GRAPHICS_WEBGL=1)
     target_compile_options(mercury PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
+elseif (APPLE)
+    target_compile_definitions(mercury PUBLIC MERCURY_GRAPHICS_METAL=1)
 else ()
     target_compile_definitions(mercury PUBLIC
             MERCURY_GRAPHICS_VULKAN=1
@@ -223,9 +227,10 @@ target_link_libraries(mercury PUBLIC
         mercury_filament)
 
 if (NOT EMSCRIPTEN)
-    target_link_libraries(mercury PUBLIC
-            Vulkan::Vulkan
-            Threads::Threads)
+    target_link_libraries(mercury PUBLIC Threads::Threads)
+    if (NOT APPLE)
+        target_link_libraries(mercury PUBLIC Vulkan::Vulkan)
+    endif ()
 endif ()
 
 # toml++ stays private: no public engine header includes it, so SDK installs
@@ -252,6 +257,7 @@ if (APPLE AND NOT EMSCRIPTEN)
             "-framework AppKit"
             "-framework Cocoa"
             "-framework CoreFoundation"
+            "-framework CoreVideo"
             "-framework IOKit"
             "-framework Metal"
             "-framework QuartzCore"
@@ -305,6 +311,8 @@ set(MERCURY_MATERIAL_OUTPUT_DIR "${CMAKE_BINARY_DIR}/materials")
 set(MERCURY_MATERIAL_OUTPUTS "")
 if (EMSCRIPTEN)
     set(MERCURY_MATC_FLAGS -a opengl -p mobile)
+elseif (APPLE)
+    set(MERCURY_MATC_FLAGS -a metal -p desktop)
 else ()
     set(MERCURY_MATC_FLAGS -a vulkan -p desktop)
 endif ()
@@ -1018,6 +1026,10 @@ else ()
                     "${_MERCURY_LIB_PRE}unwind${_MERCURY_LIB_SUF}")
         endif ()
     endif ()
+    set(MERCURY_SDK_BLUEVK_ARCHIVE "")
+    if (NOT APPLE)
+        set(MERCURY_SDK_BLUEVK_ARCHIVE "${_MERCURY_LIB_PRE}bluevk${_MERCURY_LIB_SUF}")
+    endif ()
     set(MERCURY_SDK_LIBRARY_NAMES
             "${_MERCURY_LIB_PRE}mercury${_MERCURY_LIB_SUF}"
             ${MERCURY_SDK_RUST_AND_MERCURY_CYCLE}
@@ -1032,7 +1044,7 @@ else ()
             "${_MERCURY_LIB_PRE}glfw3${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}filament${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}backend${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}bluevk${_MERCURY_LIB_SUF}"
+            ${MERCURY_SDK_BLUEVK_ARCHIVE}
             "${_MERCURY_LIB_PRE}filaflat${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}filabridge${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}filament-iblprefilter${_MERCURY_LIB_SUF}"
@@ -1185,8 +1197,11 @@ string(APPEND _MERCURY_DEV_SDK_CONTENT ")\n")
 if (NOT EMSCRIPTEN)
     string(APPEND _MERCURY_DEV_SDK_CONTENT
             "include(CMakeFindDependencyMacro)\n"
-            "find_dependency(Threads)\n"
-            "find_dependency(Vulkan)\n")
+            "find_dependency(Threads)\n")
+    if (NOT APPLE)
+        string(APPEND _MERCURY_DEV_SDK_CONTENT
+                "find_dependency(Vulkan)\n")
+    endif ()
     if (UNIX)
         string(APPEND _MERCURY_DEV_SDK_CONTENT
                 "find_dependency(CURL)\n")

@@ -579,8 +579,10 @@ func Package(opts Options) (Result, error) {
 			return Result{}, err
 		}
 	} else {
-		if err := p.writeVulkanICD(); err != nil {
-			return Result{}, err
+		if p.usesVulkan() {
+			if err := p.writeVulkanICD(); err != nil {
+				return Result{}, err
+			}
 		}
 		if err := p.bundleDependencies(); err != nil {
 			return Result{}, err
@@ -1482,6 +1484,29 @@ func (p *packager) copyBundledRuntime() error {
 		return err
 	}
 	return p.processPendingDependencies()
+}
+
+func (p *packager) usesVulkan() bool {
+	binaries := []string{p.exePath}
+	if p.playerPath != "" {
+		binaries = append(binaries, p.playerPath)
+	}
+	for _, bin := range binaries {
+		if bin == "" {
+			continue
+		}
+		deps, err := p.otoolDependencies(bin)
+		if err != nil {
+			continue
+		}
+		for _, dep := range deps {
+			lower := strings.ToLower(dep)
+			if strings.Contains(lower, "libvulkan") || strings.Contains(lower, "moltenvk") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func findMoltenVKICD() string {

@@ -146,9 +146,11 @@ bool FilamentApplication::Initialize() {
     headless_swap_ = engine_->createSwapChain(1, 1);
   }
 #else
-  // A bundled app carries its own MoltenVK; the loader has to be told
-  // before Filament looks for a Vulkan driver.
+#if !defined(__APPLE__)
+  // A bundled app carries its own Vulkan driver; the loader has to be told
+  // before Filament looks for one.
   os::UseBundledVulkanDriver();
+#endif
   // Size Filament's handle and per-frame arenas for large desktop scenes
   // (multi-submesh OBJs) instead of the mobile defaults.
   filament::Engine::Config engine_config;
@@ -159,9 +161,13 @@ bool FilamentApplication::Initialize() {
   engine_config.commandBufferSizeMB = 12;
 #if defined(__APPLE__)
   engine_ = filament::Engine::Builder()
-                .backend(filament::Engine::Backend::VULKAN)
+                .backend(filament::Engine::Backend::METAL)
                 .config(&engine_config)
                 .build();
+  if (!engine_) {
+    PDebug::error("Filament: could not create the Metal backend");
+    return false;
+  }
 #else
   if (!IsHeadless()) {
     vulkan_platform_ = fil::CreateGlfwVulkanPlatform(GetWindow());
@@ -171,11 +177,11 @@ bool FilamentApplication::Initialize() {
                 .platform(vulkan_platform_.get())
                 .config(&engine_config)
                 .build();
-#endif
   if (!engine_) {
     PDebug::error("Filament: could not create the Vulkan backend");
     return false;
   }
+#endif
   renderer_ = engine_->createRenderer();
 
   if (!IsHeadless()) {
@@ -898,7 +904,11 @@ void FilamentApplication::Render() {
 
 void FilamentApplication::OnResize(int32_t width, int32_t height) {
   Application::OnResize(width, height);
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (width > 0 && height > 0 && GetWindow()) {
+    fil::CocoaResizeMetalLayer(GetWindow(), width, height);
+  }
+#elif !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   if (vulkan_platform_ && width > 0 && height > 0) {
     fil::SetGlfwVulkanPlatformExtent(vulkan_platform_.get(),
                                      static_cast<uint32_t>(width),

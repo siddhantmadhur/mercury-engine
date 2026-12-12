@@ -10,10 +10,13 @@ struct GLFWwindow;
 namespace Mercury::fil {
 
 // The CAMetalLayer of a GLFW window's content view, making one if needed.
-// Filament's Vulkan backend on Apple platforms builds its VkSurface from a
-// metal layer, so every windowed SwapChain is created from this. Returns
-// nullptr on non-Apple platforms.
+// Filament's Metal backend on Apple platforms creates windowed SwapChains
+// directly from this layer. Returns nullptr on non-Apple platforms.
 void* CocoaGetMetalLayer(GLFWwindow* window);
+
+// Synchronizes the window's CAMetalLayer drawableSize and contentsScale with
+// the current framebuffer dimensions after a resize or monitor change.
+void CocoaResizeMetalLayer(GLFWwindow* window, int fb_width, int fb_height);
 
 }  // namespace Mercury::fil
 

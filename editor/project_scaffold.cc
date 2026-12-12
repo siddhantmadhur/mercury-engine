@@ -241,6 +241,7 @@ std::string ClangdText(const Project& project) {
       "    - '-std=c++20'\n";
 
   std::vector<fs::path> include_dirs = sdk.include_dirs;
+#if !defined(__APPLE__)
   // The Vulkan headers are found by CMake through find_package(Vulkan), not
   // through the SDK's include folder. Add the usual locations so a header
   // glfw3.h pulls in for editor-system code resolves outside the compilation
@@ -259,6 +260,7 @@ std::string ClangdText(const Project& project) {
       include_dirs.push_back(candidate);
     }
   }
+#endif
 
   const ProjectLayout& layout = project.GetLayout();
   for (const fs::path& dir : include_dirs) {
@@ -269,8 +271,12 @@ std::string ClangdText(const Project& project) {
   for (const std::string& dir : project.GetBuildIncludeDirs()) {
     out += flag("-I" + (root / dir).string());
   }
+#if defined(__APPLE__)
+  out += flag("-DMERCURY_GRAPHICS_METAL=1");
+#else
   out += flag("-DMERCURY_GRAPHICS_VULKAN=1");
   out += flag("-DGLFW_INCLUDE_VULKAN=1");
+#endif
   out += flag("-DGLM_FORCE_DEPTH_ZERO_TO_ONE=1");
   for (const std::string& def : project.GetBuildDefines()) {
     out += flag("-D" + def);

@@ -284,7 +284,6 @@ else ()
     set(FILAMENT_LIBRARY_NAMES
             filament
             backend
-            bluevk
             filaflat
             filabridge
             filament-iblprefilter
@@ -294,6 +293,9 @@ else ()
             smol-v
             utils
             zstd)
+    if (NOT APPLE)
+        list(INSERT FILAMENT_LIBRARY_NAMES 2 bluevk)
+    endif ()
     set(FILAMENT_BUILD_BYPRODUCTS
             "${FILAMENT_MATC}"
             "${FILAMENT_OUTPUT_DIR}/lib/libfilament.a")
@@ -321,6 +323,12 @@ if (CCACHE_PROGRAM)
     set(FILAMENT_CXX_COMPILER_LAUNCHER "-DCMAKE_CXX_COMPILER_LAUNCHER=${CCACHE_PROGRAM}")
 endif ()
 
+set(FILAMENT_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
+if (NOT FILAMENT_BUILD_TYPE)
+    set(FILAMENT_BUILD_TYPE "Release")
+endif ()
+string(TOUPPER "${FILAMENT_BUILD_TYPE}" FILAMENT_BUILD_TYPE_UPPER)
+
 set(FILAMENT_PLATFORM_ARGS "")
 if (EMSCRIPTEN)
     list(APPEND FILAMENT_PLATFORM_ARGS
@@ -332,12 +340,17 @@ if (EMSCRIPTEN)
             "-DFILAMENT_SUPPORTS_METAL=OFF"
             "-DFILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR=${FILAMENT_HOST_TOOLS_REL}")
 elseif (APPLE)
+    # Use Filament's own upstream macOS deployment target (11.0) rather than
+    # Mercury's 26.0 floor: Filament's Metal backend compiles with -Werror and
+    # still handles PVRTC / MTLGPUFamilyMac1 deprecated in macOS 13–15+.
+    # Older deployment-target static archives link cleanly into macOS 26.0
+    # binaries with zero warnings.
     list(APPEND FILAMENT_PLATFORM_ARGS
-            "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
             "-DFILAMENT_BUILD_FILAMAT=ON"
-            "-DFILAMENT_SUPPORTS_METAL=OFF"
+            "-DFILAMENT_SUPPORTS_METAL=ON"
             "-DFILAMENT_SUPPORTS_OPENGL=OFF"
-            "-DFILAMENT_SUPPORTS_VULKAN=ON")
+            "-DFILAMENT_SUPPORTS_VULKAN=OFF")
     if (CMAKE_OSX_ARCHITECTURES)
         list(APPEND FILAMENT_PLATFORM_ARGS
                 "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
@@ -348,11 +361,6 @@ else ()
             "-DFILAMENT_SUPPORTS_METAL=OFF"
             "-DFILAMENT_SUPPORTS_OPENGL=OFF"
             "-DFILAMENT_SUPPORTS_VULKAN=ON")
-endif ()
-
-set(FILAMENT_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
-if (NOT FILAMENT_BUILD_TYPE)
-    set(FILAMENT_BUILD_TYPE "Release")
 endif ()
 
 set(FILAMENT_C_COMPILER "${CMAKE_C_COMPILER}")
@@ -464,7 +472,10 @@ target_link_libraries(mercury_filament INTERFACE ${FILAMENT_LIBRARIES})
 if (APPLE)
     target_link_libraries(mercury_filament INTERFACE
             "-framework CoreFoundation"
-            "-framework Foundation")
+            "-framework CoreVideo"
+            "-framework Foundation"
+            "-framework Metal"
+            "-framework QuartzCore")
 elseif (UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(mercury_filament INTERFACE
             ${CMAKE_DL_LIBS} Threads::Threads)
