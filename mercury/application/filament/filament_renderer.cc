@@ -28,7 +28,9 @@
 
 #include "components/components.h"
 #include "debugger/debugger.h"
+#include "debugger/profiler.h"
 #include "glm/ext/matrix_transform.hpp"
+#include "meshoptimizer/src/meshoptimizer.h"
 #include "os/filesystem.h"
 #include "properties/transform.h"
 #include "scene/map_scene.h"
@@ -88,11 +90,10 @@ glm::vec3 SrgbToLinear(const glm::vec3& c) {
 // the penumbra from the light's physical size scaled by `penumbraScale`, so
 // `soft` selects the PCSS edge: 1 widens it by the bulb radius, 0 collapses
 // it to a sharp edge. The constant bias only matters on the PCF path.
-filament::LightManager::ShadowOptions MakeShadowOptions(float bias,
-                                                        float bulb_radius,
-                                                        bool soft) {
+filament::LightManager::ShadowOptions MakeShadowOptions(
+    float bias, float bulb_radius, bool soft, uint32_t map_size = 1024) {
   filament::LightManager::ShadowOptions options;
-  options.mapSize = 1024;
+  options.mapSize = map_size;
   options.constantBias = std::clamp(bias, 0.0f, 0.05f);
   options.shadowBulbRadius = std::max(bulb_radius, 0.01f);
   options.penumbraScale = soft ? 1.0f : 0.0f;
@@ -144,10 +145,28 @@ std::vector<uint8_t> PackColors(const MeshGeometry& geometry) {
   return colors;
 }
 
-// Tangent frames as quaternions, Filament's TANGENTS attribute. The
-// builder takes tangents exactly as ModelVertex stores them: xyz direction,
-// w the bitangent's sign.
-std::vector<filament::math::quatf> PackTangents(const MeshGeometry& source) {
+// Tangent frames as normalized short4 quaternions (8 bytes/vertex vs 16 for
+// float4 quatf), Filament's compact TANGENTS representation.
+std::vector<filament::math::short4> PackTangentsShort4(
+    const std::vector<filament::math::float3>& normals,
+    const std::vector<filament::math::float4>& tangents) {
+  const size_t count = normals.size();
+  filament::geometry::SurfaceOrientation::Builder builder;
+  builder.vertexCount(count);
+  builder.normals(normals.data(), sizeof(filament::math::float3));
+  builder.tangents(tangents.data(), sizeof(filament::math::float4));
+  std::unique_ptr<filament::geometry::SurfaceOrientation> orientation(
+      builder.build());
+  std::vector<filament::math::short4> quats(count);
+  if (orientation) {
+    orientation->getQuats(quats.data(), count, sizeof(filament::math::short4));
+  } else {
+    for (size_t i = 0; i < count; i++) quats[i] = {0, 0, 0, 32767};
+  }
+  return quats;
+}
+
+std::vector<filament::math::short4> PackTangents(const MeshGeometry& source) {
   const size_t count = source.vertices.size();
   std::vector<filament::math::float3> normals(count);
   std::vector<filament::math::float4> tangents(count);
@@ -156,20 +175,92 @@ std::vector<filament::math::quatf> PackTangents(const MeshGeometry& source) {
     normals[i] = ToFilament(v.normal);
     tangents[i] = ToFilament(v.tangent);
   }
-  filament::geometry::SurfaceOrientation::Builder builder;
-  builder.vertexCount(count);
-  builder.normals(normals.data(), sizeof(filament::math::float3));
-  builder.tangents(tangents.data(), sizeof(filament::math::float4));
-  std::unique_ptr<filament::geometry::SurfaceOrientation> orientation(
-      builder.build());
-  std::vector<filament::math::quatf> quats(count);
-  if (orientation) {
-    orientation->getQuats(quats.data(), count, sizeof(filament::math::quatf));
-  } else {
-    // No usable tangent data: identity frames (the normal still reads).
-    for (size_t i = 0; i < count; i++) quats[i] = {1.0f, 0.0f, 0.0f, 0.0f};
+  return PackTangentsShort4(normals, tangents);
+}
+
+// Builds a small prefiltered hemisphere reflection cubemap matching the
+// scene's sky/ground ambient colors so metallic and glossy surfaces always
+// have physically grounded reflections without invoking the GPU IBL prefilter.
+filament::Texture* BuildHemisphereCubemap(filament::Engine* engine,
+                                          const glm::vec3& sky,
+                                          const glm::vec3& ground) {
+  constexpr uint32_t kSize = 32;
+  constexpr uint8_t kLevels = 6;  // log2(32) + 1
+  filament::Texture* cube =
+      filament::Texture::Builder()
+          .width(kSize)
+          .height(kSize)
+          .levels(kLevels)
+          .usage(filament::Texture::Usage::SAMPLEABLE |
+                 filament::Texture::Usage::UPLOADABLE)
+          .format(filament::Texture::InternalFormat::RGBA16F)
+          .sampler(filament::Texture::Sampler::SAMPLER_CUBEMAP)
+          .build(*engine);
+  if (!cube) return nullptr;
+
+  // Cubemap face basis (+X, -X, +Y, -Y, +Z, -Z) in standard OpenGL/Vulkan
+  // cubemap conventions.
+  auto face_dir = [](int face, float u, float v) -> glm::vec3 {
+    switch (face) {
+      case 0:
+        return glm::normalize(glm::vec3(1.0f, -v, -u));
+      case 1:
+        return glm::normalize(glm::vec3(-1.0f, -v, u));
+      case 2:
+        return glm::normalize(glm::vec3(u, 1.0f, v));
+      case 3:
+        return glm::normalize(glm::vec3(u, -1.0f, -v));
+      case 4:
+        return glm::normalize(glm::vec3(u, -v, 1.0f));
+      default:
+        return glm::normalize(glm::vec3(-u, -v, -1.0f));
+    }
+  };
+
+  const glm::vec3 horizon = glm::mix(ground, sky, 0.55f);
+  const glm::vec3 zenith = sky * 1.25f;
+  const glm::vec3 avg = (sky + ground) * 0.5f;
+  for (uint8_t level = 0; level < kLevels; level++) {
+    const uint32_t mip_size = kSize >> level;
+    const float roughness =
+        static_cast<float>(level) / static_cast<float>(kLevels - 1);
+    const size_t total_floats = size_t{6} * mip_size * mip_size * 4;
+    auto* buf = new float[total_floats];
+    for (int face = 0; face < 6; face++) {
+      for (uint32_t y = 0; y < mip_size; y++) {
+        const float v =
+            (2.0f * (static_cast<float>(y) + 0.5f) / mip_size) - 1.0f;
+        for (uint32_t x = 0; x < mip_size; x++) {
+          const float u =
+              (2.0f * (static_cast<float>(x) + 0.5f) / mip_size) - 1.0f;
+          const glm::vec3 d = face_dir(face, u, v);
+          glm::vec3 sharp;
+          if (d.y >= 0.0f) {
+            sharp = glm::mix(horizon, zenith, std::pow(d.y, 0.6f));
+          } else {
+            sharp = glm::mix(horizon, ground, std::pow(-d.y, 0.5f));
+          }
+          const glm::vec3 diffuse = avg + (sky - ground) * (0.35f * d.y);
+          const glm::vec3 col = glm::mix(sharp, diffuse, roughness * roughness);
+          const size_t idx =
+              (size_t(face) * mip_size * mip_size + size_t(y) * mip_size + x) *
+              4;
+          buf[idx + 0] = std::max(col.r, 0.0f);
+          buf[idx + 1] = std::max(col.g, 0.0f);
+          buf[idx + 2] = std::max(col.b, 0.0f);
+          buf[idx + 3] = 1.0f;
+        }
+      }
+    }
+    cube->setImage(
+        *engine, level, 0, 0, 0, mip_size, mip_size, 6,
+        filament::Texture::PixelBufferDescriptor(
+            buf, total_floats * sizeof(float),
+            filament::backend::PixelDataFormat::RGBA,
+            filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0,
+            [](void* p, size_t, void*) { delete[] static_cast<float*>(p); }));
   }
-  return quats;
+  return cube;
 }
 
 }  // namespace
@@ -215,12 +306,14 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
   lit_[1][1] = LoadMaterial("lit_transparent_double_sided");
   lit_[2][0] = LoadMaterial("lit_transmissive");
   lit_[2][1] = LoadMaterial("lit_transmissive_double_sided");
+  lit_[3][0] = LoadMaterial("lit_masked");
+  lit_[3][1] = LoadMaterial("lit_masked_double_sided");
   lit_cubemap_[0] = LoadMaterial("lit_transmissive_cubemap");
   lit_cubemap_[1] = LoadMaterial("lit_transmissive_cubemap_double_sided");
   unlit_ = LoadMaterial("unlit");
   unlit_transparent_ = LoadMaterial("unlit_transparent");
   sdf_ = LoadMaterial("text_sdf");
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 2; j++) {
       if (!lit_[i][j]) return false;
     }
@@ -353,7 +446,16 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
       if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
       engine->destroy(draw.renderable);
       utils::EntityManager::get().destroy(draw.renderable);
-      engine->destroy(draw.material);
+      if (draw.owns_material && draw.material) engine->destroy(draw.material);
+    }
+    for (auto& [mat_idx, inst] : record.shared_materials) {
+      if (inst) engine->destroy(inst);
+    }
+    for (filament::VertexBuffer* vb : record.owned_vertex_buffers) {
+      if (vb) engine->destroy(vb);
+    }
+    for (filament::IndexBuffer* ib : record.owned_index_buffers) {
+      if (ib) engine->destroy(ib);
     }
   }
   proxies_.clear();
@@ -381,7 +483,7 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
     engine->destroy(flat_normal_);
     flat_normal_ = nullptr;
   }
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 2; j++) {
       if (lit_[i][j]) {
         engine->destroy(lit_[i][j]);
@@ -454,16 +556,95 @@ filament::Texture* FilamentRenderer::UploadTexture(
   return texture;
 }
 
+bool FilamentRenderer::UploadPackedBatch(
+    filament::Engine* engine, const std::vector<glm::vec3>& positions,
+    const std::vector<filament::math::short4>& tangents,
+    const std::vector<uint8_t>& colors, const std::vector<glm::vec2>& uvs,
+    const std::vector<uint32_t>& indices, filament::VertexBuffer** out_vertices,
+    filament::IndexBuffer** out_indices) {
+  const size_t count = positions.size();
+  if (count == 0 || indices.empty()) return false;
+
+  filament::VertexBuffer::Builder builder;
+  builder.vertexCount(static_cast<uint32_t>(count))
+      .bufferCount(4)
+      .attribute(filament::VertexAttribute::POSITION, 0,
+                 filament::VertexBuffer::AttributeType::FLOAT3, 0,
+                 sizeof(glm::vec3))
+      .attribute(filament::VertexAttribute::TANGENTS, 1,
+                 filament::VertexBuffer::AttributeType::SHORT4, 0,
+                 sizeof(filament::math::short4))
+      .normalized(filament::VertexAttribute::TANGENTS)
+      .attribute(filament::VertexAttribute::COLOR, 2,
+                 filament::VertexBuffer::AttributeType::UBYTE4, 0, 4)
+      .normalized(filament::VertexAttribute::COLOR)
+      .attribute(filament::VertexAttribute::UV0, 3,
+                 filament::VertexBuffer::AttributeType::FLOAT2, 0,
+                 sizeof(glm::vec2));
+  filament::VertexBuffer* vb = builder.build(*engine);
+  if (!vb) return false;
+
+  const size_t pos_bytes = sizeof(glm::vec3) * count;
+  const size_t quat_bytes = sizeof(filament::math::short4) * count;
+  const size_t color_bytes = colors.size();
+  const size_t uv_bytes = sizeof(glm::vec2) * count;
+  vb->setBufferAt(
+      *engine, 0,
+      {CopyToHeap(positions.data(), pos_bytes), pos_bytes, DeleteUpload});
+  vb->setBufferAt(
+      *engine, 1,
+      {CopyToHeap(tangents.data(), quat_bytes), quat_bytes, DeleteUpload});
+  vb->setBufferAt(
+      *engine, 2,
+      {CopyToHeap(colors.data(), color_bytes), color_bytes, DeleteUpload});
+  vb->setBufferAt(*engine, 3,
+                  {CopyToHeap(uvs.data(), uv_bytes), uv_bytes, DeleteUpload});
+
+  const bool use_u16 = count <= 65535;
+  filament::IndexBuffer* ib =
+      filament::IndexBuffer::Builder()
+          .indexCount(static_cast<uint32_t>(indices.size()))
+          .bufferType(use_u16 ? filament::IndexBuffer::IndexType::USHORT
+                              : filament::IndexBuffer::IndexType::UINT)
+          .build(*engine);
+  if (!ib) {
+    engine->destroy(vb);
+    return false;
+  }
+  if (use_u16) {
+    std::vector<uint16_t> idx16(indices.size());
+    for (size_t i = 0; i < indices.size(); i++) {
+      idx16[i] = static_cast<uint16_t>(indices[i]);
+    }
+    const size_t index_bytes = idx16.size() * sizeof(uint16_t);
+    ib->setBuffer(*engine, {CopyToHeap(idx16.data(), index_bytes), index_bytes,
+                            DeleteUpload});
+  } else {
+    const size_t index_bytes = indices.size() * sizeof(uint32_t);
+    ib->setBuffer(*engine, {CopyToHeap(indices.data(), index_bytes),
+                            index_bytes, DeleteUpload});
+  }
+  *out_vertices = vb;
+  *out_indices = ib;
+  return true;
+}
+
 filament::VertexBuffer* FilamentRenderer::UploadGeometry(
     filament::Engine* engine, const MeshGeometry& geometry,
     filament::Box* bounds) {
   const size_t count = geometry.vertices.size();
   if (count == 0 || geometry.indices.empty()) return nullptr;
 
-  std::vector<uint8_t> colors = PackColors(geometry);
-  std::vector<filament::math::quatf> quats = PackTangents(geometry);
+  // Pack positions into contiguous 12-byte vec3s (8x smaller than uploading
+  // full 96-byte ModelVertex structs) and tangents into 8-byte short4s.
+  std::vector<glm::vec3> positions(count);
   std::vector<glm::vec2> uvs(count);
-  for (size_t i = 0; i < count; i++) uvs[i] = geometry.vertices[i].uv;
+  for (size_t i = 0; i < count; i++) {
+    positions[i] = geometry.vertices[i].position;
+    uvs[i] = geometry.vertices[i].uv;
+  }
+  std::vector<uint8_t> colors = PackColors(geometry);
+  std::vector<filament::math::short4> quats = PackTangents(geometry);
   // Filament takes bone indices as ushort4; Mercury's are uint32.
   std::vector<uint16_t> joints;
   if (geometry.skinned) {
@@ -480,10 +661,11 @@ filament::VertexBuffer* FilamentRenderer::UploadGeometry(
       .bufferCount(geometry.skinned ? 6 : 4)
       .attribute(filament::VertexAttribute::POSITION, 0,
                  filament::VertexBuffer::AttributeType::FLOAT3, 0,
-                 sizeof(ModelVertex))
+                 sizeof(glm::vec3))
       .attribute(filament::VertexAttribute::TANGENTS, 1,
-                 filament::VertexBuffer::AttributeType::FLOAT4, 0,
-                 sizeof(filament::math::quatf))
+                 filament::VertexBuffer::AttributeType::SHORT4, 0,
+                 sizeof(filament::math::short4))
+      .normalized(filament::VertexAttribute::TANGENTS)
       .attribute(filament::VertexAttribute::COLOR, 2,
                  filament::VertexBuffer::AttributeType::UBYTE4, 0, 4)
       .normalized(filament::VertexAttribute::COLOR)
@@ -500,12 +682,12 @@ filament::VertexBuffer* FilamentRenderer::UploadGeometry(
   filament::VertexBuffer* vertices = builder.build(*engine);
   if (!vertices) return nullptr;
 
-  const size_t position_bytes = sizeof(ModelVertex) * count;
-  const size_t quat_bytes = sizeof(filament::math::quatf) * count;
+  const size_t position_bytes = sizeof(glm::vec3) * count;
+  const size_t quat_bytes = sizeof(filament::math::short4) * count;
   const size_t color_bytes = colors.size();
   const size_t uv_bytes = sizeof(glm::vec2) * count;
   vertices->setBufferAt(*engine, 0,
-                        {CopyToHeap(geometry.vertices.data(), position_bytes),
+                        {CopyToHeap(positions.data(), position_bytes),
                          position_bytes, DeleteUpload});
   vertices->setBufferAt(
       *engine, 1,
@@ -529,18 +711,35 @@ filament::VertexBuffer* FilamentRenderer::UploadGeometry(
         {CopyToHeap(weights.data(), weight_bytes), weight_bytes, DeleteUpload});
   }
 
+  std::vector<uint32_t> opt_indices = geometry.indices;
+  if (!geometry.skinned && opt_indices.size() >= 3) {
+    meshopt_optimizeVertexCache(opt_indices.data(), opt_indices.data(),
+                                opt_indices.size(), count);
+  }
+  const bool use_u16 = count <= 65535;
   filament::IndexBuffer* indices =
       filament::IndexBuffer::Builder()
-          .indexCount(static_cast<uint32_t>(geometry.indices.size()))
-          .bufferType(filament::IndexBuffer::IndexType::UINT)
+          .indexCount(static_cast<uint32_t>(opt_indices.size()))
+          .bufferType(use_u16 ? filament::IndexBuffer::IndexType::USHORT
+                              : filament::IndexBuffer::IndexType::UINT)
           .build(*engine);
   if (!indices) {
     engine->destroy(vertices);
     return nullptr;
   }
-  const size_t index_bytes = geometry.indices.size() * sizeof(uint32_t);
-  indices->setBuffer(*engine, {CopyToHeap(geometry.indices.data(), index_bytes),
-                               index_bytes, DeleteUpload});
+  if (use_u16) {
+    std::vector<uint16_t> idx16(opt_indices.size());
+    for (size_t i = 0; i < opt_indices.size(); i++) {
+      idx16[i] = static_cast<uint16_t>(opt_indices[i]);
+    }
+    const size_t index_bytes = idx16.size() * sizeof(uint16_t);
+    indices->setBuffer(*engine, {CopyToHeap(idx16.data(), index_bytes),
+                                 index_bytes, DeleteUpload});
+  } else {
+    const size_t index_bytes = opt_indices.size() * sizeof(uint32_t);
+    indices->setBuffer(*engine, {CopyToHeap(opt_indices.data(), index_bytes),
+                                 index_bytes, DeleteUpload});
+  }
 
   const glm::vec3 half = (geometry.bounds_max - geometry.bounds_min) * 0.5f;
   bounds->center = ToFilament(geometry.bounds_min + half);
@@ -563,9 +762,141 @@ void FilamentRenderer::DestroyProxy(filament::Engine* engine,
     if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
     engine->destroy(draw.renderable);
     utils::EntityManager::get().destroy(draw.renderable);
-    if (draw.material) garbage_materials_.emplace_back(frame_, draw.material);
+    if (draw.owns_material && draw.material) {
+      garbage_materials_.emplace_back(frame_, draw.material);
+    }
+  }
+  for (auto& [mat_idx, inst] : it->second.shared_materials) {
+    if (inst) garbage_materials_.emplace_back(frame_, inst);
+  }
+  for (filament::VertexBuffer* vb : it->second.owned_vertex_buffers) {
+    if (vb) garbage_vertex_buffers_.emplace_back(frame_, vb);
+  }
+  for (filament::IndexBuffer* ib : it->second.owned_index_buffers) {
+    if (ib) garbage_index_buffers_.emplace_back(frame_, ib);
   }
   proxies_.erase(it);
+}
+
+filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
+    filament::Engine* engine, const RenderMaterial& material,
+    const filament::Box* transmissive_box, const glm::mat4* transmissive_world,
+    bool* out_transmissive) {
+  const bool is_unlit = material.sdf_text || material.unlit;
+  const bool is_transmissive = !is_unlit && material.transmission > 0.0f;
+  if (out_transmissive) *out_transmissive = is_transmissive;
+  const int surface =
+      is_transmissive
+          ? 2
+          : (material.alpha_masked ? 3 : (material.transparent ? 1 : 0));
+
+  float thickness = material.thickness;
+  bool slab = false;
+  if (is_transmissive && thickness <= 0.0f && transmissive_box &&
+      transmissive_world) {
+    const glm::vec3 half(transmissive_box->halfExtent.x,
+                         transmissive_box->halfExtent.y,
+                         transmissive_box->halfExtent.z);
+    const glm::mat4& box_world = *transmissive_world;
+    const glm::vec3 extent(
+        glm::length(glm::vec3(box_world[0]) * (half.x * 2.0f)),
+        glm::length(glm::vec3(box_world[1]) * (half.y * 2.0f)),
+        glm::length(glm::vec3(box_world[2]) * (half.z * 2.0f)));
+    const float smallest =
+        std::max(std::min({extent.x, extent.y, extent.z}), 1e-6f);
+    const float largest = std::max({extent.x, extent.y, extent.z});
+    thickness = largest / smallest > 10.0f ? 0.001f
+                                           : std::clamp(smallest, 0.001f, 2.0f);
+    slab = largest / smallest > 4.0f;
+  }
+
+  filament::Material* base =
+      material.sdf_text ? sdf_
+                        : (material.transparent ? unlit_transparent_ : unlit_);
+  if (!is_unlit) {
+    const int side = material.double_sided ? 1 : 0;
+    base = is_transmissive && probe_refraction_ && !slab &&
+                   material.ior > kCubemapRefractionMinIor
+               ? lit_cubemap_[side]
+               : lit_[surface][side];
+  }
+
+  const filament::TextureSampler sampler(
+      filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
+      filament::TextureSampler::MagFilter::LINEAR,
+      filament::TextureSampler::WrapMode::REPEAT);
+
+  filament::MaterialInstance* instance = base->createInstance();
+  SetBaseColor(instance, material);
+  instance->setParameter("tiling", ToFilament(material.tiling));
+  instance->setParameter("offset", ToFilament(material.offset));
+  if (!is_unlit) {
+    instance->setParameter("metallic",
+                           std::clamp(material.metallic, 0.0f, 1.0f));
+    instance->setParameter("roughness",
+                           std::clamp(1.0f - material.smoothness,
+                                      is_transmissive ? 0.0f : 0.05f, 1.0f));
+    if (!is_transmissive)
+      instance->setParameter("reflectance",
+                             std::clamp(material.reflectance, 0.0f, 1.0f));
+
+    filament::Texture* normal_tex = flat_normal_;
+    bool has_normal = false;
+    if (material.normal_texture) {
+      if (filament::Texture* uploaded =
+              UploadTexture(engine, material.normal_texture)) {
+        normal_tex = uploaded;
+        has_normal = true;
+      }
+    }
+    instance->setParameter("normalMap", normal_tex, sampler);
+    instance->setParameter("normalScale",
+                           has_normal ? material.normal_scale : 0.0f);
+
+    if (is_transmissive) {
+      const glm::vec3 trans_color =
+          glm::clamp(material.transmission_color, 1e-4f, 1.0f);
+      const bool tinted = trans_color != glm::vec3(1.0f);
+      const filament::math::float3 absorption =
+          tinted && thickness > 0.0f ? filament::Color::absorptionAtDistance(
+                                           ToFilament(trans_color), thickness)
+                                     : filament::math::float3{0.0f, 0.0f, 0.0f};
+      instance->setParameter("transmission",
+                             std::clamp(material.transmission, 0.0f, 1.0f));
+      instance->setParameter("ior", std::max(material.ior, 1.0f));
+      instance->setParameter("thickness", thickness);
+      instance->setParameter("absorption", absorption);
+    }
+  }
+  if (!material.sdf_text) {
+    instance->setParameter(
+        "emissive", ToFilament(glm::vec4(
+                        material.emission * kLuminancePerIntensity, 1.0f)));
+    filament::Texture* emissive_tex = white_;
+    if (material.emission_texture) {
+      if (filament::Texture* uploaded =
+              UploadTexture(engine, material.emission_texture)) {
+        emissive_tex = uploaded;
+      }
+    }
+    instance->setParameter("emissiveMap", emissive_tex, sampler);
+  }
+  filament::Texture* texture = white_;
+  filament::TextureSampler base_sampler = sampler;
+  if (!material.render_texture.empty()) {
+    auto rt_it = render_textures_.find(material.render_texture);
+    if (rt_it != render_textures_.end() && rt_it->second) {
+      texture = rt_it->second;
+    }
+    base_sampler = filament::TextureSampler(
+        filament::TextureSampler::MagFilter::LINEAR,
+        filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+  } else if (material.texture) {
+    if (filament::Texture* uploaded = UploadTexture(engine, material.texture))
+      texture = uploaded;
+  }
+  instance->setParameter("baseColorMap", texture, base_sampler);
+  return instance;
 }
 
 void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
@@ -589,9 +920,24 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
     engine->destroy(draw.renderable);
     utils::EntityManager::get().destroy(draw.renderable);
-    engine->destroy(draw.material);
+    if (draw.owns_material && draw.material) {
+      garbage_materials_.emplace_back(frame_, draw.material);
+    }
   }
   record.draws.clear();
+  for (auto& [mat_idx, inst] : record.shared_materials) {
+    if (inst) garbage_materials_.emplace_back(frame_, inst);
+  }
+  record.shared_materials.clear();
+  for (filament::VertexBuffer* vb : record.owned_vertex_buffers) {
+    if (vb) garbage_vertex_buffers_.emplace_back(frame_, vb);
+  }
+  record.owned_vertex_buffers.clear();
+  for (filament::IndexBuffer* ib : record.owned_index_buffers) {
+    if (ib) garbage_index_buffers_.emplace_back(frame_, ib);
+  }
+  record.owned_index_buffers.clear();
+
   record.visible = mesh.visible && !inactive;
   if (!record.visible) return;
 
@@ -602,8 +948,408 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
       transform.GetRotationMatrix() *
       glm::scale(glm::mat4(1.0f), transform.GetInterpolatedScale());
 
+  // Static submesh spatial batching: large architectural OBJ/glTF models often
+  // have hundreds or tens of thousands of small static submeshes sharing a
+  // handful of materials (e.g., Bistro Exterior: 22,396 submeshes across 132
+  // materials). Deduplicate RenderMaterials by value and merge static submeshes
+  // that share identical material properties within coarse spatial cells. This
+  // cuts draw calls and VMA allocations by 10-100x while keeping per-cell
+  // frustum culling intact.
+  struct MaterialKey {
+    glm::vec4 color;
+    uint64_t texture_id;
+    uint64_t emission_texture_id;
+    uint64_t normal_texture_id;
+    std::string render_texture;
+    glm::vec2 tiling;
+    glm::vec2 offset;
+    float metallic;
+    float smoothness;
+    glm::vec3 emission;
+    float normal_scale;
+    float reflectance;
+    uint8_t flags;
+    bool operator==(const MaterialKey& o) const = default;
+  };
+  struct MaterialKeyHash {
+    size_t operator()(const MaterialKey& k) const noexcept {
+      auto mix = [](size_t h, size_t v) {
+        return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
+      };
+      auto hf = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return static_cast<size_t>(u);
+      };
+      size_t h = 0;
+      h = mix(h, k.texture_id);
+      h = mix(h, k.emission_texture_id);
+      h = mix(h, k.normal_texture_id);
+      h = mix(h, std::hash<std::string>{}(k.render_texture));
+      h = mix(h, hf(k.color.r));
+      h = mix(h, hf(k.color.g));
+      h = mix(h, hf(k.color.b));
+      h = mix(h, hf(k.color.a));
+      h = mix(h, hf(k.metallic));
+      h = mix(h, hf(k.smoothness));
+      h = mix(h, hf(k.reflectance));
+      h = mix(h, hf(k.normal_scale));
+      h = mix(h, hf(k.tiling.x));
+      h = mix(h, hf(k.tiling.y));
+      h = mix(h, hf(k.offset.x));
+      h = mix(h, hf(k.offset.y));
+      h = mix(h, hf(k.emission.r));
+      h = mix(h, hf(k.emission.g));
+      h = mix(h, hf(k.emission.b));
+      h = mix(h, k.flags);
+      return h;
+    }
+  };
+  auto make_mat_key = [](const RenderMaterial& m) -> MaterialKey {
+    uint8_t flags = 0;
+    if (m.transparent) flags |= 1u;
+    if (m.alpha_masked) flags |= 2u;
+    if (m.double_sided) flags |= 4u;
+    if (m.unlit) flags |= 8u;
+    if (m.sdf_text) flags |= 16u;
+    return MaterialKey{
+        m.color,
+        m.texture ? m.texture->id : 0ULL,
+        m.emission_texture ? m.emission_texture->id : 0ULL,
+        m.normal_texture ? m.normal_texture->id : 0ULL,
+        m.render_texture,
+        m.tiling,
+        m.offset,
+        m.metallic,
+        m.smoothness,
+        m.emission,
+        m.normal_scale,
+        m.reflectance,
+        flags,
+    };
+  };
+
+  bool can_batch = !pose && mesh.draws.size() > 1;
+  std::vector<int> draw_mat_group(mesh.draws.size(), -1);
+  if (can_batch) {
+    std::unordered_map<MaterialKey, int, MaterialKeyHash> key_to_group;
+    std::vector<uint32_t> group_counts;
+    bool has_duplicate_mat = false;
+    for (size_t di = 0; di < mesh.draws.size(); di++) {
+      const RenderDraw& d = mesh.draws[di];
+      if (d.skin >= 0) {
+        can_batch = false;
+        break;
+      }
+      if (!d.geometry || d.geometry->indices.empty()) continue;
+      const RenderMaterial& mat = DrawMaterial(mesh, d);
+      if (mat.transmission > 0.0f) continue;
+      const MaterialKey key = make_mat_key(mat);
+      auto [it, inserted] =
+          key_to_group.try_emplace(key, static_cast<int>(group_counts.size()));
+      if (inserted) group_counts.push_back(0);
+      draw_mat_group[di] = it->second;
+      if (++group_counts[it->second] >= 2) has_duplicate_mat = true;
+    }
+    if (!has_duplicate_mat) can_batch = false;
+  }
+
+  std::vector<bool> batched_draw(mesh.draws.size(), false);
+  if (can_batch) {
+    // Compute entity-space bounds for all batchable draws to size spatial
+    // cells.
+    glm::vec3 total_min(1e30f);
+    glm::vec3 total_max(-1e30f);
+    struct StaticItem {
+      size_t draw_index;
+      int mat_group;
+      int first_mat_slot;
+      glm::mat4 mat;
+      glm::vec3 center;
+      uint32_t verts;
+      uint32_t tris;
+    };
+    std::vector<StaticItem> items;
+    items.reserve(mesh.draws.size());
+    for (size_t di = 0; di < mesh.draws.size(); di++) {
+      if (draw_mat_group[di] < 0) continue;
+      const RenderDraw& draw = mesh.draws[di];
+      const int mat_slot = mesh.materials.empty()
+                               ? 0
+                               : static_cast<int>(std::min<size_t>(
+                                     draw.material, mesh.materials.size() - 1));
+      const glm::mat4 m = mesh.DrawMatrix(draw, nullptr);
+      const glm::vec3 lo = draw.geometry->bounds_min;
+      const glm::vec3 hi = draw.geometry->bounds_max;
+      glm::vec3 bmin(1e30f), bmax(-1e30f);
+      for (int c = 0; c < 8; c++) {
+        const glm::vec3 p((c & 1) ? hi.x : lo.x, (c & 2) ? hi.y : lo.y,
+                          (c & 4) ? hi.z : lo.z);
+        const glm::vec3 wp = glm::vec3(m * glm::vec4(p, 1.0f));
+        bmin = glm::min(bmin, wp);
+        bmax = glm::max(bmax, wp);
+      }
+      total_min = glm::min(total_min, bmin);
+      total_max = glm::max(total_max, bmax);
+      items.push_back(
+          {di, draw_mat_group[di], mat_slot, m, (bmin + bmax) * 0.5f,
+           static_cast<uint32_t>(draw.geometry->vertices.size()),
+           static_cast<uint32_t>(draw.geometry->indices.size() / 3)});
+      batched_draw[di] = true;
+    }
+
+    const glm::vec3 total_ext =
+        glm::max(total_max - total_min, glm::vec3(1.0f));
+    const float max_ext = std::max({total_ext.x, total_ext.y, total_ext.z});
+    const float cell_size = std::max(max_ext / 6.0f, 4.0f);
+    constexpr uint32_t kMaxBatchVerts = 200000;
+    constexpr uint32_t kStandaloneTris = 65536;
+
+    struct BucketKey {
+      int mat_group;
+      int cx, cy, cz;
+      int extra;  // non-zero for standalone huge meshes or overflow chunks
+      bool operator==(const BucketKey& o) const = default;
+    };
+    struct BucketKeyHash {
+      size_t operator()(const BucketKey& k) const noexcept {
+        size_t h = static_cast<size_t>(k.mat_group) * 2654435761u;
+        h ^= static_cast<size_t>(k.cx + 4096) * 2246822519u;
+        h ^= static_cast<size_t>(k.cy + 4096) * 3266489917u;
+        h ^= static_cast<size_t>(k.cz + 4096) * 668265263u;
+        h ^= static_cast<size_t>(k.extra) * 374761393u;
+        return h;
+      }
+    };
+
+    std::unordered_map<BucketKey, std::vector<StaticItem>, BucketKeyHash>
+        buckets;
+    std::unordered_map<int, filament::MaterialInstance*> mat_instances;
+    int unique_extra = 1;
+    for (const StaticItem& item : items) {
+      if (item.tris >= kStandaloneTris) {
+        buckets[{item.mat_group, 0, 0, 0, unique_extra++}].push_back(item);
+        continue;
+      }
+      const glm::vec3 rel = (item.center - total_min) / cell_size;
+      const int cx = static_cast<int>(std::floor(rel.x));
+      const int cy = static_cast<int>(std::floor(rel.y));
+      const int cz = static_cast<int>(std::floor(rel.z));
+      buckets[{item.mat_group, cx, cy, cz, 0}].push_back(item);
+    }
+
+    // Create one shared MaterialInstance per unique deduplicated material.
+    for (const auto& [key, list] : buckets) {
+      if (mat_instances.contains(key.mat_group)) continue;
+      const RenderMaterial& material =
+          DrawMaterial(mesh, mesh.draws[list.front().draw_index]);
+      filament::MaterialInstance* inst =
+          CreateMaterialInstance(engine, material, nullptr, nullptr, nullptr);
+      mat_instances[key.mat_group] = inst;
+      record.shared_materials.emplace_back(list.front().first_mat_slot, inst);
+    }
+
+    // Emit merged renderables (splitting any oversized cell bucket cleanly).
+    for (const auto& [key, list] : buckets) {
+      filament::MaterialInstance* inst = mat_instances[key.mat_group];
+      const RenderMaterial& material =
+          DrawMaterial(mesh, mesh.draws[list.front().draw_index]);
+
+      size_t start = 0;
+      while (start < list.size()) {
+        size_t end = start;
+        uint32_t vert_total = 0;
+        uint32_t idx_total = 0;
+        while (end < list.size()) {
+          if (end > start && vert_total + list[end].verts > kMaxBatchVerts) {
+            break;
+          }
+          vert_total += list[end].verts;
+          idx_total += list[end].tris * 3;
+          end++;
+        }
+
+        // Single-draw bucket with identity local matrix can reuse shared cache.
+        if (end - start == 1 && list[start].mat == glm::mat4(1.0f)) {
+          const RenderDraw& draw = mesh.draws[list[start].draw_index];
+          const MeshGeometry& geometry = *draw.geometry;
+          filament::VertexBuffer* vb = nullptr;
+          filament::IndexBuffer* ib = nullptr;
+          filament::Box box;
+          if (auto it = meshes_.find(geometry.id); it != meshes_.end()) {
+            vb = it->second.vertices;
+            ib = it->second.indices;
+            box = it->second.bounds;
+          } else {
+            vb = UploadGeometry(engine, geometry, &box);
+            if (vb) {
+              it = meshes_.find(geometry.id);
+              ib = it->second.indices;
+              it->second.source = draw.geometry;
+            }
+          }
+          if (vb && ib) {
+            utils::Entity renderable = utils::EntityManager::get().create();
+            filament::RenderableManager::Builder build(1);
+            build.boundingBox(box)
+                .geometry(0,
+                          filament::RenderableManager::PrimitiveType::TRIANGLES,
+                          vb, ib)
+                .material(0, inst)
+                .culling(true)
+                .castShadows(mesh.cast_shadows)
+                .layerMask(0xff, 1u << (layer & 7))
+                .blendOrder(0, mesh.blend_order)
+                .globalBlendOrderEnabled(0, true);
+            if (build.build(*engine, renderable) ==
+                filament::RenderableManager::Builder::Success) {
+              transforms.setTransform(transforms.getInstance(renderable),
+                                      ToFilament(world));
+              scene_->addEntity(renderable);
+              DrawRecord rec;
+              rec.renderable = renderable;
+              rec.material = inst;
+              rec.layer = layer;
+              rec.owns_material = false;
+              rec.batched = true;
+              if (!material.sdf_text && glm::length(material.emission) > 0.0f)
+                rec.emission = material.emission * kLuminancePerIntensity;
+              rec.draw_index = static_cast<uint32_t>(list[start].draw_index);
+              rec.revision = mesh.revision;
+              rec.in_scene = true;
+              rec.render_texture = material.render_texture;
+              record.draws.push_back(rec);
+            } else {
+              engine->destroy(renderable);
+              utils::EntityManager::get().destroy(renderable);
+            }
+          }
+          start = end;
+          continue;
+        }
+
+        // Merge [start, end) into one compact GPU VertexBuffer + IndexBuffer.
+        std::vector<glm::vec3> positions;
+        std::vector<filament::math::float3> normals;
+        std::vector<filament::math::float4> tangents;
+        std::vector<uint8_t> colors;
+        std::vector<glm::vec2> uvs;
+        std::vector<uint32_t> indices;
+        positions.reserve(vert_total);
+        normals.reserve(vert_total);
+        tangents.reserve(vert_total);
+        colors.reserve(size_t(vert_total) * 4);
+        uvs.reserve(vert_total);
+        indices.reserve(idx_total);
+
+        glm::vec3 bmin(1e30f), bmax(-1e30f);
+        for (size_t k = start; k < end; k++) {
+          const RenderDraw& draw = mesh.draws[list[k].draw_index];
+          const MeshGeometry& g = *draw.geometry;
+          const glm::mat4& m = list[k].mat;
+          const bool identity = (m == glm::mat4(1.0f));
+          const glm::mat3 m3(m);
+          const float det = identity ? 1.0f : glm::determinant(m3);
+          const bool flip = det < 0.0f;
+          const glm::mat3 norm_mat =
+              identity ? glm::mat3(1.0f) : glm::transpose(glm::inverse(m3));
+          const uint32_t base_v = static_cast<uint32_t>(positions.size());
+
+          for (const ModelVertex& v : g.vertices) {
+            const glm::vec3 pos =
+                identity ? v.position
+                         : glm::vec3(m * glm::vec4(v.position, 1.0f));
+            bmin = glm::min(bmin, pos);
+            bmax = glm::max(bmax, pos);
+            positions.push_back(pos);
+            const glm::vec3 n =
+                identity ? v.normal : glm::normalize(norm_mat * v.normal);
+            const glm::vec3 t_raw =
+                identity ? glm::vec3(v.tangent) : (m3 * glm::vec3(v.tangent));
+            const float t_len = glm::length(t_raw);
+            const glm::vec3 t =
+                t_len > 1e-6f ? (t_raw / t_len) : glm::vec3(1.0f, 0.0f, 0.0f);
+            normals.push_back(ToFilament(n));
+            tangents.push_back(
+                {t.x, t.y, t.z, flip ? -v.tangent.w : v.tangent.w});
+            const glm::vec4 c = glm::clamp(v.color, 0.0f, 1.0f);
+            colors.push_back(static_cast<uint8_t>(c.r * 255.0f + 0.5f));
+            colors.push_back(static_cast<uint8_t>(c.g * 255.0f + 0.5f));
+            colors.push_back(static_cast<uint8_t>(c.b * 255.0f + 0.5f));
+            colors.push_back(static_cast<uint8_t>(c.a * 255.0f + 0.5f));
+            uvs.push_back(v.uv);
+          }
+          if (!flip) {
+            for (uint32_t idx : g.indices) indices.push_back(base_v + idx);
+          } else {
+            for (size_t i = 0; i + 2 < g.indices.size(); i += 3) {
+              indices.push_back(base_v + g.indices[i + 0]);
+              indices.push_back(base_v + g.indices[i + 2]);
+              indices.push_back(base_v + g.indices[i + 1]);
+            }
+          }
+        }
+
+        if (!indices.empty()) {
+          meshopt_optimizeVertexCache(indices.data(), indices.data(),
+                                      indices.size(), positions.size());
+          std::vector<filament::math::short4> quats =
+              PackTangentsShort4(normals, tangents);
+          filament::VertexBuffer* vb = nullptr;
+          filament::IndexBuffer* ib = nullptr;
+          if (UploadPackedBatch(engine, positions, quats, colors, uvs, indices,
+                                &vb, &ib)) {
+            record.owned_vertex_buffers.push_back(vb);
+            record.owned_index_buffers.push_back(ib);
+            const glm::vec3 half = (bmax - bmin) * 0.5f;
+            filament::Box box;
+            box.center = ToFilament(bmin + half);
+            box.halfExtent = ToFilament(half);
+
+            utils::Entity renderable = utils::EntityManager::get().create();
+            filament::RenderableManager::Builder build(1);
+            build.boundingBox(box)
+                .geometry(0,
+                          filament::RenderableManager::PrimitiveType::TRIANGLES,
+                          vb, ib)
+                .material(0, inst)
+                .culling(true)
+                .castShadows(mesh.cast_shadows)
+                .layerMask(0xff, 1u << (layer & 7))
+                .blendOrder(0, mesh.blend_order)
+                .globalBlendOrderEnabled(0, true);
+            if (build.build(*engine, renderable) ==
+                filament::RenderableManager::Builder::Success) {
+              transforms.setTransform(transforms.getInstance(renderable),
+                                      ToFilament(world));
+              scene_->addEntity(renderable);
+              DrawRecord rec;
+              rec.renderable = renderable;
+              rec.material = inst;
+              rec.layer = layer;
+              rec.owns_material = false;
+              rec.batched = true;
+              if (!material.sdf_text && glm::length(material.emission) > 0.0f)
+                rec.emission = material.emission * kLuminancePerIntensity;
+              rec.draw_index = static_cast<uint32_t>(list[start].draw_index);
+              rec.revision = mesh.revision;
+              rec.in_scene = true;
+              rec.render_texture = material.render_texture;
+              record.draws.push_back(rec);
+            } else {
+              engine->destroy(renderable);
+              utils::EntityManager::get().destroy(renderable);
+            }
+          }
+        }
+        start = end;
+      }
+    }
+  }
+
   std::vector<glm::mat4> skin;
   for (size_t draw_index = 0; draw_index < mesh.draws.size(); draw_index++) {
+    if (batched_draw[draw_index]) continue;
     const RenderDraw& draw = mesh.draws[draw_index];
     if (!draw.geometry || draw.geometry->indices.empty()) continue;
     const MeshGeometry& geometry = *draw.geometry;
@@ -624,153 +1370,6 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     }
 
     const RenderMaterial& material = DrawMaterial(mesh, draw);
-
-    const bool is_unlit = material.sdf_text || material.unlit;
-    const bool is_transmissive = !is_unlit && material.transmission > 0.0f;
-    const int surface = is_transmissive ? 2 : (material.transparent ? 1 : 0);
-    // Solid refraction needs a path length through the object. Without one
-    // from the material, take the object's thinnest world extent (the
-    // bounding box's edges under the full world and draw matrix, so rotation,
-    // node scale and unit conversion count): a sphere's diameter, a slab's
-    // depth. A very flat shape is a pane (a slab), not a solid, and gets the
-    // minimum; the rest is capped so a large object cannot refract by a huge
-    // offset. Colour does not depend on it, only the refraction offset.
-    float thickness = material.thickness;
-    bool slab = false;
-    if (is_transmissive && thickness <= 0.0f) {
-      const glm::mat4 box_world =
-          draw.skin >= 0 ? world : world * mesh.DrawMatrix(draw, pose);
-      const glm::vec3 half(box.halfExtent.x, box.halfExtent.y,
-                           box.halfExtent.z);
-      const glm::vec3 extent(
-          glm::length(glm::vec3(box_world[0]) * (half.x * 2.0f)),
-          glm::length(glm::vec3(box_world[1]) * (half.y * 2.0f)),
-          glm::length(glm::vec3(box_world[2]) * (half.z * 2.0f)));
-      const float smallest =
-          std::max(std::min({extent.x, extent.y, extent.z}), 1e-6f);
-      const float largest = std::max({extent.x, extent.y, extent.z});
-      thickness = largest / smallest > 10.0f
-                      ? 0.001f
-                      : std::clamp(smallest, 0.001f, 2.0f);
-      // Flat-ish shapes (panes, a sheet of water) are no solid to look
-      // into; a sphere or a box is within a ratio of about 2 or 3.
-      slab = largest / smallest > 4.0f;
-    }
-
-    filament::Material* base =
-        material.sdf_text
-            ? sdf_
-            : (material.transparent ? unlit_transparent_ : unlit_);
-    if (!is_unlit) {
-      const int side = material.double_sided ? 1 : 0;
-      // With a room probe placed, solid glass refracts the probe's cubemap
-      // (the whole room, which the screen cannot show); without one, and for
-      // panes and water sheets that barely bend the view, it refracts what
-      // is on screen. The probe sees a pane from one side only, so a cubemap
-      // pane would refract its own capture and go dark. A shell with an ior
-      // near 1 does not bend the view at all: a cubemap would show the room
-      // behind it instead of what is inside, so it stays on screen too.
-      base = is_transmissive && probe_refraction_ && !slab &&
-                     material.ior > kCubemapRefractionMinIor
-                 ? lit_cubemap_[side]
-                 : lit_[surface][side];
-    }
-
-    const filament::TextureSampler sampler(
-        filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
-        filament::TextureSampler::MagFilter::LINEAR,
-        filament::TextureSampler::WrapMode::REPEAT);
-
-    filament::MaterialInstance* instance = base->createInstance();
-    SetBaseColor(instance, material);
-    instance->setParameter("tiling", ToFilament(material.tiling));
-    instance->setParameter("offset", ToFilament(material.offset));
-    if (!is_unlit) {
-      instance->setParameter("metallic",
-                             std::clamp(material.metallic, 0.0f, 1.0f));
-      instance->setParameter("roughness",
-                             std::clamp(1.0f - material.smoothness,
-                                        is_transmissive ? 0.0f : 0.05f, 1.0f));
-      // Transmissive materials take F0 from their ior and have no
-      // reflectance input (setting it would override the ior).
-      if (!is_transmissive)
-        instance->setParameter("reflectance",
-                               std::clamp(material.reflectance, 0.0f, 1.0f));
-
-      filament::Texture* normal_tex = flat_normal_;
-      bool has_normal = false;
-      if (material.normal_texture) {
-        if (filament::Texture* uploaded =
-                UploadTexture(engine, material.normal_texture)) {
-          normal_tex = uploaded;
-          has_normal = true;
-        }
-      }
-      instance->setParameter("normalMap", normal_tex, sampler);
-      instance->setParameter("normalScale",
-                             has_normal ? material.normal_scale : 0.0f);
-
-      if (is_transmissive) {
-        const glm::vec3 trans_color =
-            glm::clamp(material.transmission_color, 1e-4f, 1.0f);
-        const bool tinted = trans_color != glm::vec3(1.0f);
-        // The solid refraction samples the medium once: Filament applies
-        // exp(-absorption * ray.d) along the ray's path inside the material
-        // (surface_light_indirect.fs), so the transmittance is over exactly
-        // one traversal and must not be halved for a second one. A material
-        // with no path length (a thin wall) has no volume to absorb over; its
-        // tint is all that remains, so absorption stays zero rather than
-        // dividing by a clamped epsilon.
-        const filament::math::float3 absorption =
-            tinted && thickness > 0.0f
-                ? filament::Color::absorptionAtDistance(ToFilament(trans_color),
-                                                        thickness)
-                : filament::math::float3{0.0f, 0.0f, 0.0f};
-        instance->setParameter("transmission",
-                               std::clamp(material.transmission, 0.0f, 1.0f));
-        instance->setParameter("ior", std::max(material.ior, 1.0f));
-        instance->setParameter("thickness", thickness);
-        instance->setParameter("absorption", absorption);
-      }
-    }
-    // Filament treats emissive.rgb as nits and multiplies it by the camera
-    // exposure when the alpha (the exposure weight) is 1. Convert the
-    // authored radiance so lit and emissive surfaces share the lights'
-    // pre-exposed scale; w = 0 would leave emission at display scale and
-    // make probe captures (post-processing off) 1/exposure too bright.
-    // Unlit surfaces support emission too, so this applies to both; the SDF
-    // text material has no emissive parameter.
-    if (!material.sdf_text) {
-      instance->setParameter(
-          "emissive", ToFilament(glm::vec4(
-                          material.emission * kLuminancePerIntensity, 1.0f)));
-      filament::Texture* emissive_tex = white_;
-      if (material.emission_texture) {
-        if (filament::Texture* uploaded =
-                UploadTexture(engine, material.emission_texture)) {
-          emissive_tex = uploaded;
-        }
-      }
-      instance->setParameter("emissiveMap", emissive_tex, sampler);
-    }
-    // The sampler must always be bound (Filament panics on unbound
-    // samplers at draw time), so textures without an image show white.
-    filament::Texture* texture = white_;
-    filament::TextureSampler base_sampler = sampler;
-    if (!material.render_texture.empty()) {
-      auto rt_it = render_textures_.find(material.render_texture);
-      if (rt_it != render_textures_.end() && rt_it->second) {
-        texture = rt_it->second;
-      }
-      base_sampler = filament::TextureSampler(
-          filament::TextureSampler::MagFilter::LINEAR,
-          filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-    } else if (material.texture) {
-      if (filament::Texture* uploaded = UploadTexture(engine, material.texture))
-        texture = uploaded;
-    }
-    instance->setParameter("baseColorMap", texture, base_sampler);
-
     glm::mat4 draw_world = world;
     std::vector<filament::math::mat4f> bones;
     const bool skinned = draw.skin >= 0;
@@ -781,6 +1380,10 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     } else {
       draw_world = world * mesh.DrawMatrix(draw, pose);
     }
+
+    bool is_transmissive = false;
+    filament::MaterialInstance* instance = CreateMaterialInstance(
+        engine, material, &box, &draw_world, &is_transmissive);
 
     utils::Entity renderable = utils::EntityManager::get().create();
     filament::RenderableManager::Builder build(1);
@@ -815,6 +1418,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     record_draw.layer = layer;
     record_draw.skinned = skinned;
     record_draw.transmissive = is_transmissive;
+    record_draw.owns_material = true;
+    record_draw.batched = false;
     if (!material.sdf_text && glm::length(material.emission) > 0.0f)
       record_draw.emission =
           material.emission * kLuminancePerIntensity;  // nits, as set above
@@ -850,107 +1455,124 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     }
   }
 
-  // Entities that went away or lost their RenderMesh/Transform.
-  std::vector<entt::entity> gone;
-  for (auto& [entity, record] : proxies_) {
-    if (!registry.valid(entity) ||
-        !registry.all_of<RenderMesh, Transform>(entity)) {
-      gone.push_back(entity);
+  {
+    MERCURY_PROFILE_SCOPE_CAT("sync_proxies", "render");
+    // Entities that went away or lost their RenderMesh/Transform.
+    std::vector<entt::entity> gone;
+    for (auto& [entity, record] : proxies_) {
+      if (!registry.valid(entity) ||
+          !registry.all_of<RenderMesh, Transform>(entity)) {
+        gone.push_back(entity);
+      }
     }
-  }
-  for (entt::entity entity : gone) DestroyProxy(engine, entity);
+    for (entt::entity entity : gone) DestroyProxy(engine, entity);
 
-  std::vector<glm::mat4> skin;
-  for (auto [entity, mesh, transform] :
-       registry.view<RenderMesh, Transform>().each()) {
-    ProxyRecord& record = proxies_[entity];
-    const glm::mat4 world =
-        glm::translate(glm::mat4(1.0f), transform.GetInterpolatedPosition()) *
-        transform.GetRotationMatrix() *
-        glm::scale(glm::mat4(1.0f), transform.GetInterpolatedScale());
-    const bool inactive = registry.all_of<InactiveTag>(entity);
-    const bool visible = mesh.visible && !inactive;
-    const bool moved = world != record.world;
-    const ModelPose* pose = nullptr;
-    if (mesh.pose_entity != entt::null && registry.valid(mesh.pose_entity)) {
-      pose = registry.try_get<ModelPose>(mesh.pose_entity);
-    }
+    std::vector<glm::mat4> skin;
+    for (auto [entity, mesh, transform] :
+         registry.view<RenderMesh, Transform>().each()) {
+      ProxyRecord& record = proxies_[entity];
+      const glm::mat4 world =
+          glm::translate(glm::mat4(1.0f), transform.GetInterpolatedPosition()) *
+          transform.GetRotationMatrix() *
+          glm::scale(glm::mat4(1.0f), transform.GetInterpolatedScale());
+      const bool inactive = registry.all_of<InactiveTag>(entity);
+      const bool visible = mesh.visible && !inactive;
+      const bool moved = world != record.world;
+      const ModelPose* pose = nullptr;
+      if (mesh.pose_entity != entt::null && registry.valid(mesh.pose_entity)) {
+        pose = registry.try_get<ModelPose>(mesh.pose_entity);
+      }
 
-    if (record.mesh != &mesh || (!record.visible && visible)) {
-      // A different RenderMesh (added, edited, replaced), or one that was
-      // hidden when it was built: rebuild this entity's draws.
-      BuildProxy(engine, game, entity, mesh, transform, record);
+      if (record.mesh != &mesh || (!record.visible && visible)) {
+        // A different RenderMesh (added, edited, replaced), or one that was
+        // hidden when it was built: rebuild this entity's draws.
+        BuildProxy(engine, game, entity, mesh, transform, record);
+        record.world = world;
+        continue;
+      }
+
+      if (visible != record.visible) {
+        scene_revision_++;
+        for (DrawRecord& draw : record.draws) {
+          if (visible && !draw.in_scene) {
+            scene_->addEntity(draw.renderable);
+            draw.in_scene = true;
+          } else if (!visible && draw.in_scene) {
+            scene_->remove(draw.renderable);
+            draw.in_scene = false;
+          }
+        }
+        record.visible = visible;
+      }
+
+      // A script can recolor a renderer or change its draw order without
+      // replacing its RenderMesh. Refresh the existing draws instead of
+      // rebuilding the renderables, which would also reset bones/transforms.
+      if (!record.draws.empty() &&
+          record.draws.front().revision != mesh.revision) {
+        scene_revision_++;
+        for (auto& [mat_idx, inst] : record.shared_materials) {
+          if (inst && !mesh.materials.empty()) {
+            const size_t idx =
+                std::min<size_t>(static_cast<size_t>(std::max(0, mat_idx)),
+                                 mesh.materials.size() - 1);
+            SetBaseColor(inst, mesh.materials[idx]);
+          }
+        }
+        for (DrawRecord& draw : record.draws) {
+          if (draw.owns_material && draw.draw_index < mesh.draws.size()) {
+            SetBaseColor(draw.material,
+                         DrawMaterial(mesh, mesh.draws[draw.draw_index]));
+          }
+          const auto instance = renderables.getInstance(draw.renderable);
+          renderables.setBlendOrderAt(instance, 0, mesh.blend_order);
+          renderables.setGlobalBlendOrderEnabledAt(instance, 0, true);
+          draw.revision = mesh.revision;
+        }
+      }
+
+      if (!moved && !pose) continue;
       record.world = world;
-      continue;
-    }
-
-    if (visible != record.visible) {
-      scene_revision_++;
-      for (DrawRecord& draw : record.draws) {
-        if (visible && !draw.in_scene) {
-          scene_->addEntity(draw.renderable);
-          draw.in_scene = true;
-        } else if (!visible && draw.in_scene) {
-          scene_->remove(draw.renderable);
-          draw.in_scene = false;
+      // Only still scenery is worth a new capture: bodies under physics,
+      // skinned meshes and posed models move every frame and would never let
+      // the probe settle (or recapture continuously).
+      if (moved) {
+        bool dynamic = pose != nullptr;
+        if (const Rigidbody* body = registry.try_get<Rigidbody>(entity)) {
+          dynamic = dynamic || body->motion_type != MotionType::kStatic;
         }
+        for (const DrawRecord& draw : record.draws)
+          dynamic = dynamic || draw.skinned;
+        if (!dynamic) scene_revision_++;
       }
-      record.visible = visible;
-    }
 
-    // A script can recolor a renderer or change its draw order without
-    // replacing its RenderMesh. Refresh the existing draws instead of
-    // rebuilding the renderables, which would also reset bones/transforms.
-    if (!record.draws.empty() &&
-        record.draws.front().revision != mesh.revision) {
-      scene_revision_++;
+      // What moved: rigid draws shift with the entity (their node matrix is
+      // folded into the transform). Skinned draws carry their own bones in
+      // entity space, so they take the entity's world matrix as their transform
+      // (as BuildProxy sets it) and the new bones.
       for (DrawRecord& draw : record.draws) {
-        if (draw.draw_index < mesh.draws.size()) {
-          SetBaseColor(draw.material,
-                       DrawMaterial(mesh, mesh.draws[draw.draw_index]));
-        }
-        const auto instance = renderables.getInstance(draw.renderable);
-        renderables.setBlendOrderAt(instance, 0, mesh.blend_order);
-        renderables.setGlobalBlendOrderEnabledAt(instance, 0, true);
-        draw.revision = mesh.revision;
-      }
-    }
-
-    if (!moved && !pose) continue;
-    record.world = world;
-    // Only still scenery is worth a new capture: bodies under physics,
-    // skinned meshes and posed models move every frame and would never let
-    // the probe settle (or recapture continuously).
-    if (moved) {
-      bool dynamic = pose != nullptr;
-      if (const Rigidbody* body = registry.try_get<Rigidbody>(entity)) {
-        dynamic = dynamic || body->motion_type != MotionType::kStatic;
-      }
-      for (const DrawRecord& draw : record.draws)
-        dynamic = dynamic || draw.skinned;
-      if (!dynamic) scene_revision_++;
-    }
-
-    // What moved: rigid draws shift with the entity (their node matrix is
-    // folded into the transform). Skinned draws carry their own bones in
-    // entity space, so they take the entity's world matrix as their transform
-    // (as BuildProxy sets it) and the new bones.
-    for (DrawRecord& draw : record.draws) {
-      const RenderDraw& render = mesh.draws[draw.draw_index];
-      if (draw.skinned) {
-        if (moved) {
+        if (draw.batched) {
           transforms.setTransform(transforms.getInstance(draw.renderable),
                                   ToFilament(world));
+          continue;
         }
-        mesh.SkinMatrices(render, pose, skin);
-        std::vector<filament::math::mat4f> bones(skin.size());
-        for (size_t i = 0; i < skin.size(); i++) bones[i] = ToFilament(skin[i]);
-        renderables.setBones(renderables.getInstance(draw.renderable),
-                             bones.data(), bones.size());
-      } else {
-        const glm::mat4 draw_world = world * mesh.DrawMatrix(render, pose);
-        transforms.setTransform(transforms.getInstance(draw.renderable),
-                                ToFilament(draw_world));
+        const RenderDraw& render = mesh.draws[draw.draw_index];
+        if (draw.skinned) {
+          if (moved) {
+            transforms.setTransform(transforms.getInstance(draw.renderable),
+                                    ToFilament(world));
+          }
+          mesh.SkinMatrices(render, pose, skin);
+          std::vector<filament::math::mat4f> bones(skin.size());
+          for (size_t i = 0; i < skin.size(); i++)
+            bones[i] = ToFilament(skin[i]);
+          renderables.setBones(renderables.getInstance(draw.renderable),
+                               bones.data(), bones.size());
+        } else {
+          const glm::mat4 draw_world = world * mesh.DrawMatrix(render, pose);
+          transforms.setTransform(transforms.getInstance(draw.renderable),
+                                  ToFilament(draw_world));
+        }
       }
     }
   }
@@ -975,8 +1597,14 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     });
   }
 
-  SyncLights(engine, game);
-  SyncProbe(engine, game);
+  {
+    MERCURY_PROFILE_SCOPE_CAT("sync_lights", "render");
+    SyncLights(engine, game);
+  }
+  {
+    MERCURY_PROFILE_SCOPE_CAT("sync_probe", "render");
+    SyncProbe(engine, game);
+  }
 }
 
 void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
@@ -1069,7 +1697,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
           .castShadows(light.shadows != 0)
           .shadowOptions(MakeShadowOptions(
               light.shadow_bias, light.radius,
-              light.shadows == static_cast<int>(LightShadows::kSoft)))
+              light.shadows == static_cast<int>(LightShadows::kSoft), 512))
           .build(*engine, entity);
       scene_->addEntity(entity);
       points_.push_back(entity);
@@ -1156,14 +1784,19 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     scene_revision_++;
   }
 
-  // Ambient hemisphere light as band-1 spherical harmonics scaled to match the
-  // physical sun lux range when no skybox panorama provides an IBL.
+  // Ambient hemisphere light as band-1 spherical harmonics plus a small
+  // prefiltered hemisphere reflection cubemap so metallic and glossy surfaces
+  // have realistic environment reflections even without a skybox or probe.
   if (!has_panorama_ibl_ && (lighting.ambient != ambient_sky_ ||
                              lighting.ambient_ground != ambient_ground_)) {
     if (ambient_) {
       scene_->setIndirectLight(nullptr);
       garbage_indirect_lights_.emplace_back(frame_, ambient_);
       ambient_ = nullptr;
+    }
+    if (ambient_reflections_) {
+      garbage_textures_.emplace_back(frame_, ambient_reflections_);
+      ambient_reflections_ = nullptr;
     }
     // Light and ambient colors are linear (map-format contract; the old Vulkan
     // renderer uploaded them unchanged).
@@ -1175,10 +1808,14 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
         {0.0f, 0.0f, 0.0f},
         {0.0f, 0.0f, 0.0f},
     };
-    ambient_ = filament::IndirectLight::Builder()
-                   .irradiance(2, sh)
-                   .intensity(kSunLuxPerIntensity / glm::pi<float>())
-                   .build(*engine);
+    ambient_reflections_ = BuildHemisphereCubemap(engine, sky, ground);
+    filament::IndirectLight::Builder ibl_builder;
+    ibl_builder.irradiance(2, sh).intensity(kSunLuxPerIntensity /
+                                            glm::pi<float>());
+    if (ambient_reflections_) {
+      ibl_builder.reflections(ambient_reflections_);
+    }
+    ambient_ = ibl_builder.build(*engine);
     scene_->setIndirectLight(ambient_);
     scene_revision_++;
     ambient_sky_ = lighting.ambient;
@@ -1199,10 +1836,16 @@ void FilamentRenderer::SyncSkybox(filament::Engine* engine,
     garbage_skyboxes_.emplace_back(frame_, panorama_sky_);
     panorama_sky_ = nullptr;
   }
-  if (has_panorama_ibl_ && ambient_) {
-    if (scene_) scene_->setIndirectLight(nullptr);
+  if (ambient_) {
+    if (scene_ && scene_->getIndirectLight() == ambient_) {
+      scene_->setIndirectLight(nullptr);
+    }
     garbage_indirect_lights_.emplace_back(frame_, ambient_);
     ambient_ = nullptr;
+  }
+  if (ambient_reflections_) {
+    garbage_textures_.emplace_back(frame_, ambient_reflections_);
+    ambient_reflections_ = nullptr;
   }
   if (sky_cube_) {
     garbage_textures_.emplace_back(frame_, sky_cube_);
@@ -1693,6 +2336,7 @@ RenderHost::RenderStats FilamentRenderer::GetStats() const {
   stats.probe_captures = probe_captures_;
   stats.has_probe = probe_light_ != nullptr;
   for (const auto& [entity, record] : proxies_) {
+    stats.meshes += static_cast<uint32_t>(record.owned_vertex_buffers.size());
     if (!record.visible) continue;
     for (const auto& draw : record.draws) {
       if (draw.in_scene) stats.draw_calls++;
@@ -1733,6 +2377,10 @@ void FilamentRenderer::DestroyLights(filament::Engine* engine) {
   if (ambient_) {
     engine->destroy(ambient_);
     ambient_ = nullptr;
+  }
+  if (ambient_reflections_) {
+    engine->destroy(ambient_reflections_);
+    ambient_reflections_ = nullptr;
   }
   if (sky_cube_) {
     engine->destroy(sky_cube_);

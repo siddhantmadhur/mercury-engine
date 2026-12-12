@@ -39,6 +39,7 @@ struct RenderMaterial {
   std::shared_ptr<ImageData> normal_texture;    // tangent space, linear
   float normal_scale = 1.0f;
   bool transparent = false;
+  bool alpha_masked = false;
   // Glass-like transmission, as ModelMaterial has it.
   float transmission = 0.0f;
   float ior = 1.5f;

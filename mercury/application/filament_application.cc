@@ -12,10 +12,12 @@
 #include <utils/EntityManager.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <thread>
 #include <unordered_set>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -555,7 +557,23 @@ void FilamentApplication::Render() {
     // in-flight GPU work instead of spinning skipped frames past quit /
     // --frames before capture_frame_ is reached.
     if (capture_due || recording_due || (IsHeadless() && capture_pending)) {
+      MERCURY_PROFILE_SCOPE_CAT("wait_for_gpu", "sync");
       engine_->flushAndWait();
+    } else if (IsInRunLoop() || Profiler::BenchActive()) {
+      // Standalone desktop loop (and benchmarks) run as fast as the GPU can
+      // accept work. Waiting for the oldest in-flight fence instead of calling
+      // skipFrame() keeps CPU/GPU pipelined (without draining the full queue)
+      // and avoids 90 kHz busy-spinning skipped frames that starve the render
+      // thread and distort FPS/benchmark metrics.
+      MERCURY_PROFILE_SCOPE_CAT("wait_for_gpu", "sync");
+      const auto wait_start = std::chrono::steady_clock::now();
+      while (!renderer_->shouldRenderFrame()) {
+        if (std::chrono::steady_clock::now() - wait_start >
+            std::chrono::seconds(2)) {
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+      }
     }
     if (!renderer_->shouldRenderFrame()) {
       renderer_->skipFrame();
@@ -631,7 +649,10 @@ void FilamentApplication::Render() {
                          static_cast<double>(rs.ui_renderables));
   }
 
-  if (!renderer_->beginFrame(frame_swap)) return;
+  {
+    MERCURY_PROFILE_SCOPE_CAT("begin_frame", "render");
+    if (!renderer_->beginFrame(frame_swap)) return;
+  }
 
   // The view the frame's render hooks see: the window's scene view, or the
   // editor's offscreen view in a headless application.
@@ -666,20 +687,27 @@ void FilamentApplication::Render() {
   // The window (when there is one) shows the main camera, with the game's
   // UI over it.
   if (!IsHeadless() && main) {
-    const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
-    scene_sky_->setColor(
-        ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
-    SetupCamera(scene_camera_, *main);
-    ApplyPostProcess(scene_view_, render_settings, *main, true);
-    scene_view_->setViewport(
-        filament::Viewport(0, 0, window_width, window_height));
-    scene_renderer_.SetSkyboxForClear(main->clear ==
-                                      static_cast<int>(CameraClear::kSkybox));
-    scene_view_->setVisibleLayers(0xff, main->culling_mask & 0xff);
-    RenderHooks::Instance().InvokePreRender(*engine_, *scene_view_);
-    hook_view = scene_view_;
-    renderer_->render(scene_view_);
+    {
+      MERCURY_PROFILE_SCOPE_CAT("apply_post_process", "render");
+      const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
+      scene_sky_->setColor(
+          ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
+      SetupCamera(scene_camera_, *main);
+      ApplyPostProcess(scene_view_, render_settings, *main, true);
+      scene_view_->setViewport(
+          filament::Viewport(0, 0, window_width, window_height));
+      scene_renderer_.SetSkyboxForClear(main->clear ==
+                                        static_cast<int>(CameraClear::kSkybox));
+      scene_view_->setVisibleLayers(0xff, main->culling_mask & 0xff);
+      RenderHooks::Instance().InvokePreRender(*engine_, *scene_view_);
+      hook_view = scene_view_;
+    }
+    {
+      MERCURY_PROFILE_SCOPE_CAT("render_scene", "render");
+      renderer_->render(scene_view_);
+    }
     if (game_ui) {
+      MERCURY_PROFILE_SCOPE_CAT("render_ui", "ui");
       // The UI scene's skybox belongs to the UI Builder canvas; over the
       // window the UI must be a pure overlay.
       ui_renderer_.scene()->setSkybox(nullptr);
@@ -809,7 +837,33 @@ void FilamentApplication::Render() {
     ReadOffscreen(ui_preview_target_);
   }
 
-  renderer_->endFrame();
+  {
+    MERCURY_PROFILE_SCOPE_CAT("end_frame", "render");
+    renderer_->endFrame();
+  }
+  // Collect completed GPU & backend-thread timings from Filament's history.
+  {
+    const auto history = renderer_->getFrameInfoHistory(4);
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+      const auto& fi = *it;
+      if (fi.frameId <= last_gpu_frame_id_) continue;
+      if (fi.gpuFrameDuration == filament::Renderer::FrameInfo::PENDING) {
+        continue;
+      }
+      last_gpu_frame_id_ = fi.frameId;
+      if (fi.gpuFrameDuration > 0) {
+        Profiler::AddGpu("gpu_frame",
+                         static_cast<double>(fi.gpuFrameDuration) / 1e6);
+      }
+      if (fi.backendBeginFrame > 0 &&
+          fi.backendEndFrame > fi.backendBeginFrame) {
+        Profiler::AddCpu(
+            "backend_thread",
+            static_cast<double>(fi.backendEndFrame - fi.backendBeginFrame) /
+                1e6);
+      }
+    }
+  }
 #if defined(__EMSCRIPTEN__)
   engine_->execute();
 #endif

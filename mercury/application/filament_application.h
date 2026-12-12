@@ -187,6 +187,7 @@ class FilamentApplication : public Application {
 
   bool show_stats_ = true;
   uint64_t frame_counter_ = 0;
+  uint32_t last_gpu_frame_id_ = 0;
 
   filament::ColorGrading* color_grading_ = nullptr;
   int cached_tonemap_ = -1;

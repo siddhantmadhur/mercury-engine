@@ -226,6 +226,7 @@ void Application::StepFrame() {
   input_manager_.BeginFrameFreshPresses();
 #endif
   if (!headless_) {
+    MERCURY_PROFILE_SCOPE_CAT("poll_events", "input");
 #if !defined(__EMSCRIPTEN__)
     input_manager_.BeginFrame();
 #endif
@@ -570,6 +571,7 @@ int Application::Run() {
       this, 0, 0);
   return 0;
 #else
+  in_run_loop_ = true;
   while (game_scene_ && !game_scene_->ShouldQuit()) {
     if (!headless_ && window_ && glfwWindowShouldClose(window_)) {
       if (game_scene_->OnCloseRequested()) break;
@@ -577,6 +579,7 @@ int Application::Run() {
     }
     StepFrame();
   }
+  in_run_loop_ = false;
   return 0;
 #endif
 }

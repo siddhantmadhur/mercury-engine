@@ -475,6 +475,14 @@ bool BenchFinished() {
   return s.bench_done;
 }
 
+bool BenchActive() {
+  const Config& config = GetConfig();
+  if (config.bench_frames == 0) return false;
+  State& s = GetState();
+  std::lock_guard lock(s.mutex);
+  return !s.bench_done;
+}
+
 std::string SummaryText() {
   if (!GetConfig().overlay) return {};
   State& s = GetState();

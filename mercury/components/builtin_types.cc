@@ -137,6 +137,7 @@ std::vector<RenderMaterial> MakeMeshMaterials(
     result.normal_texture = own->normal_texture;
     result.normal_scale = own->normal_scale;
     result.transparent = own->transparent;
+    result.alpha_masked = own->alpha_masked;
     result.double_sided = own->double_sided;
     result.transmission = own->transmission;
     result.ior = own->ior;

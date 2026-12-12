@@ -116,6 +116,8 @@ struct ModelMaterial {
   std::shared_ptr<ImageData> normal_texture;    // tangent space
   float normal_scale = 1.0f;
   bool transparent = false;
+  // Alpha-cutout surface (e.g., foliage/chains with map_d or RGBA mask).
+  bool alpha_masked = false;
   // Draw the back faces too (the file's two-sided flag).
   bool double_sided = false;
   // Glass-like: the share of light that passes through (refracted) rather
@@ -275,8 +277,15 @@ class Model {
     float bump_scale = 1.0f;
   };
   struct MaterialSources {
-    TextureSource texture, emission, normal;
+    TextureSource texture, emission, normal, opacity;
   };
+  // Composites a separate grayscale opacity mask (e.g., OBJ map_d) into the
+  // alpha channel of `base` (or a white RGBA image if `base` is null).
+  static std::shared_ptr<ImageData> CompositeOpacityMask(
+      const std::shared_ptr<ImageData>& base,
+      const std::shared_ptr<ImageData>& opacity);
+  // True when an RGBA color image carries a cutout alpha mask (foliage/decals).
+  static bool HasCutoutAlpha(const ImageData& image);
 
   // The import itself, with assimp.
   static std::shared_ptr<Model> Import(const std::string& path,

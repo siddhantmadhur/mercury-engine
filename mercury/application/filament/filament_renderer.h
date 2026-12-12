@@ -104,6 +104,8 @@ class FilamentRenderer {
     uint32_t revision = 0;    // RenderMesh revision this draw was built from
     bool skinned = false;
     bool transmissive = false;
+    bool owns_material = true;
+    bool batched = false;
     // Emissive radiance in nits (as uploaded to Filament); zero when the
     // draw does not glow.
     glm::vec3 emission = glm::vec3(0.0f);
@@ -112,6 +114,11 @@ class FilamentRenderer {
   };
   struct ProxyRecord {
     std::vector<DrawRecord> draws;
+    // Owned material instances shared across spatially batched draws.
+    std::vector<std::pair<int, filament::MaterialInstance*>> shared_materials;
+    // Owned GPU buffers built specifically for spatially batched static draws.
+    std::vector<filament::VertexBuffer*> owned_vertex_buffers;
+    std::vector<filament::IndexBuffer*> owned_index_buffers;
     const RenderMesh* mesh = nullptr;
     glm::mat4 world = glm::mat4(1.0f);
     bool visible = false;
@@ -119,9 +126,21 @@ class FilamentRenderer {
   };
 
   filament::Material* LoadMaterial(const char* name);
+  filament::MaterialInstance* CreateMaterialInstance(
+      filament::Engine* engine, const RenderMaterial& material,
+      const filament::Box* transmissive_box,
+      const glm::mat4* transmissive_world, bool* out_transmissive = nullptr);
   filament::VertexBuffer* UploadGeometry(filament::Engine* engine,
                                          const MeshGeometry& geometry,
                                          filament::Box* bounds);
+  bool UploadPackedBatch(filament::Engine* engine,
+                         const std::vector<glm::vec3>& positions,
+                         const std::vector<filament::math::short4>& tangents,
+                         const std::vector<uint8_t>& colors,
+                         const std::vector<glm::vec2>& uvs,
+                         const std::vector<uint32_t>& indices,
+                         filament::VertexBuffer** out_vertices,
+                         filament::IndexBuffer** out_indices);
   filament::Texture* UploadTexture(filament::Engine* engine,
                                    const std::shared_ptr<ImageData>& image);
   // Destroys this entity's renderables (and their material instances).
@@ -154,8 +173,8 @@ class FilamentRenderer {
   filament::Scene* scene_ = nullptr;
   std::unique_ptr<Prefilter> prefilter_;
 
-  // [0=opaque, 1=transparent, 2=transmissive][double_sided]
-  filament::Material* lit_[3][2] = {};
+  // [0=opaque, 1=transparent, 2=transmissive, 3=masked][double_sided]
+  filament::Material* lit_[4][2] = {};
   // Transmissive materials that refract the probe's cubemap: [double_sided]
   filament::Material* lit_cubemap_[2] = {};
   filament::Material* unlit_ = nullptr;
@@ -173,6 +192,7 @@ class FilamentRenderer {
   std::vector<utils::Entity> points_;
   std::vector<utils::Entity> areas_;
   filament::IndirectLight* ambient_ = nullptr;
+  filament::Texture* ambient_reflections_ = nullptr;
   filament::Skybox* fallback_sky_ = nullptr;
   filament::Skybox* panorama_sky_ = nullptr;
   filament::Texture* sky_cube_ = nullptr;

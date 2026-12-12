@@ -524,6 +524,58 @@ std::shared_ptr<ImageData> Model::DecodeTexture(
   return FitTexture(image, settings.max_texture_size);
 }
 
+std::shared_ptr<ImageData> Model::CompositeOpacityMask(
+    const std::shared_ptr<ImageData>& base,
+    const std::shared_ptr<ImageData>& opacity) {
+  if (!opacity || opacity->width <= 0 || opacity->height <= 0 ||
+      opacity->pixels.empty()) {
+    return base;
+  }
+  const int w = base && base->width > 0 ? base->width : opacity->width;
+  const int h = base && base->height > 0 ? base->height : opacity->height;
+  std::vector<uint8_t> pixels(size_t(w) * h * 4, 255);
+  if (base && static_cast<int>(base->pixels.size()) >= w * h * 4) {
+    std::memcpy(pixels.data(), base->pixels.data(), size_t(w) * h * 4);
+  }
+  const int ow = opacity->width;
+  const int oh = opacity->height;
+  for (int y = 0; y < h; y++) {
+    const int oy = std::min(oh - 1, (y * oh) / h);
+    for (int x = 0; x < w; x++) {
+      const int ox = std::min(ow - 1, (x * ow) / w);
+      const size_t oi = (size_t(oy) * ow + ox) * 4;
+      // OBJ map_d masks are grayscale (RGB luminance or alpha if LA).
+      const uint8_t lum = static_cast<uint8_t>(
+          (static_cast<uint32_t>(opacity->pixels[oi + 0]) * 77u +
+           static_cast<uint32_t>(opacity->pixels[oi + 1]) * 150u +
+           static_cast<uint32_t>(opacity->pixels[oi + 2]) * 29u) >>
+          8);
+      const uint8_t mask_alpha =
+          static_cast<uint8_t>((uint32_t(lum) * opacity->pixels[oi + 3]) / 255);
+      const size_t pi = (size_t(y) * w + x) * 4;
+      pixels[pi + 3] =
+          static_cast<uint8_t>((uint32_t(pixels[pi + 3]) * mask_alpha) / 255);
+    }
+  }
+  std::string src =
+      base ? (base->source + "+" + opacity->source) : opacity->source;
+  auto out = ImageData::FromPixels(w, h, std::move(pixels), std::move(src));
+  out->srgb = true;
+  return out;
+}
+
+bool Model::HasCutoutAlpha(const ImageData& image) {
+  const size_t count = size_t(image.width) * image.height;
+  if (count == 0 || image.pixels.size() < count * 4) return false;
+  const size_t step = std::max<size_t>(1, count / 8192);
+  size_t samples = 0;
+  size_t cutout = 0;
+  for (size_t i = 0; i < count; i += step, samples++) {
+    if (image.pixels[i * 4 + 3] < 128) cutout++;
+  }
+  return samples > 0 && cutout * 100 >= samples;
+}
+
 std::shared_ptr<Model> Model::Import(const std::string& path,
                                      const ModelImportSettings& settings,
                                      std::string* error,
@@ -928,6 +980,28 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
       if (is_obj && material.texture &&
           glm::vec3(material.color) == glm::vec3(0.0f)) {
         material.color = glm::vec4(1.0f, 1.0f, 1.0f, material.color.a);
+      }
+
+      // Separate opacity mask (e.g., OBJ map_d for foliage, plants, chains)
+      // or cutout alpha baked into an RGBA diffuse texture.
+      std::string opacity_ref = texture_of(source, aiTextureType_OPACITY);
+      std::shared_ptr<ImageData> opacity_tex =
+          load_texture(opacity_ref, TextureUse::kData, 1.0f);
+      sources.opacity = {opacity_ref, TextureUse::kData, 1.0f};
+      if (!collecting) {
+        if (opacity_tex) {
+          material.texture =
+              CompositeOpacityMask(material.texture, opacity_tex);
+          if (material.transmission <= 0.0f) {
+            material.alpha_masked = true;
+            material.double_sided = true;
+            if (material.color.a >= 0.999f) material.transparent = false;
+          }
+        } else if (!material.transparent && material.transmission <= 0.0f &&
+                   material.texture && HasCutoutAlpha(*material.texture)) {
+          material.alpha_masked = true;
+          material.double_sided = true;
+        }
       }
 
       sources.emission = {texture_of(source, aiTextureType_EMISSIVE),

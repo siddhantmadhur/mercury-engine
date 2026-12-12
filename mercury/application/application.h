@@ -200,6 +200,7 @@ class Application : public RenderHost {
   GLFWwindow* GetWindow() const;
   double GetLastDeltaMs() const { return delta_time_; }
   bool HasInputScript() const { return !input_script_.IsEmpty(); }
+  bool IsInRunLoop() const { return in_run_loop_; }
 
  public:
   int GetAverageFps() const override { return average_fps_; }
@@ -254,6 +255,7 @@ class Application : public RenderHost {
   int64_t last_tick_ = 0;
   double time_since_last_tick_ = 0.0f;
   bool headless_ = false;
+  bool in_run_loop_ = false;
   std::chrono::steady_clock::time_point start_time_;
   std::function<void(const std::string&)> title_callback_;
 };

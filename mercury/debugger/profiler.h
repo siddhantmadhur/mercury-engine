@@ -77,6 +77,8 @@ void SetCounter(std::string_view name, double value);
 double FixedDeltaMs();
 // The benchmark measured its frames: time to quit.
 bool BenchFinished();
+// True when benchmark mode is configured and still running.
+bool BenchActive();
 
 // Latest timings formatted for display, or empty if MERCURY_PROFILER is not
 // set.
