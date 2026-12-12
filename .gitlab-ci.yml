@@ -117,8 +117,7 @@ verify-license-job:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - echo "Checking for files not including LICENSE header..."
-    - perl scripts/addlicenses.pl
-    - git diff --exit-code
+    - python3 scripts/addlicenses.py --check
 
 gofmt-job:
   tags: ['us-east-2b']
