@@ -796,10 +796,16 @@ void FilamentApplication::Render() {
   // Offscreen capture (both headless and windowed Play sessions). Rendering
   // into a dedicated offscreen RenderTarget avoids flaky Vulkan/MoltenVK
   // swapchain readPixels stalls on repeated captures within one session.
+  // Warm up the capture view for a few frames prior to `capture_frame_` so
+  // temporal effects (SSR, TAA) have valid previous-frame history.
+  constexpr uint64_t kCaptureWarmupFrames = 8;
+  const bool capture_warming =
+      main && !capture_path_.empty() && !capture_ready_ && window_width > 0 &&
+      window_height > 0 &&
+      (frame_counter_ + kCaptureWarmupFrames >= capture_frame_);
   const bool offscreen_capturing =
-      main && !capture_path_.empty() && frame_counter_ >= capture_frame_ &&
-      !capture_ready_ && window_width > 0 && window_height > 0;
-  if (offscreen_capturing) {
+      capture_warming && frame_counter_ >= capture_frame_;
+  if (capture_warming) {
     const uint32_t w = std::max(1u, window_width);
     const uint32_t h = std::max(1u, window_height);
     EnsureOffscreen(capture_target_, w, h, scene_renderer_.scene(), false);
@@ -812,14 +818,16 @@ void FilamentApplication::Render() {
                                       static_cast<int>(CameraClear::kSkybox));
     capture_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
     renderer_->render(capture_target_.view);
-    if (game_ui) {
-      ui_renderer_.scene()->setSkybox(nullptr);
-      ui_view_->setRenderTarget(capture_target_.target);
-      ui_view_->setViewport(filament::Viewport(0, 0, w, h));
-      renderer_->render(ui_view_);
-      ui_view_->setRenderTarget(nullptr);
+    if (offscreen_capturing) {
+      if (game_ui) {
+        ui_renderer_.scene()->setSkybox(nullptr);
+        ui_view_->setRenderTarget(capture_target_.target);
+        ui_view_->setViewport(filament::Viewport(0, 0, w, h));
+        renderer_->render(ui_view_);
+        ui_view_->setRenderTarget(nullptr);
+      }
+      ReadOffscreen(capture_target_);
     }
-    ReadOffscreen(capture_target_);
   }
 
   // Gameplay clip recording (ffmpeg): render the main camera directly at low
