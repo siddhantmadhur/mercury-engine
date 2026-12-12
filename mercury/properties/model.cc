@@ -1028,6 +1028,45 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
             load_texture(height, TextureUse::kHeight, bump);
         sources.normal = {height, TextureUse::kHeight, bump};
       }
+
+      // Packed PBR ORM map (R=occlusion, G=roughness, B=metallic):
+      // glTF uses aiTextureType_GLTF_METALLIC_ROUGHNESS (or
+      // aiTextureType_UNKNOWN / DIFFUSE_ROUGHNESS), and OBJ PBR extensions use
+      // map_Pr (DIFFUSE_ROUGHNESS) or map_Pm (METALNESS).
+      std::string orm_ref =
+          texture_of(source, aiTextureType_GLTF_METALLIC_ROUGHNESS);
+      if (orm_ref.empty()) {
+        orm_ref = texture_of(source, aiTextureType_DIFFUSE_ROUGHNESS);
+      }
+      if (orm_ref.empty()) {
+        orm_ref = texture_of(source, aiTextureType_METALNESS);
+      }
+      if (!orm_ref.empty()) {
+        sources.orm = {orm_ref, TextureUse::kData, 1.0f};
+        material.orm_texture = load_texture(orm_ref, TextureUse::kData, 1.0f);
+        if (material.orm_texture) {
+          // Per glTF 2.0 / PBR convention, roughness and metallic factors
+          // default to 1.0 when multiplied by an ORM map unless explicitly set.
+          float dummy = 0.0f;
+          if (source->Get(AI_MATKEY_ROUGHNESS_FACTOR, dummy) != AI_SUCCESS) {
+            material.smoothness = 0.0f;  // roughness factor = 1.0
+          }
+          if (source->Get(AI_MATKEY_METALLIC_FACTOR, dummy) != AI_SUCCESS) {
+            material.metallic = 1.0f;
+          }
+          // Many glTF metallicRoughness maps leave the R (occlusion) channel
+          // zeroed when occlusion is not packed into it; disable AO sampling
+          // in that case so indirect lighting is not blacked out.
+          const auto& px = material.orm_texture->pixels;
+          uint8_t max_r = 0;
+          for (size_t i = 0; i + 3 < px.size(); i += 4) {
+            if (px[i] > max_r) max_r = px[i];
+          }
+          if (max_r <= 4) {
+            material.ao_strength = 0.0f;
+          }
+        }
+      }
       for (const ModelMaterialOverride& entry : settings.materials) {
         if (entry.name != material.name) continue;
         if (entry.color) {

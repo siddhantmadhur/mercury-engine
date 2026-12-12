@@ -37,8 +37,44 @@ const mtext::KeySpec kPackageKeys{
     {"title", "publisher", "version", "bundle_id", "description", "icon"}};
 const mtext::KeySpec kRenderKeys{"render",
                                  {},
-                                 {"anti_aliasing", "fxaa", "fsr", "fsr_quality",
-                                  "render_scale", "fsr_sharpness"}};
+                                 {"anti_aliasing",
+                                  "fxaa",
+                                  "fsr",
+                                  "fsr_quality",
+                                  "render_scale",
+                                  "fsr_sharpness",
+                                  "post_processing",
+                                  "ssao_intensity",
+                                  "ssao_radius",
+                                  "ssao_samples",
+                                  "ao_bent_normals",
+                                  "contact_shadows",
+                                  "ssct_enabled",
+                                  "ssct_intensity",
+                                  "high_quality_ao",
+                                  "gi_enabled",
+                                  "gi_auto_bake",
+                                  "gi_intensity",
+                                  "gi_sky_occlusion",
+                                  "procedural_sky",
+                                  "skybox_rotation",
+                                  "fog_enabled",
+                                  "fog_distance",
+                                  "fog_density",
+                                  "fog_height",
+                                  "fog_height_falloff",
+                                  "fog_color",
+                                  "fog_color_from_ibl",
+                                  "fog_in_scattering_start",
+                                  "fog_in_scattering_size",
+                                  "screen_space_reflections",
+                                  "reflection_distance",
+                                  "reflection_thickness",
+                                  "soft_shadows",
+                                  "outline_layers",
+                                  "outline_width",
+                                  "outline_color",
+                                  "profile"}};
 const mtext::KeySpec kPhysicsKeys{
     "physics", {}, {"gravity", "tick_rate", "queries_hit_triggers"}};
 const mtext::KeySpec kLayersKeys{"layers", {}, {"names"}};
@@ -665,6 +701,60 @@ float Project::GetRenderFsrSharpness() const {
 void Project::SetRenderFsrSharpness(float sharpness) {
   GetOrAddSection("render").properties.Set("fsr_sharpness",
                                            std::clamp(sharpness, 0.0f, 1.0f));
+}
+
+bool Project::GetRenderAoBentNormals() const {
+  auto section = document_.Find("render");
+  return section && section->properties.GetBool("ao_bent_normals", false);
+}
+
+void Project::SetRenderAoBentNormals(bool enabled) {
+  GetOrAddSection("render").properties.Set("ao_bent_normals", enabled);
+}
+
+bool Project::GetRenderContactShadows() const {
+  auto section = document_.Find("render");
+  return section && section->properties.GetBool("contact_shadows", false);
+}
+
+void Project::SetRenderContactShadows(bool enabled) {
+  GetOrAddSection("render").properties.Set("contact_shadows", enabled);
+}
+
+bool Project::GetRenderSsct() const {
+  auto section = document_.Find("render");
+  return section && section->properties.GetBool("ssct_enabled", false);
+}
+
+void Project::SetRenderSsct(bool enabled) {
+  GetOrAddSection("render").properties.Set("ssct_enabled", enabled);
+}
+
+bool Project::GetRenderHighQualityAo() const {
+  auto section = document_.Find("render");
+  return section && section->properties.GetBool("high_quality_ao", false);
+}
+
+void Project::SetRenderHighQualityAo(bool enabled) {
+  GetOrAddSection("render").properties.Set("high_quality_ao", enabled);
+}
+
+bool Project::GetRenderGiEnabled() const {
+  auto section = document_.Find("render");
+  return !section || section->properties.GetBool("gi_enabled", true);
+}
+
+void Project::SetRenderGiEnabled(bool enabled) {
+  GetOrAddSection("render").properties.Set("gi_enabled", enabled);
+}
+
+bool Project::GetRenderProceduralSky() const {
+  auto section = document_.Find("render");
+  return !section || section->properties.GetBool("procedural_sky", true);
+}
+
+void Project::SetRenderProceduralSky(bool enabled) {
+  GetOrAddSection("render").properties.Set("procedural_sky", enabled);
 }
 
 glm::vec3 Project::GetGravity() const {

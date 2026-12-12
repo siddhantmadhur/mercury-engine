@@ -25,11 +25,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <format>
 
 #include "components/components.h"
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
 #include "glm/ext/matrix_transform.hpp"
+#include "lighting/procedural_sky.h"
 #include "meshoptimizer/src/meshoptimizer.h"
 #include "os/filesystem.h"
 #include "properties/transform.h"
@@ -351,7 +354,27 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
   const uint8_t normal_px[4] = {0x80, 0x80, 0xff, 0xff};
   white_ = make_1x1(filament::Texture::InternalFormat::SRGB8_A8, white_px);
   flat_normal_ = make_1x1(filament::Texture::InternalFormat::RGBA8, normal_px);
-  return scene_ != nullptr && white_ != nullptr && flat_normal_ != nullptr;
+  gi_dummy_3d_ = filament::Texture::Builder()
+                     .width(1)
+                     .height(1)
+                     .depth(1)
+                     .levels(1)
+                     .usage(filament::Texture::Usage::SAMPLEABLE |
+                            filament::Texture::Usage::UPLOADABLE)
+                     .format(filament::Texture::InternalFormat::RGBA16F)
+                     .sampler(filament::Texture::Sampler::SAMPLER_3D)
+                     .build(*engine_);
+  if (gi_dummy_3d_) {
+    const float dummy_px[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    gi_dummy_3d_->setImage(
+        *engine_, 0, 0, 0, 0, 1, 1, 1,
+        filament::Texture::PixelBufferDescriptor(
+            CopyToHeap(dummy_px, sizeof(dummy_px)), sizeof(dummy_px),
+            filament::backend::PixelDataFormat::RGBA,
+            filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0, DeleteUpload));
+  }
+  return scene_ != nullptr && white_ != nullptr && flat_normal_ != nullptr &&
+         gi_dummy_3d_ != nullptr;
 }
 
 filament::Material* FilamentRenderer::LoadMaterial(const char* name) {
@@ -448,8 +471,8 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
       utils::EntityManager::get().destroy(draw.renderable);
       if (draw.owns_material && draw.material) engine->destroy(draw.material);
     }
-    for (auto& [mat_idx, inst] : record.shared_materials) {
-      if (inst) engine->destroy(inst);
+    for (auto& sm : record.shared_materials) {
+      if (sm.instance) engine->destroy(sm.instance);
     }
     for (filament::VertexBuffer* vb : record.owned_vertex_buffers) {
       if (vb) engine->destroy(vb);
@@ -483,6 +506,18 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
     engine->destroy(flat_normal_);
     flat_normal_ = nullptr;
   }
+  if (gi_tex_) {
+    engine->destroy(gi_tex_);
+    gi_tex_ = nullptr;
+  }
+  if (gi_dummy_3d_) {
+    engine->destroy(gi_dummy_3d_);
+    gi_dummy_3d_ = nullptr;
+  }
+  gi_active_ = false;
+  gi_synced_for_map_ = false;
+  gi_map_key_.clear();
+  gi_baked_hash_ = 0;
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 2; j++) {
       if (lit_[i][j]) {
@@ -515,6 +550,7 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
   sun_color_ = glm::vec3(0.0f);
   sun_shadows_ = false;
   sun_soft_shadows_ = false;
+  sun_contact_shadows_ = false;
   engine_ = nullptr;
 }
 
@@ -766,8 +802,8 @@ void FilamentRenderer::DestroyProxy(filament::Engine* engine,
       garbage_materials_.emplace_back(frame_, draw.material);
     }
   }
-  for (auto& [mat_idx, inst] : it->second.shared_materials) {
-    if (inst) garbage_materials_.emplace_back(frame_, inst);
+  for (auto& sm : it->second.shared_materials) {
+    if (sm.instance) garbage_materials_.emplace_back(frame_, sm.instance);
   }
   for (filament::VertexBuffer* vb : it->second.owned_vertex_buffers) {
     if (vb) garbage_vertex_buffers_.emplace_back(frame_, vb);
@@ -853,6 +889,21 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
     instance->setParameter("normalScale",
                            has_normal ? material.normal_scale : 0.0f);
 
+    filament::Texture* orm_tex = white_;
+    bool has_orm = false;
+    if (material.orm_texture) {
+      if (filament::Texture* uploaded =
+              UploadTexture(engine, material.orm_texture)) {
+        orm_tex = uploaded;
+        has_orm = true;
+      }
+    }
+    instance->setParameter("ormMap", orm_tex, sampler);
+    instance->setParameter(
+        "aoStrength",
+        has_orm ? std::clamp(material.ao_strength, 0.0f, 1.0f) : 0.0f);
+    ApplyGIParameters(instance);
+
     if (is_transmissive) {
       const glm::vec3 trans_color =
           glm::clamp(material.transmission_color, 1e-4f, 1.0f);
@@ -925,8 +976,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     }
   }
   record.draws.clear();
-  for (auto& [mat_idx, inst] : record.shared_materials) {
-    if (inst) garbage_materials_.emplace_back(frame_, inst);
+  for (auto& sm : record.shared_materials) {
+    if (sm.instance) garbage_materials_.emplace_back(frame_, sm.instance);
   }
   record.shared_materials.clear();
   for (filament::VertexBuffer* vb : record.owned_vertex_buffers) {
@@ -960,6 +1011,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     uint64_t texture_id;
     uint64_t emission_texture_id;
     uint64_t normal_texture_id;
+    uint64_t orm_texture_id;
     std::string render_texture;
     glm::vec2 tiling;
     glm::vec2 offset;
@@ -967,6 +1019,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     float smoothness;
     glm::vec3 emission;
     float normal_scale;
+    float ao_strength;
     float reflectance;
     uint8_t flags;
     bool operator==(const MaterialKey& o) const = default;
@@ -985,6 +1038,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
       h = mix(h, k.texture_id);
       h = mix(h, k.emission_texture_id);
       h = mix(h, k.normal_texture_id);
+      h = mix(h, k.orm_texture_id);
       h = mix(h, std::hash<std::string>{}(k.render_texture));
       h = mix(h, hf(k.color.r));
       h = mix(h, hf(k.color.g));
@@ -994,6 +1048,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
       h = mix(h, hf(k.smoothness));
       h = mix(h, hf(k.reflectance));
       h = mix(h, hf(k.normal_scale));
+      h = mix(h, hf(k.ao_strength));
       h = mix(h, hf(k.tiling.x));
       h = mix(h, hf(k.tiling.y));
       h = mix(h, hf(k.offset.x));
@@ -1017,6 +1072,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
         m.texture ? m.texture->id : 0ULL,
         m.emission_texture ? m.emission_texture->id : 0ULL,
         m.normal_texture ? m.normal_texture->id : 0ULL,
+        m.orm_texture ? m.orm_texture->id : 0ULL,
         m.render_texture,
         m.tiling,
         m.offset,
@@ -1024,6 +1080,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
         m.smoothness,
         m.emission,
         m.normal_scale,
+        m.ao_strength,
         m.reflectance,
         flags,
     };
@@ -1146,7 +1203,9 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
       filament::MaterialInstance* inst =
           CreateMaterialInstance(engine, material, nullptr, nullptr, nullptr);
       mat_instances[key.mat_group] = inst;
-      record.shared_materials.emplace_back(list.front().first_mat_slot, inst);
+      const bool is_lit = !material.sdf_text && !material.unlit;
+      record.shared_materials.push_back(
+          {list.front().first_mat_slot, inst, is_lit});
     }
 
     // Emit merged renderables (splitting any oversized cell bucket cleanly).
@@ -1210,6 +1269,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
               rec.renderable = renderable;
               rec.material = inst;
               rec.layer = layer;
+              rec.lit = !material.sdf_text && !material.unlit;
               rec.owns_material = false;
               rec.batched = true;
               if (!material.sdf_text && glm::length(material.emission) > 0.0f)
@@ -1327,6 +1387,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
               rec.renderable = renderable;
               rec.material = inst;
               rec.layer = layer;
+              rec.lit = !material.sdf_text && !material.unlit;
               rec.owns_material = false;
               rec.batched = true;
               if (!material.sdf_text && glm::length(material.emission) > 0.0f)
@@ -1418,6 +1479,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     record_draw.layer = layer;
     record_draw.skinned = skinned;
     record_draw.transmissive = is_transmissive;
+    record_draw.lit = !material.sdf_text && !material.unlit;
     record_draw.owns_material = true;
     record_draw.batched = false;
     if (!material.sdf_text && glm::length(material.emission) > 0.0f)
@@ -1511,12 +1573,12 @@ void FilamentRenderer::SyncScene(GameScene& game) {
       if (!record.draws.empty() &&
           record.draws.front().revision != mesh.revision) {
         scene_revision_++;
-        for (auto& [mat_idx, inst] : record.shared_materials) {
-          if (inst && !mesh.materials.empty()) {
+        for (auto& sm : record.shared_materials) {
+          if (sm.instance && !mesh.materials.empty()) {
             const size_t idx =
-                std::min<size_t>(static_cast<size_t>(std::max(0, mat_idx)),
+                std::min<size_t>(static_cast<size_t>(std::max(0, sm.slot)),
                                  mesh.materials.size() - 1);
-            SetBaseColor(inst, mesh.materials[idx]);
+            SetBaseColor(sm.instance, mesh.materials[idx]);
           }
         }
         for (DrawRecord& draw : record.draws) {
@@ -1602,6 +1664,10 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     SyncLights(engine, game);
   }
   {
+    MERCURY_PROFILE_SCOPE_CAT("sync_gi", "render");
+    SyncGI(engine, game);
+  }
+  {
     MERCURY_PROFILE_SCOPE_CAT("sync_probe", "render");
     SyncProbe(engine, game);
   }
@@ -1616,10 +1682,17 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
           : glm::normalize(lighting.direction);
   const glm::vec3 color = glm::max(lighting.color, glm::vec3(0.0f));
   const float shadow_distance = std::max(lighting.shadow_distance, 1.0f);
-  const bool soft_shadows = game.GetRenderSettings().soft_shadows;
+  const RenderSettings& render_settings = game.GetRenderSettings();
+  const bool soft_shadows = render_settings.soft_shadows;
+#if defined(__EMSCRIPTEN__)
+  const bool contact_shadows = false;
+#else
+  const bool contact_shadows = render_settings.contact_shadows;
+#endif
   const bool sun_changed = direction != sun_direction_ || color != sun_color_ ||
                            lighting.cast_shadows != sun_shadows_ ||
                            soft_shadows != sun_soft_shadows_ ||
+                           contact_shadows != sun_contact_shadows_ ||
                            shadow_distance != shadow_distance_ ||
                            lighting.shadow_bias != shadow_bias_ ||
                            lighting.shadow_normal_bias != shadow_normal_bias_ ||
@@ -1649,11 +1722,17 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     // LiSPSM improves shadow-map resolution but distorts the PCSS blur
     // kernel, so only use it with the crisp PCF path.
     shadow.lispsm = !soft_shadows;
+    shadow.screenSpaceContactShadows = contact_shadows;
+    shadow.stepCount = 6;
+    shadow.maxShadowDistance = 0.45f;
     sun_ = utils::EntityManager::get().create();
     filament::LightManager::Builder(filament::LightManager::Type::SUN)
         .color(ToFilament(color / intensity))
         .intensity(intensity * kSunLuxPerIntensity)
         .direction(ToFilament(direction))
+        .sunAngularRadius(kSunAngularRadiusDegrees)
+        .sunHaloSize(10.0f)
+        .sunHaloFalloff(80.0f)
         .castShadows(lighting.cast_shadows)
         .shadowOptions(shadow)
         .build(*engine, sun_);
@@ -1662,6 +1741,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     sun_color_ = color;
     sun_shadows_ = lighting.cast_shadows;
     sun_soft_shadows_ = soft_shadows;
+    sun_contact_shadows_ = contact_shadows;
     shadow_distance_ = shadow_distance;
     shadow_bias_ = lighting.shadow_bias;
     shadow_normal_bias_ = lighting.shadow_normal_bias;
@@ -1773,15 +1853,57 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
   }
 
   const std::string& skybox_path = game.GetSkyboxPath();
-  if (!skybox_synced_ || skybox_path != skybox_path_) {
-    SyncSkybox(engine, skybox_path, lighting.environment_intensity);
-  } else if (has_panorama_ibl_ && ambient_ &&
-             lighting.environment_intensity != env_intensity_) {
-    // Filament scales the whole IBL; no need to rebuild the prefiltered
-    // textures when only the brightness changes.
-    ambient_->setIntensity(lighting.environment_intensity);
-    env_intensity_ = lighting.environment_intensity;
-    scene_revision_++;
+  bool wants_procedural_sky = false;
+  if (skybox_path.empty() && render_settings.procedural_sky &&
+      !(lighting.probes.placed && lighting.probes.enabled)) {
+    auto& reg = game.GetRegistry();
+    for (auto [cam_entity, cam] : reg.view<CameraComponent>().each()) {
+      if (cam.enabled && cam.clear == CameraClear::kSkybox) {
+        wants_procedural_sky = true;
+        break;
+      }
+    }
+  }
+
+  if (!skybox_path.empty()) {
+    if (!skybox_synced_ || skybox_path != skybox_path_ ||
+        procedural_sky_active_) {
+      procedural_sky_active_ = false;
+      SyncSkybox(engine, skybox_path, lighting.environment_intensity);
+    } else if (has_panorama_ibl_ && ambient_ &&
+               lighting.environment_intensity != env_intensity_) {
+      ambient_->setIntensity(lighting.environment_intensity);
+      env_intensity_ = lighting.environment_intensity;
+      scene_revision_++;
+    }
+  } else if (wants_procedural_sky) {
+    const float proc_intensity = lighting.environment_intensity > 0.0f
+                                     ? lighting.environment_intensity
+                                     : 30000.0f;
+    if (!procedural_sky_active_ || direction != procedural_sky_sun_dir_ ||
+        color != procedural_sky_sun_color_) {
+      SyncProceduralSky(engine, direction, color, proc_intensity);
+    } else if (ambient_ && proc_intensity != env_intensity_) {
+      ambient_->setIntensity(proc_intensity);
+      env_intensity_ = proc_intensity;
+      scene_revision_++;
+    }
+  } else if (!skybox_synced_ || !skybox_path_.empty() ||
+             procedural_sky_active_) {
+    procedural_sky_active_ = false;
+    SyncSkybox(engine, "", lighting.environment_intensity);
+  }
+
+  if (ambient_ &&
+      (render_settings.skybox_rotation != skybox_rotation_ || sun_changed)) {
+    skybox_rotation_ = render_settings.skybox_rotation;
+    if (std::abs(skybox_rotation_) > 1e-4f) {
+      ambient_->setRotation(filament::math::mat3f::rotation(
+          glm::radians(skybox_rotation_),
+          filament::math::float3{0.0f, 1.0f, 0.0f}));
+    } else {
+      ambient_->setRotation(filament::math::mat3f{});
+    }
   }
 
   // Ambient hemisphere light as band-1 spherical harmonics plus a small
@@ -1989,6 +2111,302 @@ void FilamentRenderer::SyncSkybox(filament::Engine* engine,
     scene_->setIndirectLight(ambient_);
   }
   has_panorama_ibl_ = true;
+}
+
+void FilamentRenderer::SyncProceduralSky(filament::Engine* engine,
+                                         const glm::vec3& sun_dir,
+                                         const glm::vec3& sun_color,
+                                         float intensity) {
+  // Retire previous skybox/IBL resources before uploading the procedural dome.
+  SyncSkybox(engine, "", intensity);
+  ProceduralSkyParams params;
+  params.sun_direction = sun_dir;
+  params.sun_color = sun_color;
+  const ProceduralSkyImage img = BuildProceduralSkyEquirect(params);
+  if (img.rgb.empty() || img.width == 0 || img.height == 0) return;
+
+  const uint8_t levels = std::max<uint8_t>(
+      1, static_cast<uint8_t>(std::ilogbf(static_cast<float>(img.width)) + 1));
+  filament::Texture* equirect =
+      filament::Texture::Builder()
+          .width(img.width)
+          .height(img.height)
+          .levels(levels)
+          .usage(filament::Texture::Usage::SAMPLEABLE |
+                 filament::Texture::Usage::UPLOADABLE |
+                 filament::Texture::Usage::GEN_MIPMAPPABLE)
+          .format(filament::Texture::InternalFormat::R11F_G11F_B10F)
+          .sampler(filament::Texture::Sampler::SAMPLER_2D)
+          .build(*engine);
+  if (!equirect) return;
+  const size_t bytes_float = img.rgb.size() * sizeof(float);
+  equirect->setImage(
+      *engine, 0,
+      filament::Texture::PixelBufferDescriptor(
+          CopyToHeap(img.rgb.data(), bytes_float), bytes_float,
+          filament::backend::PixelDataFormat::RGB,
+          filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0, DeleteUpload));
+
+  Prefilter& filters = EnsurePrefilter(engine);
+  sky_cube_ = filters.to_cube(equirect);
+  garbage_textures_.emplace_back(frame_, equirect);
+  if (!sky_cube_) return;
+
+  ibl_reflections_ = filters.specular(sky_cube_);
+  IBLPrefilterContext::IrradianceFilter::Options irr_options;
+  irr_options.generateMipmap = false;
+  ibl_irradiance_ = filters.irradiance(irr_options, sky_cube_);
+
+  panorama_sky_ = filament::Skybox::Builder()
+                      .environment(sky_cube_)
+                      .intensity(intensity)
+                      .build(*engine);
+  ambient_ = filament::IndirectLight::Builder()
+                 .reflections(ibl_reflections_)
+                 .irradiance(ibl_irradiance_)
+                 .intensity(intensity)
+                 .build(*engine);
+  if (scene_) {
+    scene_->setSkybox(panorama_sky_);
+    scene_->setIndirectLight(ambient_);
+  }
+  has_panorama_ibl_ = true;
+  procedural_sky_active_ = true;
+  procedural_sky_sun_dir_ = sun_dir;
+  procedural_sky_sun_color_ = sun_color;
+  env_intensity_ = intensity;
+}
+
+void FilamentRenderer::ApplyGIParameters(
+    filament::MaterialInstance* instance) const {
+  if (!instance || !gi_dummy_3d_) return;
+  const filament::TextureSampler gi_sampler(
+      filament::TextureSampler::MinFilter::LINEAR,
+      filament::TextureSampler::MagFilter::LINEAR,
+      filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+  filament::Texture* tex = (gi_active_ && gi_tex_) ? gi_tex_ : gi_dummy_3d_;
+  instance->setParameter("giGrid", tex, gi_sampler);
+  instance->setParameter("giBoundsMin", ToFilament(gi_bounds_min_));
+  instance->setParameter("giBoundsInvSize", ToFilament(gi_bounds_inv_size_));
+  instance->setParameter("giIntensity",
+                         gi_active_ ? std::max(0.0f, gi_intensity_) : 0.0f);
+  instance->setParameter(
+      "giSkyOcclusion",
+      gi_active_ ? std::clamp(gi_sky_occlusion_, 0.0f, 1.0f) : 0.0f);
+}
+
+void FilamentRenderer::RefreshAllGIMaterials() {
+  for (auto& [entity, record] : proxies_) {
+    for (const SharedMaterial& sm : record.shared_materials) {
+      if (sm.lit && sm.instance) ApplyGIParameters(sm.instance);
+    }
+    for (const DrawRecord& draw : record.draws) {
+      if (draw.owns_material && draw.lit && draw.material) {
+        ApplyGIParameters(draw.material);
+      }
+    }
+  }
+}
+
+void FilamentRenderer::ClearGIGrid() {
+  const bool was_active = gi_active_;
+  gi_active_ = false;
+  gi_baked_hash_ = 0;
+  if (gi_tex_) {
+    garbage_textures_.emplace_back(frame_, gi_tex_);
+    gi_tex_ = nullptr;
+  }
+  if (was_active) RefreshAllGIMaterials();
+}
+
+bool FilamentRenderer::UploadGIGrid(filament::Engine* engine,
+                                    const GIGridData& grid) {
+  if (!engine || !grid.Valid()) return false;
+  if (gi_tex_) {
+    garbage_textures_.emplace_back(frame_, gi_tex_);
+    gi_tex_ = nullptr;
+  }
+  filament::Texture* tex =
+      filament::Texture::Builder()
+          .width(grid.nx)
+          .height(grid.ny)
+          .depth(grid.nz)
+          .levels(1)
+          .usage(filament::Texture::Usage::SAMPLEABLE |
+                 filament::Texture::Usage::UPLOADABLE)
+          .format(filament::Texture::InternalFormat::RGBA16F)
+          .sampler(filament::Texture::Sampler::SAMPLER_3D)
+          .build(*engine);
+  if (!tex) {
+    ClearGIGrid();
+    return false;
+  }
+  const size_t bytes = grid.probes.size() * sizeof(glm::vec4);
+  tex->setImage(
+      *engine, 0, 0, 0, 0, grid.nx, grid.ny, grid.nz,
+      filament::Texture::PixelBufferDescriptor(
+          CopyToHeap(grid.probes.data(), bytes), bytes,
+          filament::backend::PixelDataFormat::RGBA,
+          filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0, DeleteUpload));
+  gi_tex_ = tex;
+  gi_bounds_min_ = grid.bounds_min;
+  const glm::vec3 ext =
+      glm::max(grid.bounds_max - grid.bounds_min, glm::vec3(1e-3f));
+  gi_bounds_inv_size_ = glm::vec3(1.0f) / ext;
+  gi_baked_hash_ = grid.scene_hash;
+  gi_active_ = true;
+  RefreshAllGIMaterials();
+  return true;
+}
+
+void FilamentRenderer::SyncGI(filament::Engine* engine, GameScene& game) {
+  const RenderSettings& settings = game.GetRenderSettings();
+  const ProbeVolumeData& probe = game.GetLighting().probes;
+  const bool probe_override = probe.placed && probe.enabled;
+  if (!settings.gi_enabled || probe_override) {
+    if (gi_active_) ClearGIGrid();
+    gi_synced_for_map_ = false;
+    return;
+  }
+
+  const float target_intensity = std::max(0.0f, settings.gi_intensity);
+  const float target_sky_occ =
+      std::clamp(settings.gi_sky_occlusion, 0.0f, 1.0f);
+  if (gi_active_ && (target_intensity != gi_intensity_ ||
+                     target_sky_occ != gi_sky_occlusion_)) {
+    gi_intensity_ = target_intensity;
+    gi_sky_occlusion_ = target_sky_occ;
+    RefreshAllGIMaterials();
+  } else {
+    gi_intensity_ = target_intensity;
+    gi_sky_occlusion_ = target_sky_occ;
+  }
+
+  if (proxies_.empty()) {
+    gi_synced_for_map_ = false;
+    return;
+  }
+
+  // Only load/bake GI once per loaded map — never re-bake when gameplay
+  // entities move!
+  std::string cur_map_key;
+  auto* map_scene = dynamic_cast<MapScene*>(&game);
+  if (map_scene) cur_map_key = map_scene->GetMapPath();
+  if (gi_synced_for_map_ && cur_map_key == gi_map_key_) return;
+  gi_synced_for_map_ = true;
+  gi_map_key_ = cur_map_key;
+
+  // 1. Check for a pre-baked <map>.mgi next to the map file (works on Metal,
+  // Vulkan, AND WebGL2 including from mounted .mpack archives).
+  if (map_scene) {
+    if (const auto project = map_scene->GetProject();
+        project && !map_scene->GetMapPath().empty()) {
+      fs::path map_file = project->Resolve(map_scene->GetMapPath());
+      if (!map_file.empty()) {
+        fs::path mgi_path = map_file;
+        mgi_path.replace_extension(".mgi");
+        if (os::Exists(mgi_path)) {
+          GIGridData grid;
+          if (LoadGIGrid(mgi_path.string(), &grid)) {
+            if (!gi_active_ || gi_baked_hash_ != grid.scene_hash) {
+              UploadGIGrid(engine, grid);
+            }
+            return;
+          }
+        }
+      }
+    }
+  }
+
+#if !defined(__EMSCRIPTEN__)
+  const uint64_t hash = ComputeGISceneHash(game);
+  if (gi_active_ && hash == gi_baked_hash_) return;
+
+  // 2. Check the local disk cache (<cache>/gi/<hash>.mgi) for instant load.
+  fs::path cache_file;
+  const fs::path cache_root = os::CacheDir();
+  if (!cache_root.empty()) {
+    cache_file = cache_root / "gi" / std::format("{:016x}.mgi", hash);
+    if (os::Exists(cache_file)) {
+      GIGridData cached;
+      if (LoadGIGrid(cache_file.string(), &cached) &&
+          cached.scene_hash == hash) {
+        UploadGIGrid(engine, cached);
+        return;
+      }
+    }
+  }
+
+  if (!settings.gi_auto_bake) return;
+
+  // Skip auto-baking trivial unit-test scenes (e.g. a single 12-triangle cube).
+  size_t tri_count = 0;
+  auto& reg = game.GetRegistry();
+  for (auto [entity, mesh, transform] :
+       reg.view<RenderMesh, Transform>().each()) {
+    if (!mesh.visible || reg.all_of<InactiveTag>(entity)) continue;
+    for (const RenderDraw& d : mesh.draws) {
+      if (d.geometry) tri_count += d.geometry->indices.size() / 3;
+    }
+    if (tri_count >= 32) break;
+  }
+  if (tri_count < 32) return;
+
+  GIGridData baked;
+  std::string err;
+  if (BakeSceneGI(game, GIBakeSettings{}, &baked, &err)) {
+    UploadGIGrid(engine, baked);
+    if (!cache_file.empty()) {
+      std::error_code ec;
+      fs::create_directories(cache_file.parent_path(), ec);
+      SaveGIGrid(cache_file.string(), baked);
+    }
+  }
+#endif
+}
+
+bool FilamentRenderer::BakeSceneGINow(filament::Engine* engine, GameScene& game,
+                                      const std::string& save_path,
+                                      RenderHost::GIBakeResult* out,
+                                      std::string* why) {
+  if (why) why->clear();
+  if (!engine || !scene_) {
+    if (why) *why = "renderer not ready";
+    return false;
+  }
+  SyncScene(game);
+  const auto t0 = std::chrono::steady_clock::now();
+  GIGridData grid;
+  std::string err;
+  if (!BakeSceneGI(game, GIBakeSettings{}, &grid, &err)) {
+    if (why) *why = err.empty() ? "GI bake failed" : err;
+    return false;
+  }
+  if (!save_path.empty()) {
+    if (!SaveGIGrid(save_path, grid, &err)) {
+      if (why) *why = err.empty() ? "could not save .mgi file" : err;
+      return false;
+    }
+  }
+  if (!UploadGIGrid(engine, grid)) {
+    if (why) *why = "could not upload 3D GI probe texture to GPU";
+    return false;
+  }
+  gi_synced_for_map_ = true;
+  if (auto* map_scene = dynamic_cast<MapScene*>(&game)) {
+    gi_map_key_ = map_scene->GetMapPath();
+  }
+  if (out) {
+    out->baked = true;
+    out->nx = grid.nx;
+    out->ny = grid.ny;
+    out->nz = grid.nz;
+    out->path = save_path;
+    out->elapsed_ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+  }
+  return true;
 }
 
 void FilamentRenderer::SyncProbe(filament::Engine* engine, GameScene& game) {
@@ -2397,7 +2815,11 @@ void FilamentRenderer::DestroyLights(filament::Engine* engine) {
   skybox_path_.clear();
   skybox_synced_ = false;
   has_panorama_ibl_ = false;
+  procedural_sky_active_ = false;
+  procedural_sky_sun_dir_ = glm::vec3(0.0f);
+  procedural_sky_sun_color_ = glm::vec3(0.0f);
   env_intensity_ = 0.0f;
+  skybox_rotation_ = 0.0f;
   ambient_sky_ = glm::vec3(-1.0f);
   ambient_ground_ = glm::vec3(-1.0f);
 }

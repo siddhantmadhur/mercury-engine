@@ -210,6 +210,22 @@ class Project {
   // [render] fsr_sharpness: RCAS sharpening, clamped to 0-1 (default 0.9)
   float GetRenderFsrSharpness() const;
   void SetRenderFsrSharpness(float sharpness);
+
+  // Project-level lighting switches in [render]. Native-only toggles are
+  // ignored on WebGL2 so non-web projects can opt into richer desktop lighting
+  // while keeping web builds compatible.
+  bool GetRenderAoBentNormals() const;
+  void SetRenderAoBentNormals(bool enabled);
+  bool GetRenderContactShadows() const;
+  void SetRenderContactShadows(bool enabled);
+  bool GetRenderSsct() const;
+  void SetRenderSsct(bool enabled);
+  bool GetRenderHighQualityAo() const;
+  void SetRenderHighQualityAo(bool enabled);
+  bool GetRenderGiEnabled() const;
+  void SetRenderGiEnabled(bool enabled);
+  bool GetRenderProceduralSky() const;
+  void SetRenderProceduralSky(bool enabled);
   // [physics] gravity, in units per second squared
   glm::vec3 GetGravity() const;
   void SetGravity(glm::vec3 gravity);

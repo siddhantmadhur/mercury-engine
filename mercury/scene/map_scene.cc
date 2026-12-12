@@ -1419,6 +1419,39 @@ RenderSettings MapScene::GetRenderSettings() const {
         static_cast<float>(p.GetFloat("ssao_radius", settings.ssao_radius));
     settings.ssao_samples =
         static_cast<int>(p.GetInt("ssao_samples", settings.ssao_samples));
+    settings.ao_bent_normals = project_->GetRenderAoBentNormals();
+    settings.contact_shadows = project_->GetRenderContactShadows();
+    settings.ssct_enabled = project_->GetRenderSsct();
+    settings.ssct_intensity = static_cast<float>(
+        p.GetFloat("ssct_intensity", settings.ssct_intensity));
+    settings.high_quality_ao = project_->GetRenderHighQualityAo();
+    settings.gi_enabled = project_->GetRenderGiEnabled();
+    settings.gi_auto_bake = p.GetBool("gi_auto_bake", settings.gi_auto_bake);
+    settings.gi_intensity =
+        static_cast<float>(p.GetFloat("gi_intensity", settings.gi_intensity));
+    settings.gi_sky_occlusion = static_cast<float>(
+        p.GetFloat("gi_sky_occlusion", settings.gi_sky_occlusion));
+    settings.procedural_sky = project_->GetRenderProceduralSky();
+    settings.skybox_rotation = static_cast<float>(
+        p.GetFloat("skybox_rotation", settings.skybox_rotation));
+    settings.fog_enabled = p.GetBool("fog_enabled", settings.fog_enabled);
+    settings.fog_distance =
+        static_cast<float>(p.GetFloat("fog_distance", settings.fog_distance));
+    settings.fog_density =
+        static_cast<float>(p.GetFloat("fog_density", settings.fog_density));
+    settings.fog_height =
+        static_cast<float>(p.GetFloat("fog_height", settings.fog_height));
+    settings.fog_height_falloff = static_cast<float>(
+        p.GetFloat("fog_height_falloff", settings.fog_height_falloff));
+    settings.fog_color_from_ibl =
+        p.GetBool("fog_color_from_ibl", settings.fog_color_from_ibl);
+    settings.fog_in_scattering_start = static_cast<float>(p.GetFloat(
+        "fog_in_scattering_start", settings.fog_in_scattering_start));
+    settings.fog_in_scattering_size = static_cast<float>(
+        p.GetFloat("fog_in_scattering_size", settings.fog_in_scattering_size));
+    if (auto color = p.Get("fog_color")) {
+      if (auto c = color->Get<mtext::Color>()) settings.fog_color = c->rgba;
+    }
     // Rendering options the project owns (the editor's Build Game dialog).
     const std::string aa = project_->GetRenderAntiAliasing();
     settings.anti_aliasing = aa == "none" ? RenderSettings::AntiAliasing::kNone
@@ -1464,6 +1497,9 @@ RenderSettings MapScene::GetRenderSettings() const {
     const auto profile = assets_->LoadAs<PostProcessProfile>(profile_path);
     settings.tonemap = static_cast<int>(profile.tonemap);
     settings.exposure = profile.exposure;
+    settings.color_contrast = profile.color_contrast;
+    settings.color_saturation = profile.color_saturation;
+    settings.color_temperature = profile.color_temperature;
     settings.bloom_intensity = profile.bloom_intensity;
     settings.bloom_threshold = profile.bloom_threshold;
     settings.bloom_highlight = profile.bloom_highlight;
@@ -1473,6 +1509,31 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.vignette_center = profile.vignette_center;
     settings.ssao_intensity = profile.ambient_occlusion;
     settings.ssao_radius = profile.ao_radius;
+    // Project-level opt-in native switches enable features even when an older
+    // PostProcessProfile leaves them at their false defaults; opt-out switches
+    // (GI, procedural sky) act as master gates.
+    settings.ao_bent_normals =
+        settings.ao_bent_normals || profile.ao_bent_normals;
+    settings.contact_shadows =
+        settings.contact_shadows || profile.contact_shadows;
+    settings.ssct_enabled = settings.ssct_enabled || profile.ssct_enabled;
+    settings.ssct_intensity = profile.ssct_intensity;
+    settings.high_quality_ao =
+        settings.high_quality_ao || profile.high_quality_ao;
+    settings.gi_enabled = settings.gi_enabled && profile.gi_enabled;
+    settings.gi_intensity = profile.gi_intensity;
+    settings.gi_sky_occlusion = profile.gi_sky_occlusion;
+    settings.procedural_sky = settings.procedural_sky && profile.procedural_sky;
+    settings.skybox_rotation = profile.skybox_rotation;
+    settings.fog_enabled = profile.fog_enabled;
+    settings.fog_distance = profile.fog_distance;
+    settings.fog_density = profile.fog_density;
+    settings.fog_height = profile.fog_height;
+    settings.fog_height_falloff = profile.fog_height_falloff;
+    settings.fog_color = profile.fog_color;
+    settings.fog_color_from_ibl = profile.fog_color_from_ibl;
+    settings.fog_in_scattering_start = profile.fog_in_scattering_start;
+    settings.fog_in_scattering_size = profile.fog_in_scattering_size;
     settings.screen_space_reflections = profile.screen_space_reflections;
     settings.reflection_distance = profile.reflection_distance;
     settings.reflection_thickness = profile.reflection_thickness;
@@ -2460,6 +2521,9 @@ RenderMaterial MapScene::MakeRenderMaterial(const MaterialAsset& material,
   if (material.normal_map.IsSet())
     result.normal_texture = GetImage(material.normal_map.path, false);
   result.normal_scale = material.normal_scale;
+  if (material.orm_map.IsSet())
+    result.orm_texture = GetImage(material.orm_map.path, false);
+  result.ao_strength = material.ao_strength;
   result.transparent = material.surface == SurfaceType::kTransparent;
   if (material.surface == SurfaceType::kTransmissive) {
     result.transmission = std::clamp(material.transmission, 0.0f, 1.0f);

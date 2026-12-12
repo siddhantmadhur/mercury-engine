@@ -73,6 +73,8 @@ class FilamentApplication : public Application {
                              std::string* why) override;
   bool BakeLightProbesNow(int override_bounces, int override_capture_size,
                           LightProbeBakeResult* out, std::string* why) override;
+  bool BakeSceneGINow(const std::string& save_path, GIBakeResult* out,
+                      std::string* why) override;
   RenderStats GetRenderStats() const override;
   void SetShowRenderStats(bool show) override { show_stats_ = show; }
 
@@ -192,6 +194,9 @@ class FilamentApplication : public Application {
   filament::ColorGrading* color_grading_ = nullptr;
   int cached_tonemap_ = -1;
   float cached_exposure_ = -1.0f;
+  float cached_contrast_ = -1.0f;
+  float cached_saturation_ = -1.0f;
+  float cached_temperature_ = 0.0f;
   std::vector<std::pair<uint64_t, filament::ColorGrading*>>
       garbage_color_gradings_;
 

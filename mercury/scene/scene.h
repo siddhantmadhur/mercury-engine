@@ -114,6 +114,14 @@ class RenderHost {
     glm::vec3 center = glm::vec3(0.0f);
     double elapsed_ms = 0.0;
   };
+  struct GIBakeResult {
+    bool baked = false;
+    uint32_t nx = 0;
+    uint32_t ny = 0;
+    uint32_t nz = 0;
+    std::string path;
+    double elapsed_ms = 0.0;
+  };
   // Trigger an immediate multi-bounce cubemap capture on the active scene's
   // LightProbeVolume, bypassing frame quiet/interval delays. Pass <= 0 for
   // override_bounces or override_capture_size to use the volume's own settings.
@@ -121,6 +129,14 @@ class RenderHost {
                                   int override_capture_size,
                                   LightProbeBakeResult* out, std::string* why) {
     if (why) *why = "light probe baking not supported";
+    return false;
+  }
+  // Bake the 3D multi-bounce SH irradiance + sky-visibility GI probe grid for
+  // the active scene and optionally save it to `save_path` (.mgi) for instant
+  // runtime loading on native and WebGL2 builds.
+  virtual bool BakeSceneGINow(const std::string& save_path, GIBakeResult* out,
+                              std::string* why) {
+    if (why) *why = "GI probe grid baking not supported";
     return false;
   }
   struct RenderStats {
@@ -216,8 +232,11 @@ struct RenderSettings {
   // Off: the scene renders as before post-processing existed (tonemapped in
   // the lit shader).
   bool post_processing = false;
-  int tonemap = 1;  // 0 none, 1 neutral, 2 ACES
+  int tonemap = 1;  // 0 none, 1 neutral, 2 ACES, 3 AgX, 4 AgX Punchy
   float exposure = 1.0f;
+  float color_contrast = 1.0f;
+  float color_saturation = 1.0f;
+  float color_temperature = 0.0f;
   float bloom_intensity = 0.0f;
   // > 0 enables Filament's threshold, which is fixed at 1.0; the number
   // itself has no further effect.
@@ -235,6 +254,34 @@ struct RenderSettings {
   float ssao_intensity = 0.8f;
   float ssao_radius = 0.5f;
   int ssao_samples = 12;
+  bool ao_bent_normals = false;
+  // Native-only lighting upgrades (macOS Metal / desktop Vulkan; opt-in so
+  // games run fast by default, and always skipped on WebGL2).
+  bool contact_shadows = false;
+  bool ssct_enabled = false;
+  float ssct_intensity = 0.7f;
+  bool high_quality_ao = false;
+  // Atmospheric height fog (cross-platform via Filament FogOptions).
+  bool fog_enabled = false;
+  float fog_distance = 25.0f;
+  float fog_density = 0.015f;
+  float fog_height = 0.0f;
+  float fog_height_falloff = 0.25f;
+  glm::vec4 fog_color = glm::vec4(0.72f, 0.78f, 0.88f, 1.0f);
+  bool fog_color_from_ibl = true;
+  float fog_in_scattering_start = 12.0f;
+  float fog_in_scattering_size = 24.0f;
+  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
+  // Pre-baked .mgi grids work on Metal, Vulkan, and WebGL2; native builds can
+  // also auto-bake and cache on first load when no .mgi exists.
+  bool gi_enabled = true;
+  bool gi_auto_bake = true;
+  float gi_intensity = 1.25f;
+  float gi_sky_occlusion = 0.62f;
+  // Physical Rayleigh+Mie procedural sky when a camera clears with skybox and
+  // no panorama texture is set, plus Y-axis IBL rotation in degrees.
+  bool procedural_sky = true;
+  float skybox_rotation = 0.0f;
   // Chosen per project ([render] anti_aliasing); not part of a post-process
   // profile.
   enum class AntiAliasing { kNone, kFxaa, kTaa };

@@ -67,6 +67,7 @@ enum MenuId {
 
   kIdProjectBuildScripts,
   kIdProjectTogglePlay,
+  kIdProjectBakeGI,
   kIdProjectOpenInIde,
   kIdProjectMetalHud,
   kIdProjectReloadSystems,
@@ -596,6 +597,10 @@ void EditorFrame::BuildMenuBar() {
   auto* proj_menu = new wxMenu();
   proj_menu->Append(kIdProjectBuildScripts, "Build Project\tF7");
   proj_menu->Append(kIdProjectTogglePlay, "Play / Stop\tF5");
+  proj_menu->Append(
+      kIdProjectBakeGI, "Bake Scene GI (.mgi)",
+      "Bake multi-bounce 3D SH indirect lighting and sky occlusion next to "
+      "the current map for instant native and WebGL2 playback");
   proj_menu->Append(kIdProjectOpenInIde, "Open in IDE\tCtrl+Shift+I");
 #if defined(__APPLE__)
   mi_metal_hud_ = proj_menu->AppendCheckItem(
@@ -1034,6 +1039,34 @@ void EditorFrame::SetupMenuBindings() {
   Bind(
       wxEVT_MENU, [this](wxCommandEvent&) { HandleTogglePlay(); },
       kIdProjectTogglePlay);
+  Bind(
+      wxEVT_MENU,
+      [this](wxCommandEvent&) {
+        auto* host = scene_.GetRenderHost();
+        if (!host) {
+          PDebug::warn("Bake Scene GI: renderer not ready");
+          return;
+        }
+        std::string save_path;
+        if (auto proj = scene_.GetProject();
+            proj && !scene_.GetMapPath().empty()) {
+          std::filesystem::path map_file = proj->Resolve(scene_.GetMapPath());
+          if (!map_file.empty()) {
+            map_file.replace_extension(".mgi");
+            save_path = map_file.string();
+          }
+        }
+        RenderHost::GIBakeResult result;
+        std::string err;
+        if (!host->BakeSceneGINow(save_path, &result, &err)) {
+          PDebug::error("Bake Scene GI failed: {}", err);
+          return;
+        }
+        PDebug::info("Baked Scene GI ({}x{}x{} probes) in {:.0f} ms{}",
+                     result.nx, result.ny, result.nz, result.elapsed_ms,
+                     result.path.empty() ? "" : " -> " + result.path);
+      },
+      kIdProjectBakeGI);
 #if defined(__APPLE__)
   Bind(
       wxEVT_MENU,

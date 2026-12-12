@@ -38,6 +38,9 @@ struct RenderMaterial {
   std::shared_ptr<ImageData> emission_texture;  // multiplies emission
   std::shared_ptr<ImageData> normal_texture;    // tangent space, linear
   float normal_scale = 1.0f;
+  // Packed PBR occlusion/roughness/metallic map (R=AO, G=roughness, B=metal).
+  std::shared_ptr<ImageData> orm_texture;
+  float ao_strength = 1.0f;
   bool transparent = false;
   bool alpha_masked = false;
   // Glass-like transmission, as ModelMaterial has it.

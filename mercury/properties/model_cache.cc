@@ -25,7 +25,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Bump when what is written, or how Model::Import builds a model, changes.
-constexpr uint32_t kVersion = 9;
+constexpr uint32_t kVersion = 10;
 constexpr char kMagic[4] = {'M', 'M', 'C', 'F'};
 
 struct Hash {
@@ -266,6 +266,7 @@ std::shared_ptr<Model> ModelCache::Read(const std::string& path,
     material.smoothness = in.Pod<float>();
     material.emission = in.Pod<glm::vec3>();
     material.normal_scale = in.Pod<float>();
+    material.ao_strength = in.Pod<float>();
     material.transparent = in.Pod<uint8_t>() != 0;
     material.alpha_masked = in.Pod<uint8_t>() != 0;
     material.double_sided = in.Pod<uint8_t>() != 0;
@@ -275,8 +276,9 @@ std::shared_ptr<Model> ModelCache::Read(const std::string& path,
     material.thickness = in.Pod<float>();
     material.reflectance = in.Pod<float>();
     Model::MaterialSources& sources = model->material_sources_[m];
-    for (Model::TextureSource* source : {&sources.texture, &sources.emission,
-                                         &sources.normal, &sources.opacity}) {
+    for (Model::TextureSource* source :
+         {&sources.texture, &sources.emission, &sources.normal,
+          &sources.opacity, &sources.orm}) {
       source->reference = in.String();
       source->use = static_cast<ModelTextureUse>(in.Pod<uint8_t>());
       source->bump_scale = in.Pod<float>();
@@ -393,8 +395,9 @@ std::shared_ptr<Model> ModelCache::Read(const std::string& path,
   std::map<Key, std::shared_ptr<ImageData>> textures;
   std::vector<const Model::TextureSource*> wanted;
   for (const auto& sources : model->material_sources_) {
-    for (const auto* source : {&sources.texture, &sources.emission,
-                               &sources.normal, &sources.opacity}) {
+    for (const auto* source :
+         {&sources.texture, &sources.emission, &sources.normal,
+          &sources.opacity, &sources.orm}) {
       if (!source->reference.empty() &&
           textures.emplace(Key(source->reference, source->use), nullptr)
               .second) {
@@ -428,6 +431,7 @@ std::shared_ptr<Model> ModelCache::Read(const std::string& path,
                     : base_tex;
     model->materials_[m].emission_texture = texture(sources.emission);
     model->materials_[m].normal_texture = texture(sources.normal);
+    model->materials_[m].orm_texture = texture(sources.orm);
   }
   model->Finish();
   if (progress) progress->store(1.0f);
@@ -471,6 +475,7 @@ void ModelCache::Write(const Model& model, const std::string& path,
     out.Pod(material.smoothness);
     out.Pod(material.emission);
     out.Pod(material.normal_scale);
+    out.Pod(material.ao_strength);
     out.Pod<uint8_t>(material.transparent ? 1 : 0);
     out.Pod<uint8_t>(material.alpha_masked ? 1 : 0);
     out.Pod<uint8_t>(material.double_sided ? 1 : 0);
@@ -484,7 +489,7 @@ void ModelCache::Write(const Model& model, const std::string& path,
                                                : Model::MaterialSources{};
     for (const Model::TextureSource* source :
          {&sources.texture, &sources.emission, &sources.normal,
-          &sources.opacity}) {
+          &sources.opacity, &sources.orm}) {
       out.String(source->reference);
       out.Pod(static_cast<uint8_t>(source->use));
       out.Pod(source->bump_scale);

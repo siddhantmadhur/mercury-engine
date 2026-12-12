@@ -139,6 +139,9 @@ if (NOT EMSCRIPTEN)
     if (NOT APPLE)
         find_package(Vulkan REQUIRED)
     endif ()
+    # Optional Intel Embree 4 for fast SIMD/NEON multi-bounce GI probe baking.
+    # When absent (e.g. minimal CI or Web), Mercury falls back to Jolt's BVH.
+    find_package(embree 4 QUIET)
 endif ()
 
 # --------------------------------------------------------------------------
@@ -242,8 +245,14 @@ target_link_libraries(mercury PRIVATE mercury_tomlplusplus)
 # keeps plain std::string results.
 target_link_libraries(mercury PRIVATE nlohmann_json::nlohmann_json)
 
-# Sentry Native stays private to the engine implementation so sentry.h never
-# leaks into Mercury's public SDK header surface.
+if (NOT EMSCRIPTEN AND TARGET embree)
+    target_link_libraries(mercury PUBLIC embree)
+    target_compile_definitions(mercury PRIVATE MERCURY_HAS_EMBREE=1)
+    set(MERCURY_HAS_EMBREE_FLAG ON)
+else ()
+    target_compile_definitions(mercury PRIVATE MERCURY_HAS_EMBREE=0)
+    set(MERCURY_HAS_EMBREE_FLAG OFF)
+endif ()
 if (NOT EMSCRIPTEN AND TARGET sentry)
     target_link_libraries(mercury PRIVATE sentry)
     target_compile_definitions(mercury PRIVATE MERCURY_HAS_SENTRY=1)
@@ -1201,6 +1210,11 @@ if (NOT EMSCRIPTEN)
     if (NOT APPLE)
         string(APPEND _MERCURY_DEV_SDK_CONTENT
                 "find_dependency(Vulkan)\n")
+    endif ()
+    if (MERCURY_HAS_EMBREE_FLAG)
+        string(APPEND _MERCURY_DEV_SDK_CONTENT
+                "find_dependency(embree 4)\n"
+                "list(APPEND Mercury_LIBRARIES embree)\n")
     endif ()
     if (UNIX)
         string(APPEND _MERCURY_DEV_SDK_CONTENT

@@ -115,6 +115,9 @@ struct ModelMaterial {
   std::shared_ptr<ImageData> emission_texture;  // multiplies emission
   std::shared_ptr<ImageData> normal_texture;    // tangent space
   float normal_scale = 1.0f;
+  // Packed PBR occlusion/roughness/metallic map (R=AO, G=roughness, B=metal).
+  std::shared_ptr<ImageData> orm_texture;
+  float ao_strength = 1.0f;
   bool transparent = false;
   // Alpha-cutout surface (e.g., foliage/chains with map_d or RGBA mask).
   bool alpha_masked = false;
@@ -277,7 +280,7 @@ class Model {
     float bump_scale = 1.0f;
   };
   struct MaterialSources {
-    TextureSource texture, emission, normal, opacity;
+    TextureSource texture, emission, normal, opacity, orm;
   };
   // Composites a separate grayscale opacity mask (e.g., OBJ map_d) into the
   // alpha channel of `base` (or a white RGBA image if `base` is null).

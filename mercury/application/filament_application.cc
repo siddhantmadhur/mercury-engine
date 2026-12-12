@@ -347,8 +347,64 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   ao.enabled = settings.ssao_intensity > 0.0f;
   ao.intensity = std::max(0.0f, settings.ssao_intensity);
   ao.radius = std::max(0.05f, settings.ssao_radius);
-  ao.lowPassFilter = filament::QualityLevel::HIGH;
+  ao.resolution = 0.5f;
+  ao.bentNormals = settings.ao_bent_normals;
+#if !defined(__EMSCRIPTEN__)
+  // Native-only lighting upgrades (desktop Metal/Vulkan, opt-in so games stay
+  // fast by default): higher-quality half-res GTAO + SSCT micro-shadows.
+  if (settings.high_quality_ao) {
+    ao.quality = filament::QualityLevel::HIGH;
+    ao.lowPassFilter = filament::QualityLevel::HIGH;
+    ao.upsampling = filament::QualityLevel::HIGH;
+    ao.gtao.sampleSliceCount = 3;
+    ao.gtao.sampleStepsPerSlice = 2;
+  } else {
+    ao.quality = filament::QualityLevel::LOW;
+    ao.lowPassFilter = filament::QualityLevel::MEDIUM;
+    ao.upsampling = filament::QualityLevel::LOW;
+  }
+  if (settings.ssct_enabled && settings.ssct_intensity > 0.0f && game_scene_) {
+    const SceneLighting& lighting = game_scene_->GetLighting();
+    const glm::vec3 sun_dir =
+        glm::length(lighting.direction) < 1e-4f
+            ? glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f))
+            : glm::normalize(lighting.direction);
+    ao.ssct.enabled = true;
+    ao.ssct.lightDirection =
+        filament::math::float3{sun_dir.x, sun_dir.y, sun_dir.z};
+    ao.ssct.lightConeRad = 0.5f;
+    ao.ssct.shadowDistance = 0.6f;
+    ao.ssct.contactDistanceMax = 1.4f;
+    ao.ssct.intensity = std::clamp(settings.ssct_intensity, 0.0f, 2.0f);
+    ao.ssct.sampleCount = 4;
+    ao.ssct.rayCount = 1;
+  }
+#else
+  ao.quality = filament::QualityLevel::LOW;
+  ao.lowPassFilter = filament::QualityLevel::MEDIUM;
+  ao.upsampling = filament::QualityLevel::LOW;
+#endif
   view->setAmbientOcclusionOptions(ao);
+
+  // Atmospheric height fog (supported on Metal, Vulkan, and WebGL2).
+  filament::FogOptions fog;
+  fog.enabled = settings.fog_enabled;
+  if (fog.enabled) {
+    fog.distance = std::max(0.0f, settings.fog_distance);
+    fog.density = std::max(0.0f, settings.fog_density);
+    fog.height = settings.fog_height;
+    fog.heightFalloff = std::max(0.0f, settings.fog_height_falloff);
+    fog.color = {settings.fog_color.r, settings.fog_color.g,
+                 settings.fog_color.b};
+    fog.fogColorFromIbl = settings.fog_color_from_ibl;
+    if (settings.fog_in_scattering_size > 0.0f) {
+      fog.inScatteringStart = std::max(0.0f, settings.fog_in_scattering_start);
+      fog.inScatteringSize = settings.fog_in_scattering_size;
+    }
+    // Exclude the skybox (which sits at ~1e19) from fog extinction.
+    fog.cutOffDistance = 1e6f;
+  }
+  view->setFogOptions(fog);
 
   const bool pp_active = settings.post_processing && camera.post_processing;
   view->setShadowType(settings.soft_shadows ? filament::ShadowType::PCSS
@@ -369,13 +425,22 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
     return;
   }
 
+  const float contrast = std::clamp(settings.color_contrast, 0.5f, 2.0f);
+  const float saturation = std::clamp(settings.color_saturation, 0.0f, 2.0f);
+  const float temperature = std::clamp(settings.color_temperature, -1.0f, 1.0f);
   if (!color_grading_ || settings.tonemap != cached_tonemap_ ||
-      settings.exposure != cached_exposure_) {
+      settings.exposure != cached_exposure_ || contrast != cached_contrast_ ||
+      saturation != cached_saturation_ || temperature != cached_temperature_) {
     std::unique_ptr<filament::ToneMapper> tone_mapper;
     if (settings.tonemap == 0) {
       tone_mapper = std::make_unique<filament::LinearToneMapper>();
     } else if (settings.tonemap == 2) {
       tone_mapper = std::make_unique<filament::ACESToneMapper>();
+    } else if (settings.tonemap == 3) {
+      tone_mapper = std::make_unique<filament::AgxToneMapper>();
+    } else if (settings.tonemap == 4) {
+      tone_mapper = std::make_unique<filament::AgxToneMapper>(
+          filament::AgxToneMapper::AgxLook::PUNCHY);
     } else {
       tone_mapper = std::make_unique<filament::PBRNeutralToneMapper>();
     }
@@ -383,6 +448,9 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
     filament::ColorGrading* next = filament::ColorGrading::Builder()
                                        .toneMapper(tone_mapper.get())
                                        .exposure(ev)
+                                       .contrast(contrast)
+                                       .saturation(saturation)
+                                       .whiteBalance(temperature, 0.0f)
                                        .build(*engine_);
     if (color_grading_) {
       garbage_color_gradings_.emplace_back(frame_counter_, color_grading_);
@@ -390,6 +458,9 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
     color_grading_ = next;
     cached_tonemap_ = settings.tonemap;
     cached_exposure_ = settings.exposure;
+    cached_contrast_ = contrast;
+    cached_saturation_ = saturation;
+    cached_temperature_ = temperature;
   }
   view->setColorGrading(color_grading_);
 
@@ -1187,6 +1258,16 @@ bool FilamentApplication::BakeLightProbesNow(int override_bounces,
       engine_, *game_scene_, override_bounces, override_capture_size, out, why);
   if (ok) engine_->flushAndWait();
   return ok;
+}
+
+bool FilamentApplication::BakeSceneGINow(const std::string& save_path,
+                                         GIBakeResult* out, std::string* why) {
+  if (!engine_ || !game_scene_) {
+    if (why) *why = "renderer not ready";
+    return false;
+  }
+  return scene_renderer_.BakeSceneGINow(engine_, *game_scene_, save_path, out,
+                                        why);
 }
 
 RenderHost::RenderStats FilamentApplication::GetRenderStats() const {

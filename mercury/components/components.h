@@ -940,6 +940,9 @@ struct MaterialAsset {
   AssetRef emission_map;
   AssetRef normal_map;
   float normal_scale = 1.0f;
+  // Packed PBR map: R = ambient occlusion, G = roughness, B = metallic.
+  AssetRef orm_map;
+  float ao_strength = 1.0f;
   SurfaceType surface = SurfaceType::kOpaque;
   // Transmissive surfaces (glass, liquids): see SurfaceType::kTransmissive.
   float transmission = 1.0f;
@@ -969,6 +972,10 @@ struct MaterialAsset {
     r.Field("normal_map", normal_map, "Texture")
         .Tooltip("Tangent-space normal map (OpenGL convention, green up)");
     r.Field("normal_scale", normal_scale).Tooltip("Strength of the normal map");
+    r.Field("orm_map", orm_map, "Texture")
+        .Tooltip("Packed PBR map: R = occlusion, G = roughness, B = metallic");
+    r.Field("ao_strength", ao_strength)
+        .Tooltip("Strength of the occlusion channel (R) in orm_map [0..1]");
     r.Enum("surface", surface, {"opaque", "transparent", "transmissive"})
         .Tooltip(
             "transparent blends with what is behind by the color's alpha; "
@@ -1003,7 +1010,7 @@ struct PhysicsMaterialAsset {
   }
 };
 
-enum class TonemapMode { kNone, kNeutral, kAces };
+enum class TonemapMode { kNone, kNeutral, kAces, kAgx, kAgxPunchy };
 
 /**
  * @brief Post-processing values (a URP Volume Profile's overrides)
@@ -1011,6 +1018,9 @@ enum class TonemapMode { kNone, kNeutral, kAces };
 struct PostProcessProfile {
   TonemapMode tonemap = TonemapMode::kNone;
   float exposure = 1.0f;
+  float color_contrast = 1.0f;
+  float color_saturation = 1.0f;
+  float color_temperature = 0.0f;
   float bloom_intensity = 0.0f;
   float bloom_threshold = 1.0f;
   float bloom_highlight = 1000.0f;
@@ -1021,6 +1031,29 @@ struct PostProcessProfile {
   // Screen-space ambient occlusion, darkening only indirect light.
   float ambient_occlusion = 0.8f;
   float ao_radius = 0.5f;
+  bool ao_bent_normals = false;
+  // Native-only lighting upgrades (opt-in; skipped automatically on WebGL2).
+  bool contact_shadows = false;
+  bool ssct_enabled = false;
+  float ssct_intensity = 0.7f;
+  bool high_quality_ao = false;
+  // Atmospheric height fog (works on Metal, Vulkan, and WebGL2).
+  bool fog_enabled = false;
+  float fog_distance = 25.0f;
+  float fog_density = 0.015f;
+  float fog_height = 0.0f;
+  float fog_height_falloff = 0.25f;
+  glm::vec4 fog_color = glm::vec4(0.72f, 0.78f, 0.88f, 1.0f);
+  bool fog_color_from_ibl = true;
+  float fog_in_scattering_start = 12.0f;
+  float fog_in_scattering_size = 24.0f;
+  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
+  bool gi_enabled = true;
+  float gi_intensity = 1.25f;
+  float gi_sky_occlusion = 0.62f;
+  // Procedural physical sky & skybox IBL yaw alignment (degrees around Y).
+  bool procedural_sky = true;
+  float skybox_rotation = 0.0f;
   // Mirror and glossy surfaces reflect the rendered scene. Filament marches
   // the depth buffer; whatever is off screen comes from the IBL.
   bool screen_space_reflections = false;
@@ -1031,9 +1064,16 @@ struct PostProcessProfile {
   bool soft_shadows = true;
 
   void Reflect(Reflector& r) {
-    r.Enum("tonemap", tonemap, {"none", "neutral", "aces"});
+    r.Enum("tonemap", tonemap,
+           {"none", "neutral", "aces", "agx", "agx_punchy"});
     r.Field("exposure", exposure)
         .Tooltip("Multiplies the scene before tonemapping");
+    r.Field("color_contrast", color_contrast)
+        .Tooltip("Filmic contrast multiplier (1.0 = neutral)");
+    r.Field("color_saturation", color_saturation)
+        .Tooltip("Color saturation multiplier (1.0 = neutral)");
+    r.Field("color_temperature", color_temperature)
+        .Tooltip("White-balance shift [-1 = cool, 0 = neutral, +1 = warm]");
     r.Field("bloom_intensity", bloom_intensity).Tooltip("0 turns bloom off");
     r.Field("bloom_threshold", bloom_threshold)
         .Tooltip(
@@ -1055,6 +1095,63 @@ struct PostProcessProfile {
             "off");
     r.Field("ao_radius", ao_radius)
         .Tooltip("World-space reach of the occlusion");
+    r.Field("ao_bent_normals", ao_bent_normals)
+        .Tooltip(
+            "Computes GTAO bent normals for directional indirect lighting "
+            "and specular occlusion");
+    r.Field("contact_shadows", contact_shadows)
+        .Tooltip(
+            "(Native only; skipped on Web) Screen-space contact shadows for "
+            "fine detail like cobblestones, bollards, and foliage");
+    r.Field("ssct_enabled", ssct_enabled)
+        .Tooltip(
+            "(Native only; skipped on Web) Screen-space cone-traced "
+            "directional micro-shadows aligned to the sun");
+    r.Field("ssct_intensity", ssct_intensity)
+        .Tooltip("(Native only) Strength of SSCT directional micro-shadows");
+    r.Field("high_quality_ao", high_quality_ao)
+        .Tooltip(
+            "(Native only; skipped on Web) Higher-quality GTAO sampling and "
+            "bilateral upsampling");
+    r.Field("fog_enabled", fog_enabled)
+        .Tooltip("Enable atmospheric height/distance fog");
+    r.Field("fog_distance", fog_distance)
+        .Tooltip("Distance from camera (meters) where fog starts");
+    r.Field("fog_density", fog_density)
+        .Tooltip("Fog extinction density (higher = thicker fog)");
+    r.Field("fog_height", fog_height)
+        .Tooltip("World-space altitude of the fog floor (meters)");
+    r.Field("fog_height_falloff", fog_height_falloff)
+        .Tooltip("How quickly fog thins with altitude (0 = uniform)");
+    r.Field("fog_color", fog_color)
+        .Tooltip(
+            "Fog in-scattering tint (multiplies IBL when color from IBL "
+            "is enabled)");
+    r.Field("fog_color_from_ibl", fog_color_from_ibl)
+        .Tooltip("Sample skybox/IBL color for physically consistent fog");
+    r.Field("fog_in_scattering_start", fog_in_scattering_start)
+        .Tooltip(
+            "Distance (meters) where directional sun in-scattering begins");
+    r.Field("fog_in_scattering_size", fog_in_scattering_size)
+        .Tooltip(
+            "Size of directional sun haze in fog (0 = off, ~10-40 = natural "
+            "aerial glow)");
+    r.Field("gi_enabled", gi_enabled)
+        .Tooltip(
+            "Enable 3D multi-bounce SH indirect lighting & raytraced sky "
+            "occlusion");
+    r.Field("gi_intensity", gi_intensity)
+        .Tooltip("Strength multiplier for indirect multi-bounce GI");
+    r.Field("gi_sky_occlusion", gi_sky_occlusion)
+        .Tooltip(
+            "How strongly overhangs and interiors block global sky ambient "
+            "[0..1]");
+    r.Field("procedural_sky", procedural_sky)
+        .Tooltip(
+            "Generate a sun-aligned physical Rayleigh+Mie sky when no skybox "
+            "texture is set");
+    r.Field("skybox_rotation", skybox_rotation)
+        .Tooltip("Rotate skybox image-based light around Y (degrees)");
     r.Field("screen_space_reflections", screen_space_reflections)
         .Tooltip(
             "Mirror and glossy surfaces reflect the rendered scene; what is "

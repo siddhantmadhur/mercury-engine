@@ -10,7 +10,10 @@ material {
     reflections: screenspace,
     culling: none,
     flipUV: false,
-    variantFilter: [stereo, fog],
+    specularAntiAliasing: true,
+    multiBounceAmbientOcclusion: true,
+    specularAmbientOcclusion: bentNormals,
+    variantFilter: [stereo],
     requires: [
         position,
         tangents,
@@ -28,7 +31,14 @@ material {
         { type: float4, name: emissive },
         { type: sampler2d, name: emissiveMap, precision: high },
         { type: sampler2d, name: normalMap, precision: high },
-        { type: float, name: normalScale }
+        { type: float, name: normalScale },
+        { type: sampler2d, name: ormMap, precision: high },
+        { type: float, name: aoStrength },
+        { type: sampler3d, name: giGrid, precision: high },
+        { type: float3, name: giBoundsMin },
+        { type: float3, name: giBoundsInvSize },
+        { type: float, name: giIntensity },
+        { type: float, name: giSkyOcclusion }
     ]
 }
 
@@ -41,12 +51,25 @@ fragment {
         prepareMaterial(material);
         material.baseColor = materialParams.baseColor * getColor() *
                              texture(materialParams_baseColorMap, uv);
-        material.roughness = materialParams.roughness;
-        material.metallic = materialParams.metallic;
+        vec3 orm = texture(materialParams_ormMap, uv).rgb;
+        material.ambientOcclusion = mix(1.0, orm.r, materialParams.aoStrength);
+        material.roughness = materialParams.roughness * orm.g;
+        material.metallic = materialParams.metallic * orm.b;
         material.reflectance = materialParams.reflectance;
         material.emissive = vec4(
             materialParams.emissive.rgb *
                 texture(materialParams_emissiveMap, uv).rgb,
             materialParams.emissive.a);
+        if (materialParams.giIntensity > 0.0 || materialParams.giSkyOcclusion > 0.0) {
+            vec3 nW = normalize(getWorldNormalVector());
+            vec3 giPos = getWorldPosition() + nW * 0.65;
+            vec3 uvw = clamp((giPos - materialParams.giBoundsMin) * materialParams.giBoundsInvSize,
+                             vec3(0.01), vec3(0.99));
+            vec4 gi = texture(materialParams_giGrid, uvw);
+            float skyVis = mix(1.0, clamp(gi.a, 0.06, 1.0), materialParams.giSkyOcclusion);
+            material.ambientOcclusion *= skyVis;
+            vec3 diffuseAlbedo = material.baseColor.rgb * (1.0 - material.metallic);
+            material.emissive.rgb += (diffuseAlbedo / 3.14159265) * max(gi.rgb, vec3(0.0)) * materialParams.giIntensity;
+        }
     }
 }

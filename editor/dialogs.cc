@@ -610,6 +610,48 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
   auto* quality_lbl = new wxStaticText(box, wxID_ANY, "FSR Quality:");
   auto* scale_lbl = new wxStaticText(box, wxID_ANY, "Render Scale (%):");
   auto* sharpness_lbl = new wxStaticText(box, wxID_ANY, "Sharpness (%):");
+  auto* gi_check = new wxCheckBox(
+      box, wxID_ANY,
+      "Raytraced multi-bounce GI probe grid (.mgi on Web / auto-bake Native)");
+  gi_check->SetValue(project->GetRenderGiEnabled());
+  gi_check->SetToolTip(
+      "Enables directional 3D Spherical Harmonics multi-bounce indirect "
+      "lighting and raytraced sky occlusion under overhangs and interiors. "
+      "Pre-baked .mgi files run on Metal, Vulkan, and WebGL2; native builds "
+      "also auto-bake and cache on first load.");
+  auto* proc_sky_check = new wxCheckBox(
+      box, wxID_ANY, "Procedural physical sky (when no skybox is set)");
+  proc_sky_check->SetValue(project->GetRenderProceduralSky());
+  proc_sky_check->SetToolTip(
+      "Generates a sun-aligned Rayleigh + Mie HDR sky dome and IBL whenever a "
+      "camera clears with skybox and has no panorama texture (supported on "
+      "Metal, Vulkan, and WebGL2).");
+  auto* bent_normals_check =
+      new wxCheckBox(box, wxID_ANY, "GTAO bent normals & specular AO");
+  bent_normals_check->SetValue(project->GetRenderAoBentNormals());
+  bent_normals_check->SetToolTip(
+      "Uses GTAO bent normals for directional indirect lighting and specular "
+      "occlusion in recessed areas (supported on Metal, Vulkan, and WebGL2).");
+  auto* contact_shadows_check = new wxCheckBox(
+      box, wxID_ANY, "Screen-space contact shadows (Native only)");
+  contact_shadows_check->SetValue(project->GetRenderContactShadows());
+  contact_shadows_check->SetToolTip(
+      "Adds crisp fine-detail contact shadows on cobblestones, bollards, "
+      "furniture legs, and foliage. Enabled on macOS/Windows/Linux; skipped "
+      "automatically on Web builds.");
+  auto* ssct_check = new wxCheckBox(
+      box, wxID_ANY, "SSCT directional micro-shadows (Native only)");
+  ssct_check->SetValue(project->GetRenderSsct());
+  ssct_check->SetToolTip(
+      "Filament Screen-Space Cone Tracing aligned to the directional sun for "
+      "soft micro-occlusion. Enabled on native builds; skipped on Web.");
+  auto* hq_ao_check =
+      new wxCheckBox(box, wxID_ANY, "High-quality GTAO sampling (Native only)");
+  hq_ao_check->SetValue(project->GetRenderHighQualityAo());
+  hq_ao_check->SetToolTip(
+      "Uses HIGH half-res GTAO sampling and bilateral upsampling on native "
+      "builds; off by default for maximum FPS, and skipped on Web builds.");
+
   render_grid->Add(new wxStaticText(box, wxID_ANY, "Anti-aliasing:"), 0,
                    wxALIGN_CENTER_VERTICAL);
   render_grid->Add(aa_choice, 1, wxEXPAND);
@@ -621,6 +663,19 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
   render_grid->Add(scale_slider, 1, wxEXPAND);
   render_grid->Add(sharpness_lbl, 0, wxALIGN_CENTER_VERTICAL);
   render_grid->Add(sharpness_slider, 1, wxEXPAND);
+  render_grid->Add(new wxStaticText(box, wxID_ANY, "Lighting:"), 0,
+                   wxALIGN_CENTER_VERTICAL);
+  render_grid->Add(gi_check, 0, wxALIGN_CENTER_VERTICAL);
+  render_grid->AddSpacer(0);
+  render_grid->Add(proc_sky_check, 0, wxALIGN_CENTER_VERTICAL);
+  render_grid->AddSpacer(0);
+  render_grid->Add(bent_normals_check, 0, wxALIGN_CENTER_VERTICAL);
+  render_grid->AddSpacer(0);
+  render_grid->Add(contact_shadows_check, 0, wxALIGN_CENTER_VERTICAL);
+  render_grid->AddSpacer(0);
+  render_grid->Add(ssct_check, 0, wxALIGN_CENTER_VERTICAL);
+  render_grid->AddSpacer(0);
+  render_grid->Add(hq_ao_check, 0, wxALIGN_CENTER_VERTICAL);
   render_box->Add(render_grid, 1, wxEXPAND | wxALL, 8);
   root->Add(render_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
 
@@ -784,6 +839,12 @@ bool ShowReleaseBuildDialog(wxWindow* parent, EditorScene& scene,
                           100.0f);
   project->SetRenderFsrSharpness(
       static_cast<float>(sharpness_slider->GetValue()) / 100.0f);
+  project->SetRenderGiEnabled(gi_check->GetValue());
+  project->SetRenderProceduralSky(proc_sky_check->GetValue());
+  project->SetRenderAoBentNormals(bent_normals_check->GetValue());
+  project->SetRenderContactShadows(contact_shadows_check->GetValue());
+  project->SetRenderSsct(ssct_check->GetValue());
+  project->SetRenderHighQualityAo(hq_ao_check->GetValue());
   const bool build_crash_enabled = build_crash_cb->GetValue();
   project->SetCrashReportingEnabled(build_crash_enabled);
   const bool build_dsn_ok = project->SetCrashReportingSentryDsn(

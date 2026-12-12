@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "globals.h"
+#include "lighting/gi_baker.h"
 #include "properties/render_mesh.h"
 #include "scene/scene.h"
 
@@ -82,6 +83,9 @@ class FilamentRenderer {
   bool BakeProbesNow(filament::Engine* engine, GameScene& game,
                      int override_bounces, int override_capture_size,
                      RenderHost::LightProbeBakeResult* out, std::string* why);
+  bool BakeSceneGINow(filament::Engine* engine, GameScene& game,
+                      const std::string& save_path,
+                      RenderHost::GIBakeResult* out, std::string* why);
 
   RenderHost::RenderStats GetStats() const;
 
@@ -104,6 +108,7 @@ class FilamentRenderer {
     uint32_t revision = 0;    // RenderMesh revision this draw was built from
     bool skinned = false;
     bool transmissive = false;
+    bool lit = false;
     bool owns_material = true;
     bool batched = false;
     // Emissive radiance in nits (as uploaded to Filament); zero when the
@@ -112,10 +117,15 @@ class FilamentRenderer {
     bool in_scene = false;
     std::string render_texture;
   };
+  struct SharedMaterial {
+    int slot = 0;
+    filament::MaterialInstance* instance = nullptr;
+    bool lit = false;
+  };
   struct ProxyRecord {
     std::vector<DrawRecord> draws;
     // Owned material instances shared across spatially batched draws.
-    std::vector<std::pair<int, filament::MaterialInstance*>> shared_materials;
+    std::vector<SharedMaterial> shared_materials;
     // Owned GPU buffers built specifically for spatially batched static draws.
     std::vector<filament::VertexBuffer*> owned_vertex_buffers;
     std::vector<filament::IndexBuffer*> owned_index_buffers;
@@ -153,6 +163,13 @@ class FilamentRenderer {
   void SyncLights(filament::Engine* engine, GameScene& game);
   void SyncSkybox(filament::Engine* engine, const std::string& path,
                   float intensity);
+  void SyncProceduralSky(filament::Engine* engine, const glm::vec3& sun_dir,
+                         const glm::vec3& sun_color, float intensity);
+  void SyncGI(filament::Engine* engine, GameScene& game);
+  bool UploadGIGrid(filament::Engine* engine, const GIGridData& grid);
+  void ClearGIGrid();
+  void ApplyGIParameters(filament::MaterialInstance* instance) const;
+  void RefreshAllGIMaterials();
   // The room probe: a LightProbeVolume is captured into a cubemap, filtered
   // into reflections and irradiance, and becomes the scene's IndirectLight.
   void SyncProbe(filament::Engine* engine, GameScene& game);
@@ -182,6 +199,7 @@ class FilamentRenderer {
   filament::Material* sdf_ = nullptr;
   filament::Texture* white_ = nullptr;        // 1x1 white fallback
   filament::Texture* flat_normal_ = nullptr;  // 1x1 (0,0,1) normal fallback
+  filament::Texture* gi_dummy_3d_ = nullptr;  // 1x1x1 dummy 3D GI fallback
 
   std::unordered_map<uint64_t, MeshEntry> meshes_;
   std::unordered_map<uint64_t, TextureEntry> textures_;
@@ -201,7 +219,11 @@ class FilamentRenderer {
   std::string skybox_path_;
   bool skybox_synced_ = false;
   bool has_panorama_ibl_ = false;
+  bool procedural_sky_active_ = false;
+  glm::vec3 procedural_sky_sun_dir_ = glm::vec3(0.0f);
+  glm::vec3 procedural_sky_sun_color_ = glm::vec3(0.0f);
   float env_intensity_ = 0.0f;
+  float skybox_rotation_ = 0.0f;
   std::vector<std::pair<uint64_t, filament::IndirectLight*>>
       garbage_indirect_lights_;
   std::vector<std::pair<uint64_t, filament::Skybox*>> garbage_skyboxes_;
@@ -217,6 +239,7 @@ class FilamentRenderer {
   glm::vec3 sun_color_ = glm::vec3(0.0f);
   bool sun_shadows_ = false;
   bool sun_soft_shadows_ = false;
+  bool sun_contact_shadows_ = false;
   float shadow_distance_ = 0.0f;
   float shadow_bias_ = 0.0f;
   float shadow_normal_bias_ = 0.0f;
@@ -247,6 +270,18 @@ class FilamentRenderer {
   uint64_t probe_seen_revision_ = 0;
   uint64_t probe_change_frame_ = 0;  // when the revision last changed
   uint64_t probe_capture_frame_ = 0;
+
+  // Single 3D RGBA16F GI probe grid texture (rgb = indirect bounce, a = sky
+  // visibility). Synced once per map load (never re-baked during gameplay).
+  filament::Texture* gi_tex_ = nullptr;
+  glm::vec3 gi_bounds_min_ = glm::vec3(0.0f);
+  glm::vec3 gi_bounds_inv_size_ = glm::vec3(1.0f);
+  float gi_intensity_ = 1.25f;
+  float gi_sky_occlusion_ = 0.62f;
+  bool gi_active_ = false;
+  bool gi_synced_for_map_ = false;
+  std::string gi_map_key_;
+  uint64_t gi_baked_hash_ = 0;
 
   uint64_t frame_ = 0;
 };
