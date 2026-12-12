@@ -136,19 +136,29 @@ if (EMSCRIPTEN)
             "CXX_wasm32_unknown_emscripten=${CMAKE_CXX_COMPILER}"
             "AR_wasm32_unknown_emscripten=${CMAKE_AR}"
             "CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_LINKER=${CMAKE_C_COMPILER}")
-endif ()
-
-set(MERCURY_CARGO_DEPLOY_ARG "--unset=MACOSX_DEPLOYMENT_TARGET")
-if (APPLE AND NOT EMSCRIPTEN AND CMAKE_OSX_DEPLOYMENT_TARGET)
-    set(MERCURY_CARGO_DEPLOY_ARG
-            "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+elseif (APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+    # Keep MACOSX_DEPLOYMENT_TARGET unset so Cargo host proc-macros (such as
+    # phf_macros) build cleanly on fresh target directories, while passing
+    # -mmacosx-version-min via CFLAGS/CXXFLAGS so `cc`-compiled C/C++ objects
+    # (e.g. cxx.o) match CMAKE_OSX_DEPLOYMENT_TARGET.
+    set(MERCURY_CARGO_CFLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    if (DEFINED ENV{CFLAGS} AND NOT "$ENV{CFLAGS}" STREQUAL "")
+        set(MERCURY_CARGO_CFLAGS "$ENV{CFLAGS} ${MERCURY_CARGO_CFLAGS}")
+    endif ()
+    set(MERCURY_CARGO_CXXFLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    if (DEFINED ENV{CXXFLAGS} AND NOT "$ENV{CXXFLAGS}" STREQUAL "")
+        set(MERCURY_CARGO_CXXFLAGS "$ENV{CXXFLAGS} ${MERCURY_CARGO_CXXFLAGS}")
+    endif ()
+    list(APPEND MERCURY_CARGO_ENV
+            "CFLAGS=${MERCURY_CARGO_CFLAGS}"
+            "CXXFLAGS=${MERCURY_CARGO_CXXFLAGS}")
 endif ()
 
 add_custom_command(
         OUTPUT "${MERCURY_RUST_STATICLIB}"
         COMMAND "${CMAKE_COMMAND}" -E env
+                "--unset=MACOSX_DEPLOYMENT_TARGET"
                 "CARGO_TARGET_DIR=${MERCURY_CARGO_TARGET_DIR}"
-                "${MERCURY_CARGO_DEPLOY_ARG}"
                 ${MERCURY_CARGO_ENV}
                 "${CARGO_EXECUTABLE}" build ${MERCURY_CARGO_PROFILE_FLAG}
                 ${MERCURY_CARGO_TARGET_ARGS}
