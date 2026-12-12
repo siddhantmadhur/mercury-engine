@@ -437,3 +437,117 @@ func TestScrubHomeAndScrubEvent(t *testing.T) {
 		t.Errorf("context endpoint credentials not scrubbed: %q", ev.Contexts["cli"]["endpoint"])
 	}
 }
+
+func TestPolicyVersionUpgradeMigrationAndCustomizePrompt(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+
+	// Legacy v1 telemetry.json (prompted=true, enabled=true, no policy_version).
+	cfgDir := t.TempDir()
+	path := ConsentPath(cfgDir)
+	if err := os.WriteFile(path, []byte(`{"prompted": true, "enabled": true}`), 0o600); err != nil {
+		t.Fatalf("write legacy telemetry.json: %v", err)
+	}
+	ResetConsentCache()
+
+	loaded, err := LoadConsent(cfgDir)
+	if err != nil {
+		t.Fatalf("LoadConsent failed: %v", err)
+	}
+	if !loaded.NeedsPolicyAgreement() || loaded.PolicyVersion != 0 {
+		t.Fatalf("expected legacy v1 config to require policy v%d agreement, got %+v", CurrentPrivacyPolicyVersion, loaded)
+	}
+	if !loaded.CrashReports || !loaded.SessionHealth || loaded.PerformanceTraces || loaded.ProductUsage {
+		t.Fatalf("expected v1 migration to carry crash+session and keep traces+usage off, got %+v", loaded)
+	}
+	if loaded.EffectivePreferences().AnyEnabled() {
+		t.Fatalf("expected telemetry paused until policy v%d agreement, got %+v", CurrentPrivacyPolicyVersion, loaded.EffectivePreferences())
+	}
+
+	// Init with unagreed legacy config must remain disabled.
+	ok, err := Init(Options{ConfigDir: cfgDir, Transport: &mockTransport{}})
+	if err != nil || ok || Enabled() {
+		t.Fatalf("expected Init disabled while policy upgrade is pending: ok=%v err=%v", ok, err)
+	}
+
+	// Customize flow ("c"): Enter keeps prior Crash=Y, Session=Y; "y" enables Traces; Enter keeps Usage=N.
+	var stderr bytes.Buffer
+	st := PromptConsent(cfgDir, strings.NewReader("c\n\n\ny\n\n"), &stderr)
+	if st.PolicyVersion != CurrentPrivacyPolicyVersion || st.NeedsPolicyAgreement() {
+		t.Fatalf("expected policy_version=%d after customize, got %+v", CurrentPrivacyPolicyVersion, st)
+	}
+	if !st.CrashReports || !st.SessionHealth || !st.PerformanceTraces || st.ProductUsage {
+		t.Fatalf("unexpected customized preferences: %+v", st)
+	}
+	if !strings.Contains(stderr.String(), "Privacy Policy updated") {
+		t.Errorf("expected updated policy notice on stderr, got: %q", stderr.String())
+	}
+
+	// Once policy_version is current, Init activates with the chosen categories.
+	ok, err = Init(Options{ConfigDir: cfgDir, Transport: &mockTransport{}})
+	if err != nil || !ok || !Enabled() {
+		t.Fatalf("expected Init to activate after policy agreement: ok=%v err=%v", ok, err)
+	}
+	active := ActivePreferences()
+	if !active.CrashReports || !active.SessionHealth || !active.PerformanceTraces || active.ProductUsage {
+		t.Fatalf("unexpected ActivePreferences: %+v", active)
+	}
+}
+
+func TestGranularTracesOnlyAndTransactionScrubbing(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+	t.Setenv("MERCURY_TOKEN", "secret-cli-tok")
+
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		DSN: DefaultSentryDSN,
+		Preferences: Preferences{
+			PerformanceTraces: true,
+		},
+		PreferencesLoaded: true,
+		ConsentLoaded:     true,
+		TracesSampleRate:  1.0,
+		Transport:         tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init traces-only failed: ok=%v err=%v", ok, err)
+	}
+
+	// Crash reporting is OFF -> CaptureError must be dropped.
+	if id := CaptureError(errors.New("should be blocked"), nil); id != nil {
+		t.Fatalf("expected CaptureError blocked when CrashReports=false, got %v", *id)
+	}
+
+	// Performance traces are ON -> transaction is captured & scrubbed.
+	home, _ := os.UserHomeDir()
+	_, finish := StartCommandTransaction(context.Background(), "mercury build "+home+"/proj --token secret-cli-tok")
+	finish(nil)
+	Flush(time.Second)
+
+	events := tr.Events()
+	var foundTx *sentry.Event
+	for _, ev := range events {
+		if ev.Type == "transaction" {
+			foundTx = ev
+			break
+		}
+	}
+	if foundTx == nil {
+		t.Fatalf("expected a transaction event, got %d events: %+v", len(events), events)
+	}
+	if strings.Contains(foundTx.Transaction, "secret-cli-tok") {
+		t.Errorf("expected token scrubbed from transaction name: %q", foundTx.Transaction)
+	}
+	if home != "" && strings.Contains(foundTx.Transaction, home) {
+		t.Errorf("expected home dir scrubbed from transaction name: %q", foundTx.Transaction)
+	}
+}

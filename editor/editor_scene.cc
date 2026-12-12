@@ -11,6 +11,7 @@
 #include "debugger/crash_reporter.h"
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
+#include "debugger/sentry_reporting.h"
 #include "os/process.h"
 #include "project_scaffold.h"
 #include "properties/camera.h"
@@ -178,11 +179,19 @@ std::string EditorScene::MapDisplayName() const {
 // ---------------------------------------------------------------- Project ---
 
 bool EditorScene::OpenProject(const fs::path& mproj) {
+  Sentry::ScopedTransaction tx("editor.project.open", "project.open");
   std::string error;
-  auto project = Project::Load(mproj, &error);
-  if (!project) {
-    console_.Error("Could not open project: " + error);
-    return false;
+  std::shared_ptr<Project> project;
+  {
+    auto span = tx.StartChild("project.load", "Project::Load");
+    project = Project::Load(mproj, &error);
+    if (!project) {
+      span.SetStatus(Sentry::SpanStatus::kError);
+      tx.SetStatus(Sentry::SpanStatus::kError);
+      console_.Error("Could not open project: " + error);
+      return false;
+    }
+    span.SetStatus(Sentry::SpanStatus::kOk);
   }
   play_.Stop();
   release_.Cancel();
@@ -190,7 +199,11 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   SetProject(project);
   // Refresh the generated build/LSP files on every open. This never runs the
   // project's code and is safe before the trust decision.
-  EditorUI::ScaffoldProject(*project);
+  {
+    auto span = tx.StartChild("project.scaffold", "ScaffoldProject");
+    EditorUI::ScaffoldProject(*project);
+    span.SetStatus(Sentry::SpanStatus::kOk);
+  }
   if (EditorUI::HasLegacyProjectCMakeLists(project->GetRoot())) {
     console_.Warn(
         "Ignoring legacy CMakeLists.txt in the project root: Mercury now "
@@ -209,18 +222,39 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   settings_.Save();
   game_aspect_ = static_cast<float>(project->GetWindowWidth()) /
                  static_cast<float>(std::max(1, project->GetWindowHeight()));
-  LoadScriptSchema();
+  {
+    auto span = tx.StartChild("script_schema.load", "LoadScriptSchema");
+    LoadScriptSchema();
+    span.SetStatus(Sentry::SpanStatus::kOk);
+  }
   console_.Info("Opened project " + project->GetFile().string());
 
   selected_uid_ = 0;
   selected_asset_.clear();
   ++selection_revision_;
   const std::string main_map = project->GetMainMap();
-  if (main_map.empty() || !OpenMap(main_map)) {
-    NewMap("");
+  {
+    auto span = tx.StartChild("map.open", "OpenMainMap");
+    if (main_map.empty() || !OpenMap(main_map)) {
+      NewMap("");
+    }
+    span.SetStatus(Sentry::SpanStatus::kOk);
   }
   CrashReporter::SetContext(project->GetName(), map_path_);
   ++map_revision_;
+
+  const bool has_cpp = !project->GetBuildTarget().empty();
+  const std::string layout_ver = std::to_string(project->GetLayoutVersion());
+  tx.SetData("has_cpp_scripts", has_cpp);
+  tx.SetData("layout_version", static_cast<int64_t>(project->GetLayoutVersion()));
+  tx.SetTag("vcs_backend", settings_.vcs_backend);
+  tx.SetStatus(Sentry::SpanStatus::kOk);
+  tx.Finish();
+  Sentry::RecordUsageCount(
+      "mercury.editor.project.opened", 1,
+      {{"has_cpp", has_cpp ? "true" : "false"},
+       {"vcs_backend", settings_.vcs_backend},
+       {"layout_version", layout_ver}});
   return true;
 }
 
@@ -353,6 +387,7 @@ void EditorScene::RefreshScriptSchemaIfChanged() {
 bool EditorScene::OpenMap(const std::string& res_path) {
   auto project = GetProject();
   if (!project) return false;
+  Sentry::ScopedTransaction tx("editor.map.open", "map.load");
   CrashReporter::SetContext(project->GetName(), res_path);
   Map loaded;
   std::string error;
@@ -364,10 +399,12 @@ bool EditorScene::OpenMap(const std::string& res_path) {
       loaded = Map{};
       std::string fallback_error;
       if (!loaded.Load(project->Resolve(res_path), &fallback_error)) {
+        tx.SetStatus(Sentry::SpanStatus::kError);
         console_.Error("Could not open map: " + fallback_error);
         return false;
       }
     } else {
+      tx.SetStatus(Sentry::SpanStatus::kError);
       console_.Error("Could not open map: " + error);
       return false;
     }
@@ -390,6 +427,12 @@ bool EditorScene::OpenMap(const std::string& res_path) {
   ++selection_revision_;
   ++map_revision_;
   ++hierarchy_revision_;
+
+  int64_t node_count = 0;
+  map_.Visit([&](const MapNode&) { ++node_count; });
+  tx.SetData("node_count", node_count);
+  tx.SetData("view_2d", view_2d_);
+  tx.SetStatus(Sentry::SpanStatus::kOk);
   return true;
 }
 
@@ -422,10 +465,12 @@ bool EditorScene::SaveMap() {
   auto project = GetProject();
   if (!project) return false;
   if (map_path_.empty()) return false;
+  Sentry::ScopedTransaction tx("editor.map.save", "map.save");
   auto type_of = [this](const std::string& path) {
     return Assets().TypeOf(path);
   };
   if (!map_.Save(project->Resolve(map_path_), type_of)) {
+    tx.SetStatus(Sentry::SpanStatus::kError);
     console_.Error("Could not save " + map_path_);
     return false;
   }
@@ -436,6 +481,12 @@ bool EditorScene::SaveMap() {
   dirty_ = false;
   console_.Info("Saved " + map_path_);
   ++map_revision_;
+  int64_t node_count = 0;
+  map_.Visit([&](const MapNode&) { ++node_count; });
+  tx.SetData("node_count", node_count);
+  tx.SetStatus(Sentry::SpanStatus::kOk);
+  tx.Finish();
+  Sentry::RecordUsageCount("mercury.editor.map.saved", 1);
   return true;
 }
 
@@ -643,10 +694,12 @@ void EditorScene::ImportModel(const std::string& res_path) {
 }
 
 void EditorScene::FinishModelImport() {
+  Sentry::ScopedTransaction tx("editor.model.import", "asset.import");
   const std::string res_path = std::move(pending_import_);
   pending_import_.clear();
   auto model = GetModelAsset(res_path);
   if (!model) {
+    tx.SetStatus(Sentry::SpanStatus::kError);
     console_.Error("Could not import " + res_path);
     return;
   }
@@ -662,6 +715,8 @@ void EditorScene::FinishModelImport() {
                                                        std::to_string(count));
   }
   if (parts.empty()) {
+    tx.SetStatus(Sentry::SpanStatus::kOk);
+    tx.SetData("part_count", static_cast<int64_t>(0));
     console_.Warn(res_path + " has nothing to import");
     return;
   }
@@ -680,6 +735,10 @@ void EditorScene::FinishModelImport() {
   Select(parent);
   MarkChanged();
   ++hierarchy_revision_;
+  tx.SetData("part_count", static_cast<int64_t>(parts.size()));
+  tx.SetStatus(Sentry::SpanStatus::kOk);
+  tx.Finish();
+  Sentry::RecordUsageCount("mercury.editor.model.imported", 1);
   console_.Info("Imported " + std::to_string(parts.size()) + " objects from " +
                 res_path);
 }
@@ -799,6 +858,9 @@ MapNode* EditorScene::CreatePreset(MapNode* parent, Preset preset) {
   Select(node);
   MarkChanged();
   ++hierarchy_revision_;
+  Sentry::RecordUsageCount(
+      "mercury.editor.preset.created", 1,
+      {{"preset", kNames[static_cast<int>(preset)]}});
   return node;
 }
 
@@ -869,6 +931,8 @@ void EditorScene::CreateAsset(const fs::path& dir, const std::string& type) {
   fs::create_directories(dir, ec);
   if (Templates::CreateAsset(file, type)) {
     SelectAsset(project->ToResPath(file));
+    Sentry::RecordUsageCount("mercury.editor.asset.created", 1,
+                             {{"asset_type", type}});
   } else {
     console_.Error("Could not create " + file.string());
   }
@@ -926,6 +990,8 @@ bool EditorScene::CreateScript(Templates::ScriptKind kind,
                   ". Build to add it to the Add Component menu.");
   }
   StartScriptReconfigure();
+  Sentry::RecordUsageCount("mercury.editor.script.created", 1,
+                           {{"script_kind", Templates::ScriptKindName(kind)}});
 
   if (open_after_create) OpenScriptFile(file);
   return true;
@@ -1103,6 +1169,8 @@ bool EditorScene::BuildGame(const std::string& output_str,
 }
 
 void EditorScene::OpenInUIBuilder(const std::string& res_path) {
+  Sentry::RecordUsageCount("mercury.editor.tool.opened", 1,
+                           {{"tool", "ui_builder"}});
   if (ui_builder_.IsOpen() && ui_builder_.path() == res_path) {
     if (!settings_.show_ui_builder) {
       settings_.show_ui_builder = true;
@@ -1122,6 +1190,8 @@ void EditorScene::OpenInUIBuilder(const std::string& res_path) {
 }
 
 void EditorScene::OpenInInputActions(const std::string& res_path) {
+  Sentry::RecordUsageCount("mercury.editor.tool.opened", 1,
+                           {{"tool", "input_actions"}});
   if (input_actions_.path() != res_path) {
     if (input_actions_.IsDirty()) input_actions_.Save();
     if (!input_actions_.Open(res_path)) return;
@@ -1134,6 +1204,8 @@ void EditorScene::OpenInInputActions(const std::string& res_path) {
 }
 
 void EditorScene::OpenInAnimator(const std::string& res_path) {
+  Sentry::RecordUsageCount("mercury.editor.tool.opened", 1,
+                           {{"tool", "animator"}});
   if (animator_.path() != res_path) {
     if (animator_.IsDirty()) animator_.Save();
     if (!animator_.Open(res_path)) return;

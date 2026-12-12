@@ -125,12 +125,17 @@ class RpcPrefsSmokeApp : public wxApp {
                                  scene_->Settings().rpc_port == 49152 &&
                                  scene_->Settings().rpc_ephemeral &&
                                  scene_->Settings().rpc_allow_edits &&
+                                 !scene_->Settings().telemetry_crash_reports &&
+                                 !scene_->Settings().telemetry_session_health &&
+                                 !scene_->Settings().telemetry_performance_traces &&
+                                 !scene_->Settings().telemetry_product_usage &&
+                                 scene_->Settings().privacy_policy_version == 0 &&
 #if defined(__APPLE__)
                                  !scene_->Settings().show_metal_hud &&
 #endif
                                  scene_->Settings().console_text_scale == 100;
     if (!cancel_is_clean) {
-      wxPrintf("FAIL: Cancel applied RPC settings\n");
+      wxPrintf("FAIL: Cancel applied RPC or telemetry settings\n");
       exit_code_ = 1;
     }
 
@@ -139,6 +144,11 @@ class RpcPrefsSmokeApp : public wxApp {
     const EditorSettings& settings = scene_->Settings();
     if (!settings.rpc_enabled || settings.rpc_port != 50153 ||
         !settings.rpc_ephemeral || settings.rpc_allow_edits ||
+        !settings.telemetry_crash_reports ||
+        settings.telemetry_session_health ||
+        !settings.telemetry_performance_traces ||
+        settings.telemetry_product_usage ||
+        settings.privacy_policy_version != Sentry::kCurrentPrivacyPolicyVersion ||
         settings.console_text_scale != 160
 #if defined(__APPLE__)
         || !settings.show_metal_hud
@@ -169,13 +179,26 @@ class RpcPrefsSmokeApp : public wxApp {
     }
     if (notebook->GetPageCount() != 4) {
       wxPrintf(
-          "FAIL: expected General, CLI / gRPC, Updates, and Crash Reporting "
-          "tabs\n");
+          "FAIL: expected General, CLI / gRPC, Updates, and Privacy & "
+          "Telemetry tabs\n");
       exit_code_ = 1;
     }
-    if (!FindNamed<wxCheckBox>(dialog, "editor_error_reporting")) {
-      wxPrintf("FAIL: the editor error reporting checkbox is missing\n");
+    auto* crash_cb =
+        FindNamed<wxCheckBox>(dialog, "editor_telemetry_crash_reports");
+    auto* session_cb =
+        FindNamed<wxCheckBox>(dialog, "editor_telemetry_session_health");
+    auto* traces_cb =
+        FindNamed<wxCheckBox>(dialog, "editor_telemetry_performance_traces");
+    auto* usage_cb =
+        FindNamed<wxCheckBox>(dialog, "editor_telemetry_product_usage");
+    if (!crash_cb || !session_cb || !traces_cb || !usage_cb) {
+      wxPrintf("FAIL: one or more editor telemetry checkboxes are missing\n");
       exit_code_ = 1;
+    } else {
+      crash_cb->SetValue(true);
+      session_cb->SetValue(false);
+      traces_cb->SetValue(true);
+      usage_cb->SetValue(false);
     }
     auto* console_scale = FindNamed<wxSlider>(dialog, "console_text_scale");
     if (!console_scale) {

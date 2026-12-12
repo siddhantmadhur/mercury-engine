@@ -380,7 +380,7 @@ void RecordBreadcrumb(std::string_view message) {
     auto& slot = s.crumbs[idx % kMaxBreadcrumbs];
     CopyFixed(slot.data(), slot.size(), message);
   }
-  if (Sentry::IsInitialized() && Sentry::HasConsent()) {
+  if (Sentry::IsInitialized() && Sentry::CrashReportsEnabled()) {
     Sentry::AddBreadcrumb("mercury", message);
   }
 }

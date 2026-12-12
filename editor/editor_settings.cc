@@ -94,6 +94,32 @@ void EditorSettings::Load() {
         editor->properties.GetBool("error_reporting_enabled", false);
     error_reporting_prompted =
         editor->properties.GetBool("error_reporting_prompted", false);
+    privacy_policy_version = static_cast<int>(
+        std::max<int64_t>(0, editor->properties.GetInt("privacy_policy_version", 0)));
+    const bool has_granular_telemetry =
+        editor->properties.Get("telemetry_crash_reports") != nullptr ||
+        editor->properties.Get("telemetry_session_health") != nullptr ||
+        editor->properties.Get("telemetry_performance_traces") != nullptr ||
+        editor->properties.Get("telemetry_product_usage") != nullptr;
+    if (has_granular_telemetry) {
+      telemetry_crash_reports =
+          editor->properties.GetBool("telemetry_crash_reports", false);
+      telemetry_session_health =
+          editor->properties.GetBool("telemetry_session_health", false);
+      telemetry_performance_traces =
+          editor->properties.GetBool("telemetry_performance_traces", false);
+      telemetry_product_usage =
+          editor->properties.GetBool("telemetry_product_usage", false);
+    } else {
+      // Legacy v1 config migration: carry forward crash/session preference for
+      // pre-filling the v2 re-consent dialog while keeping new categories off
+      // and leaving privacy_policy_version = 0 so sending stays paused until
+      // the user agrees to the updated Privacy Policy.
+      telemetry_crash_reports = error_reporting_enabled;
+      telemetry_session_health = error_reporting_enabled;
+      telemetry_performance_traces = false;
+      telemetry_product_usage = false;
+    }
   }
   if (auto windows = document.Find("windows")) {
     show_hierarchy = windows->properties.GetBool("hierarchy", true);
@@ -219,8 +245,15 @@ bool EditorSettings::Save() const {
   editor.Set("rpc_port", static_cast<int64_t>(rpc_port));
   editor.Set("rpc_ephemeral", rpc_ephemeral);
   editor.Set("rpc_allow_edits", rpc_allow_edits);
-  editor.Set("error_reporting_enabled", error_reporting_enabled);
-  editor.Set("error_reporting_prompted", error_reporting_prompted);
+  editor.Set("telemetry_crash_reports", telemetry_crash_reports);
+  editor.Set("telemetry_session_health", telemetry_session_health);
+  editor.Set("telemetry_performance_traces", telemetry_performance_traces);
+  editor.Set("telemetry_product_usage", telemetry_product_usage);
+  editor.Set("privacy_policy_version",
+             static_cast<int64_t>(std::max(0, privacy_policy_version)));
+  editor.Set("error_reporting_enabled", AnyTelemetryEnabled());
+  editor.Set("error_reporting_prompted",
+             error_reporting_prompted || privacy_policy_version > 0);
   mtext::Array projects;
   for (const auto& path : recent_projects) projects.emplace_back(path);
   document.Add("recent").properties.Set("projects", projects);
@@ -287,6 +320,19 @@ bool EditorSettings::Save() const {
   updates.Set("interval_hours", static_cast<int64_t>(std::clamp(
                                     update_check_interval_hours, 1, 168)));
   return mtext::SaveFile(ConfigDir() / "editor.cfg", document);
+}
+
+Sentry::TelemetryPreferences EditorSettings::EffectiveTelemetryPreferences()
+    const {
+  if (NeedsPrivacyPolicyAgreement()) {
+    return {};
+  }
+  Sentry::TelemetryPreferences prefs;
+  prefs.crash_reports = telemetry_crash_reports;
+  prefs.session_health = telemetry_session_health;
+  prefs.performance_traces = telemetry_performance_traces;
+  prefs.product_usage = telemetry_product_usage;
+  return prefs;
 }
 
 void EditorSettings::AddRecentProject(const fs::path& mproj) {

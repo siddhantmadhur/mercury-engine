@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -15,6 +16,8 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
 #include <sentry.h>
@@ -41,6 +44,31 @@ std::atomic<bool>& ConsentFlag() {
   return flag;
 }
 
+std::atomic<bool>& CrashReportsFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
+std::atomic<bool>& SessionHealthFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
+std::atomic<bool>& PerformanceTracesFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
+std::atomic<bool>& ProductUsageFlag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+
+std::atomic<double>& TracesSampleRateAtomic() {
+  static std::atomic<double> rate{kDefaultTracesSampleRate};
+  return rate;
+}
+
 std::atomic<bool>& SessionActiveFlag() {
   static std::atomic<bool> flag{false};
   return flag;
@@ -49,6 +77,38 @@ std::atomic<bool>& SessionActiveFlag() {
 std::atomic<bool>& SuppressNextCrashFlag() {
   static std::atomic<bool> flag{false};
   return flag;
+}
+
+void StorePreferenceFlags(const TelemetryPreferences& prefs) {
+  CrashReportsFlag().store(prefs.crash_reports, std::memory_order_release);
+  SessionHealthFlag().store(prefs.session_health, std::memory_order_release);
+  PerformanceTracesFlag().store(prefs.performance_traces,
+                                std::memory_order_release);
+  ProductUsageFlag().store(prefs.product_usage, std::memory_order_release);
+  ConsentFlag().store(prefs.AnyEnabled(), std::memory_order_release);
+}
+
+TelemetryPreferences LoadPreferenceFlags() {
+  TelemetryPreferences prefs;
+  prefs.crash_reports = CrashReportsFlag().load(std::memory_order_acquire);
+  prefs.session_health = SessionHealthFlag().load(std::memory_order_acquire);
+  prefs.performance_traces =
+      PerformanceTracesFlag().load(std::memory_order_acquire);
+  prefs.product_usage = ProductUsageFlag().load(std::memory_order_acquire);
+  return prefs;
+}
+
+TelemetryPreferences EffectiveConfigPreferences(const Config& config) {
+  if (config.preferences.AnyEnabled()) {
+    return config.preferences;
+  }
+  if (config.consent_given) {
+    TelemetryPreferences legacy;
+    legacy.crash_reports = true;
+    legacy.session_health = true;
+    return legacy;
+  }
+  return {};
 }
 
 struct StoredState {
@@ -221,6 +281,49 @@ void ScrubStringField(sentry_value_t obj, const char* key) {
   }
 }
 
+int CollectStringKeysCallback(const char* key, sentry_value_t value, void* ud) {
+  if (!key) return 0;
+  if (sentry_value_get_type(value) == SENTRY_VALUE_TYPE_STRING) {
+    auto* keys = static_cast<std::vector<std::string>*>(ud);
+    keys->emplace_back(key);
+  }
+  return 0;
+}
+
+void ScrubObjectStringValues(sentry_value_t obj) {
+  if (sentry_value_get_type(obj) != SENTRY_VALUE_TYPE_OBJECT ||
+      sentry_value_is_frozen(obj)) {
+    return;
+  }
+  std::vector<std::string> keys;
+  sentry_value_foreach_key_value(obj, &CollectStringKeysCallback, &keys);
+  for (const std::string& key : keys) {
+    ScrubStringField(obj, key.c_str());
+  }
+}
+
+int CollectObjectKeysCallback(const char* key, sentry_value_t value, void* ud) {
+  if (!key) return 0;
+  if (sentry_value_get_type(value) == SENTRY_VALUE_TYPE_OBJECT) {
+    auto* keys = static_cast<std::vector<std::string>*>(ud);
+    keys->emplace_back(key);
+  }
+  return 0;
+}
+
+void ScrubMetricAttributes(sentry_value_t attrs) {
+  if (sentry_value_get_type(attrs) != SENTRY_VALUE_TYPE_OBJECT ||
+      sentry_value_is_frozen(attrs)) {
+    return;
+  }
+  std::vector<std::string> keys;
+  sentry_value_foreach_key_value(attrs, &CollectObjectKeysCallback, &keys);
+  for (const std::string& key : keys) {
+    sentry_value_t entry = sentry_value_get_by_key(attrs, key.c_str());
+    ScrubStringField(entry, "value");
+  }
+}
+
 struct CloneObjectCtx {
   sentry_value_t dst;
   const char* skip_key1 = nullptr;
@@ -326,6 +429,10 @@ void ScrubDebugMetaImages(sentry_value_t event) {
 
 sentry_value_t BeforeSendHook(sentry_value_t event, sentry_hint_t* /*hint*/,
                               void* /*user_data*/) {
+  if (!CrashReportsFlag().load(std::memory_order_acquire)) {
+    sentry_value_decref(event);
+    return sentry_value_new_null();
+  }
   if (sentry_value_get_type(event) != SENTRY_VALUE_TYPE_OBJECT) return event;
 
   if (SuppressNextCrashFlag().load(std::memory_order_acquire)) {
@@ -367,13 +474,88 @@ sentry_value_t BeforeSendHook(sentry_value_t event, sentry_hint_t* /*hint*/,
   return event;
 }
 
-bool StartSdkLocked() {
+double TracesSamplerHook(const sentry_transaction_context_t* /*tx_ctx*/,
+                         sentry_value_t /*custom_sampling_ctx*/,
+                         const int* /*parent_sampled*/, void* /*user_data*/) {
+  if (!PerformanceTracesFlag().load(std::memory_order_acquire)) {
+    return 0.0;
+  }
+  return TracesSampleRateAtomic().load(std::memory_order_acquire);
+}
+
+sentry_value_t BeforeTransactionHook(sentry_value_t tx, void* /*user_data*/) {
+  if (!PerformanceTracesFlag().load(std::memory_order_acquire)) {
+    sentry_value_decref(tx);
+    return sentry_value_new_null();
+  }
+  if (sentry_value_get_type(tx) != SENTRY_VALUE_TYPE_OBJECT) return tx;
+
+  ScrubStringField(tx, "transaction");
+  ScrubObjectStringValues(sentry_value_get_by_key(tx, "tags"));
+
+  sentry_value_t spans = sentry_value_get_by_key(tx, "spans");
+  if (sentry_value_get_type(spans) == SENTRY_VALUE_TYPE_LIST) {
+    const size_t count = sentry_value_get_length(spans);
+    for (size_t i = 0; i < count; ++i) {
+      sentry_value_t span = sentry_value_get_by_index(spans, i);
+      if (sentry_value_get_type(span) != SENTRY_VALUE_TYPE_OBJECT) continue;
+      ScrubStringField(span, "description");
+      ScrubObjectStringValues(sentry_value_get_by_key(span, "tags"));
+      ScrubObjectStringValues(sentry_value_get_by_key(span, "data"));
+    }
+  }
+  return tx;
+}
+
+sentry_value_t BeforeSendMetricHook(sentry_value_t metric,
+                                    void* /*user_data*/) {
+  if (!ProductUsageFlag().load(std::memory_order_acquire)) {
+    sentry_value_decref(metric);
+    return sentry_value_new_null();
+  }
+  if (sentry_value_get_type(metric) != SENTRY_VALUE_TYPE_OBJECT) return metric;
+
+  ScrubMetricAttributes(sentry_value_get_by_key(metric, "attributes"));
+  return metric;
+}
+
+sentry_span_status_t ToSentrySpanStatus(SpanStatus status) {
+  switch (status) {
+    case SpanStatus::kOk:
+      return SENTRY_SPAN_STATUS_OK;
+    case SpanStatus::kError:
+      return SENTRY_SPAN_STATUS_INTERNAL_ERROR;
+    case SpanStatus::kCancelled:
+      return SENTRY_SPAN_STATUS_CANCELLED;
+    case SpanStatus::kUnknown:
+      return SENTRY_SPAN_STATUS_UNKNOWN;
+  }
+  return SENTRY_SPAN_STATUS_UNKNOWN;
+}
+
+sentry_value_t BuildMetricAttributes(std::initializer_list<MetricAttr> attrs) {
+  if (attrs.size() == 0) return sentry_value_new_null();
+  sentry_value_t obj = sentry_value_new_object();
+  for (const MetricAttr& attr : attrs) {
+    if (attr.key.empty()) continue;
+    const std::string key(attr.key);
+    const std::string scrubbed = ScrubHomePath(attr.value);
+    sentry_value_set_by_key(
+        obj, key.c_str(),
+        sentry_value_new_attribute(
+            sentry_value_new_string_n(scrubbed.data(), scrubbed.size()),
+            nullptr));
+  }
+  return obj;
+}
+
+bool StartSdkLocked(const TelemetryPreferences& prefs) {
   if (InitializedFlag().load(std::memory_order_acquire)) {
     return true;
   }
   auto& st = State();
-  if (!st.has_config || IsDisabledByEnv()) {
-    ConsentFlag().store(false, std::memory_order_release);
+  if (!st.has_config || IsDisabledByEnv() || !prefs.AnyEnabled()) {
+    StorePreferenceFlags({});
     return false;
   }
 
@@ -383,11 +565,14 @@ bool StartSdkLocked() {
     if (!trimmed.empty()) effective_dsn = trimmed;
   }
   if (effective_dsn.empty() || !IsValidDsn(effective_dsn)) {
-    ConsentFlag().store(false, std::memory_order_release);
+    StorePreferenceFlags({});
     return false;
   }
 
   UpdateHomeCache();
+  TracesSampleRateAtomic().store(
+      ResolveTracesSampleRate(st.config.traces_sample_rate),
+      std::memory_order_release);
 
   sentry_options_t* options = sentry_options_new();
   if (!options) return false;
@@ -407,25 +592,32 @@ bool StartSdkLocked() {
                                      st.config.database_path.string().c_str());
   }
 
-  // Strictly opt-in error reporting and basic anonymous telemetry:
-  // - Require explicit user consent (never call sentry_init until consent is
-  //   granted, preventing background threads and pre-revocation uploads).
-  // - Keep performance tracing disabled.
-  // - Register BeforeSendHook without OnCrashHook so sentry-native's inproc
-  //   backend invokes BeforeSendHook on ALL native crashes.
+  // Strictly opt-in granular telemetry:
+  // - Require explicit user consent (never call sentry_init until at least one
+  //   category is enabled, preventing background threads and uploads).
+  // - Register BeforeSendHook (without OnCrashHook so inproc crashes also go
+  //   through BeforeSendHook and honor crash_reports), TracesSamplerHook +
+  //   BeforeTransactionHook (honoring performance_traces), and
+  //   BeforeSendMetricHook (honoring product_usage).
   sentry_options_set_require_user_consent(options, 1);
   sentry_options_set_auto_session_tracking(options, 0);
-  sentry_options_set_traces_sample_rate(options, 0.0);
+  sentry_options_set_traces_sampler(options, &TracesSamplerHook, nullptr);
   sentry_options_set_attach_stacktrace(options, 1);
   sentry_options_set_shutdown_timeout(options, kShutdownTimeoutMs);
   sentry_options_set_before_send(options, &BeforeSendHook, nullptr);
+  sentry_options_set_before_transaction(options, &BeforeTransactionHook,
+                                        nullptr);
+  sentry_options_set_before_send_metric(options, &BeforeSendMetricHook,
+                                        nullptr);
   SuppressNextCrashFlag().store(false, std::memory_order_release);
 
   const bool debug = st.config.debug || IsTruthyEnv("MERCURY_SENTRY_DEBUG");
   sentry_options_set_debug(options, debug ? 1 : 0);
 
+  StorePreferenceFlags(prefs);
+
   if (sentry_init(options) != 0) {
-    ConsentFlag().store(false, std::memory_order_release);
+    StorePreferenceFlags({});
     return false;
   }
 
@@ -435,8 +627,8 @@ bool StartSdkLocked() {
 
   InitializedFlag().store(true, std::memory_order_release);
   sentry_user_consent_give();
-  ConsentFlag().store(true, std::memory_order_release);
-  if (!SessionActiveFlag().exchange(true, std::memory_order_acq_rel)) {
+  if (prefs.session_health &&
+      !SessionActiveFlag().exchange(true, std::memory_order_acq_rel)) {
     sentry_start_session();
   }
 
@@ -461,7 +653,7 @@ void ShutdownSdkLocked(bool end_session) {
       end_session) {
     sentry_end_session();
   }
-  ConsentFlag().store(false, std::memory_order_release);
+  StorePreferenceFlags({});
   sentry_close();
 }
 
@@ -594,6 +786,22 @@ std::string ResolveEnvironment(std::string_view explicit_env,
   return "production";
 }
 
+double ResolveTracesSampleRate(double configured_rate) {
+  double rate = std::isfinite(configured_rate) ? configured_rate
+                                               : kDefaultTracesSampleRate;
+  if (const char* raw = std::getenv("MERCURY_SENTRY_TRACES_SAMPLE_RATE")) {
+    const std::string trimmed = Trim(raw);
+    if (!trimmed.empty()) {
+      char* end = nullptr;
+      const double parsed = std::strtod(trimmed.c_str(), &end);
+      if (end != trimmed.c_str() && *end == '\0' && std::isfinite(parsed)) {
+        rate = parsed;
+      }
+    }
+  }
+  return std::clamp(rate, 0.0, 1.0);
+}
+
 void RefreshHomeDirCache() { UpdateHomeCache(); }
 
 std::string ScrubHomePath(std::string_view input,
@@ -699,7 +907,7 @@ bool Init(const Config& config) {
   UpdateHomeCache();
 
   if (IsDisabledByEnv()) {
-    ConsentFlag().store(false, std::memory_order_release);
+    StorePreferenceFlags({});
     State().has_config = false;
     return false;
   }
@@ -710,7 +918,7 @@ bool Init(const Config& config) {
     if (!trimmed.empty()) effective_dsn = trimmed;
   }
   if (effective_dsn.empty() || !IsValidDsn(effective_dsn)) {
-    ConsentFlag().store(false, std::memory_order_release);
+    StorePreferenceFlags({});
     State().has_config = false;
     return false;
   }
@@ -718,45 +926,77 @@ bool Init(const Config& config) {
   State().config = config;
   State().has_config = true;
 
-  if (!config.consent_given) {
-    ConsentFlag().store(false, std::memory_order_release);
+  const TelemetryPreferences prefs = EffectiveConfigPreferences(config);
+  if (!prefs.AnyEnabled()) {
+    StorePreferenceFlags({});
     return false;
   }
 
-  return StartSdkLocked();
+  return StartSdkLocked(prefs);
 #else
   (void)config;
   return false;
 #endif
 }
 
-void SetConsent(bool allowed) {
+void SetPreferences(const TelemetryPreferences& prefs) {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   std::lock_guard lock(StateMutex());
-  if (allowed) {
-    if (IsDisabledByEnv()) {
-      ConsentFlag().store(false, std::memory_order_release);
-      return;
-    }
-    if (!InitializedFlag().load(std::memory_order_acquire)) {
-      (void)StartSdkLocked();
-      return;
-    }
-    sentry_user_consent_give();
-    ConsentFlag().store(true, std::memory_order_release);
-    if (!SessionActiveFlag().exchange(true, std::memory_order_acq_rel)) {
-      sentry_start_session();
-    }
-  } else {
-    ConsentFlag().store(false, std::memory_order_release);
+  if (!prefs.AnyEnabled() || IsDisabledByEnv()) {
+    StorePreferenceFlags({});
     if (InitializedFlag().load(std::memory_order_acquire)) {
       sentry_user_consent_revoke();
       ShutdownSdkLocked(/*end_session=*/false);
     }
+    return;
+  }
+
+  if (!InitializedFlag().load(std::memory_order_acquire)) {
+    (void)StartSdkLocked(prefs);
+    return;
+  }
+
+  StorePreferenceFlags(prefs);
+  sentry_user_consent_give();
+  if (prefs.session_health) {
+    if (!SessionActiveFlag().exchange(true, std::memory_order_acq_rel)) {
+      sentry_start_session();
+    }
+  } else {
+    if (SessionActiveFlag().exchange(false, std::memory_order_acq_rel)) {
+      sentry_end_session();
+    }
   }
 #else
-  (void)allowed;
+  (void)prefs;
 #endif
+}
+
+TelemetryPreferences GetPreferences() { return LoadPreferenceFlags(); }
+
+bool CrashReportsEnabled() {
+  return CrashReportsFlag().load(std::memory_order_acquire);
+}
+
+bool SessionHealthEnabled() {
+  return SessionHealthFlag().load(std::memory_order_acquire);
+}
+
+bool PerformanceTracesEnabled() {
+  return PerformanceTracesFlag().load(std::memory_order_acquire);
+}
+
+bool ProductUsageEnabled() {
+  return ProductUsageFlag().load(std::memory_order_acquire);
+}
+
+void SetConsent(bool allowed) {
+  TelemetryPreferences prefs;
+  if (allowed) {
+    prefs.crash_reports = true;
+    prefs.session_health = true;
+  }
+  SetPreferences(prefs);
 }
 
 bool HasConsent() { return ConsentFlag().load(std::memory_order_acquire); }
@@ -782,7 +1022,7 @@ void SetTag(std::string_view key, std::string_view value) {
 void AddBreadcrumb(std::string_view category, std::string_view message) {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   if (!InitializedFlag().load(std::memory_order_acquire) ||
-      !ConsentFlag().load(std::memory_order_acquire) || message.empty()) {
+      !CrashReportsFlag().load(std::memory_order_acquire) || message.empty()) {
     return;
   }
   const std::string scrubbed = ScrubHomePath(message);
@@ -803,7 +1043,7 @@ void AddBreadcrumb(std::string_view category, std::string_view message) {
 bool CaptureError(std::string_view logger, std::string_view message) {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   if (!InitializedFlag().load(std::memory_order_acquire) ||
-      !ConsentFlag().load(std::memory_order_acquire) || message.empty()) {
+      !CrashReportsFlag().load(std::memory_order_acquire) || message.empty()) {
     return false;
   }
   const std::string scrubbed = ScrubHomePath(message);
@@ -823,7 +1063,7 @@ bool CaptureError(std::string_view logger, std::string_view message) {
 void EndSessionCrashed() {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   if (!InitializedFlag().load(std::memory_order_acquire) ||
-      !ConsentFlag().load(std::memory_order_acquire)) {
+      !SessionHealthFlag().load(std::memory_order_acquire)) {
     return;
   }
   if (SessionActiveFlag().exchange(false, std::memory_order_acq_rel)) {
@@ -834,6 +1074,353 @@ void EndSessionCrashed() {
 
 void SuppressNextSignalCrash() {
   SuppressNextCrashFlag().store(true, std::memory_order_release);
+}
+
+// ---- ScopedSpan ----
+
+ScopedSpan::~ScopedSpan() { Finish(); }
+
+ScopedSpan::ScopedSpan(ScopedSpan&& other) noexcept
+    : handle_(std::exchange(other.handle_, nullptr)) {}
+
+ScopedSpan& ScopedSpan::operator=(ScopedSpan&& other) noexcept {
+  if (this != &other) {
+    Finish();
+    handle_ = std::exchange(other.handle_, nullptr);
+  }
+  return *this;
+}
+
+void ScopedSpan::SetTag(std::string_view key, std::string_view value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  const std::string scrubbed = ScrubHomePath(value);
+  sentry_span_set_tag_n(static_cast<sentry_span_t*>(handle_), key.data(),
+                        key.size(), scrubbed.data(), scrubbed.size());
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedSpan::SetData(std::string_view key, std::string_view value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  const std::string scrubbed = ScrubHomePath(value);
+  sentry_span_set_data_n(
+      static_cast<sentry_span_t*>(handle_), key.data(), key.size(),
+      sentry_value_new_string_n(scrubbed.data(), scrubbed.size()));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedSpan::SetData(std::string_view key, int64_t value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  sentry_span_set_data_n(static_cast<sentry_span_t*>(handle_), key.data(),
+                         key.size(), sentry_value_new_int64(value));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedSpan::SetData(std::string_view key, double value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  sentry_span_set_data_n(static_cast<sentry_span_t*>(handle_), key.data(),
+                         key.size(), sentry_value_new_double(value));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedSpan::SetData(std::string_view key, bool value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  sentry_span_set_data_n(static_cast<sentry_span_t*>(handle_), key.data(),
+                         key.size(), sentry_value_new_bool(value ? 1 : 0));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedSpan::SetStatus(SpanStatus status) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_) return;
+  sentry_span_set_status(static_cast<sentry_span_t*>(handle_),
+                         ToSentrySpanStatus(status));
+#else
+  (void)status;
+#endif
+}
+
+ScopedSpan ScopedSpan::StartChild(std::string_view op,
+                                  std::string_view description) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || !InitializedFlag().load(std::memory_order_acquire) ||
+      !PerformanceTracesFlag().load(std::memory_order_acquire)) {
+    return {};
+  }
+  const std::string scrubbed = ScrubHomePath(description);
+  sentry_span_t* child = sentry_span_start_child_n(
+      static_cast<sentry_span_t*>(handle_), op.data(), op.size(),
+      scrubbed.empty() ? nullptr : scrubbed.data(), scrubbed.size());
+  return ScopedSpan(child);
+#else
+  (void)op;
+  (void)description;
+  return {};
+#endif
+}
+
+void ScopedSpan::Finish() {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_) return;
+  auto* span = static_cast<sentry_span_t*>(std::exchange(handle_, nullptr));
+  if (InitializedFlag().load(std::memory_order_acquire) &&
+      PerformanceTracesFlag().load(std::memory_order_acquire)) {
+    sentry_span_finish(span);
+  } else {
+    sentry_span_discard(span);
+  }
+#else
+  handle_ = nullptr;
+#endif
+}
+
+void ScopedSpan::Discard() {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_) return;
+  auto* span = static_cast<sentry_span_t*>(std::exchange(handle_, nullptr));
+  sentry_span_discard(span);
+#else
+  handle_ = nullptr;
+#endif
+}
+
+// ---- ScopedTransaction ----
+
+ScopedTransaction::ScopedTransaction(std::string_view name,
+                                     std::string_view op) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!InitializedFlag().load(std::memory_order_acquire) ||
+      !PerformanceTracesFlag().load(std::memory_order_acquire) ||
+      name.empty() || op.empty()) {
+    return;
+  }
+  const std::string scrubbed = ScrubHomePath(name);
+  sentry_transaction_context_t* tx_ctx = sentry_transaction_context_new_n(
+      scrubbed.data(), scrubbed.size(), op.data(), op.size());
+  if (!tx_ctx) return;
+  handle_ = sentry_transaction_start(tx_ctx, sentry_value_new_null());
+#else
+  (void)name;
+  (void)op;
+#endif
+}
+
+ScopedTransaction::~ScopedTransaction() { Finish(); }
+
+ScopedTransaction::ScopedTransaction(ScopedTransaction&& other) noexcept
+    : handle_(std::exchange(other.handle_, nullptr)) {}
+
+ScopedTransaction& ScopedTransaction::operator=(
+    ScopedTransaction&& other) noexcept {
+  if (this != &other) {
+    Finish();
+    handle_ = std::exchange(other.handle_, nullptr);
+  }
+  return *this;
+}
+
+void ScopedTransaction::SetTag(std::string_view key, std::string_view value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  const std::string scrubbed = ScrubHomePath(value);
+  sentry_transaction_set_tag_n(static_cast<sentry_transaction_t*>(handle_),
+                               key.data(), key.size(), scrubbed.data(),
+                               scrubbed.size());
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedTransaction::SetData(std::string_view key, std::string_view value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  const std::string scrubbed = ScrubHomePath(value);
+  sentry_transaction_set_data_n(
+      static_cast<sentry_transaction_t*>(handle_), key.data(), key.size(),
+      sentry_value_new_string_n(scrubbed.data(), scrubbed.size()));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedTransaction::SetData(std::string_view key, int64_t value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  sentry_transaction_set_data_n(static_cast<sentry_transaction_t*>(handle_),
+                                key.data(), key.size(),
+                                sentry_value_new_int64(value));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedTransaction::SetData(std::string_view key, double value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  sentry_transaction_set_data_n(static_cast<sentry_transaction_t*>(handle_),
+                                key.data(), key.size(),
+                                sentry_value_new_double(value));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedTransaction::SetData(std::string_view key, bool value) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || key.empty()) return;
+  sentry_transaction_set_data_n(static_cast<sentry_transaction_t*>(handle_),
+                                key.data(), key.size(),
+                                sentry_value_new_bool(value ? 1 : 0));
+#else
+  (void)key;
+  (void)value;
+#endif
+}
+
+void ScopedTransaction::SetStatus(SpanStatus status) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_) return;
+  sentry_transaction_set_status(static_cast<sentry_transaction_t*>(handle_),
+                                ToSentrySpanStatus(status));
+#else
+  (void)status;
+#endif
+}
+
+ScopedSpan ScopedTransaction::StartChild(std::string_view op,
+                                         std::string_view description) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_ || !InitializedFlag().load(std::memory_order_acquire) ||
+      !PerformanceTracesFlag().load(std::memory_order_acquire)) {
+    return {};
+  }
+  const std::string scrubbed = ScrubHomePath(description);
+  sentry_span_t* child = sentry_transaction_start_child_n(
+      static_cast<sentry_transaction_t*>(handle_), op.data(), op.size(),
+      scrubbed.empty() ? nullptr : scrubbed.data(), scrubbed.size());
+  return ScopedSpan(child);
+#else
+  (void)op;
+  (void)description;
+  return {};
+#endif
+}
+
+void ScopedTransaction::Finish() {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_) return;
+  auto* tx = static_cast<sentry_transaction_t*>(std::exchange(handle_, nullptr));
+  if (InitializedFlag().load(std::memory_order_acquire) &&
+      PerformanceTracesFlag().load(std::memory_order_acquire)) {
+    (void)sentry_transaction_finish(tx);
+  } else {
+    sentry_transaction_discard(tx);
+  }
+#else
+  handle_ = nullptr;
+#endif
+}
+
+void ScopedTransaction::Discard() {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!handle_) return;
+  auto* tx = static_cast<sentry_transaction_t*>(std::exchange(handle_, nullptr));
+  sentry_transaction_discard(tx);
+#else
+  handle_ = nullptr;
+#endif
+}
+
+// ---- Product Usage Analytics (Sentry Metrics) ----
+
+bool RecordUsageCount(std::string_view name, int64_t value,
+                      std::initializer_list<MetricAttr> attrs) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!InitializedFlag().load(std::memory_order_acquire) ||
+      !ProductUsageFlag().load(std::memory_order_acquire) || name.empty()) {
+    return false;
+  }
+  const std::string metric_name(name);
+  return sentry_metrics_count(metric_name.c_str(), value,
+                              BuildMetricAttributes(attrs)) ==
+         SENTRY_METRICS_RESULT_SUCCESS;
+#else
+  (void)name;
+  (void)value;
+  (void)attrs;
+  return false;
+#endif
+}
+
+bool RecordUsageDistribution(std::string_view name, double value,
+                             std::string_view unit,
+                             std::initializer_list<MetricAttr> attrs) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!InitializedFlag().load(std::memory_order_acquire) ||
+      !ProductUsageFlag().load(std::memory_order_acquire) || name.empty() ||
+      !std::isfinite(value)) {
+    return false;
+  }
+  const std::string metric_name(name);
+  const std::string unit_str(unit);
+  return sentry_metrics_distribution(
+             metric_name.c_str(), value,
+             unit_str.empty() ? nullptr : unit_str.c_str(),
+             BuildMetricAttributes(attrs)) == SENTRY_METRICS_RESULT_SUCCESS;
+#else
+  (void)name;
+  (void)value;
+  (void)unit;
+  (void)attrs;
+  return false;
+#endif
+}
+
+bool RecordUsageGauge(std::string_view name, double value,
+                      std::string_view unit,
+                      std::initializer_list<MetricAttr> attrs) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!InitializedFlag().load(std::memory_order_acquire) ||
+      !ProductUsageFlag().load(std::memory_order_acquire) || name.empty() ||
+      !std::isfinite(value)) {
+    return false;
+  }
+  const std::string metric_name(name);
+  const std::string unit_str(unit);
+  return sentry_metrics_gauge(
+             metric_name.c_str(), value,
+             unit_str.empty() ? nullptr : unit_str.c_str(),
+             BuildMetricAttributes(attrs)) == SENTRY_METRICS_RESULT_SUCCESS;
+#else
+  (void)name;
+  (void)value;
+  (void)unit;
+  (void)attrs;
+  return false;
+#endif
 }
 
 bool Flush(uint64_t timeout_ms) {
@@ -853,8 +1440,8 @@ bool Flush(uint64_t timeout_ms) {
 void Shutdown() {
 #if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
   std::lock_guard lock(StateMutex());
-  const bool consented = ConsentFlag().load(std::memory_order_acquire);
-  ShutdownSdkLocked(/*end_session=*/consented);
+  const bool end_session = SessionHealthFlag().load(std::memory_order_acquire);
+  ShutdownSdkLocked(/*end_session=*/end_session);
   State().has_config = false;
   State().config = Config{};
   State().pending_tags.clear();

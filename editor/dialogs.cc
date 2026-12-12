@@ -1208,29 +1208,86 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   updates->SetSizer(updates_box);
   notebook->AddPage(updates, "Updates");
 
-  // ---- Crash Reporting tab: opt-in error reporting & basic telemetry. ----
+  // ---- Privacy & Telemetry tab: granular opt-in Sentry telemetry. ----
   auto* crash_tab = new wxPanel(notebook);
   auto* crash_tab_box = new wxBoxSizer(wxVERTICAL);
 
   auto* editor_cr_box =
       new wxStaticBoxSizer(wxVERTICAL, crash_tab, "Mercury Editor");
   wxWindow* ec_parent = editor_cr_box->GetStaticBox();
-  auto* editor_err_cb = new wxCheckBox(
+
+  auto* policy_hdr = new wxBoxSizer(wxHORIZONTAL);
+  const bool policy_agreed = !scene.Settings().NeedsPrivacyPolicyAgreement();
+  auto* policy_status_lbl = new wxStaticText(
       ec_parent, wxID_ANY,
-      "Send crash reports and basic anonymous telemetry to Mercury");
-  editor_err_cb->SetName("editor_error_reporting");
-  editor_err_cb->SetValue(scene.Settings().error_reporting_enabled);
-  auto* editor_err_note = new wxStaticText(
-      ec_parent, wxID_ANY,
-      "Opt-in: when enabled, shares crash/error diagnostics and basic "
-      "anonymous telemetry (OS, architecture, editor version, and session "
-      "health) with Mercury. No project files, code, or personal information "
-      "are collected.");
-  editor_err_note->SetForegroundColour(
+      policy_agreed
+          ? wxString::Format("Privacy Policy v%d (Agreed)",
+                             Sentry::kCurrentPrivacyPolicyVersion)
+          : wxString::Format(
+                "Privacy Policy v%d (Pending — click Save Settings to confirm)",
+                Sentry::kCurrentPrivacyPolicyVersion));
+  policy_status_lbl->SetName("editor_privacy_policy_status");
+  policy_status_lbl->SetForegroundColour(
       wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
-  editor_err_note->Wrap(540);
-  editor_cr_box->Add(editor_err_cb, 0, wxALL, 10);
-  editor_cr_box->Add(editor_err_note, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+  auto* view_policy_btn =
+      new wxButton(ec_parent, wxID_ANY, "View Privacy Policy...");
+  view_policy_btn->SetName("editor_view_privacy_policy");
+  view_policy_btn->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+    wxLaunchDefaultBrowser(
+        wxString::FromUTF8(std::string(Sentry::kPrivacyPolicyUrl)));
+  });
+  policy_hdr->Add(policy_status_lbl, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+  policy_hdr->Add(view_policy_btn, 0, wxALIGN_CENTER_VERTICAL);
+  editor_cr_box->Add(policy_hdr, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+
+  auto add_telemetry_toggle =
+      [&](const char* name, const char* label, const char* desc,
+          bool checked) -> wxCheckBox* {
+    auto* cb = new wxCheckBox(ec_parent, wxID_ANY, label);
+    cb->SetName(name);
+    cb->SetValue(checked);
+    auto* note = new wxStaticText(ec_parent, wxID_ANY, desc);
+    note->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    note->Wrap(540);
+    editor_cr_box->Add(cb, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+    editor_cr_box->Add(note, 0, wxLEFT | wxRIGHT | wxTOP, 2);
+    return cb;
+  };
+
+  auto* editor_crash_cb = add_telemetry_toggle(
+      "editor_telemetry_crash_reports", "Crash & error reports",
+      "Share native crashes, unhandled exceptions, stack traces, and recent "
+      "error breadcrumbs via Sentry.",
+      scene.Settings().telemetry_crash_reports);
+  auto* editor_session_cb = add_telemetry_toggle(
+      "editor_telemetry_session_health", "Session & release health",
+      "Share anonymous session status (healthy vs. crashed) and OS, "
+      "architecture, and editor version metadata.",
+      scene.Settings().telemetry_session_health);
+  auto* editor_traces_cb = add_telemetry_toggle(
+      "editor_telemetry_performance_traces", "Performance traces",
+      "Share Sentry timing traces for discrete workflows (startup, project & "
+      "map load/save, builds, Play launch, imports, RPC calls).",
+      scene.Settings().telemetry_performance_traces);
+  auto* editor_usage_cb = add_telemetry_toggle(
+      "editor_telemetry_product_usage", "Product usage analytics",
+      "Share anonymous feature counts (panels opened, VCS backend, build "
+      "targets, asset/script types). Never collects project files, code, or "
+      "paths.",
+      scene.Settings().telemetry_product_usage);
+
+  if (Sentry::IsDisabledByEnv()) {
+    auto* env_note = new wxStaticText(
+        ec_parent, wxID_ANY,
+        "Note: Sentry telemetry is currently disabled by an environment "
+        "variable (MERCURY_DISABLE_SENTRY, DO_NOT_TRACK, or empty "
+        "MERCURY_SENTRY_DSN).");
+    env_note->SetForegroundColour(Colors::kAxisX);
+    env_note->Wrap(540);
+    editor_cr_box->Add(env_note, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+  }
+  editor_cr_box->AddSpacer(10);
   crash_tab_box->Add(editor_cr_box, 0, wxEXPAND | wxALL, 14);
 
   auto open_project = scene.GetProject();
@@ -1293,7 +1350,7 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   crash_tab_box->Add(proj_cr_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM,
                      14);
   crash_tab->SetSizer(crash_tab_box);
-  notebook->AddPage(crash_tab, "Crash Reporting");
+  notebook->AddPage(crash_tab, "Privacy & Telemetry");
 
   root->Add(notebook, 1, wxEXPAND | wxALL, 14);
 
@@ -1370,10 +1427,17 @@ bool ShowPreferencesDialog(wxWindow* parent, EditorScene& scene) {
   scene.Settings().update_channel =
       ch_choice->GetSelection() == 1 ? "rc" : "stable";
   scene.Settings().update_check_interval_hours = interval_ctrl->GetValue();
-  scene.Settings().error_reporting_enabled = editor_err_cb->GetValue();
+  scene.Settings().telemetry_crash_reports = editor_crash_cb->GetValue();
+  scene.Settings().telemetry_session_health = editor_session_cb->GetValue();
+  scene.Settings().telemetry_performance_traces = editor_traces_cb->GetValue();
+  scene.Settings().telemetry_product_usage = editor_usage_cb->GetValue();
+  scene.Settings().privacy_policy_version =
+      Sentry::kCurrentPrivacyPolicyVersion;
+  scene.Settings().error_reporting_enabled =
+      scene.Settings().AnyTelemetryEnabled();
   scene.Settings().error_reporting_prompted = true;
   scene.Settings().Save();
-  Sentry::SetConsent(scene.Settings().error_reporting_enabled);
+  Sentry::SetPreferences(scene.Settings().EffectiveTelemetryPreferences());
   if (open_project && proj_err_cb && proj_dsn_ctrl) {
     const bool proj_enabled = proj_err_cb->GetValue();
     open_project->SetCrashReportingEnabled(proj_enabled);
@@ -2286,11 +2350,11 @@ void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
 
   auto* consent_note = new wxStaticText(
       &dlg, wxID_ANY,
-      Sentry::HasConsent()
-          ? "Error reporting and basic anonymous telemetry to Mercury is "
-            "enabled. Manage in File > Preferences > Crash Reporting."
-          : "Error reporting and telemetry to Mercury is disabled (opt-in). "
-            "Manage in File > Preferences > Crash Reporting.");
+      Sentry::CrashReportsEnabled()
+          ? "Crash & error reporting to Mercury is enabled. Manage in "
+            "File > Preferences > Privacy & Telemetry."
+          : "Crash & error reporting to Mercury is disabled (opt-in). Manage "
+            "in File > Preferences > Privacy & Telemetry.");
   consent_note->SetForegroundColour(
       wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   root->Add(consent_note, 0, wxLEFT | wxRIGHT | wxTOP, 10);
@@ -2334,52 +2398,137 @@ void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
   CrashReporter::MarkAllRead();
 }
 
-bool ShowErrorReportingConsentDialog(wxWindow* parent) {
-  wxDialog dlg(parent, wxID_ANY, "Help Improve Mercury Engine",
-               wxDefaultPosition, wxSize(520, -1), wxDEFAULT_DIALOG_STYLE);
+TelemetryConsentDialogResult ShowErrorReportingConsentDialog(
+    wxWindow* parent, const Sentry::TelemetryPreferences& initial_prefs,
+    bool policy_updated) {
+  wxDialog dlg(parent, wxID_ANY,
+               policy_updated ? "Updated Privacy Policy — Mercury Engine"
+                              : "Help Improve Mercury Engine",
+               wxDefaultPosition, wxSize(560, -1), wxDEFAULT_DIALOG_STYLE);
   dlg.SetName("error_reporting_consent_dialog");
   auto* root = new wxBoxSizer(wxVERTICAL);
 
-  auto* heading = new wxStaticText(&dlg, wxID_ANY,
-                                   "Enable Crash Reporting & Basic Telemetry?");
+  auto* heading = new wxStaticText(
+      &dlg, wxID_ANY,
+      policy_updated
+          ? wxString::Format("Privacy Policy Updated (v%d)",
+                             Sentry::kCurrentPrivacyPolicyVersion)
+          : wxString::Format("Choose Telemetry & Privacy Settings (v%d)",
+                             Sentry::kCurrentPrivacyPolicyVersion));
   wxFont heading_font = heading->GetFont();
   heading_font.MakeBold();
   heading_font.SetPointSize(heading_font.GetPointSize() + 1);
   heading->SetFont(heading_font);
   root->Add(heading, 0, wxLEFT | wxRIGHT | wxTOP, 16);
 
-  auto* body = new wxStaticText(
-      &dlg, wxID_ANY,
-      "Would you like to help improve Mercury by automatically sharing crash "
-      "reports, error diagnostics, and basic anonymous telemetry (OS, "
-      "architecture, editor version, and session health) via Sentry?\n\n"
-      "No project files, source code, or personal information are collected. "
-      "Error reporting is off unless you opt in, and you can change your mind "
-      "at any time in File > Preferences > Crash Reporting.");
-  body->Wrap(480);
-  root->Add(body, 0, wxEXPAND | wxALL, 16);
+  const wxString intro =
+      policy_updated
+          ? "Mercury's Privacy Policy has been updated to add granular Sentry "
+            "telemetry controls (including optional performance traces and "
+            "anonymous product usage analytics). Telemetry is paused until you "
+            "review and confirm your choices below."
+          : "Telemetry in Mercury Editor is strictly opt-in — nothing is sent "
+            "unless you enable it below. Pick and choose what you wish to "
+            "share with Mercury via Sentry. You can change these at any time "
+            "in File > Preferences > Privacy & Telemetry.";
+  auto* body = new wxStaticText(&dlg, wxID_ANY, intro);
+  body->Wrap(520);
+  root->Add(body, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 16);
+
+  auto* toggles_box =
+      new wxStaticBoxSizer(wxVERTICAL, &dlg, "What You Wish to Send");
+  wxWindow* tb_parent = toggles_box->GetStaticBox();
+
+  auto add_toggle = [&](const char* name, const char* label, const char* desc,
+                        bool checked) -> wxCheckBox* {
+    auto* cb = new wxCheckBox(tb_parent, wxID_ANY, label);
+    cb->SetName(name);
+    cb->SetValue(checked);
+    auto* note = new wxStaticText(tb_parent, wxID_ANY, desc);
+    note->SetForegroundColour(
+        wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    note->Wrap(496);
+    toggles_box->Add(cb, 0, wxLEFT | wxRIGHT | wxTOP, 8);
+    toggles_box->Add(note, 0, wxLEFT | wxRIGHT | wxTOP, 2);
+    return cb;
+  };
+
+  auto* crash_cb = add_toggle(
+      "consent_crash_reports", "Crash & error reports",
+      "Native crashes, unhandled exceptions, stack traces, and error "
+      "breadcrumbs.",
+      initial_prefs.crash_reports);
+  auto* session_cb = add_toggle(
+      "consent_session_health", "Session & release health",
+      "Anonymous session status (healthy vs. crashed) and OS / architecture / "
+      "version metadata.",
+      initial_prefs.session_health);
+  auto* traces_cb = add_toggle(
+      "consent_performance_traces", "Performance traces",
+      "Sentry timing traces for startup, project/map load & save, builds, Play "
+      "launch, imports, and RPC calls.",
+      initial_prefs.performance_traces);
+  auto* usage_cb = add_toggle(
+      "consent_product_usage", "Product usage analytics",
+      "Anonymous feature counts (panels, VCS backend, build targets, asset & "
+      "script types). Never collects project files, source code, or paths.",
+      initial_prefs.product_usage);
+  toggles_box->AddSpacer(8);
+  root->Add(toggles_box, 0, wxEXPAND | wxALL, 16);
 
   auto* btns = new wxBoxSizer(wxHORIZONTAL);
-  auto* decline_btn = new wxButton(&dlg, wxID_CANCEL, "No, Keep Disabled");
+  auto* policy_btn = new wxButton(&dlg, wxID_ANY, "Read Privacy Policy...");
+  policy_btn->SetName("consent_view_privacy_policy_btn");
+  ApplyButtonPadding(policy_btn, 8);
+  policy_btn->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+    wxLaunchDefaultBrowser(
+        wxString::FromUTF8(std::string(Sentry::kPrivacyPolicyUrl)));
+  });
+
+  auto* decline_btn = new wxButton(&dlg, wxID_CANCEL, "Keep All Disabled");
   decline_btn->SetName("consent_decline_btn");
   ApplyButtonPadding(decline_btn, 10);
-  auto* allow_btn =
-      new wxButton(&dlg, wxID_OK, "Allow Error Reporting & Telemetry");
-  allow_btn->SetName("consent_allow_btn");
-  ApplyButtonPadding(allow_btn, 10);
+
+  auto* save_btn = new wxButton(&dlg, wxID_OK, "Save Selection");
+  save_btn->SetName("consent_save_btn");
+  ApplyButtonPadding(save_btn, 10);
+
+  constexpr int kIdAllowAll = wxID_HIGHEST + 41;
+  auto* allow_all_btn = new wxButton(&dlg, kIdAllowAll, "Enable All");
+  allow_all_btn->SetName("consent_allow_btn");
+  ApplyButtonPadding(allow_all_btn, 10);
+  allow_all_btn->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    crash_cb->SetValue(true);
+    session_cb->SetValue(true);
+    traces_cb->SetValue(true);
+    usage_cb->SetValue(true);
+    dlg.EndModal(wxID_OK);
+  });
+
+  btns->Add(policy_btn, 0, wxRIGHT, 8);
   btns->AddStretchSpacer();
   btns->Add(decline_btn, 0, wxRIGHT, 8);
-  btns->Add(allow_btn, 0);
+  btns->Add(save_btn, 0, wxRIGHT, 8);
+  btns->Add(allow_all_btn, 0);
   root->Add(btns, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 16);
 
   dlg.SetSizerAndFit(root);
-  dlg.SetSize(wxSize(520, dlg.GetSize().y));
+  dlg.SetSize(wxSize(std::max(560, dlg.GetSize().x), dlg.GetSize().y));
   if (parent) {
     dlg.CenterOnParent();
   } else {
     dlg.CentreOnScreen();
   }
-  return dlg.ShowModal() == wxID_OK;
+
+  TelemetryConsentDialogResult result;
+  result.answered = true;
+  if (dlg.ShowModal() == wxID_OK) {
+    result.preferences.crash_reports = crash_cb->GetValue();
+    result.preferences.session_health = session_cb->GetValue();
+    result.preferences.performance_traces = traces_cb->GetValue();
+    result.preferences.product_usage = usage_cb->GetValue();
+  }
+  return result;
 }
 
 }  // namespace Mercury::EditorUI

@@ -75,6 +75,7 @@
 #include <string>
 #include <vector>
 
+#include "debugger/sentry_reporting.h"
 #include "templates.h"
 
 namespace Mercury {
@@ -158,13 +159,34 @@ struct EditorSettings {
   bool rpc_ephemeral = true;
   // Whether RPC tools may change the project, the map, or the editor.
   bool rpc_allow_edits = true;
-  // Opt-in crash/error reporting and basic anonymous telemetry for Mercury
-  // Editor. Disabled (false) by default until the user consents on first
-  // startup or in Preferences > Crash Reporting.
+  // Granular opt-in Sentry telemetry preferences for Mercury Editor. All four
+  // start disabled (false) and remain paused until privacy_policy_version >=
+  // Sentry::kCurrentPrivacyPolicyVersion.
+  bool telemetry_crash_reports = false;
+  bool telemetry_session_health = false;
+  bool telemetry_performance_traces = false;
+  bool telemetry_product_usage = false;
+  // Highest PRIVACY.md version the user has reviewed and answered (0 = never
+  // answered or legacy unversioned v1 config).
+  int privacy_policy_version = 0;
+
+  // Legacy opt-in flags kept in sync for backwards compatibility & v1 config
+  // migration.
   bool error_reporting_enabled = false;
-  // True once the first-startup error reporting & telemetry prompt has been
-  // answered (or configured explicitly in Preferences).
   bool error_reporting_prompted = false;
+
+  // True when the user must review and agree/decline the current PRIVACY.md
+  // version before any telemetry may be sent.
+  bool NeedsPrivacyPolicyAgreement() const {
+    return privacy_policy_version < Sentry::kCurrentPrivacyPolicyVersion;
+  }
+  bool AnyTelemetryEnabled() const {
+    return telemetry_crash_reports || telemetry_session_health ||
+           telemetry_performance_traces || telemetry_product_usage;
+  }
+  // Effective runtime preferences: all false while a Privacy Policy update is
+  // pending agreement.
+  Sentry::TelemetryPreferences EffectiveTelemetryPreferences() const;
 
   // CLI-driven update check settings ([updates] in editor.cfg).
   bool auto_check_updates = true;

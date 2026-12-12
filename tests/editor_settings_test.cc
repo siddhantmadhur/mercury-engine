@@ -305,17 +305,71 @@ TEST(EditorSettingsTest, PersistsErrorReportingConsentOptInAndPromptState) {
   ConfigEnvGuard env;
 
   EditorSettings defaults;
+  EXPECT_FALSE(defaults.telemetry_crash_reports);
+  EXPECT_FALSE(defaults.telemetry_session_health);
+  EXPECT_FALSE(defaults.telemetry_performance_traces);
+  EXPECT_FALSE(defaults.telemetry_product_usage);
+  EXPECT_EQ(defaults.privacy_policy_version, 0);
+  EXPECT_TRUE(defaults.NeedsPrivacyPolicyAgreement());
+  EXPECT_FALSE(defaults.EffectiveTelemetryPreferences().AnyEnabled());
   EXPECT_FALSE(defaults.error_reporting_enabled);
   EXPECT_FALSE(defaults.error_reporting_prompted);
 
-  defaults.error_reporting_enabled = true;
-  defaults.error_reporting_prompted = true;
+  // Even if flags are enabled, telemetry stays paused until policy version
+  // matches Sentry::kCurrentPrivacyPolicyVersion.
+  defaults.telemetry_crash_reports = true;
+  defaults.telemetry_performance_traces = true;
+  defaults.privacy_policy_version = Sentry::kCurrentPrivacyPolicyVersion - 1;
+  EXPECT_TRUE(defaults.NeedsPrivacyPolicyAgreement());
+  EXPECT_FALSE(defaults.EffectiveTelemetryPreferences().AnyEnabled());
+
+  // Agreeing to the current policy version unlocks the selected categories.
+  defaults.privacy_policy_version = Sentry::kCurrentPrivacyPolicyVersion;
+  defaults.telemetry_product_usage = true;
+  EXPECT_FALSE(defaults.NeedsPrivacyPolicyAgreement());
+  const auto eff = defaults.EffectiveTelemetryPreferences();
+  EXPECT_TRUE(eff.crash_reports);
+  EXPECT_FALSE(eff.session_health);
+  EXPECT_TRUE(eff.performance_traces);
+  EXPECT_TRUE(eff.product_usage);
   ASSERT_TRUE(defaults.Save());
 
   EditorSettings loaded;
   loaded.Load();
+  EXPECT_TRUE(loaded.telemetry_crash_reports);
+  EXPECT_FALSE(loaded.telemetry_session_health);
+  EXPECT_TRUE(loaded.telemetry_performance_traces);
+  EXPECT_TRUE(loaded.telemetry_product_usage);
+  EXPECT_EQ(loaded.privacy_policy_version,
+            Sentry::kCurrentPrivacyPolicyVersion);
+  EXPECT_FALSE(loaded.NeedsPrivacyPolicyAgreement());
   EXPECT_TRUE(loaded.error_reporting_enabled);
   EXPECT_TRUE(loaded.error_reporting_prompted);
+}
+
+TEST(EditorSettingsTest, MigratesLegacyV1TelemetryConfigAndPausesUntilV2) {
+  ConfigEnvGuard env;
+  fs::create_directories(EditorSettings::ConfigDir());
+  {
+    std::ofstream out(EditorSettings::ConfigDir() / "editor.cfg");
+    out << "[editor]\n"
+           "format = 2\n"
+           "[editor.props]\n"
+           "error_reporting_enabled = true\n"
+           "error_reporting_prompted = true\n";
+  }
+
+  EditorSettings loaded;
+  loaded.Load();
+  // Prior opt-in carries forward to crash + session for pre-filling the v2
+  // prompt, while new categories start unchecked and sending stays paused.
+  EXPECT_TRUE(loaded.telemetry_crash_reports);
+  EXPECT_TRUE(loaded.telemetry_session_health);
+  EXPECT_FALSE(loaded.telemetry_performance_traces);
+  EXPECT_FALSE(loaded.telemetry_product_usage);
+  EXPECT_EQ(loaded.privacy_policy_version, 0);
+  EXPECT_TRUE(loaded.NeedsPrivacyPolicyAgreement());
+  EXPECT_FALSE(loaded.EffectiveTelemetryPreferences().AnyEnabled());
 }
 
 }  // namespace

@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "console.h"
+#include "debugger/sentry_reporting.h"
 #include "editor_settings.h"
 #include "os/process.h"
 #include "pack/mpack.h"
@@ -233,6 +234,10 @@ class ReleaseBuild {
   std::filesystem::path cmake_dir_;
   std::filesystem::path build_dir_;
   std::optional<Config> config_;
+  std::unique_ptr<Sentry::ScopedTransaction> trace_tx_;
+  std::unique_ptr<Sentry::ScopedSpan> trace_span_;
+  bool trace_cancelled_ = false;
+  void EndBuildTrace(Sentry::SpanStatus status, std::string_view outcome);
 };
 
 }  // namespace Mercury

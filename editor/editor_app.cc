@@ -147,9 +147,12 @@ bool MercuryEditorApp::OnInit() {
     sentry_cfg.component = "editor";
     sentry_cfg.database_path =
         Mercury::EditorSettings::ConfigDir() / "sentry" / "editor";
-    sentry_cfg.consent_given = scene_->Settings().error_reporting_enabled;
+    sentry_cfg.preferences =
+        scene_->Settings().EffectiveTelemetryPreferences();
     Mercury::Sentry::Init(sentry_cfg);
   }
+  Mercury::Sentry::ScopedTransaction startup_tx("editor.startup",
+                                                "app.startup");
   application_->SetGameScene(std::move(scene));
 
   application_->SetTitleCallback([this](const std::string& title) {
@@ -158,18 +161,36 @@ bool MercuryEditorApp::OnInit() {
     }
   });
 
-  if (!application_->StartHosted()) {
-    return false;
+  {
+    auto host_span = startup_tx.StartChild("app.start_hosted", "StartHosted");
+    if (!application_->StartHosted()) {
+      host_span.SetStatus(Mercury::Sentry::SpanStatus::kError);
+      startup_tx.SetStatus(Mercury::Sentry::SpanStatus::kError);
+      return false;
+    }
+    host_span.SetStatus(Mercury::Sentry::SpanStatus::kOk);
   }
 
   extensions_ =
       std::make_unique<EditorExtensionLoader>(*scene_, scene_->ConsoleRef());
 
-  if (scene_->GetProject() != nullptr) {
-    ShowEditorFrame();
-  } else {
-    ShowLauncherFrame();
+  const char* initial_view =
+      (scene_->GetProject() != nullptr) ? "editor" : "launcher";
+  startup_tx.SetTag("initial_view", initial_view);
+  {
+    auto frame_span =
+        startup_tx.StartChild("editor.show_frame", initial_view);
+    if (scene_->GetProject() != nullptr) {
+      ShowEditorFrame();
+    } else {
+      ShowLauncherFrame();
+    }
+    frame_span.SetStatus(Mercury::Sentry::SpanStatus::kOk);
   }
+  startup_tx.SetStatus(Mercury::Sentry::SpanStatus::kOk);
+  startup_tx.Finish();
+  Mercury::Sentry::RecordUsageCount("mercury.editor.session.started", 1,
+                                    {{"initial_view", initial_view}});
 
   last_tick_ = std::chrono::steady_clock::now();
   next_tick_ = last_tick_;
@@ -181,17 +202,35 @@ bool MercuryEditorApp::OnInit() {
   frame_timer_.SetOwner(this);
   Bind(wxEVT_TIMER, &MercuryEditorApp::OnTimer, this, frame_timer_.GetId());
   ScheduleNextFrame();
-  if (!scene_->Settings().error_reporting_prompted &&
+  if (scene_->Settings().NeedsPrivacyPolicyAgreement() &&
       !Mercury::Sentry::IsDisabledByEnv()) {
     CallAfter([this]() {
       if (shutting_down_ || !scene_) return;
       wxWindow* win = editor_frame_ ? static_cast<wxWindow*>(editor_frame_)
                                     : static_cast<wxWindow*>(launcher_frame_);
-      const bool allowed = ShowErrorReportingConsentDialog(win);
-      scene_->Settings().error_reporting_prompted = true;
-      scene_->Settings().error_reporting_enabled = allowed;
-      scene_->Settings().Save();
-      Mercury::Sentry::SetConsent(allowed);
+      auto& settings = scene_->Settings();
+      const bool policy_updated = settings.error_reporting_prompted ||
+                                  settings.privacy_policy_version > 0;
+      Mercury::Sentry::TelemetryPreferences initial{};
+      if (policy_updated) {
+        initial.crash_reports = settings.telemetry_crash_reports;
+        initial.session_health = settings.telemetry_session_health;
+        initial.performance_traces = settings.telemetry_performance_traces;
+        initial.product_usage = settings.telemetry_product_usage;
+      }
+      const auto res =
+          ShowErrorReportingConsentDialog(win, initial, policy_updated);
+      settings.telemetry_crash_reports = res.preferences.crash_reports;
+      settings.telemetry_session_health = res.preferences.session_health;
+      settings.telemetry_performance_traces =
+          res.preferences.performance_traces;
+      settings.telemetry_product_usage = res.preferences.product_usage;
+      settings.privacy_policy_version =
+          Mercury::Sentry::kCurrentPrivacyPolicyVersion;
+      settings.error_reporting_prompted = true;
+      settings.error_reporting_enabled = settings.AnyTelemetryEnabled();
+      settings.Save();
+      Mercury::Sentry::SetPreferences(settings.EffectiveTelemetryPreferences());
     });
   }
   if (Mercury::CrashReporter::HasUnreadReports()) {

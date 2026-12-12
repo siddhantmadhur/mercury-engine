@@ -59,13 +59,15 @@ func shouldPromptTelemetry(args []string) bool {
 func run() int {
 	consent := telemetry.EnsureConsentInteractive("", os.Stdin, os.Stdout, os.Stderr, shouldPromptTelemetry(os.Args[1:]))
 	_, _ = telemetry.Init(telemetry.Options{
-		ConsentGiven:  consent.Enabled,
-		ConsentLoaded: true,
+		Preferences:       consent.EffectivePreferences(),
+		PreferencesLoaded: true,
+		ConsentLoaded:     true,
 	})
 	defer telemetry.Flush(telemetry.DefaultFlushTimeout)
 
 	defer func() {
 		if r := recover(); r != nil {
+			telemetry.RecordSessionOutcome("panic")
 			telemetry.Recover(r)
 			panic(r)
 		}
@@ -74,11 +76,20 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	app := &cli.App{
-		OnCommandStart: telemetry.SetCommand,
+	var finishTx func(error)
+	var app *cli.App
+	app = &cli.App{
+		OnCommandStart: func(commandPath string) {
+			telemetry.SetCommand(commandPath)
+			_, finishTx = telemetry.StartCommandTransaction(ctx, commandPath)
+			telemetry.RecordCommandUsage(commandPath, app.JSON, app.Interactive)
+		},
 	}
 	cmd := cli.NewRootCmd(app)
 	executedCmd, err := cmd.ExecuteContextC(ctx)
+	if finishTx != nil {
+		finishTx(err)
+	}
 	if err != nil {
 		tags := map[string]string{
 			"error_kind": "cli_error",
@@ -98,9 +109,13 @@ func run() int {
 		}
 
 		if !cli.IsUsageError(err) {
+			telemetry.RecordSessionOutcome("error")
 			telemetry.CaptureError(err, tags)
+		} else {
+			telemetry.RecordSessionOutcome("ok")
 		}
 		return 1
 	}
+	telemetry.RecordSessionOutcome("ok")
 	return 0
 }

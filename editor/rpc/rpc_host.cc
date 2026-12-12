@@ -26,6 +26,7 @@
 #include <nlohmann/json.hpp>
 
 #include "console.h"
+#include "debugger/sentry_reporting.h"
 #include "editor_scene.h"
 #include "editor_settings.h"
 #include "mercury/rpc/libmercury_rpc.h"
@@ -137,8 +138,20 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
             finish_error("the tool arguments are not a JSON object");
             return;
           }
+          auto rpc_tx = std::make_shared<Sentry::ScopedTransaction>(
+              "rpc." + name, "rpc.tool");
+          rpc_tx->SetTag("tool", name);
           ToolDone done = self->tracker_->Track(
-              [self, finish_raw, finish_error](ToolResult result) {
+              [self, finish_raw, finish_error, rpc_tx,
+               tool_name = name](ToolResult result) {
+                if (rpc_tx) {
+                  rpc_tx->SetStatus(result.ok ? Sentry::SpanStatus::kOk
+                                              : Sentry::SpanStatus::kError);
+                  rpc_tx->Finish();
+                }
+                Sentry::RecordUsageCount(
+                    "mercury.editor.rpc.tool", 1,
+                    {{"tool", tool_name}, {"ok", result.ok ? "true" : "false"}});
                 try {
                   if (!self->alive_->load()) {
                     finish_error("editor shutting down");

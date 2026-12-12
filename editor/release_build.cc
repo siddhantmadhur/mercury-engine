@@ -682,6 +682,14 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
   configuring_ = false;
   last_build_succeeded_ = false;
   last_error_.clear();
+  trace_cancelled_ = false;
+  trace_span_.reset();
+  trace_tx_ = std::make_unique<Sentry::ScopedTransaction>(
+      "editor.release.build", "build.release");
+  trace_tx_->SetTag("target", TargetSlug(options_.target));
+  trace_tx_->SetTag("native_cpp", build_target_.empty() ? "false" : "true");
+  trace_tx_->SetData("pack_all_files", options_.pack_all_files);
+  trace_tx_->SetData("create_archive", options_.create_archive);
 
 #if !defined(__linux__)
   if (options_.target == Target::kLinux) {
@@ -1037,11 +1045,22 @@ bool ReleaseBuild::StartBuild(bool allow_configure) {
         cmake_build::BuildArguments(cmake_build::BuildDir(), "mercury_player");
   }
   if (!Launch(args)) return false;
+  if (trace_tx_) {
+    if (trace_span_) trace_span_->SetStatus(Sentry::SpanStatus::kOk);
+    trace_span_ = std::make_unique<Sentry::ScopedSpan>(trace_tx_->StartChild(
+        configuring_ ? "release.cmake_configure" : "release.compile",
+        configuring_ ? "CMake configure (Release)" : "Compile player/game"));
+  }
   state_ = State::kBuilding;
   return true;
 }
 
 void ReleaseBuild::StartPacking() {
+  if (trace_tx_) {
+    if (trace_span_) trace_span_->SetStatus(Sentry::SpanStatus::kOk);
+    trace_span_ = std::make_unique<Sentry::ScopedSpan>(
+        trace_tx_->StartChild("release.pack", "Pack .mpack archives"));
+  }
   console_.Add(Console::Level::kInfo, Console::Source::kBuild,
                "Packing assets into .mpack files...");
   state_ = State::kPacking;
@@ -1431,7 +1450,52 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
   return result;
 }
 
+void ReleaseBuild::EndBuildTrace(Sentry::SpanStatus status,
+                                 std::string_view outcome) {
+  if (trace_span_) {
+    trace_span_->SetStatus(status);
+    trace_span_->Finish();
+    trace_span_.reset();
+  }
+  if (trace_tx_) {
+    const char* comp = "balanced";
+    switch (options_.compression) {
+      case mpack::CompressionLevel::kNone:
+        comp = "none";
+        break;
+      case mpack::CompressionLevel::kFast:
+        comp = "fast";
+        break;
+      case mpack::CompressionLevel::kBalanced:
+        comp = "balanced";
+        break;
+      case mpack::CompressionLevel::kMax:
+        comp = "max";
+        break;
+    }
+    trace_tx_->SetTag("compression", comp);
+    trace_tx_->SetTag("outcome", outcome);
+    trace_tx_->SetStatus(status);
+    trace_tx_->Finish();
+    trace_tx_.reset();
+    Sentry::RecordUsageCount(
+        "mercury.editor.release.built", 1,
+        {{"target", TargetSlug(options_.target)},
+         {"compression", comp},
+         {"pack_all_files", options_.pack_all_files ? "true" : "false"},
+         {"outcome", outcome}});
+  }
+}
+
 void ReleaseBuild::Finish(const std::string& message, bool error) {
+  const Sentry::SpanStatus status =
+      trace_cancelled_ ? Sentry::SpanStatus::kCancelled
+                       : (error ? Sentry::SpanStatus::kError
+                                : Sentry::SpanStatus::kOk);
+  const std::string_view outcome =
+      trace_cancelled_ ? "cancelled" : (error ? "failed" : "ok");
+  trace_cancelled_ = false;
+  EndBuildTrace(status, outcome);
   if (holds_build_lock_) {
     cmake_build::ReleaseProjectBuild(project_root_);
     holds_build_lock_ = false;
@@ -1444,6 +1508,7 @@ void ReleaseBuild::Finish(const std::string& message, bool error) {
 }
 
 void ReleaseBuild::Cancel() {
+  if (trace_tx_) trace_cancelled_ = true;
   if (state_ == State::kPacking) {
     if (pack_progress_) {
       pack_progress_->cancel.store(true, std::memory_order_relaxed);

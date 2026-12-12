@@ -1024,67 +1024,178 @@ func newVersionCmd(app *App) *cobra.Command {
 	}
 }
 
+func parseTelemetryBool(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on", "enable", "enabled", "true", "1", "yes":
+		return true, true
+	case "off", "disable", "disabled", "false", "0", "no":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func newTelemetryCmd(app *App) *cobra.Command {
 	return &cobra.Command{
-		Use:       "telemetry [on|off|status]",
-		Short:     "Manage opt-in crash/error reporting and basic anonymous telemetry",
-		ValidArgs: []string{"on", "off", "status"},
-		Args:      cobra.MaximumNArgs(1),
+		Use:       "telemetry [on|off|status|set <crashes|sessions|traces|usage> <on|off>]",
+		Short:     "Manage granular opt-in Sentry telemetry and Privacy Policy agreement",
+		ValidArgs: []string{"on", "off", "status", "set"},
+		Args:      cobra.MaximumNArgs(3),
 		RunE: func(_ *cobra.Command, args []string) error {
 			action := "status"
-			if len(args) == 1 {
+			if len(args) >= 1 {
 				action = strings.ToLower(strings.TrimSpace(args[0]))
 			}
 			switch action {
 			case "on", "enable":
-				st := telemetry.ConsentState{Prompted: true, Enabled: true}
+				if len(args) > 1 {
+					return &UsageError{Err: fmt.Errorf("unexpected extra arguments for `telemetry %s`", action)}
+				}
+				st := telemetry.ConsentState{
+					Prompted:      true,
+					PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
+				}
+				st.SetPreferences(telemetry.AllEnabled())
 				if err := telemetry.SaveConsent("", st); err != nil {
 					return err
 				}
 				if app.JSON {
-					return app.writeJSON(map[string]any{"enabled": true, "prompted": true})
+					return app.writeJSON(map[string]any{
+						"enabled":        true,
+						"prompted":       true,
+						"policy_version": st.PolicyVersion,
+						"categories":     st.Preferences(),
+					})
 				}
-				fmt.Fprintln(app.Stdout, "Mercury CLI error reporting & basic telemetry enabled (opt-in).")
+				fmt.Fprintf(app.Stdout, "Mercury CLI telemetry enabled for all categories (Privacy Policy v%d).\n", st.PolicyVersion)
 				return nil
 			case "off", "disable":
-				st := telemetry.ConsentState{Prompted: true, Enabled: false}
+				if len(args) > 1 {
+					return &UsageError{Err: fmt.Errorf("unexpected extra arguments for `telemetry %s`", action)}
+				}
+				st := telemetry.ConsentState{
+					Prompted:      true,
+					PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
+				}
+				st.SetPreferences(telemetry.Preferences{})
 				if err := telemetry.SaveConsent("", st); err != nil {
 					return err
 				}
 				if app.JSON {
-					return app.writeJSON(map[string]any{"enabled": false, "prompted": true})
+					return app.writeJSON(map[string]any{
+						"enabled":        false,
+						"prompted":       true,
+						"policy_version": st.PolicyVersion,
+						"categories":     st.Preferences(),
+					})
 				}
-				fmt.Fprintln(app.Stdout, "Mercury CLI error reporting & basic telemetry disabled.")
+				fmt.Fprintf(app.Stdout, "Mercury CLI telemetry disabled for all categories (Privacy Policy v%d).\n", st.PolicyVersion)
+				return nil
+			case "set":
+				if len(args) != 3 {
+					return &UsageError{Err: fmt.Errorf("usage: mercury telemetry set <crashes|sessions|traces|usage> <on|off>")}
+				}
+				cat := strings.ToLower(strings.TrimSpace(args[1]))
+				val, ok := parseTelemetryBool(args[2])
+				if !ok {
+					return &UsageError{Err: fmt.Errorf("invalid value %q (expected on or off)", args[2])}
+				}
+				st, err := telemetry.LoadConsent("")
+				if err != nil {
+					return err
+				}
+				prefs := st.Preferences()
+				var canonical string
+				switch cat {
+				case "crashes", "crash", "crash_reports", "errors":
+					prefs.CrashReports = val
+					canonical = "crash_reports"
+				case "sessions", "session", "session_health", "health":
+					prefs.SessionHealth = val
+					canonical = "session_health"
+				case "traces", "trace", "performance", "performance_traces":
+					prefs.PerformanceTraces = val
+					canonical = "performance_traces"
+				case "usage", "product_usage", "analytics":
+					prefs.ProductUsage = val
+					canonical = "product_usage"
+				default:
+					return &UsageError{Err: fmt.Errorf("unknown telemetry category %q (expected crashes, sessions, traces, or usage)", cat)}
+				}
+				st.Prompted = true
+				st.PolicyVersion = telemetry.CurrentPrivacyPolicyVersion
+				st.SetPreferences(prefs)
+				if err := telemetry.SaveConsent("", st); err != nil {
+					return err
+				}
+				if app.JSON {
+					return app.writeJSON(map[string]any{
+						"enabled":        st.Enabled,
+						"prompted":       st.Prompted,
+						"policy_version": st.PolicyVersion,
+						"updated":        canonical,
+						"value":          val,
+						"categories":     prefs,
+					})
+				}
+				stateWord := "disabled"
+				if val {
+					stateWord = "enabled"
+				}
+				fmt.Fprintf(app.Stdout, "Mercury CLI telemetry category %q %s (Privacy Policy v%d).\n", canonical, stateWord, st.PolicyVersion)
 				return nil
 			case "status":
+				if len(args) > 1 {
+					return &UsageError{Err: fmt.Errorf("unexpected extra arguments for `telemetry status`")}
+				}
 				st, err := telemetry.LoadConsent("")
 				if err != nil {
 					return err
 				}
 				disabledByEnv := telemetry.IsDisabledByEnv()
 				enabledByEnv := telemetry.IsEnabledByEnv()
-				effective := !disabledByEnv && (st.Enabled || enabledByEnv)
+				var effectivePrefs telemetry.Preferences
+				switch {
+				case disabledByEnv:
+					effectivePrefs = telemetry.Preferences{}
+				case enabledByEnv:
+					effectivePrefs = telemetry.AllEnabled()
+				default:
+					effectivePrefs = st.EffectivePreferences()
+				}
+				effective := effectivePrefs.AnyEnabled()
 				if app.JSON {
 					return app.writeJSON(map[string]any{
-						"enabled":         effective,
-						"opted_in":        st.Enabled,
-						"prompted":        st.Prompted,
-						"disabled_by_env": disabledByEnv,
-						"enabled_by_env":  enabledByEnv,
+						"enabled":                effective,
+						"opted_in":               st.Preferences().AnyEnabled(),
+						"prompted":               st.Prompted,
+						"policy_version":         st.PolicyVersion,
+						"current_policy_version": telemetry.CurrentPrivacyPolicyVersion,
+						"needs_policy_agreement": st.NeedsPolicyAgreement(),
+						"categories":             effectivePrefs,
+						"saved_categories":       st.Preferences(),
+						"disabled_by_env":        disabledByEnv,
+						"enabled_by_env":         enabledByEnv,
 					})
 				}
 				if disabledByEnv {
 					fmt.Fprintln(app.Stdout, "Telemetry: disabled (overridden by environment variable)")
-				} else if enabledByEnv && !st.Enabled {
+				} else if enabledByEnv && !st.EffectivePreferences().AnyEnabled() {
 					fmt.Fprintln(app.Stdout, "Telemetry: enabled (overridden by environment variable)")
-				} else if st.Enabled {
-					fmt.Fprintln(app.Stdout, "Telemetry: enabled (opted in)")
+				} else if st.NeedsPolicyAgreement() {
+					fmt.Fprintf(app.Stdout, "Telemetry: paused (Privacy Policy updated to v%d; run `mercury telemetry on|off|set ...` to confirm)\n", telemetry.CurrentPrivacyPolicyVersion)
+				} else if effective {
+					fmt.Fprintf(app.Stdout, "Telemetry: enabled (Privacy Policy v%d)\n", st.PolicyVersion)
 				} else {
-					fmt.Fprintln(app.Stdout, "Telemetry: disabled (opt-in; run `mercury telemetry on` to enable)")
+					fmt.Fprintf(app.Stdout, "Telemetry: disabled (Privacy Policy v%d; run `mercury telemetry on` or `mercury telemetry set <category> on` to enable)\n", telemetry.CurrentPrivacyPolicyVersion)
 				}
+				fmt.Fprintf(app.Stdout, "  crash_reports:      %v\n", effectivePrefs.CrashReports)
+				fmt.Fprintf(app.Stdout, "  session_health:     %v\n", effectivePrefs.SessionHealth)
+				fmt.Fprintf(app.Stdout, "  performance_traces: %v\n", effectivePrefs.PerformanceTraces)
+				fmt.Fprintf(app.Stdout, "  product_usage:      %v\n", effectivePrefs.ProductUsage)
 				return nil
 			default:
-				return &UsageError{Err: fmt.Errorf("unknown telemetry action %q (expected on, off, or status)", action)}
+				return &UsageError{Err: fmt.Errorf("unknown telemetry action %q (expected on, off, status, or set)", action)}
 			}
 		},
 	}

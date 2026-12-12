@@ -5,23 +5,37 @@
 /*
  * sentry_reporting.h
  *
- * Opt-in Sentry Native error reporting and basic anonymous telemetry (OS,
- * architecture, version, and release-health sessions) for Mercury Editor and
- * Mercury Player / games. Disabled until the user explicitly opts in, and
- * always respects MERCURY_DISABLE_SENTRY=1, DO_NOT_TRACK=1, or an explicit
- * empty MERCURY_SENTRY_DSN.
+ * Opt-in Sentry Native telemetry for Mercury Editor and Mercury Player / games:
+ *   1. Crash & error reports (signals, std::terminate, errors, breadcrumbs)
+ *   2. Session & release health (anonymous session status & platform metadata)
+ *   3. Performance traces (Sentry transactions & child spans)
+ *   4. Product usage analytics (anonymous Sentry metrics without PII/paths)
+ *
+ * Disabled until the user explicitly opts in and agrees to the current Privacy
+ * Policy version, and always respects MERCURY_DISABLE_SENTRY=1, DO_NOT_TRACK=1,
+ * or an explicit empty MERCURY_SENTRY_DSN.
  */
 #ifndef MERCURY_DEBUGGER_SENTRY_REPORTING_H
 #define MERCURY_DEBUGGER_SENTRY_REPORTING_H
 
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
 namespace Mercury::Sentry {
 
-// Default Sentry DSN for Mercury Editor crash & error reports.
+// Current Privacy Policy version (matches PRIVACY.md). Increment whenever
+// PRIVACY.md materially changes what telemetry is collected so users are
+// prompted once to review and re-agree to the updated policy.
+inline constexpr int kCurrentPrivacyPolicyVersion = 2;
+
+// Public URL to Mercury's Privacy Policy document.
+inline constexpr std::string_view kPrivacyPolicyUrl =
+    "https://git.smadhur.dev/mercury/mercury/-/blob/main/PRIVACY.md";
+
+// Default Sentry DSN for Mercury Editor crash, trace & telemetry reports.
 inline constexpr std::string_view kEditorDefaultDsn =
     "https://dbea1f225d8ad562e8251277e8ece18b@o4512579225845760.ingest.us."
     "sentry.io/4512579385491456";
@@ -34,6 +48,21 @@ inline constexpr std::string_view kGamesDefaultDsn =
 
 inline constexpr uint64_t kDefaultFlushTimeoutMs = 2000;
 inline constexpr uint64_t kShutdownTimeoutMs = 500;
+inline constexpr double kDefaultTracesSampleRate = 1.0;
+
+struct TelemetryPreferences {
+  bool crash_reports = false;
+  bool session_health = false;
+  bool performance_traces = false;
+  bool product_usage = false;
+
+  constexpr bool AnyEnabled() const {
+    return crash_reports || session_health || performance_traces ||
+           product_usage;
+  }
+
+  constexpr bool operator==(const TelemetryPreferences&) const = default;
+};
 
 struct Config {
   std::string dsn;
@@ -42,8 +71,15 @@ struct Config {
   std::string app_name;
   std::string component;
   std::filesystem::path database_path;
-  // Opt-in consent: disabled (false) until explicitly granted by the user.
+  // Granular opt-in preferences: all false until explicitly granted.
+  TelemetryPreferences preferences{};
+  // Legacy single-boolean consent (used by mercury_player and older callers):
+  // when true and preferences.AnyEnabled() is false, enables crash_reports and
+  // session_health only.
   bool consent_given = false;
+  // Sample rate for performance traces in [0.0, 1.0] (overridable via
+  // MERCURY_SENTRY_TRACES_SAMPLE_RATE).
+  double traces_sample_rate = kDefaultTracesSampleRate;
   bool debug = false;
 };
 
@@ -63,11 +99,16 @@ bool IsDisabledByEnv();
 std::string ResolveEnvironment(std::string_view explicit_env,
                                std::string_view version);
 
+// Resolves the traces sample rate in [0.0, 1.0], honoring
+// MERCURY_SENTRY_TRACES_SAMPLE_RATE when set to a valid finite number.
+double ResolveTracesSampleRate(double configured_rate = kDefaultTracesSampleRate);
+
 // Refreshes the cached home directory path used by ScrubHomePath().
 void RefreshHomeDirCache();
 
 // Replaces the current user's home directory ($HOME / %USERPROFILE%) with "~"
-// so local usernames and personal paths are not sent in tags or breadcrumbs.
+// so local usernames and personal paths are not sent in tags, breadcrumbs,
+// traces, or metrics.
 std::string ScrubHomePath(std::string_view input);
 
 // Testable overload that scrubs `home_override` instead of the cached home dir.
@@ -92,16 +133,27 @@ std::filesystem::path GameDatabasePath(const std::filesystem::path& base_dir,
 // MERCURY_NO_DEFAULT_SENTRY is set).
 std::string ResolveGameDsn(bool enabled, std::string_view custom_dsn);
 
-// Configures Sentry Native with strict opt-in consent enforcement. When
-// config.consent_given is false, the config is stored and sentry-native is NOT
-// started until SetConsent(true) is called (avoiding background threads,
-// installation_id creation, and pre-revocation uploads). Returns true if
-// sentry-native was initialized immediately.
+// Configures Sentry Native with strict opt-in consent enforcement. When no
+// telemetry categories are enabled, the config is stored and sentry-native is
+// NOT started until SetPreferences() or SetConsent(true) enables at least one
+// category (avoiding background threads, installation_id creation, and
+// pre-revocation uploads). Returns true if sentry-native was initialized
+// immediately.
 bool Init(const Config& config);
 
-// Dynamically grants or revokes user consent for uploading error/crash reports.
-// Granting consent lazily initializes sentry-native if configured and not
-// disabled by environment variables; revoking shuts down sentry-native cleanly.
+// Dynamically updates the 4 granular telemetry toggles. Enabling at least one
+// category lazily initializes sentry-native (unless disabled by env); disabling
+// all 4 revokes consent and shuts down sentry-native cleanly.
+void SetPreferences(const TelemetryPreferences& prefs);
+TelemetryPreferences GetPreferences();
+
+bool CrashReportsEnabled();
+bool SessionHealthEnabled();
+bool PerformanceTracesEnabled();
+bool ProductUsageEnabled();
+
+// Legacy convenience toggle: SetConsent(true) enables crash_reports and
+// session_health; SetConsent(false) disables all 4 categories.
 void SetConsent(bool allowed);
 bool HasConsent();
 bool IsInitialized();
@@ -109,12 +161,12 @@ bool IsInitialized();
 // Attaches a key/value tag to the active Sentry scope (replayed on lazy init).
 void SetTag(std::string_view key, std::string_view value);
 
-// Records a breadcrumb on the active Sentry scope (no-op if uninitialized or
-// consent has not been granted).
+// Records a breadcrumb on the active Sentry scope (no-op unless initialized and
+// crash_reports is enabled).
 void AddBreadcrumb(std::string_view category, std::string_view message);
 
 // Captures an error event with a native stack trace when initialized and
-// consent has been granted. Returns true if an event was submitted.
+// crash_reports is enabled. Returns true if an event was submitted.
 bool CaptureError(std::string_view logger, std::string_view message);
 
 // Marks the active release-health session as crashed (used by std::terminate
@@ -126,7 +178,89 @@ void EndSessionCrashed();
 // the exception details, preventing duplicate events). Async-signal-safe.
 void SuppressNextSignalCrash();
 
-// Flushes buffered events up to timeout_ms milliseconds.
+// ---- Performance Tracing (guarded by performance_traces) ----
+
+enum class SpanStatus {
+  kOk,
+  kError,
+  kCancelled,
+  kUnknown,
+};
+
+class ScopedTransaction;
+
+class ScopedSpan {
+ public:
+  ScopedSpan() = default;
+  ~ScopedSpan();
+  ScopedSpan(ScopedSpan&& other) noexcept;
+  ScopedSpan& operator=(ScopedSpan&& other) noexcept;
+  ScopedSpan(const ScopedSpan&) = delete;
+  ScopedSpan& operator=(const ScopedSpan&) = delete;
+
+  explicit operator bool() const { return handle_ != nullptr; }
+
+  void SetTag(std::string_view key, std::string_view value);
+  void SetData(std::string_view key, std::string_view value);
+  void SetData(std::string_view key, int64_t value);
+  void SetData(std::string_view key, double value);
+  void SetData(std::string_view key, bool value);
+  void SetStatus(SpanStatus status);
+
+  ScopedSpan StartChild(std::string_view op, std::string_view description = {});
+  void Finish();
+  void Discard();
+
+ private:
+  friend class ScopedTransaction;
+  explicit ScopedSpan(void* handle) : handle_(handle) {}
+  void* handle_ = nullptr;
+};
+
+class ScopedTransaction {
+ public:
+  ScopedTransaction() = default;
+  ScopedTransaction(std::string_view name, std::string_view op);
+  ~ScopedTransaction();
+  ScopedTransaction(ScopedTransaction&& other) noexcept;
+  ScopedTransaction& operator=(ScopedTransaction&& other) noexcept;
+  ScopedTransaction(const ScopedTransaction&) = delete;
+  ScopedTransaction& operator=(const ScopedTransaction&) = delete;
+
+  explicit operator bool() const { return handle_ != nullptr; }
+
+  void SetTag(std::string_view key, std::string_view value);
+  void SetData(std::string_view key, std::string_view value);
+  void SetData(std::string_view key, int64_t value);
+  void SetData(std::string_view key, double value);
+  void SetData(std::string_view key, bool value);
+  void SetStatus(SpanStatus status);
+
+  ScopedSpan StartChild(std::string_view op, std::string_view description = {});
+  void Finish();
+  void Discard();
+
+ private:
+  void* handle_ = nullptr;
+};
+
+// ---- Product Usage Analytics via Sentry Metrics (guarded by product_usage) --
+
+struct MetricAttr {
+  std::string_view key;
+  std::string_view value;
+};
+
+bool RecordUsageCount(std::string_view name, int64_t value = 1,
+                      std::initializer_list<MetricAttr> attrs = {});
+bool RecordUsageDistribution(std::string_view name, double value,
+                             std::string_view unit = {},
+                             std::initializer_list<MetricAttr> attrs = {});
+bool RecordUsageGauge(std::string_view name, double value,
+                      std::string_view unit = {},
+                      std::initializer_list<MetricAttr> attrs = {});
+
+// Flushes buffered events, traces, and metrics up to timeout_ms milliseconds.
 bool Flush(uint64_t timeout_ms = kDefaultFlushTimeoutMs);
 
 // Flushes and shuts down the Sentry SDK cleanly.

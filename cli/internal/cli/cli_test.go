@@ -23,6 +23,7 @@ import (
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"git.smadhur.dev/mercury/cli/internal/update"
 )
 
@@ -551,24 +552,50 @@ func TestCLITelemetryCommand(t *testing.T) {
 		t.Fatalf("telemetry status failed: %v", err)
 	}
 	var st map[string]any
-	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != false {
-		t.Fatalf("expected opt-in disabled by default, got: %s (%v)", out, err)
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != false || st["needs_policy_agreement"] != true {
+		t.Fatalf("expected opt-in disabled and policy agreement needed by default, got: %s (%v)", out, err)
 	}
 
 	out, _, err = runCLI(t, t.TempDir(), "telemetry", "on", "--json")
 	if err != nil {
 		t.Fatalf("telemetry on failed: %v", err)
 	}
-	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != true || st["prompted"] != true {
-		t.Fatalf("expected enabled=true after telemetry on, got: %s (%v)", out, err)
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != true || st["prompted"] != true || st["policy_version"] != float64(telemetry.CurrentPrivacyPolicyVersion) {
+		t.Fatalf("expected enabled=true and current policy_version after telemetry on, got: %s (%v)", out, err)
+	}
+
+	out, _, err = runCLI(t, t.TempDir(), "telemetry", "set", "usage", "off", "--json")
+	if err != nil {
+		t.Fatalf("telemetry set usage off failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["updated"] != "product_usage" || st["value"] != false {
+		t.Fatalf("unexpected telemetry set usage off response: %s (%v)", out, err)
+	}
+	cats, _ := st["categories"].(map[string]any)
+	if cats["crash_reports"] != true || cats["performance_traces"] != true || cats["product_usage"] != false {
+		t.Fatalf("unexpected categories after set usage off: %+v", cats)
 	}
 
 	out, _, err = runCLI(t, t.TempDir(), "telemetry", "off", "--json")
 	if err != nil {
 		t.Fatalf("telemetry off failed: %v", err)
 	}
-	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != true {
-		t.Fatalf("expected enabled=false after telemetry off, got: %s (%v)", out, err)
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != false || st["prompted"] != true || st["policy_version"] != float64(telemetry.CurrentPrivacyPolicyVersion) {
+		t.Fatalf("expected enabled=false and current policy_version after telemetry off, got: %s (%v)", out, err)
+	}
+
+	out, _, err = runCLI(t, t.TempDir(), "telemetry", "set", "traces", "on", "--json")
+	if err != nil {
+		t.Fatalf("telemetry set traces on failed: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["enabled"] != true || st["updated"] != "performance_traces" {
+		t.Fatalf("expected enabled=true after set traces on, got: %s (%v)", out, err)
+	}
+
+	// Reset off before testing MERCURY_ENABLE_SENTRY=1 env override.
+	_, _, err = runCLI(t, t.TempDir(), "telemetry", "off", "--json")
+	if err != nil {
+		t.Fatalf("telemetry off reset failed: %v", err)
 	}
 
 	// MERCURY_ENABLE_SENTRY=1 must be reflected accurately by `mercury telemetry status`.
@@ -606,6 +633,14 @@ func TestCLIUsageErrorClassification(t *testing.T) {
 	_, _, err = runCLI(t, t.TempDir(), "telemetry", "foo")
 	if err == nil || !IsUsageError(err) {
 		t.Fatalf("expected unknown telemetry action to be classified as UsageError, got: %v", err)
+	}
+	_, _, err = runCLI(t, t.TempDir(), "telemetry", "set", "bogus", "on")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected unknown telemetry category to be classified as UsageError, got: %v", err)
+	}
+	_, _, err = runCLI(t, t.TempDir(), "telemetry", "set", "traces", "maybe")
+	if err == nil || !IsUsageError(err) {
+		t.Fatalf("expected invalid telemetry toggle value to be classified as UsageError, got: %v", err)
 	}
 
 	// Cobra flag parse error (`invalid argument ...`) is wrapped via FlagErrorFunc.

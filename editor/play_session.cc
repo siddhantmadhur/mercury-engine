@@ -123,6 +123,11 @@ void PlaySession::Begin(const Project& project, bool run) {
   last_build_succeeded_ = false;
   run_after_build_ = run;
   status_path_.clear();
+  trace_span_.reset();
+  trace_tx_ = std::make_unique<Sentry::ScopedTransaction>(
+      run ? "editor.play.launch" : "editor.play.build", "play.session");
+  trace_tx_->SetTag("mode", run ? "play" : "build_only");
+  trace_tx_->SetTag("native_cpp", native_ ? "true" : "false");
   if (native_) {
     // Building the project's CMake tree runs project code at configure time.
     // The UI asks for trust first; this gate makes a caller that skipped the
@@ -238,6 +243,12 @@ bool PlaySession::StartBuild(bool allow_configure) {
     args = cmake_build::BuildArguments(build_dir_, build_target_);
   }
   if (!Launch(args, Console::Source::kBuild)) return false;
+  if (trace_tx_) {
+    if (trace_span_) trace_span_->SetStatus(Sentry::SpanStatus::kOk);
+    trace_span_ = std::make_unique<Sentry::ScopedSpan>(trace_tx_->StartChild(
+        configuring_ ? "play.cmake_configure" : "play.cmake_build",
+        configuring_ ? "CMake configure" : "CMake build"));
+  }
   state_ = State::kBuilding;
   return true;
 }
@@ -260,6 +271,11 @@ bool PlaySession::StartSchemaDump() {
             schema_path_.string()};
   }
   if (!Launch(args, Console::Source::kBuild)) return false;
+  if (trace_tx_) {
+    if (trace_span_) trace_span_->SetStatus(Sentry::SpanStatus::kOk);
+    trace_span_ = std::make_unique<Sentry::ScopedSpan>(
+        trace_tx_->StartChild("play.schema_dump", "Dump script schema"));
+  }
   state_ = State::kDumpingSchema;
   schema_deadline_ =
       std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -319,17 +335,48 @@ bool PlaySession::StartGame() {
 #endif
   // Keep Play-in-editor sessions separated from shipped production builds.
   environment.emplace_back("MERCURY_SENTRY_ENVIRONMENT=editor-play");
-  if (!settings_.error_reporting_enabled) {
-    // Block fallback to Mercury's default games DSN when Editor telemetry is
-    // off, while still letting developers test their own custom sentry_dsn.
+  if (!settings_.EffectiveTelemetryPreferences().crash_reports) {
+    // Block fallback to Mercury's default games DSN when Editor crash
+    // reporting is off, while still letting developers test their own custom
+    // sentry_dsn.
     environment.emplace_back("MERCURY_NO_DEFAULT_SENTRY=1");
   }
   if (!Launch(args, Console::Source::kGame, environment)) return false;
+  if (trace_tx_) {
+    if (trace_span_) trace_span_->SetStatus(Sentry::SpanStatus::kOk);
+    auto launch_span =
+        trace_tx_->StartChild("play.launch_process", "Launch game");
+    launch_span.SetStatus(Sentry::SpanStatus::kOk);
+    launch_span.Finish();
+    EndPlayTrace(Sentry::SpanStatus::kOk, "ok");
+  }
   state_ = State::kRunning;
   return true;
 }
 
+void PlaySession::EndPlayTrace(Sentry::SpanStatus status,
+                               std::string_view outcome) {
+  if (trace_span_) {
+    trace_span_->SetStatus(status);
+    trace_span_->Finish();
+    trace_span_.reset();
+  }
+  if (trace_tx_) {
+    trace_tx_->SetTag("outcome", outcome);
+    trace_tx_->SetStatus(status);
+    trace_tx_->Finish();
+    trace_tx_.reset();
+    Sentry::RecordUsageCount(
+        "mercury.editor.play.invoked", 1,
+        {{"mode", run_after_build_ ? "play" : "build_only"},
+         {"native_cpp", native_ ? "true" : "false"},
+         {"outcome", outcome}});
+  }
+}
+
 void PlaySession::Finish(const std::string& message, bool error) {
+  EndPlayTrace(error ? Sentry::SpanStatus::kError : Sentry::SpanStatus::kOk,
+               error ? "failed" : "ok");
   if (holds_build_lock_) {
     cmake_build::ReleaseProjectBuild(project_root_);
     holds_build_lock_ = false;
@@ -345,6 +392,7 @@ void PlaySession::Finish(const std::string& message, bool error) {
 }
 
 void PlaySession::Stop() {
+  EndPlayTrace(Sentry::SpanStatus::kCancelled, "cancelled");
   if (!process_) {
     if (holds_build_lock_) {
       cmake_build::ReleaseProjectBuild(project_root_);

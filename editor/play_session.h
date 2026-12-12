@@ -25,6 +25,7 @@
 #include <string>
 
 #include "console.h"
+#include "debugger/sentry_reporting.h"
 #include "os/process.h"
 #include "project/project.h"
 
@@ -112,6 +113,9 @@ class PlaySession {
   bool configuring_ = false;
   bool holds_build_lock_ = false;
   std::chrono::steady_clock::time_point schema_deadline_{};
+  std::unique_ptr<Sentry::ScopedTransaction> trace_tx_;
+  std::unique_ptr<Sentry::ScopedSpan> trace_span_;
+  void EndPlayTrace(Sentry::SpanStatus status, std::string_view outcome);
 };
 
 }  // namespace Mercury

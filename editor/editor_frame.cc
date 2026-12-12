@@ -31,6 +31,7 @@
 
 #include "create_menu.h"
 #include "debugger/profiler.h"
+#include "debugger/sentry_reporting.h"
 #include "dialogs.h"
 #include "editor_icons.h"
 #include "extension.h"
@@ -1244,10 +1245,15 @@ void EditorFrame::SetupMenuBindings() {
 void EditorFrame::TogglePane(const char* pane_name, bool show) {
   auto& pane = aui_.GetPane(pane_name);
   if (!pane.IsOk()) return;
+  const bool was_shown = pane.IsShown();
   pane.Show(show);
   aui_.Update();
   PersistWindowStates();
   SyncWindowMenuChecks();
+  if (show && !was_shown && pane_name && *pane_name) {
+    Sentry::RecordUsageCount("mercury.editor.panel.opened", 1,
+                             {{"panel", pane_name}, {"mode", "docked"}});
+  }
 }
 
 void EditorFrame::DockPane(const wxString& pane_name) {
@@ -1369,6 +1375,10 @@ void EditorFrame::ShowCameraPreviewPopout(bool show) {
 
 void EditorFrame::ShowUIBuilderPopout(bool show) {
   if (show) {
+    if (!ui_builder_frame_) {
+      Sentry::RecordUsageCount("mercury.editor.panel.opened", 1,
+                               {{"panel", "ui_builder"}, {"mode", "popout"}});
+    }
     scene_.Settings().show_ui_builder = true;
     scene_.Settings().popout_ui_builder = true;
     if (auto& p = aui_.GetPane("ui_builder"); p.IsOk()) {
@@ -1432,6 +1442,11 @@ void EditorFrame::ShowUIBuilderPopout(bool show) {
 
 void EditorFrame::ShowInputActionsPopout(bool show) {
   if (show) {
+    if (!input_actions_frame_) {
+      Sentry::RecordUsageCount(
+          "mercury.editor.panel.opened", 1,
+          {{"panel", "input_actions"}, {"mode", "popout"}});
+    }
     scene_.Settings().show_input_actions = true;
     scene_.Settings().popout_input_actions = true;
     if (auto& p = aui_.GetPane("input_actions"); p.IsOk()) {
@@ -1515,6 +1530,10 @@ void EditorFrame::RevealInputActions() {
 
 void EditorFrame::ShowAnimatorPopout(bool show) {
   if (show) {
+    if (!animator_frame_) {
+      Sentry::RecordUsageCount("mercury.editor.panel.opened", 1,
+                               {{"panel", "animator"}, {"mode", "popout"}});
+    }
     scene_.Settings().show_animator = true;
     scene_.Settings().popout_animator = true;
     if (auto& p = aui_.GetPane("animator"); p.IsOk()) {

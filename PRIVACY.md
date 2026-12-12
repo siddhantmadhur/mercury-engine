@@ -1,66 +1,147 @@
-# Privacy & Error Reporting Policy
+# Privacy & Telemetry Policy
 
-Mercury Engine respects your privacy. Crash reporting and basic telemetry in **Mercury Editor** and the **`mercury` CLI** are **strictly opt-in** — nothing is sent over the network unless you explicitly say yes. For **games built with Mercury**, crash reporting starts **disabled by default** in new projects and is controlled by the game's project settings (and can always be disabled locally by players via `--no-crash-reporting`, `MERCURY_DISABLE_SENTRY=1`, or `DO_NOT_TRACK=1`).
+**Policy Version:** 2  
+**Effective Date:** December 2026
 
-This document explains, in plain English, what data is collected if you choose to opt in, why it is collected, what is never collected, and how you can turn it on or off at any time.
+Mercury Engine respects your privacy. Crash reporting, release health, performance tracing, and product usage analytics in **Mercury Editor** and the **`mercury` CLI** are **strictly opt-in** — nothing is sent over the network unless you explicitly enable one or more categories and agree to the current version of this policy.
+
+For **games built with Mercury**, crash reporting starts **disabled by default** in new projects and is controlled by the game's project settings (and can always be disabled locally by players via `--no-crash-reporting`, `MERCURY_DISABLE_SENTRY=1`, or `DO_NOT_TRACK=1`).
+
+This document explains, in plain English, what data is collected for each category you choose to enable, why it is collected, what is never collected, how policy updates work, and how you can turn any category on or off at any time.
 
 ---
 
-## 1. Opt-In by Default
+## 1. Opt-In by Default, Granular Controls & Policy Versioning
 
-- **Nothing is sent by default.** When you install or run Mercury Editor, the `mercury` CLI, or a new Mercury game project, crash reporting and telemetry start **turned off**.
-- **First-startup prompt:**
-  - **Mercury Editor** shows a one-time popup on first startup asking whether you want to enable crash reporting and basic anonymous telemetry. Closing the window or clicking **"No, Keep Disabled"** keeps everything off.
-  - **Mercury CLI (`mercury`)** asks once on your first interactive terminal run (defaulting to **No**). It never prompts in scripts, pipes, `--json`, `--non-interactive`, or CI environments, and stays off unless you opt in.
+- **Nothing is sent by default.** When you install or run Mercury Editor, the `mercury` CLI, or a new Mercury game project, all telemetry categories start **turned off**.
+- **Pick and choose what you send.** Both Mercury Editor and the `mercury` CLI separate telemetry into **four independent opt-in toggles**:
+  1. **Crash & error reports**
+  2. **Session & release health**
+  3. **Performance traces**
+  4. **Product usage analytics**
+- **First-startup & policy-update prompt (shown once per policy version):**
+  - Mercury saves the **Privacy Policy version** (`privacy_policy_version`) you last reviewed and answered in your local config.
+  - **Mercury Editor** shows a one-time dialog on first startup (and once whenever a future release bumps the Privacy Policy version) where you can pick individual categories, enable all, or keep all disabled. Closing the dialog or clicking **"Keep All Disabled"** keeps everything off and records your acknowledgement so you are not asked again on subsequent launches.
+  - **Mercury CLI (`mercury`)** prompts once per policy version on your first interactive terminal run (defaulting to **No**, with options to enable all, customize each category, or keep all disabled). It never prompts in scripts, pipes, `--json`, `--non-interactive`, `--quiet`, or CI environments.
+  - **When this policy is updated in a future version:** All telemetry sending is automatically **paused** until you review and confirm your preferences for the new policy version once. Previously enabled categories are pre-filled for your review while any newly introduced categories start unchecked.
   - **Games built with Mercury** have crash reporting **disabled by default** in `.mproj`. Game developers must explicitly enable it for their project.
-- You can change your mind at any time (see [How to Turn It On or Off](#6-how-to-turn-it-on-or-off)).
+- You can change any individual toggle at any time (see [How to Turn It On or Off](#6-how-to-turn-it-on-or-off)).
 
 ---
 
 ## 2. Why We Collect This Data
 
-When you opt in, we use Sentry to help make Mercury more reliable:
+When you opt in to one or more categories, we use Sentry to make Mercury faster, more reliable, and easier to use:
 
-- **Fix crashes and bugs faster:** Stack traces and error messages show us *where* Mercury crashed or failed so we can reproduce and fix the bug.
-- **Catch broken releases early:** Basic anonymous release-health sessions tell us whether a new version of Mercury is crashing more often than the previous one.
-- **Prioritize platform fixes:** Knowing your operating system and CPU architecture (for example, macOS arm64 vs. Linux x86_64) helps us catch platform-specific bugs.
+- **Fix crashes and bugs faster (Crash & error reports):** Stack traces, error messages, and recent breadcrumbs show us *where* Mercury crashed or failed so we can reproduce and fix the bug.
+- **Catch broken releases early (Session & release health):** Anonymous session health status and OS / CPU architecture metadata tell us whether a new release is crashing more often or failing on specific platforms (for example, macOS arm64 vs. Linux x86_64).
+- **Find and fix slow workflows (Performance traces):** Timing traces for discrete operations (such as opening a project, loading/saving maps, building C++ scripts, launching Play, packaging a release, or running CLI commands) show where time is spent so we can optimize bottlenecks.
+- **Prioritize the features people actually use (Product usage analytics):** Anonymous feature counts (such as which editor panels, VCS backends, build targets, asset/script types, and CLI subcommands are used) guide where to invest engineering effort.
 
-We do **not** sell data, show ads, build user profiles, or track how you use features inside the editor.
+We do **not** sell data, show ads, build personal profiles, or inspect your projects or source code.
 
 ---
 
-## 3. What Data Is Collected (Only If You Opt In)
+## 3. What Data Is Collected (Only For Categories You Enable)
 
 ### A. Mercury Editor (`mercury_editor`)
 
-If you opt in, Mercury Editor sends the following to Mercury's Sentry project (`mercury-editor`):
+Only categories you explicitly toggle **on** in **File > Preferences > Privacy & Telemetry** (or the consent dialog) are sent to Mercury's Sentry project (`mercury-editor`). If all four toggles are off, the Sentry SDK is not even initialized.
+
+#### 1. Crash & Error Reports (`telemetry_crash_reports`)
 
 | Data | Description | Why it's needed |
 | --- | --- | --- |
 | **Crash reports & stack traces** | Native crash signals (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL`), unhandled C++ exceptions (`std::terminate`), and call-stack addresses. | Identifies the exact code path that crashed. |
 | **Recent breadcrumbs** | Short internal editor status messages recorded right before a crash. | Provides context leading up to a crash. |
-| **Basic anonymous telemetry (Release Health)** | Session start/end status (healthy vs. crashed session) paired with a local random anonymous installation UUID (`did`) generated only once you opt in. Crash events themselves do not attach a user ID (`sentry_set_user(null)`). | Measures crash-free session rates per release. |
-| **App & system metadata** | Editor version / release tag, environment (`development` or `production`), operating system, OS version, and CPU architecture (`arm64` / `x86_64`). | Separates bugs by version and platform. |
 | **Open project & map names** | Short project name and active map `res://` path (or bare filename if outside `res://`; full local paths are never sent). | Helps identify whether crashes happen in the launcher vs. an open map. |
+| **App & system tags** | Editor version / release tag, environment (`development` or `production`), operating system, and CPU architecture (`arm64` / `x86_64`). | Separates bugs by version and platform. |
 
-### B. Mercury CLI (`mercury`)
-
-If you opt in, the `mercury` CLI sends the following to Mercury's Sentry project (`mercury`):
+#### 2. Session & Release Health (`telemetry_session_health`)
 
 | Data | Description | Why it's needed |
 | --- | --- | --- |
-| **Unhandled errors & panics** | Go error messages and Go stack traces when a CLI command fails or panics (user cancellations such as Ctrl+C / Ctrl+D are ignored). | Lets us fix broken CLI workflows and crashes. |
+| **Release-health sessions** | Session start/end status (healthy vs. crashed session) paired with a local random anonymous installation UUID (`did`) generated only once you opt in. Crash events themselves do not attach a user ID (`sentry_set_user(null)`). | Measures crash-free session rates per release. |
+| **App & system metadata** | Editor version / release tag, environment, OS, OS version, and CPU architecture. | Tracks release stability across platforms. |
+
+#### 3. Performance Traces (`telemetry_performance_traces`)
+
+Sent as Sentry Transactions & Spans for discrete lifecycle/user-initiated operations (**never** per-frame render loop ticks):
+
+| Operation (`op`) | What is measured | Safe metadata attached |
+| --- | --- | --- |
+| **Editor startup (`app.startup`)** | Startup duration (`StartHosted`, initial frame show). | `initial_view` (`editor` or `launcher`). |
+| **Project open (`project.open`)** | Project load, scaffolding, script schema load, and main map open. | `has_cpp_scripts`, `layout_version`, `vcs_backend`. |
+| **Map load & save (`map.load`, `map.save`)** | Duration of loading or saving `.mmap` files. | `node_count`, `view_2d` (no map contents or paths). |
+| **Model import (`asset.import`)** | Duration of importing 3D models into the scene. | `part_count` (no filenames or mesh contents). |
+| **Play & script build (`play.session`)** | CMake configure, CMake build, schema dump, and game launch latency. | `mode` (`play` / `build_only`), `native_cpp`, `outcome`. |
+| **Release build & pack (`build.release`)** | Release compile and `.mpack` archive packing duration. | `target` (`macos`/`linux`/`web`), `compression`, `pack_all_files`, `create_archive`, `native_cpp`, `outcome`. |
+| **Local RPC tool calls (`rpc.tool`)** | Execution duration of invoked editor RPC tool names. | Registered tool name and `ok` status (never tool arguments or file paths). |
+
+Default sample rate when opted in is `1.0` (overridable via `MERCURY_SENTRY_TRACES_SAMPLE_RATE`).
+
+#### 4. Product Usage Analytics (`telemetry_product_usage`)
+
+Sent as anonymous Sentry Metrics (counters with low-cardinality, non-PII attributes — never project names, file paths, or asset names):
+
+| Metric | What is counted | Attributes |
+| --- | --- | --- |
+| `mercury.editor.session.started` | Editor session launches. | `initial_view` (`editor` / `launcher`). |
+| `mercury.editor.project.opened` | Project open events. | `has_cpp`, `vcs_backend` (`auto`/`git`/`lore`), `layout_version`. |
+| `mercury.editor.map.saved` | Map save actions. | *(none)* |
+| `mercury.editor.model.imported` | 3D model imports completed. | *(none)* |
+| `mercury.editor.panel.opened` | Docked or popout editor panels opened. | `panel` (e.g. `ui_builder`, `animator`, `flamegraph`, `vcs`), `mode` (`docked` / `popout`). |
+| `mercury.editor.tool.opened` | Sub-editors launched (`ui_builder`, `input_actions`, `animator`). | `tool`. |
+| `mercury.editor.asset.created` | New assets created in the editor. | `asset_type` (e.g. `Material`, `PhysicsMaterial`). |
+| `mercury.editor.script.created` | New C++ scripts scaffolded. | `script_kind` (`cpp_behaviour`, `cpp_system`, `cpp_editor_system`). |
+| `mercury.editor.preset.created` | Built-in scene node presets created. | `preset` (e.g. `Cube`, `Camera`, `DirectionalLight`). |
+| `mercury.editor.play.invoked` | Play / Build invocations and outcomes. | `mode`, `native_cpp`, `outcome` (`ok`/`failed`/`cancelled`). |
+| `mercury.editor.release.built` | Release builds and outcomes. | `target`, `compression`, `pack_all_files`, `outcome`. |
+| `mercury.editor.rpc.tool` | Local gRPC tool invocations. | `tool` (registered tool name), `ok`. |
+
+---
+
+### B. Mercury CLI (`mercury`)
+
+Only categories you explicitly enable via the interactive prompt or `mercury telemetry on|set` are sent to Mercury's Sentry project (`mercury`):
+
+#### 1. Crash & Error Reports (`crash_reports`)
+
+| Data | Description | Why it's needed |
+| --- | --- | --- |
+| **Unhandled errors & panics** | Go error messages and Go stack traces when a CLI command fails or panics (user cancellations such as Ctrl+C / Ctrl+D and flag/command typos are filtered out). | Lets us fix broken CLI workflows and panics. |
 | **Command name** | The subcommand path that ran (for example, `mercury build` or `mercury editor ping`). **Raw arguments and flag values are never tagged.** | Shows which CLI command failed without leaking file paths or flags. |
 | **App & system metadata** | CLI version, git commit, Go runtime version, OS, and CPU architecture. | Identifies which CLI build had the bug. |
 
-As an extra safeguard, both the CLI and native components automatically scrub your home directory path (replacing it with `~`) before sending events, native crash events scrub loaded module/PDB paths under your home directory or project `.mercury/` folder (`debug_meta.images`) down to their basename, the CLI scrubs `MERCURY_TOKEN` (replacing it with `[REDACTED]`) and sets a generic server name (`mercury-cli`) instead of your machine hostname, and CLI typos (unknown flags/commands) are filtered out.
+#### 2. Session & Release Health (`session_health`)
+
+| Data | Description | Why it's needed |
+| --- | --- | --- |
+| **Invocation health (`mercury.cli.session`)** | Anonymous counter recording whether a CLI run exited cleanly (`ok`), failed (`error`), or panicked (`panic`), tagged with `platform`, `cli_version`, and `go_version`. | Tracks CLI reliability across releases and operating systems. |
+
+#### 3. Performance Traces (`performance_traces`)
+
+| Data | Description | Why it's needed |
+| --- | --- | --- |
+| **Command trace (`cli.command`)** | Sentry transaction measuring total duration and exit status (`ok`, `canceled`, `internal_error`) of the resolved CLI subcommand path (never raw arguments or flag values). | Identifies slow CLI workflows (builds, RPC calls, updates). |
+
+#### 4. Product Usage Analytics (`product_usage`)
+
+| Data | Description | Why it's needed |
+| --- | --- | --- |
+| **Subcommand usage (`mercury.cli.command.used`)** | Anonymous counter recording the resolved subcommand path (e.g. `mercury build`, `mercury doctor`), `output_mode` (`text` or `json`), and `interactive` (`true`/`false`). | Shows which CLI workflows are used most so we prioritize them. |
+
+**Automatic Scrubbing Safeguards (Editor & CLI):**
+As defense-in-depth across error events, performance traces, and metrics, both the CLI and native components automatically scrub your home directory path (replacing it with `~`) before sending data, native crash events scrub loaded module/PDB paths under your home directory or project `.mercury/` folder (`debug_meta.images`) down to their basename, the CLI scrubs `MERCURY_TOKEN`, `--token` flags, URL credentials, and `?token=` query parameters (replacing them with `[REDACTED]`) and sets a generic server name (`mercury-cli`) instead of your machine hostname, and CLI typos (unknown flags/commands) are filtered out.
+
+---
 
 ### C. Games Built With Mercury (`mercury_player` & Packaged Games)
 
-Game projects have an opt-in `[crash_reporting]` setting in their `.mproj` file (editable in **Preferences > Crash Reporting** and **Build & Package Game**):
+Game projects have an opt-in `[crash_reporting]` setting in their `.mproj` file (editable in **Preferences > Privacy & Telemetry** and **Build & Package Game**):
 
 - **Disabled (default):** The game sends nothing to Sentry.
-- **Enabled with no custom Sentry DSN:** Crash reports, stack traces, basic release-health sessions, and game/engine metadata (`game_name`, `game_version`, `engine_version`, OS, CPU architecture) are sent to **Mercury's `mercury-games` Sentry project** so Mercury's maintainer can identify and fix engine bugs affecting games. (When running via Play inside Mercury Editor with Editor telemetry turned off, fallback to Mercury's default games DSN is automatically suppressed.)
+- **Enabled with no custom Sentry DSN:** Crash reports, stack traces, basic release-health sessions, and game/engine metadata (`game_name`, `game_version`, `engine_version`, OS, CPU architecture) are sent to **Mercury's `mercury-games` Sentry project** so Mercury's maintainer can identify and fix engine bugs affecting games. (When running via Play inside Mercury Editor with Editor crash reporting turned off, fallback to Mercury's default games DSN is automatically suppressed.)
 - **Enabled with a custom Sentry DSN:** Reports are sent **only to the game developer's own Sentry project**, not to Mercury. Per-game Sentry caches are isolated by game identifier and DSN so crash reports from one game are never uploaded to another game's or Mercury's project.
 
 Packaged games do not show a built-in end-user consent dialog; game developers who enable `[crash_reporting]` are responsible for disclosing crash reporting and obtaining any required player consent. Players can always disable game crash reporting locally regardless of the game's `.mproj` setting using `--no-crash-reporting`, `MERCURY_DISABLE_SENTRY=1`, or `DO_NOT_TRACK=1`.
@@ -69,48 +150,61 @@ Packaged games do not show a built-in end-user consent dialog; game developers w
 
 ## 4. What Is NEVER Collected
 
-Mercury does **not** collect or send:
+Regardless of which toggles you enable, Mercury does **not** collect or send:
 
-- Your project files, source code, shaders, 3D models, textures, audio, or saved game data.
+- Your project files, source code, shaders, 3D models, textures, audio, maps, or saved game data.
 - Your name, email address, account credentials, passwords, or API tokens.
-- Raw CLI command-line arguments or flag values.
-- Screenshots, screen recordings, or Session Replay.
-- Detailed usage analytics, button clicks, feature tracking, or performance tracing/profiling spans (`traces_sample_rate = 0`).
-- Local network or private repository contents.
+- Raw CLI command-line arguments, flag values, or RPC tool parameters.
+- Screenshots, screen recordings, keystrokes, mouse coordinates, or Session Replay.
+- Per-frame editor render loop telemetry or continuous background profiling.
+- Local network contents, private repository URLs, or commit messages.
+- Any telemetry before you opt in and agree to the current Privacy Policy version.
 
 ---
 
 ## 5. Where Data Is Stored and Processed
 
-- **Local crash logs (always local):** Mercury writes plain-text crash reports to your local machine under `~/.config/mercury/crashes/` (`$XDG_CONFIG_HOME/mercury/crashes/` on Linux, `%APPDATA%\Mercury\crashes\` on Windows) so you can view them in **Help > Crash Reports**. These local files are never uploaded unless you opt in or choose to share them yourself.
+- **Local crash logs (always local):** Mercury writes plain-text crash reports to your local machine under `~/.config/mercury/crashes/` (`$XDG_CONFIG_HOME/mercury/crashes/` on Linux, `%APPDATA%\Mercury\crashes\` on Windows) so you can view them in **Help > Crash Reports**. These local files are never uploaded unless you opt in to Crash & Error Reports or choose to share them yourself.
 - **Local consent & cache files:**
-  - Editor preference: `~/.config/mercury/editor.cfg` (`error_reporting_enabled`, `error_reporting_prompted`).
-  - CLI preference: `~/.config/mercury/telemetry.json`.
-  - Sentry local cache (created only when opted in / enabled): `~/.config/mercury/sentry/editor/` for the editor and isolated per-game/per-DSN directories under `~/.config/mercury/sentry/player/<game>-<hash>/` for games.
-- **Third-party processor (Sentry):** When you opt in, reports sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). **"Prevent storing of IP addresses" (`scrubIPAddresses`) is enabled** on all Mercury Sentry projects (`mercury`, `mercury-editor`, and `mercury-games`). See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
+  - Editor preferences: `~/.config/mercury/editor.cfg` (`telemetry_crash_reports`, `telemetry_session_health`, `telemetry_performance_traces`, `telemetry_product_usage`, `privacy_policy_version`, plus legacy mirrors `error_reporting_enabled` and `error_reporting_prompted`).
+  - CLI preferences: `~/.config/mercury/telemetry.json` (`policy_version`, `crash_reports`, `session_health`, `performance_traces`, `product_usage`, `enabled`, `prompted`).
+  - Sentry local cache (created only when at least one category is opted in / enabled): `~/.config/mercury/sentry/editor/` for the editor and isolated per-game/per-DSN directories under `~/.config/mercury/sentry/player/<game>-<hash>/` for games.
+- **Third-party processor (Sentry):** When you opt in, reports, traces, and metrics sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). **"Prevent storing of IP addresses" (`scrubIPAddresses`) is enabled** on all Mercury Sentry projects (`mercury`, `mercury-editor`, and `mercury-games`). See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
 
 ---
 
 ## 6. How to Turn It On or Off
 
-You have full control at any time:
+You have full control over every category at any time:
 
-- **Mercury Editor:** Open **File > Preferences > Crash Reporting** and check or uncheck **"Send crash reports and basic anonymous telemetry to Mercury"**. Changes take effect immediately.
-- **Game Projects (for developers):** Open **File > Preferences > Crash Reporting** (or **Build & Package Game**) to enable/disable crash reporting for your game or enter your own Sentry DSN.
+- **Mercury Editor:** Open **File > Preferences > Privacy & Telemetry** and check or uncheck any combination of **Crash & error reports**, **Session & release health**, **Performance traces**, and **Product usage analytics**. Changes take effect immediately upon saving.
+- **Game Projects (for developers):** Open **File > Preferences > Privacy & Telemetry** (or **Build & Package Game**) to enable/disable crash reporting for your game or enter your own Sentry DSN.
 - **Mercury CLI:**
   ```sh
-  mercury telemetry status   # check current setting
-  mercury telemetry on       # opt in
-  mercury telemetry off      # turn off
+  mercury telemetry status                  # inspect policy version & all 4 categories
+  mercury telemetry on                      # enable all 4 categories & agree to current policy
+  mercury telemetry off                     # disable all 4 categories & acknowledge current policy
+  mercury telemetry set crashes on|off      # toggle Crash & error reports
+  mercury telemetry set sessions on|off     # toggle Session & release health
+  mercury telemetry set traces on|off       # toggle Performance traces
+  mercury telemetry set usage on|off        # toggle Product usage analytics
   ```
 - **Mercury Player / Games (for players):** Pass `--no-crash-reporting` on the command line.
 - **Global environment variables (applies to Editor, CLI, and Player):**
-  - `MERCURY_DISABLE_SENTRY=1` — disables all Sentry reporting and skips first-run prompts.
-  - `DO_NOT_TRACK=1` — disables all Sentry reporting and skips first-run prompts.
-  - `MERCURY_SENTRY_DSN=""` (empty string) — disables all Sentry reporting.
+  - `MERCURY_DISABLE_SENTRY=1` — disables all Sentry reporting, tracing, and metrics, and skips prompts.
+  - `DO_NOT_TRACK=1` — disables all Sentry reporting, tracing, and metrics, and skips prompts.
+  - `MERCURY_SENTRY_DSN=""` (empty string) — disables all Sentry reporting, tracing, and metrics.
+  - `MERCURY_SENTRY_TRACES_SAMPLE_RATE=<0.0..1.0>` — overrides the performance trace sample rate when Performance Traces are enabled.
 
 ---
 
 ## 7. Questions or Data Requests
 
-If you have questions about this policy, or want to ask about crash reports submitted to Mercury, please email [smadhur@reocelot.com](mailto:smadhur@reocelot.com).
+If you have questions about this policy, or want to ask about crash reports or telemetry submitted to Mercury, please email [smadhur@reocelot.com](mailto:smadhur@reocelot.com).
+
+---
+
+## 8. Policy Version History
+
+- **Version 2 (December 2026):** Added four granular opt-in telemetry categories (Crash & error reports, Session & release health, Performance traces, and Product usage analytics) in Mercury Editor and Mercury CLI, added Sentry performance traces for discrete workflows and anonymous Sentry product usage metrics, and added saved `privacy_policy_version` tracking so users are prompted once to re-agree whenever this policy is updated.
+- **Version 1:** Initial opt-in crash reporting and basic release-health telemetry policy.

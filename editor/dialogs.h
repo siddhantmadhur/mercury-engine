@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "debugger/sentry_reporting.h"
 #include "editor_scene.h"
 #include "project/project_migration.h"
 #include "templates.h"
@@ -142,11 +143,19 @@ void ShowCheckForUpdatesDialog(wxWindow* parent, EditorScene& scene,
 // unread crash reports exist from a previous session.
 void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner = false);
 
-// First-startup opt-in prompt asking the user whether Mercury Editor may share
-// crash/error reports and basic anonymous telemetry (OS, architecture, editor
-// version, and session health). Returns true only when the user explicitly
-// opts in.
-bool ShowErrorReportingConsentDialog(wxWindow* parent);
+struct TelemetryConsentDialogResult {
+  bool answered = false;
+  Sentry::TelemetryPreferences preferences{};
+};
+
+// First-startup or Privacy Policy update opt-in prompt letting the user pick
+// and choose among the 4 Sentry telemetry categories (crash reports, session
+// health, performance traces, product usage). When `policy_updated` is true,
+// explains that PRIVACY.md was updated to the new version and pre-fills
+// `initial_prefs` for review.
+TelemetryConsentDialogResult ShowErrorReportingConsentDialog(
+    wxWindow* parent, const Sentry::TelemetryPreferences& initial_prefs = {},
+    bool policy_updated = false);
 
 }  // namespace Mercury::EditorUI
 

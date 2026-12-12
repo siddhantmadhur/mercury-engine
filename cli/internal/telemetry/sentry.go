@@ -2,9 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Package telemetry configures opt-in Sentry error reporting and basic
-// anonymous telemetry for the Mercury CLI. Disabled by default until the user
-// consents on first interactive startup or via `mercury telemetry on`.
+// Package telemetry configures granular opt-in Sentry telemetry for the Mercury
+// CLI across four categories:
+//   1. crash_reports      (unhandled errors and panics)
+//   2. session_health     (anonymous invocation outcome & platform diagnostics)
+//   3. performance_traces (Sentry transactions for CLI command timing)
+//   4. product_usage      (anonymous command usage counters via Sentry Metrics)
+//
+// All categories are disabled by default until the user explicitly opts in and
+// agrees to CurrentPrivacyPolicyVersion on first interactive startup or via
+// `mercury telemetry on|set`.
 package telemetry
 
 import (
@@ -13,10 +20,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,11 +34,20 @@ import (
 	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"git.smadhur.dev/mercury/cli/internal/version"
 	"github.com/getsentry/sentry-go"
+	"github.com/getsentry/sentry-go/attribute"
 )
 
 const (
-	// DefaultSentryDSN is the default Sentry project DSN for Mercury CLI error
-	// reporting. Override with MERCURY_SENTRY_DSN (or disable via
+	// CurrentPrivacyPolicyVersion matches PRIVACY.md. Increment whenever
+	// PRIVACY.md materially changes what telemetry is collected so users are
+	// prompted once to review and re-agree before telemetry resumes.
+	CurrentPrivacyPolicyVersion = 2
+
+	// PrivacyPolicyURL is the public link to Mercury's Privacy Policy.
+	PrivacyPolicyURL = "https://git.smadhur.dev/mercury/mercury/-/blob/main/PRIVACY.md"
+
+	// DefaultSentryDSN is the default Sentry project DSN for Mercury CLI
+	// telemetry. Override with MERCURY_SENTRY_DSN (or disable via
 	// MERCURY_DISABLE_SENTRY=1, DO_NOT_TRACK=1, or `mercury telemetry off`).
 	DefaultSentryDSN = "https://5bcac9235b5b84901dcbc495e5018776@o4512579225845760.ingest.us.sentry.io/4512579244064768"
 
@@ -37,37 +55,112 @@ const (
 	// to flush before the CLI process exits.
 	DefaultFlushTimeout = 2 * time.Second
 
+	// DefaultTracesSampleRate is the default sample rate for discrete CLI
+	// command traces when performance_traces is opted in.
+	DefaultTracesSampleRate = 1.0
+
 	consentFilename = "telemetry.json"
 )
 
-// ConsentState stores the user's opt-in decision for CLI error reporting and
-// basic anonymous telemetry.
+// Preferences represents the four granular opt-in telemetry categories.
+type Preferences struct {
+	CrashReports      bool `json:"crash_reports"`
+	SessionHealth     bool `json:"session_health"`
+	PerformanceTraces bool `json:"performance_traces"`
+	ProductUsage      bool `json:"product_usage"`
+}
+
+// AnyEnabled reports whether at least one telemetry category is enabled.
+func (p Preferences) AnyEnabled() bool {
+	return p.CrashReports || p.SessionHealth || p.PerformanceTraces || p.ProductUsage
+}
+
+// AllEnabled returns Preferences with all four categories enabled.
+func AllEnabled() Preferences {
+	return Preferences{
+		CrashReports:      true,
+		SessionHealth:     true,
+		PerformanceTraces: true,
+		ProductUsage:      true,
+	}
+}
+
+// ConsentState stores the user's opt-in telemetry preferences and the Privacy
+// Policy version they last reviewed and answered.
 type ConsentState struct {
-	Prompted bool `json:"prompted"`
-	Enabled  bool `json:"enabled"`
+	Prompted          bool `json:"prompted"`
+	Enabled           bool `json:"enabled"`
+	PolicyVersion     int  `json:"policy_version"`
+	CrashReports      bool `json:"crash_reports"`
+	SessionHealth     bool `json:"session_health"`
+	PerformanceTraces bool `json:"performance_traces"`
+	ProductUsage      bool `json:"product_usage"`
+}
+
+// Preferences returns the persisted granular category choices.
+func (c ConsentState) Preferences() Preferences {
+	return Preferences{
+		CrashReports:      c.CrashReports,
+		SessionHealth:     c.SessionHealth,
+		PerformanceTraces: c.PerformanceTraces,
+		ProductUsage:      c.ProductUsage,
+	}
+}
+
+// NeedsPolicyAgreement reports whether the user must review and confirm the
+// current Privacy Policy version before any telemetry may be sent.
+func (c ConsentState) NeedsPolicyAgreement() bool {
+	return c.PolicyVersion < CurrentPrivacyPolicyVersion
+}
+
+// EffectivePreferences returns the runtime preferences enforced for this run:
+// all categories are paused (false) until PolicyVersion matches
+// CurrentPrivacyPolicyVersion.
+func (c ConsentState) EffectivePreferences() Preferences {
+	if c.NeedsPolicyAgreement() {
+		return Preferences{}
+	}
+	return c.Preferences()
+}
+
+// SetPreferences updates the four category booleans and keeps Enabled in sync.
+func (c *ConsentState) SetPreferences(p Preferences) {
+	c.CrashReports = p.CrashReports
+	c.SessionHealth = p.SessionHealth
+	c.PerformanceTraces = p.PerformanceTraces
+	c.ProductUsage = p.ProductUsage
+	c.Enabled = p.AnyEnabled()
 }
 
 // Options configures Sentry initialization. Zero values fall back to
 // persisted user consent, environment variables, and built-in defaults.
 type Options struct {
-	DSN           string
-	Environment   string
-	Release       string
-	ConfigDir     string
-	ConsentGiven  bool
-	ConsentLoaded bool
-	Debug         bool
-	Disabled      bool
-	Transport     sentry.Transport
+	DSN               string
+	Environment       string
+	Release           string
+	ConfigDir         string
+	ConsentGiven      bool
+	ConsentLoaded     bool
+	Preferences       Preferences
+	PreferencesLoaded bool
+	TracesSampleRate  float64
+	Debug             bool
+	Disabled          bool
+	Transport         sentry.Transport
 }
 
 var (
-	enabled        atomic.Bool
-	sdkInitialized atomic.Bool
+	enabled                  atomic.Bool
+	crashReportsEnabled      atomic.Bool
+	sessionHealthEnabled     atomic.Bool
+	performanceTracesEnabled atomic.Bool
+	productUsageEnabled      atomic.Bool
+	sdkInitialized           atomic.Bool
 
 	sdkMu             sync.Mutex
 	pendingClientOpts sentry.ClientOptions
 	pendingTags       map[string]string
+	pendingVersion    version.Info
 
 	consentMu    sync.Mutex
 	consentCache = map[string]ConsentState{}
@@ -134,6 +227,22 @@ func LoadConsent(configDir string) (ConsentState, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return ConsentState{}, err
 	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err == nil {
+		_, hasCrash := rawMap["crash_reports"]
+		_, hasSession := rawMap["session_health"]
+		_, hasTraces := rawMap["performance_traces"]
+		_, hasUsage := rawMap["product_usage"]
+		if !hasCrash && !hasSession && !hasTraces && !hasUsage {
+			// Legacy v1 telemetry.json migration: carry forward crash/session
+			// opt-in for review while keeping new categories off and leaving
+			// PolicyVersion = 0 so telemetry stays paused until v2 agreement.
+			st.CrashReports = st.Enabled
+			st.SessionHealth = st.Enabled
+			st.PerformanceTraces = false
+			st.ProductUsage = false
+		}
+	}
 	consentMu.Lock()
 	consentCache[path] = st
 	consentMu.Unlock()
@@ -143,6 +252,10 @@ func LoadConsent(configDir string) (ConsentState, error) {
 // SaveConsent writes the opt-in consent state atomically and updates the
 // in-process cache.
 func SaveConsent(configDir string, state ConsentState) error {
+	state.Enabled = state.Preferences().AnyEnabled()
+	if state.PolicyVersion > 0 {
+		state.Prompted = true
+	}
 	path := ConsentPath(configDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -172,14 +285,15 @@ func ResetConsentCache() {
 	consentMu.Unlock()
 }
 
-// EnsureConsentInteractive prompts the user once on first interactive terminal
-// startup (defaulting to No / opt-in) and persists their choice. When running
-// non-interactively (including when stdout is redirected/piped), under CI, or
-// with opt-in/opt-out env vars, it never prompts and leaves telemetry disabled
-// unless already opted in.
+// EnsureConsentInteractive prompts the user once per Privacy Policy version on
+// interactive terminal startup (defaulting to No / opt-in) and persists their
+// choice. When running non-interactively (including when stdout is
+// redirected/piped), under CI, or with opt-in/opt-out env vars, it never
+// prompts and leaves telemetry disabled unless already agreed for the current
+// policy version.
 func EnsureConsentInteractive(configDir string, stdin io.Reader, stdout, stderr io.Writer, allowPrompt bool) ConsentState {
 	st, _ := LoadConsent(configDir)
-	if st.Prompted {
+	if !st.NeedsPolicyAgreement() {
 		return st
 	}
 	if !allowPrompt || IsDisabledByEnv() || IsEnabledByEnv() || isTruthyEnv("CI") {
@@ -228,7 +342,33 @@ func readLineUnbuffered(r io.Reader) (string, error) {
 	}
 }
 
-// PromptConsent asks the user directly on stderr/stdin and persists the answer.
+func promptYesNo(stdin io.Reader, stderr io.Writer, label string, defaultYes bool) bool {
+	suffix := "[y/N]: "
+	if defaultYes {
+		suffix = "[Y/n]: "
+	}
+	for {
+		fmt.Fprintf(stderr, "  %s %s", label, suffix)
+		line, err := readLineUnbuffered(stdin)
+		if err != nil {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "":
+			return defaultYes
+		case "n", "no", "false", "0":
+			return false
+		case "y", "yes", "true", "1":
+			return true
+		default:
+			fmt.Fprintln(stderr, "  please enter y or n")
+		}
+	}
+}
+
+// PromptConsent asks the user directly on stderr/stdin for their Privacy Policy
+// agreement and granular telemetry preferences, then persists the answer with
+// PolicyVersion = CurrentPrivacyPolicyVersion.
 func PromptConsent(configDir string, stdin io.Reader, stderr io.Writer) ConsentState {
 	if stderr == nil {
 		stderr = os.Stderr
@@ -236,30 +376,54 @@ func PromptConsent(configDir string, stdin io.Reader, stderr io.Writer) ConsentS
 	if stdin == nil {
 		stdin = os.Stdin
 	}
-	fmt.Fprintln(stderr, "Help improve Mercury Engine:")
-	fmt.Fprintln(stderr, "  Share crash/error reports and basic anonymous telemetry (OS, architecture, CLI version)?")
-	fmt.Fprintln(stderr, "  No project files or secrets are collected. Change anytime with `mercury telemetry on|off`.")
+	prev, _ := LoadConsent(configDir)
+	isUpdate := prev.Prompted || prev.PolicyVersion > 0
 
-	ok := false
+	if isUpdate {
+		fmt.Fprintf(stderr, "Mercury Engine Privacy Policy updated (v%d):\n", CurrentPrivacyPolicyVersion)
+		fmt.Fprintln(stderr, "  Telemetry is paused until you review and confirm your preferences.")
+	} else {
+		fmt.Fprintf(stderr, "Help improve Mercury Engine (Privacy Policy v%d):\n", CurrentPrivacyPolicyVersion)
+	}
+	fmt.Fprintln(stderr, "  Optional Sentry telemetry categories (all strictly opt-in):")
+	fmt.Fprintln(stderr, "    1. Crash & error reports   - unhandled CLI errors & panics")
+	fmt.Fprintln(stderr, "    2. Session & release health - anonymous invocation outcome & platform")
+	fmt.Fprintln(stderr, "    3. Performance traces      - command execution timing spans")
+	fmt.Fprintln(stderr, "    4. Product usage analytics - anonymous CLI subcommand counts")
+	fmt.Fprintf(stderr, "  No project files, args, or secrets are collected. Policy: %s\n", PrivacyPolicyURL)
+	fmt.Fprintln(stderr, "  Change anytime with `mercury telemetry on|off|set <category> <on|off>`.")
+
+	var prefs Preferences
 	for {
-		fmt.Fprint(stderr, "Enable error reporting & basic telemetry? [y/N]: ")
+		fmt.Fprint(stderr, "Enable telemetry? [y=all / c=customize / N=none]: ")
 		line, err := readLineUnbuffered(stdin)
 		if err != nil {
-			ok = false
+			prefs = Preferences{}
 			break
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "", "n", "no", "false", "0":
-			ok = false
+			prefs = Preferences{}
 		case "y", "yes", "true", "1":
-			ok = true
+			prefs = AllEnabled()
+		case "c", "custom", "customize":
+			prefs = Preferences{
+				CrashReports:      promptYesNo(stdin, stderr, "Crash & error reports?", isUpdate && prev.CrashReports),
+				SessionHealth:     promptYesNo(stdin, stderr, "Session & release health?", isUpdate && prev.SessionHealth),
+				PerformanceTraces: promptYesNo(stdin, stderr, "Performance traces?", isUpdate && prev.PerformanceTraces),
+				ProductUsage:      promptYesNo(stdin, stderr, "Product usage analytics?", isUpdate && prev.ProductUsage),
+			}
 		default:
-			fmt.Fprintln(stderr, "  please enter y or n")
+			fmt.Fprintln(stderr, "  please enter y, c, or n")
 			continue
 		}
 		break
 	}
-	st := ConsentState{Prompted: true, Enabled: ok}
+	st := ConsentState{
+		Prompted:      true,
+		PolicyVersion: CurrentPrivacyPolicyVersion,
+	}
+	st.SetPreferences(prefs)
 	_ = SaveConsent(configDir, st)
 	return st
 }
@@ -282,16 +446,22 @@ func IsEnabledByEnv() bool {
 	return isTruthyEnv("MERCURY_ENABLE_SENTRY") || isTruthyEnv("MERCURY_TELEMETRY")
 }
 
-// Init configures opt-in Sentry error reporting without eagerly spawning
-// background goroutines. The underlying Sentry SDK is initialized lazily on
-// the first CaptureError or Recover call so normal CLI invocations incur zero
+// Init configures opt-in Sentry telemetry without eagerly spawning background
+// goroutines. The underlying Sentry SDK is initialized lazily on the first
+// enabled CaptureError, Recover, StartCommandTransaction, RecordCommandUsage,
+// or RecordSessionOutcome call so disabled/zero-telemetry runs incur zero
 // Sentry runtime overhead.
 func Init(opts Options) (bool, error) {
 	sdkMu.Lock()
 	enabled.Store(false)
+	crashReportsEnabled.Store(false)
+	sessionHealthEnabled.Store(false)
+	performanceTracesEnabled.Store(false)
+	productUsageEnabled.Store(false)
 	sdkInitialized.Store(false)
 	pendingClientOpts = sentry.ClientOptions{}
 	pendingTags = nil
+	pendingVersion = version.Info{}
 	sdkMu.Unlock()
 	setLastCommand("")
 
@@ -299,13 +469,25 @@ func Init(opts Options) (bool, error) {
 		return false, nil
 	}
 
-	consented := opts.ConsentGiven || IsEnabledByEnv()
-	if !consented && !opts.ConsentLoaded {
-		if st, err := LoadConsent(opts.ConfigDir); err == nil && st.Enabled {
-			consented = true
+	var prefs Preferences
+	switch {
+	case IsEnabledByEnv():
+		prefs = AllEnabled()
+	case opts.PreferencesLoaded:
+		prefs = opts.Preferences
+	case opts.Preferences.AnyEnabled():
+		prefs = opts.Preferences
+	case opts.ConsentGiven:
+		prefs = Preferences{
+			CrashReports:  true,
+			SessionHealth: true,
+		}
+	case !opts.ConsentLoaded:
+		if st, err := LoadConsent(opts.ConfigDir); err == nil {
+			prefs = st.EffectivePreferences()
 		}
 	}
-	if !consented {
+	if !prefs.AnyEnabled() {
 		return false, nil
 	}
 
@@ -326,6 +508,10 @@ func Init(opts Options) (bool, error) {
 	}
 	env := resolveEnvironment(opts.Environment, info)
 	debug := opts.Debug || isTruthyEnv("MERCURY_SENTRY_DEBUG")
+	tracesRate := 0.0
+	if prefs.PerformanceTraces {
+		tracesRate = resolveTracesSampleRate(opts.TracesSampleRate)
+	}
 
 	tags := map[string]string{
 		"component":   "cli",
@@ -343,19 +529,49 @@ func Init(opts Options) (bool, error) {
 		Environment:      env,
 		ServerName:       "mercury-cli",
 		AttachStacktrace: true,
-		EnableTracing:    false,
+		EnableTracing:    prefs.PerformanceTraces,
+		TracesSampleRate: tracesRate,
 		Debug:            debug,
 		Transport:        opts.Transport,
 		// Disable sentry-go's GlobalTags integration so arbitrary SENTRY_TAGS_*
 		// environment variables are never attached to Mercury events. Our own
 		// static tags are applied via ConfigureScope during lazy init.
 		Integrations: filterDefaultIntegrations,
-		BeforeSend:   scrubEvent,
+		BeforeSend: func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+			if !crashReportsEnabled.Load() {
+				return nil
+			}
+			return scrubEvent(event, hint)
+		},
+		BeforeSendTransaction: func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+			if !performanceTracesEnabled.Load() {
+				return nil
+			}
+			return scrubTransaction(event, hint)
+		},
+		BeforeSendMetric: func(metric *sentry.Metric) *sentry.Metric {
+			if metric == nil {
+				return nil
+			}
+			if metric.Name == "mercury.cli.session" {
+				if !sessionHealthEnabled.Load() {
+					return nil
+				}
+			} else if !productUsageEnabled.Load() {
+				return nil
+			}
+			return scrubMetric(metric)
+		},
 	}
 
 	sdkMu.Lock()
 	pendingClientOpts = clientOpts
 	pendingTags = tags
+	pendingVersion = info
+	crashReportsEnabled.Store(prefs.CrashReports)
+	sessionHealthEnabled.Store(prefs.SessionHealth)
+	performanceTracesEnabled.Store(prefs.PerformanceTraces)
+	productUsageEnabled.Store(prefs.ProductUsage)
 	enabled.Store(true)
 	sdkMu.Unlock()
 	return true, nil
@@ -404,13 +620,23 @@ func ensureSDKInitialized() bool {
 	return true
 }
 
-// Enabled reports whether Sentry error monitoring is currently armed/active.
+// Enabled reports whether any Sentry telemetry category is currently armed.
 func Enabled() bool {
 	return enabled.Load()
 }
 
+// ActivePreferences returns the currently armed telemetry categories.
+func ActivePreferences() Preferences {
+	return Preferences{
+		CrashReports:      crashReportsEnabled.Load(),
+		SessionHealth:     sessionHealthEnabled.Load(),
+		PerformanceTraces: performanceTracesEnabled.Load(),
+		ProductUsage:      productUsageEnabled.Load(),
+	}
+}
+
 // SDKInitialized reports whether the underlying Sentry SDK has been lazily
-// initialized in this process (true only after an error or panic is captured).
+// initialized in this process.
 func SDKInitialized() bool {
 	return sdkInitialized.Load()
 }
@@ -428,10 +654,85 @@ func SetCommand(commandPath string) {
 	})
 }
 
-// CaptureError reports err to Sentry if monitoring is enabled and err is not a
-// user-initiated cancellation. Optional tags are attached to the event scope.
+// StartCommandTransaction begins a Sentry performance transaction for a CLI
+// subcommand when performance_traces is enabled. The returned finish function
+// sets the span status and finishes the transaction; when tracing is disabled,
+// it is a zero-cost no-op.
+func StartCommandTransaction(ctx context.Context, commandPath string) (context.Context, func(err error)) {
+	noop := func(error) {}
+	if !enabled.Load() || !performanceTracesEnabled.Load() || commandPath == "" {
+		return ctx, noop
+	}
+	if !ensureSDKInitialized() {
+		return ctx, noop
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx := sentry.StartTransaction(ctx, commandPath, sentry.WithOpName("cli.command"))
+	tx.SetTag("command", commandPath)
+	return tx.Context(), func(err error) {
+		switch {
+		case err == nil:
+			tx.Status = sentry.SpanStatusOK
+		case shouldIgnoreError(err):
+			tx.Status = sentry.SpanStatusCanceled
+		default:
+			tx.Status = sentry.SpanStatusInternalError
+		}
+		tx.Finish()
+	}
+}
+
+// RecordCommandUsage records an anonymous CLI subcommand usage counter via
+// Sentry Metrics when product_usage is enabled.
+func RecordCommandUsage(commandPath string, jsonMode, interactive bool) {
+	if !enabled.Load() || !productUsageEnabled.Load() || commandPath == "" {
+		return
+	}
+	if !ensureSDKInitialized() {
+		return
+	}
+	outputMode := "text"
+	if jsonMode {
+		outputMode = "json"
+	}
+	meter := sentry.NewMeter(context.Background())
+	meter.Count("mercury.cli.command.used", 1, sentry.WithAttributes(
+		attribute.String("command", commandPath),
+		attribute.String("output_mode", outputMode),
+		attribute.Bool("interactive", interactive),
+	))
+}
+
+// RecordSessionOutcome records an anonymous CLI invocation health counter via
+// Sentry Metrics when session_health is enabled.
+func RecordSessionOutcome(outcome string) {
+	if !enabled.Load() || !sessionHealthEnabled.Load() || outcome == "" {
+		return
+	}
+	if !ensureSDKInitialized() {
+		return
+	}
+	sdkMu.Lock()
+	info := pendingVersion
+	sdkMu.Unlock()
+	if info.Version == "" {
+		info = version.Current()
+	}
+	meter := sentry.NewMeter(context.Background())
+	meter.Count("mercury.cli.session", 1, sentry.WithAttributes(
+		attribute.String("outcome", outcome),
+		attribute.String("platform", info.Platform),
+		attribute.String("cli_version", info.Version),
+		attribute.String("go_version", info.GoVersion),
+	))
+}
+
+// CaptureError reports err to Sentry if crash_reports is enabled and err is not
+// a user-initiated cancellation. Optional tags are attached to the event scope.
 func CaptureError(err error, tags map[string]string) *sentry.EventID {
-	if !enabled.Load() || err == nil {
+	if !enabled.Load() || !crashReportsEnabled.Load() || err == nil {
 		return nil
 	}
 	if shouldIgnoreError(err) {
@@ -456,10 +757,11 @@ func CaptureError(err error, tags map[string]string) *sentry.EventID {
 	return eventID
 }
 
-// Recover captures a recovered panic value to Sentry and flushes buffered
-// events immediately before the caller re-panics or exits.
+// Recover captures a recovered panic value to Sentry when crash_reports is
+// enabled and flushes buffered events immediately before the caller re-panics
+// or exits.
 func Recover(r any) *sentry.EventID {
-	if !enabled.Load() || r == nil {
+	if !enabled.Load() || !crashReportsEnabled.Load() || r == nil {
 		return nil
 	}
 	if !ensureSDKInitialized() {
@@ -495,14 +797,46 @@ func Shutdown() {
 	sdkMu.Lock()
 	wasInit := sdkInitialized.Swap(false)
 	enabled.Store(false)
+	crashReportsEnabled.Store(false)
+	sessionHealthEnabled.Store(false)
+	performanceTracesEnabled.Store(false)
+	productUsageEnabled.Store(false)
 	pendingClientOpts = sentry.ClientOptions{}
 	pendingTags = nil
+	pendingVersion = version.Info{}
 	sdkMu.Unlock()
 	if wasInit {
 		sentry.Flush(DefaultFlushTimeout)
 	}
 	setLastCommand("")
 	ResetConsentCache()
+}
+
+// ResolveTracesSampleRate returns the clamped trace sample rate in [0.0, 1.0],
+// honoring MERCURY_SENTRY_TRACES_SAMPLE_RATE when set.
+func ResolveTracesSampleRate(configured float64) float64 {
+	return resolveTracesSampleRate(configured)
+}
+
+func resolveTracesSampleRate(configured float64) float64 {
+	rate := configured
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		rate = DefaultTracesSampleRate
+	}
+	if raw, ok := os.LookupEnv("MERCURY_SENTRY_TRACES_SAMPLE_RATE"); ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if parsed, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+				rate = parsed
+			}
+		}
+	}
+	if rate < 0 {
+		return 0
+	}
+	if rate > 1 {
+		return 1
+	}
+	return rate
 }
 
 func shouldIgnoreError(err error) bool {
@@ -739,6 +1073,40 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		}
 	}
 	return event
+}
+
+func scrubTransaction(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+	event = scrubEvent(event, hint)
+	if event == nil {
+		return nil
+	}
+	token := os.Getenv("MERCURY_TOKEN")
+	home, _ := os.UserHomeDir()
+	event.Transaction = scrubString(event.Transaction, token, home)
+	for _, sp := range event.Spans {
+		if sp == nil {
+			continue
+		}
+		sp.Description = scrubString(sp.Description, token, home)
+		for k, v := range sp.Data {
+			sp.Data[k] = scrubValue(v, token, home)
+		}
+	}
+	return event
+}
+
+func scrubMetric(metric *sentry.Metric) *sentry.Metric {
+	if metric == nil {
+		return nil
+	}
+	token := os.Getenv("MERCURY_TOKEN")
+	home, _ := os.UserHomeDir()
+	for k, v := range metric.Attributes {
+		if v.Type() == attribute.STRING {
+			metric.Attributes[k] = attribute.StringValue(scrubString(v.AsString(), token, home))
+		}
+	}
+	return metric
 }
 
 func setLastCommand(cmd string) {

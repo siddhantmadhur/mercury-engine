@@ -375,5 +375,113 @@ TEST(SentryReportingTest, PlayerArgsParsesNoCrashReportingFlag) {
   EXPECT_TRUE(parsed.option_error.empty());
 }
 
+TEST(SentryReportingTest, ResolvesTracesSampleRateAndClamps) {
+  {
+    EnvGuard g("MERCURY_SENTRY_TRACES_SAMPLE_RATE", std::nullopt);
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(1.0), 1.0);
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(0.25), 0.25);
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(-0.5), 0.0);
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(2.5), 1.0);
+  }
+  {
+    EnvGuard g("MERCURY_SENTRY_TRACES_SAMPLE_RATE", std::string("0.4"));
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(1.0), 0.4);
+  }
+  {
+    EnvGuard g("MERCURY_SENTRY_TRACES_SAMPLE_RATE", std::string("invalid"));
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(0.75), 0.75);
+  }
+  {
+    EnvGuard g("MERCURY_SENTRY_TRACES_SAMPLE_RATE", std::string("99.0"));
+    EXPECT_DOUBLE_EQ(Sentry::ResolveTracesSampleRate(0.5), 1.0);
+  }
+}
+
+TEST(SentryReportingTest, GranularTelemetryCategoriesGateIndependently) {
+  EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+  EnvGuard g2("DO_NOT_TRACK", std::nullopt);
+  EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+
+  EXPECT_GE(Sentry::kCurrentPrivacyPolicyVersion, 2);
+
+  const fs::path db_dir =
+      fs::temp_directory_path() / "mercury_sentry_granular_test_db";
+  std::error_code ec;
+  fs::remove_all(db_dir, ec);
+
+  Sentry::Config cfg;
+  cfg.dsn = "http://testkey@127.0.0.1:9/1";
+  cfg.release = "mercury-test@1.0.2-dev";
+  cfg.environment = "test";
+  cfg.app_name = "mercury_test";
+  cfg.component = "editor";
+  cfg.database_path = db_dir;
+  EXPECT_FALSE(cfg.preferences.AnyEnabled());
+
+  // All 4 off -> SDK does not initialize.
+  EXPECT_FALSE(Sentry::Init(cfg));
+  EXPECT_FALSE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::HasConsent());
+  EXPECT_FALSE(Sentry::CrashReportsEnabled());
+  EXPECT_FALSE(Sentry::SessionHealthEnabled());
+  EXPECT_FALSE(Sentry::PerformanceTracesEnabled());
+  EXPECT_FALSE(Sentry::ProductUsageEnabled());
+
+  // Enable ONLY performance_traces: traces work, crashes/usage stay blocked.
+  Sentry::TelemetryPreferences traces_only;
+  traces_only.performance_traces = true;
+  Sentry::SetPreferences(traces_only);
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  EXPECT_TRUE(Sentry::IsInitialized());
+  EXPECT_TRUE(Sentry::HasConsent());
+  EXPECT_FALSE(Sentry::CrashReportsEnabled());
+  EXPECT_FALSE(Sentry::SessionHealthEnabled());
+  EXPECT_TRUE(Sentry::PerformanceTracesEnabled());
+  EXPECT_FALSE(Sentry::ProductUsageEnabled());
+  EXPECT_FALSE(Sentry::CaptureError("test", "blocked when crash_reports=false"));
+  EXPECT_FALSE(Sentry::RecordUsageCount("mercury.test.count", 1));
+  {
+    Sentry::ScopedTransaction tx("test.tx", "test.op");
+    EXPECT_TRUE(static_cast<bool>(tx));
+    tx.SetTag("key", "value");
+    tx.SetData("count", static_cast<int64_t>(42));
+    auto child = tx.StartChild("test.child", "child span");
+    EXPECT_TRUE(static_cast<bool>(child));
+    child.SetStatus(Sentry::SpanStatus::kOk);
+    child.Finish();
+    tx.SetStatus(Sentry::SpanStatus::kOk);
+    tx.Finish();
+  }
+#endif
+
+  // Switch to ONLY product_usage: metrics succeed, traces become no-ops.
+  Sentry::TelemetryPreferences usage_only;
+  usage_only.product_usage = true;
+  Sentry::SetPreferences(usage_only);
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  EXPECT_TRUE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::CrashReportsEnabled());
+  EXPECT_FALSE(Sentry::PerformanceTracesEnabled());
+  EXPECT_TRUE(Sentry::ProductUsageEnabled());
+  {
+    Sentry::ScopedTransaction tx("test.tx", "test.op");
+    EXPECT_FALSE(static_cast<bool>(tx));
+  }
+  EXPECT_TRUE(Sentry::RecordUsageCount("mercury.test.feature", 1,
+                                       {{"panel", "ui_builder"}}));
+  EXPECT_TRUE(Sentry::RecordUsageDistribution("mercury.test.ms", 12.5,
+                                              "millisecond"));
+  EXPECT_TRUE(Sentry::RecordUsageGauge("mercury.test.gauge", 3.0));
+#endif
+
+  // Disabling all 4 shuts down the SDK cleanly.
+  Sentry::SetPreferences({});
+  EXPECT_FALSE(Sentry::IsInitialized());
+  EXPECT_FALSE(Sentry::HasConsent());
+
+  Sentry::Shutdown();
+  fs::remove_all(db_dir, ec);
+}
+
 }  // namespace
 }  // namespace Mercury
