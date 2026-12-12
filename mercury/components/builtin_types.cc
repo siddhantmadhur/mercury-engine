@@ -315,12 +315,15 @@ void RebuildMeshRendererInPlace(MapScene& scene, kEntityId entity,
   auto* mesh = scene.Objects().GetProperty<RenderMesh>(entity);
   if (!mesh) return;
   const kEntityId pose_entity = mesh->pose_entity;
+  const uint32_t next_revision = mesh->revision + 1;
+  const uint32_t next_structure = mesh->structure_revision + 1;
   *mesh = RenderMesh();
   BuildRenderMesh(scene, entity, renderer, mesh);
   // An Animator already points at this entity's ModelPose; keep the link
   // across a model swap.
   mesh->pose_entity = pose_entity;
-  mesh->revision++;
+  mesh->revision = next_revision;
+  mesh->structure_revision = next_structure;
   renderer.synced_color_ = renderer.color;
   renderer.synced_visible_ = renderer.visible;
 }
@@ -332,10 +335,13 @@ void RebuildMeshRenderer(MapScene& scene, kEntityId entity,
   auto* mesh = scene.Objects().GetProperty<RenderMesh>(entity);
   if (!mesh) return;
   const kEntityId pose_entity = mesh->pose_entity;
+  const uint32_t next_revision = mesh->revision + 1;
+  const uint32_t next_structure = mesh->structure_revision + 1;
   *mesh = RenderMesh();
   BuildRenderMesh(scene, entity, renderer, mesh);
   mesh->pose_entity = pose_entity;
-  mesh->revision++;
+  mesh->revision = next_revision;
+  mesh->structure_revision = next_structure;
 }
 
 void SyncRendererComponents(MapScene& scene) {

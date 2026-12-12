@@ -26,7 +26,9 @@
 #include "application/default_application.h"
 #include "application/filament/filament_ui.h"
 #include "application/filament_application.h"
+#include "components/components.h"
 #include "os/process.h"
+#include "project/map.h"
 #include "project/project.h"
 #include "properties/camera.h"
 #include "properties/model.h"
@@ -997,4 +999,112 @@ TEST(FilamentSmokeTest, RelativeInputScriptResolvesAgainstProjectRoot) {
   app.StepFrame();
   app.StepFrame();
   EXPECT_TRUE(app.ShouldQuit());
+}
+
+TEST(FilamentSmokeTest, MeshRendererSetModelRebuildsFilamentProxyAcrossSwaps) {
+  RegisterBuiltinTypes();
+  ScopedTempDir tmp("mercury_set_model_swap");
+  const std::filesystem::path proj_dir = tmp.path() / "proj";
+  std::filesystem::create_directories(proj_dir / "maps");
+
+  auto write_quad_obj = [&](const std::string& stem, float r, float g,
+                            float b) {
+    {
+      std::ofstream mtl(proj_dir / (stem + ".mtl"));
+      ASSERT_TRUE(mtl);
+      mtl << "newmtl mat\n"
+          << "Kd " << r << " " << g << " " << b << "\n"
+          << "Ke " << (r * 0.35f) << " " << (g * 0.35f) << " " << (b * 0.35f)
+          << "\n";
+    }
+    {
+      std::ofstream obj(proj_dir / (stem + ".obj"));
+      ASSERT_TRUE(obj);
+      obj << "mtllib " << stem << ".mtl\n"
+          << "usemtl mat\n"
+          << "v -1 -1 0\n"
+          << "v 1 -1 0\n"
+          << "v 1 1 0\n"
+          << "v -1 1 0\n"
+          << "vn 0 0 1\n"
+          << "f 1//1 2//1 3//1\n"
+          << "f 1//1 3//1 4//1\n";
+    }
+  };
+  write_quad_obj("red", 0.95f, 0.0f, 0.0f);
+  write_quad_obj("green", 0.0f, 0.95f, 0.0f);
+
+  auto project = Project::Create(proj_dir / "swap.mproj", "SwapTest");
+  ASSERT_NE(project, nullptr);
+  ASSERT_TRUE(project->Save());
+
+  const std::filesystem::path main_map_path =
+      project->Resolve(project->GetMainMap());
+  std::filesystem::create_directories(main_map_path.parent_path());
+  {
+    std::ofstream mmap(main_map_path);
+    ASSERT_TRUE(mmap);
+    mmap << "[mmap]\nformat = 2\n\n"
+         << "[[node]]\nname = \"Root\"\n\n"
+         << "[[node]]\nname = \"Camera\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"Target\"\nparent = \".\"\n\n"
+         << "[[component]]\nnode = \".\"\ntype = \"Transform\"\n\n"
+         << "[[component]]\nnode = \"Camera\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [0.0, 0.0, 3.0] }\n\n"
+         << "[[component]]\nnode = \"Camera\"\ntype = \"Camera\"\n\n"
+         << "[[component]]\nnode = \"Target\"\ntype = \"Transform\"\n\n"
+         << "[[component]]\nnode = \"Target\"\ntype = \"MeshRenderer\"\n"
+         << "[component.props]\nmesh = \"model\"\n"
+         << "model = { res = \"res://red.obj\" }\n";
+  }
+
+  Map map;
+  std::string load_error;
+  ASSERT_TRUE(map.Load(main_map_path, &load_error)) << load_error;
+  auto scene = std::make_unique<MapScene>(project, MapScene::Mode::kPlay);
+  MapScene* scene_ptr = scene.get();
+  scene_ptr->Instantiate(map);
+  DefaultApplication app("SetModel Swap Smoke", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::move(scene));
+  ASSERT_TRUE(app.StartHosted());
+  app.EnableSceneTexture(true);
+  app.SetSceneViewportSize(kWidth, kHeight);
+  app.StepFrame();
+
+  auto sample_center = [&]() -> std::array<uint8_t, 3> {
+    for (int i = 0; i < 3; i++) app.StepFrame();
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    std::string why;
+    EXPECT_TRUE(app.RenderScenePixelsNow(&rgba, &w, &h, &why)) << why;
+    const size_t idx = (static_cast<size_t>(h / 2) * static_cast<size_t>(w) +
+                        static_cast<size_t>(w / 2)) *
+                       4;
+    if (idx + 2 >= rgba.size()) return {0, 0, 0};
+    return {rgba[idx], rgba[idx + 1], rgba[idx + 2]};
+  };
+
+  GameObject target = scene_ptr->Find("Target");
+  ASSERT_TRUE(target.IsValid());
+  auto* mr = target.GetComponent<MeshRenderer>();
+  ASSERT_NE(mr, nullptr);
+  auto* rm = scene_ptr->Objects().GetProperty<RenderMesh>(target.GetEntity());
+  ASSERT_NE(rm, nullptr);
+  EXPECT_EQ(rm->structure_revision, 0u);
+
+  const auto c0 = sample_center();
+  EXPECT_GT(c0[0], c0[1] + 80);
+
+  mr->SetModel("res://green.obj");
+  EXPECT_EQ(rm->structure_revision, 1u);
+  EXPECT_EQ(rm->revision, 1u);
+  const auto c1 = sample_center();
+  EXPECT_GT(c1[1], c1[0] + 80);
+
+  mr->SetModel("res://red.obj");
+  EXPECT_EQ(rm->structure_revision, 2u);
+  EXPECT_EQ(rm->revision, 2u);
+  const auto c2 = sample_center();
+  EXPECT_GT(c2[0], c2[1] + 80);
 }

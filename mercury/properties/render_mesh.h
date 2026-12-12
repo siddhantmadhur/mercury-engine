@@ -97,6 +97,10 @@ struct RenderMesh {
   // Bumped when material colors or draw settings change without replacing
   // this mesh, so the renderer can update existing material instances.
   uint32_t revision = 0;
+  // Bumped when geometry, draw list, or material structure are rebuilt in place
+  // (e.g. MeshRenderer::SetModel or TextMesh rebuilds), so renderers rebuild
+  // GPU proxies even though the component's memory address did not change.
+  uint32_t structure_revision = 0;
   glm::vec3 bounds_min = glm::vec3(0.0f);  // entity space
   glm::vec3 bounds_max = glm::vec3(0.0f);
 

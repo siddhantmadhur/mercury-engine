@@ -130,6 +130,7 @@ class FilamentRenderer {
     std::vector<filament::VertexBuffer*> owned_vertex_buffers;
     std::vector<filament::IndexBuffer*> owned_index_buffers;
     const RenderMesh* mesh = nullptr;
+    uint32_t structure_revision = 0;
     glm::mat4 world = glm::mat4(1.0f);
     bool visible = false;
     uint64_t frame = 0;

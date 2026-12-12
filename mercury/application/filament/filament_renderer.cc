@@ -967,6 +967,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
   }
 
   record.mesh = &mesh;
+  record.structure_revision = mesh.structure_revision;
   for (DrawRecord& draw : record.draws) {
     if (scene_ && draw.in_scene) scene_->remove(draw.renderable);
     engine->destroy(draw.renderable);
@@ -1545,7 +1546,9 @@ void FilamentRenderer::SyncScene(GameScene& game) {
         pose = registry.try_get<ModelPose>(mesh.pose_entity);
       }
 
-      if (record.mesh != &mesh || (!record.visible && visible)) {
+      if (record.mesh != &mesh ||
+          record.structure_revision != mesh.structure_revision ||
+          (!record.visible && visible)) {
         // A different RenderMesh (added, edited, replaced), or one that was
         // hidden when it was built: rebuild this entity's draws.
         BuildProxy(engine, game, entity, mesh, transform, record);

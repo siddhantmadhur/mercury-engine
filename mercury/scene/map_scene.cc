@@ -2415,6 +2415,10 @@ void MapScene::BuildTextMesh(kEntityId entity) {
   std::shared_ptr<UI::Font> font = ui_.resources().LoadFont(font_path);
   if (!font) font = ui_.resources().DefaultFont();
   RenderMesh mesh;
+  if (auto* existing = object_manager_->GetProperty<RenderMesh>(entity)) {
+    mesh.revision = existing->revision + 1;
+    mesh.structure_revision = existing->structure_revision + 1;
+  }
   mesh.visible = text->visible;
   mesh.cast_shadows = false;
   if (!font || text->text.empty()) {
