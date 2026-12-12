@@ -779,3 +779,65 @@ func TestCLINewProjectAndNonTTYUpdate(t *testing.T) {
 		t.Fatalf("expected no interactive prompt on /dev/null stdin, got stderr=%q", stderr.String())
 	}
 }
+
+func TestInteractiveUpdateSkipsReleaseChannelAndInfersFromVersion(t *testing.T) {
+	t.Chdir(t.TempDir())
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases.json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]update.Release{
+			{
+				Tag:        "1.0.3-rc.1",
+				Name:       "1.0.3-rc.1",
+				Prerelease: true,
+				Assets:     []update.Asset{},
+			},
+			{
+				Tag:        "1.0.2",
+				Name:       "1.0.2",
+				Prerelease: false,
+				Assets:     []update.Asset{},
+			},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	runInteractive := func(t *testing.T, input string) (string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		app := &App{
+			Stdout:       &stdout,
+			Stderr:       &stderr,
+			Stdin:        strings.NewReader(input),
+			Interactive:  true,
+			InstancesDir: t.TempDir(),
+		}
+		t.Setenv("MERCURY_SDK_HOME", t.TempDir())
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		cmd := NewRootCmd(app)
+		cmd.SetArgs([]string{"update", "-i", "--source", srv.URL + "/releases.json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("interactive update failed: err=%v stderr=%q stdout=%q", err, stderr.String(), stdout.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+
+	// Component 2 ("cli"), Version Enter (option 1: latest -> 1.0.3-rc.1), Apply "n" (check only).
+	stdout, stderr := runInteractive(t, "2\n\nn\n")
+	if strings.Contains(stderr, "Release channel") {
+		t.Fatalf("expected no Release channel prompt, got stderr=%q", stderr)
+	}
+	if !strings.Contains(stdout, "Release 1.0.3-rc.1 (channel rc,") {
+		t.Fatalf("expected Release 1.0.3-rc.1 with inferred rc channel, got stdout=%q", stdout)
+	}
+
+	// Component 2 ("cli"), Version 3 ("1.0.2"), Apply "n" (check only).
+	stdout, stderr = runInteractive(t, "2\n3\nn\n")
+	if strings.Contains(stderr, "Release channel") {
+		t.Fatalf("expected no Release channel prompt, got stderr=%q", stderr)
+	}
+	if !strings.Contains(stdout, "Release 1.0.2 (channel stable,") {
+		t.Fatalf("expected Release 1.0.2 with inferred stable channel, got stdout=%q", stdout)
+	}
+}

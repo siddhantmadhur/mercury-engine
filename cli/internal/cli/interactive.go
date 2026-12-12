@@ -86,7 +86,7 @@ func (a *App) pickReleaseVersion(
 	if allowLatest {
 		latestDesc := fmt.Sprintf("latest available (%s)", releases[0].Tag)
 		opts = append(opts, prompt.Option{
-			Value:       "",
+			Value:       releases[0].Tag,
 			Label:       "latest",
 			Description: latestDesc,
 		})

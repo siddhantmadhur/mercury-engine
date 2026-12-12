@@ -72,28 +72,51 @@ func TestOptInDefaultAndFirstRunPrompt(t *testing.T) {
 		t.Fatal("expected Sentry to stay disabled before user opts in")
 	}
 
-	// Answering Enter (default No) declines and persists prompted=true.
+	// Answering Enter (default Yes) enables all categories and persists prompted=true, enabled=true.
 	var stderr bytes.Buffer
 	st := PromptConsent(cfgDir, strings.NewReader("\n"), &stderr)
-	if !st.Prompted || st.Enabled {
-		t.Fatalf("expected prompted=true, enabled=false on default Enter, got %+v", st)
+	if !st.Prompted || !st.Enabled || !st.CrashReports || !st.SessionHealth || !st.PerformanceTraces || !st.ProductUsage {
+		t.Fatalf("expected prompted=true and all categories enabled on default Enter, got %+v", st)
 	}
-
-	// Answering "y" opts in and persists enabled=true so Init activates.
-	cfgDir2 := t.TempDir()
-	stderr.Reset()
-	st = PromptConsent(cfgDir2, strings.NewReader("y\n"), &stderr)
-	if !st.Prompted || !st.Enabled {
-		t.Fatalf("expected prompted=true, enabled=true on 'y', got %+v", st)
+	if !strings.Contains(stderr.String(), "[Y=all / c=customize / n=none]") {
+		t.Fatalf("expected prompt with default Y, got stderr=%q", stderr.String())
 	}
-	loaded, err := LoadConsent(cfgDir2)
+	loaded, err := LoadConsent(cfgDir)
 	if err != nil || !loaded.Prompted || !loaded.Enabled {
 		t.Fatalf("persisted consent mismatch: %+v err=%v", loaded, err)
 	}
-
-	ok, err = Init(Options{ConfigDir: cfgDir2, Transport: &mockTransport{}})
+	ok, err = Init(Options{ConfigDir: cfgDir, Transport: &mockTransport{}})
 	if err != nil || !ok || !Enabled() {
-		t.Fatalf("expected Init to activate after opt-in: ok=%v err=%v", ok, err)
+		t.Fatalf("expected Init to activate after default-Yes prompt: ok=%v err=%v", ok, err)
+	}
+	Shutdown()
+
+	// Answering "n" declines and persists prompted=true, enabled=false.
+	cfgDir2 := t.TempDir()
+	stderr.Reset()
+	st = PromptConsent(cfgDir2, strings.NewReader("n\n"), &stderr)
+	if !st.Prompted || st.Enabled {
+		t.Fatalf("expected prompted=true, enabled=false on 'n', got %+v", st)
+	}
+	loaded, err = LoadConsent(cfgDir2)
+	if err != nil || !loaded.Prompted || loaded.Enabled {
+		t.Fatalf("persisted declined consent mismatch: %+v err=%v", loaded, err)
+	}
+
+	// EOF must still decline without enabling telemetry.
+	cfgDirEOF := t.TempDir()
+	stderr.Reset()
+	st = PromptConsent(cfgDirEOF, strings.NewReader(""), &stderr)
+	if !st.Prompted || st.Enabled {
+		t.Fatalf("expected prompted=true, enabled=false on EOF, got %+v", st)
+	}
+
+	// Fresh-run customize ("c") with Enter on every category defaults all categories to Yes.
+	cfgDirCustom := t.TempDir()
+	stderr.Reset()
+	st = PromptConsent(cfgDirCustom, strings.NewReader("c\n\n\n\n\n"), &stderr)
+	if !st.Prompted || !st.Enabled || !st.CrashReports || !st.SessionHealth || !st.PerformanceTraces || !st.ProductUsage {
+		t.Fatalf("expected fresh customize Enters to enable all categories, got %+v", st)
 	}
 }
 

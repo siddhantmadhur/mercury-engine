@@ -231,6 +231,7 @@ func Run(opts Options) (Result, error) {
 	if opts.Arch == "" {
 		opts.Arch = runtime.GOARCH
 	}
+	explicitChannel := strings.TrimSpace(opts.Channel) != ""
 	channel := NormalizeChannel(opts.Channel)
 	opts.Channel = channel
 
@@ -306,6 +307,15 @@ func Run(opts Options) (Result, error) {
 		updateStateFlags(&prevState, res.Components)
 		_ = SaveState(opts.StatePath, prevState)
 		return res, nil
+	}
+
+	if !explicitChannel && strings.TrimSpace(opts.Version) != "" {
+		if rel.Prerelease || isPrereleaseTag(rel.Tag) {
+			channel = ChannelRC
+		} else {
+			channel = ChannelStable
+		}
+		opts.Channel = channel
 	}
 
 	checksums := loadChecksums(rel, opts.AllowUnverified)

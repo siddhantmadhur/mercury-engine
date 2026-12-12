@@ -286,7 +286,7 @@ func ResetConsentCache() {
 }
 
 // EnsureConsentInteractive prompts the user once per Privacy Policy version on
-// interactive terminal startup (defaulting to No / opt-in) and persists their
+// interactive terminal startup (defaulting to Yes when prompted) and persists their
 // choice. When running non-interactively (including when stdout is
 // redirected/piped), under CI, or with opt-in/opt-out env vars, it never
 // prompts and leaves telemetry disabled unless already agreed for the current
@@ -395,23 +395,23 @@ func PromptConsent(configDir string, stdin io.Reader, stderr io.Writer) ConsentS
 
 	var prefs Preferences
 	for {
-		fmt.Fprint(stderr, "Enable telemetry? [y=all / c=customize / N=none]: ")
+		fmt.Fprint(stderr, "Enable telemetry? [Y=all / c=customize / n=none]: ")
 		line, err := readLineUnbuffered(stdin)
 		if err != nil {
 			prefs = Preferences{}
 			break
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "", "n", "no", "false", "0":
-			prefs = Preferences{}
-		case "y", "yes", "true", "1":
+		case "", "y", "yes", "true", "1":
 			prefs = AllEnabled()
+		case "n", "no", "false", "0":
+			prefs = Preferences{}
 		case "c", "custom", "customize":
 			prefs = Preferences{
-				CrashReports:      promptYesNo(stdin, stderr, "Crash & error reports?", isUpdate && prev.CrashReports),
-				SessionHealth:     promptYesNo(stdin, stderr, "Session & release health?", isUpdate && prev.SessionHealth),
-				PerformanceTraces: promptYesNo(stdin, stderr, "Performance traces?", isUpdate && prev.PerformanceTraces),
-				ProductUsage:      promptYesNo(stdin, stderr, "Product usage analytics?", isUpdate && prev.ProductUsage),
+				CrashReports:      promptYesNo(stdin, stderr, "Crash & error reports?", !isUpdate || prev.CrashReports),
+				SessionHealth:     promptYesNo(stdin, stderr, "Session & release health?", !isUpdate || prev.SessionHealth),
+				PerformanceTraces: promptYesNo(stdin, stderr, "Performance traces?", !isUpdate || prev.PerformanceTraces),
+				ProductUsage:      promptYesNo(stdin, stderr, "Product usage analytics?", !isUpdate || prev.ProductUsage),
 			}
 		default:
 			fmt.Fprintln(stderr, "  please enter y, c, or n")

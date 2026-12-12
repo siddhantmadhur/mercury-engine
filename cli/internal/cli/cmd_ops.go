@@ -721,21 +721,6 @@ package, and install Mercury directly from local sources.`,
 						}
 						ver = picked
 					}
-					if ver == "" && !cmd.Flags().Changed("channel") {
-						defCh := update.NormalizeChannel("")
-						defIdx := 0
-						if defCh == update.ChannelRC {
-							defIdx = 1
-						}
-						opt, err := p.Select("Release channel", []prompt.Option{
-							{Value: update.ChannelStable, Label: "stable", Description: "Stable releases only"},
-							{Value: update.ChannelRC, Label: "rc", Description: "Include release candidates and prereleases"},
-						}, defIdx)
-						if err != nil {
-							return err
-						}
-						channel = opt.Value
-					}
 					if !cmd.Flags().Changed("check") {
 						applyNow, err := p.Confirm("Download and install update now? (choose No to check only)", true)
 						if err != nil {
