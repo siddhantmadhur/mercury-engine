@@ -427,9 +427,9 @@ void AnimatorRuntime::Update(float dt, std::vector<glm::mat4>& locals) {
       if (w <= 1e-6f) continue;
       const glm::vec3 position = layer_pose_.position[n] / w;
       const float q_len = glm::length(layer_pose_.rotation[n]);
-      const glm::quat rotation =
-          q_len > 1e-6f ? (layer_pose_.rotation[n] / q_len)
-                        : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+      const glm::quat rotation = q_len > 1e-6f
+                                     ? (layer_pose_.rotation[n] / q_len)
+                                     : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
       const glm::vec3 scale = layer_pose_.scale[n] / w;
       if (final_pose_.weight[n] <= 0.0f || layer_weight >= 1.0f) {
         final_pose_.position[n] = position;

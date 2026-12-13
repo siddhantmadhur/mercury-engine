@@ -281,6 +281,9 @@ func Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	stamp := time.Now().Format("20060102-150405")
 	stageDir, internalDir, err := resolveOutputDirs(projectRoot, opts.OutputDir, stamp)

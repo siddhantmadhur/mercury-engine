@@ -867,9 +867,8 @@ bool FilesHaveSameBytes(const fs::path& a, const fs::path& b) {
     const std::streamsize got_a = fa.gcount();
     const std::streamsize got_b = fb.gcount();
     if (got_a != got_b) return false;
-    if (got_a > 0 &&
-        std::memcmp(buf_a.data(), buf_b.data(), static_cast<size_t>(got_a)) !=
-            0) {
+    if (got_a > 0 && std::memcmp(buf_a.data(), buf_b.data(),
+                                 static_cast<size_t>(got_a)) != 0) {
       return false;
     }
   }

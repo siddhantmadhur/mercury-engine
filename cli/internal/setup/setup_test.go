@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,9 @@ func TestSetupDryRunMacOSAndLinux(t *testing.T) {
 	if !rep.DryRun || len(rep.Steps) == 0 {
 		t.Fatalf("expected planned steps in dry-run, got %+v", rep)
 	}
+	if !strings.Contains(buf.String(), "[dry-run]") {
+		t.Fatalf("expected [dry-run] output for macOS dry-run, got %q", buf.String())
+	}
 
 	buf.Reset()
 	repLinux, err := Run(Options{
@@ -54,6 +58,24 @@ func TestSetupDryRunMacOSAndLinux(t *testing.T) {
 	}
 	if len(repLinux.Steps) == 0 {
 		t.Fatalf("expected steps for Linux dry-run, got %+v", repLinux)
+	}
+	if !strings.Contains(buf.String(), "[dry-run]") {
+		t.Fatalf("expected [dry-run] output for Linux dry-run with SkipSystemPackages=true, got %q", buf.String())
+	}
+
+	buf.Reset()
+	if _, err := Run(Options{
+		OS:                 "linux",
+		Arch:               "arm64",
+		DryRun:             true,
+		SkipSystemPackages: true,
+		RepoRoot:           t.TempDir(),
+		Stdout:             &buf,
+	}); err != nil {
+		t.Fatalf("Linux arm64 dry-run failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "[dry-run]") {
+		t.Fatalf("expected [dry-run] output for Linux arm64 dry-run, got %q", buf.String())
 	}
 }
 

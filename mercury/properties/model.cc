@@ -459,8 +459,7 @@ bool LooksLikeNormalMap(const ImageData& image) {
 std::shared_ptr<ImageData> HeightToNormalMap(const ImageData& height,
                                              float strength) {
   const int w = height.width, h = height.height;
-  if (w <= 0 || h <= 0 ||
-      height.pixels.size() < size_t(w) * size_t(h) * 4) {
+  if (w <= 0 || h <= 0 || height.pixels.size() < size_t(w) * size_t(h) * 4) {
     return nullptr;
   }
   std::vector<float> lum(size_t(w) * h);

@@ -187,11 +187,10 @@ std::vector<RenderMaterial> MakeMeshMaterials(
       continue;
     }
     const int mat_idx = model->Meshes()[index].material;
-    const ModelMaterial* own =
-        (mat_idx >= 0 &&
-         static_cast<size_t>(mat_idx) < model->Materials().size())
-            ? &model->Materials()[mat_idx]
-            : nullptr;
+    const ModelMaterial* own = (mat_idx >= 0 && static_cast<size_t>(mat_idx) <
+                                                    model->Materials().size())
+                                   ? &model->Materials()[mat_idx]
+                                   : nullptr;
     materials.push_back(material_for(materials.size(), own));
   }
   return materials;
@@ -844,188 +843,190 @@ void CharacterController::SetCollideWithCharacters(bool collide) {
 void RegisterBuiltinTypes() {
   static std::once_flag registered_once;
   std::call_once(registered_once, [] {
+    auto& registry = TypeRegistry::Instance();
 
-  auto& registry = TypeRegistry::Instance();
+    {
+      auto info = MakeInfo<TransformComponent>(
+          "Transform", "Core", "Position, rotation and scale of the node");
+      info.removable = false;
+      // MapScene creates the Transform itself before any other component.
+      info.attach = [](MapScene&, kEntityId, const mtext::PropertyList&) {};
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<SpriteRenderer>(
+          "SpriteRenderer", "Rendering",
+          "Draws a colored or textured quad sized by the Transform's scale",
+          SyncRendererField);
+      info.attach = AttachSprite;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<MeshRenderer>(
+          "MeshRenderer", "Rendering",
+          "Draws a lit 3D shape or model sized by the Transform's scale",
+          SyncRendererField);
+      info.attach = AttachMeshRenderer;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info =
+          MakeInfo<CameraComponent>("Camera", "Rendering", "Renders the game");
+      info.attach = AttachCamera;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info =
+          MakeInfo<DirectionalLight>("DirectionalLight", "Rendering",
+                                     "Sunlight along the node's forward (-Z) "
+                                     "direction, plus ambient light");
+      info.attach = StoreAsProperty<DirectionalLight>("DirectionalLight");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<PointLight>(
+          "PointLight", "Rendering",
+          "Light in every direction from the node, fading out at its range");
+      info.attach = StoreAsProperty<PointLight>("PointLight");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info =
+          MakeInfo<AreaLight>("AreaLight", "Rendering",
+                              "A glowing rectangle in the node's XY plane, "
+                              "shining along -Z, with soft shadows");
+      info.attach = StoreAsProperty<AreaLight>("AreaLight");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info =
+          MakeInfo<LightProbeVolume>("LightProbeVolume", "Rendering",
+                                     "A grid of light probes that lets light "
+                                     "bounce between surfaces inside it");
+      info.attach = StoreAsProperty<LightProbeVolume>("LightProbeVolume");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<Rigidbody>(
+          "Rigidbody", "Physics",
+          "Lets the node's collider move under physics or by its velocity");
+      info.attach = StoreAsProperty<Rigidbody>("Rigidbody");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<BoxCollider>("BoxCollider", "Physics",
+                                        "Box shape for collisions");
+      info.attach = AttachBoxCollider;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<SphereCollider>("SphereCollider", "Physics",
+                                           "Sphere shape for collisions");
+      info.attach = AttachSphereCollider;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<CapsuleCollider>(
+          "CapsuleCollider", "Physics",
+          "Capsule shape for collisions, good for characters");
+      info.attach = AttachCapsuleCollider;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<CylinderCollider>("CylinderCollider", "Physics",
+                                             "Cylinder shape for collisions");
+      info.attach = AttachCylinderCollider;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<PlaneCollider>("PlaneCollider", "Physics",
+                                          "Infinite static plane for walls");
+      info.attach = StoreAsProperty<PlaneCollider>("PlaneCollider");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<MeshCollider>(
+          "MeshCollider", "Physics",
+          "Collision shape from a mesh's triangles (convex for moving bodies)");
+      info.attach = AttachMeshCollider;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<CharacterController>(
+          "CharacterController", "Physics",
+          "A capsule moved by script with Move(), sliding along walls and "
+          "climbing steps");
+      info.attach = StoreAsProperty<CharacterController>("CharacterController");
+      registry.RegisterComponent(std::move(info));
+    }
 
-  {
-    auto info = MakeInfo<TransformComponent>(
-        "Transform", "Core", "Position, rotation and scale of the node");
-    info.removable = false;
-    // MapScene creates the Transform itself before any other component.
-    info.attach = [](MapScene&, kEntityId, const mtext::PropertyList&) {};
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<SpriteRenderer>(
-        "SpriteRenderer", "Rendering",
-        "Draws a colored or textured quad sized by the Transform's scale",
-        SyncRendererField);
-    info.attach = AttachSprite;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<MeshRenderer>(
-        "MeshRenderer", "Rendering",
-        "Draws a lit 3D shape or model sized by the Transform's scale",
-        SyncRendererField);
-    info.attach = AttachMeshRenderer;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info =
-        MakeInfo<CameraComponent>("Camera", "Rendering", "Renders the game");
-    info.attach = AttachCamera;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<DirectionalLight>(
-        "DirectionalLight", "Rendering",
-        "Sunlight along the node's forward (-Z) direction, plus ambient light");
-    info.attach = StoreAsProperty<DirectionalLight>("DirectionalLight");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<PointLight>(
-        "PointLight", "Rendering",
-        "Light in every direction from the node, fading out at its range");
-    info.attach = StoreAsProperty<PointLight>("PointLight");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info =
-        MakeInfo<AreaLight>("AreaLight", "Rendering",
-                            "A glowing rectangle in the node's XY plane, "
-                            "shining along -Z, with soft shadows");
-    info.attach = StoreAsProperty<AreaLight>("AreaLight");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info =
-        MakeInfo<LightProbeVolume>("LightProbeVolume", "Rendering",
-                                   "A grid of light probes that lets light "
-                                   "bounce between surfaces inside it");
-    info.attach = StoreAsProperty<LightProbeVolume>("LightProbeVolume");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<Rigidbody>(
-        "Rigidbody", "Physics",
-        "Lets the node's collider move under physics or by its velocity");
-    info.attach = StoreAsProperty<Rigidbody>("Rigidbody");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<BoxCollider>("BoxCollider", "Physics",
-                                      "Box shape for collisions");
-    info.attach = AttachBoxCollider;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<SphereCollider>("SphereCollider", "Physics",
-                                         "Sphere shape for collisions");
-    info.attach = AttachSphereCollider;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<CapsuleCollider>(
-        "CapsuleCollider", "Physics",
-        "Capsule shape for collisions, good for characters");
-    info.attach = AttachCapsuleCollider;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<CylinderCollider>("CylinderCollider", "Physics",
-                                           "Cylinder shape for collisions");
-    info.attach = AttachCylinderCollider;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<PlaneCollider>("PlaneCollider", "Physics",
-                                        "Infinite static plane for walls");
-    info.attach = StoreAsProperty<PlaneCollider>("PlaneCollider");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<MeshCollider>(
-        "MeshCollider", "Physics",
-        "Collision shape from a mesh's triangles (convex for moving bodies)");
-    info.attach = AttachMeshCollider;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<CharacterController>(
-        "CharacterController", "Physics",
-        "A capsule moved by script with Move(), sliding along walls and "
-        "climbing steps");
-    info.attach = StoreAsProperty<CharacterController>("CharacterController");
-    registry.RegisterComponent(std::move(info));
-  }
+    {
+      auto info = MakeInfo<UIDocument>(
+          "UIDocument", "UI Toolkit",
+          "Shows a .uxml document on screen, styled by .uss style sheets");
+      info.attach = AttachUIDocument;
+      registry.RegisterComponent(std::move(info));
+    }
 
-  {
-    auto info = MakeInfo<UIDocument>(
-        "UIDocument", "UI Toolkit",
-        "Shows a .uxml document on screen, styled by .uss style sheets");
-    info.attach = AttachUIDocument;
-    registry.RegisterComponent(std::move(info));
-  }
+    {
+      auto info = MakeInfo<AudioSource>(
+          "AudioSource", "Audio", "Plays sound clips from the node's position");
+      info.attach = AttachAudioSource;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info =
+          MakeInfo<TextMesh>("TextMesh", "Rendering",
+                             "Text in the world (TextMesh Pro's 3D text)");
+      info.attach = AttachTextMesh;
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<Animator>(
+          "Animator", "Animation",
+          "Plays a model's animations through an Animator Controller (.manim)");
+      info.attach = StoreAsProperty<Animator>("Animator");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<BoneAttachment>(
+          "BoneAttachment", "Animation",
+          "Parents this node to a bone of an animated model");
+      info.attach = StoreAsProperty<BoneAttachment>("BoneAttachment");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<AudioListener>(
+          "AudioListener", "Audio",
+          "Where sounds are heard from (one per scene)");
+      info.attach = StoreAsProperty<AudioListener>("AudioListener");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<PostProcessVolume>(
+          "PostProcessVolume", "Rendering",
+          "Tonemapping, bloom and vignette for every "
+          "camera (a global URP Volume)");
+      info.attach = StoreAsProperty<PostProcessVolume>("PostProcessVolume");
+      registry.RegisterComponent(std::move(info));
+    }
 
-  {
-    auto info = MakeInfo<AudioSource>(
-        "AudioSource", "Audio", "Plays sound clips from the node's position");
-    info.attach = AttachAudioSource;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<TextMesh>(
-        "TextMesh", "Rendering", "Text in the world (TextMesh Pro's 3D text)");
-    info.attach = AttachTextMesh;
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<Animator>(
-        "Animator", "Animation",
-        "Plays a model's animations through an Animator Controller (.manim)");
-    info.attach = StoreAsProperty<Animator>("Animator");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info = MakeInfo<BoneAttachment>(
-        "BoneAttachment", "Animation",
-        "Parents this node to a bone of an animated model");
-    info.attach = StoreAsProperty<BoneAttachment>("BoneAttachment");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info =
-        MakeInfo<AudioListener>("AudioListener", "Audio",
-                                "Where sounds are heard from (one per scene)");
-    info.attach = StoreAsProperty<AudioListener>("AudioListener");
-    registry.RegisterComponent(std::move(info));
-  }
-  {
-    auto info =
-        MakeInfo<PostProcessVolume>("PostProcessVolume", "Rendering",
-                                    "Tonemapping, bloom and vignette for every "
-                                    "camera (a global URP Volume)");
-    info.attach = StoreAsProperty<PostProcessVolume>("PostProcessVolume");
-    registry.RegisterComponent(std::move(info));
-  }
-
-  registry.RegisterAssetType(AssetTypeInfo{
-      "PanelSettings", "How UI documents scale to the screen, and their theme",
-      DescribeFields<PanelSettingsAsset>()});
-  registry.RegisterAssetType(AssetTypeInfo{
-      "PostProcessProfile", "Tonemapping, bloom and vignette values",
-      DescribeFields<PostProcessProfile>()});
-  registry.RegisterAssetType(AssetTypeInfo{
-      "RenderTexture", "An image a Camera draws into, shown by a Material",
-      DescribeFields<RenderTextureAsset>()});
-  registry.RegisterAssetType(AssetTypeInfo{
-      "Material", "Color and texture for a SpriteRenderer or MeshRenderer",
-      DescribeFields<MaterialAsset>()});
-  registry.RegisterAssetType(
-      AssetTypeInfo{"PhysicsMaterial", "Friction and bounciness for a collider",
-                    DescribeFields<PhysicsMaterialAsset>()});
+    registry.RegisterAssetType(
+        AssetTypeInfo{"PanelSettings",
+                      "How UI documents scale to the screen, and their theme",
+                      DescribeFields<PanelSettingsAsset>()});
+    registry.RegisterAssetType(AssetTypeInfo{
+        "PostProcessProfile", "Tonemapping, bloom and vignette values",
+        DescribeFields<PostProcessProfile>()});
+    registry.RegisterAssetType(AssetTypeInfo{
+        "RenderTexture", "An image a Camera draws into, shown by a Material",
+        DescribeFields<RenderTextureAsset>()});
+    registry.RegisterAssetType(AssetTypeInfo{
+        "Material", "Color and texture for a SpriteRenderer or MeshRenderer",
+        DescribeFields<MaterialAsset>()});
+    registry.RegisterAssetType(AssetTypeInfo{
+        "PhysicsMaterial", "Friction and bounciness for a collider",
+        DescribeFields<PhysicsMaterialAsset>()});
   });
 }
 

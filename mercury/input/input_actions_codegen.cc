@@ -33,7 +33,9 @@ constexpr char ToAsciiUpper(unsigned char c) {
   return static_cast<char>(c);
 }
 
-constexpr bool IsAsciiControl(unsigned char c) { return c <= 0x1F || c == 0x7F; }
+constexpr bool IsAsciiControl(unsigned char c) {
+  return c <= 0x1F || c == 0x7F;
+}
 
 // Keeps an arbitrary path from terminating a generated '//' comment and
 // injecting C++ declarations after it.
@@ -141,8 +143,8 @@ InputActionsSource GenerateInputActionsCpp(const InputActionsDesc& desc,
   for (const std::string& map : desc.maps) {
     std::string id = InputActionIdentifier(map);
     if (id == type_name) {
-      errors.push_back(
-          std::format("map \"{}\" collides with class name {}", map, type_name));
+      errors.push_back(std::format("map \"{}\" collides with class name {}",
+                                   map, type_name));
       continue;
     }
     if (const auto it = map_names.find(id); it != map_names.end()) {
@@ -178,14 +180,13 @@ InputActionsSource GenerateInputActionsCpp(const InputActionsDesc& desc,
         continue;
       }
       if (!action_ids.insert(id).second) {
-        errors.push_back(std::format("two actions in \"{}\" are both {}",
-                                     action->map, id));
+        errors.push_back(
+            std::format("two actions in \"{}\" are both {}", action->map, id));
         continue;
       }
       std::string full_name =
-          action->map.empty()
-              ? action->name
-              : std::format("{}/{}", action->map, action->name);
+          action->map.empty() ? action->name
+                              : std::format("{}/{}", action->map, action->name);
       entries.emplace_back(std::move(id), std::move(full_name));
     }
     unique_actions.emplace_back(map_id, std::move(entries));

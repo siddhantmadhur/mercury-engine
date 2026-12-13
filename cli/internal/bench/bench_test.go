@@ -148,7 +148,7 @@ func TestRunRespectsCanceledContext(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "demo.mproj"), []byte("[project]\nname = \"Demo\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mapsDir := filepath.Join(root, "Maps")
+	mapsDir := filepath.Join(root, "Content", "Maps")
 	if err := os.MkdirAll(mapsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

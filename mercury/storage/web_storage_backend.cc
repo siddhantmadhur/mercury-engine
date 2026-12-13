@@ -254,8 +254,8 @@ void WebUserStorageBackend::Shutdown() {
   flush_waiters_.clear();
   for (auto& waiter : waiters) {
     if (waiter.second) {
-      waiter.second(
-          StorageStatus::Fail("storage backend shut down before flush finished"));
+      waiter.second(StorageStatus::Fail(
+          "storage backend shut down before flush finished"));
     }
   }
   local_.Shutdown();
@@ -339,9 +339,9 @@ void WebUserStorageBackend::PumpFlushCallbacks() {
   const int gen =
       mount_point_.empty() ? 0 : CurrentSyncGenJs(mount_point_.c_str());
   if (gen < 0) return;
-  const std::string last_error =
-      mount_point_.empty() ? std::string()
-                           : LastSyncErrorJs(mount_point_.c_str());
+  const std::string last_error = mount_point_.empty()
+                                     ? std::string()
+                                     : LastSyncErrorJs(mount_point_.c_str());
 #else
   const int gen = 0;
   const std::string last_error;
@@ -356,8 +356,9 @@ void WebUserStorageBackend::PumpFlushCallbacks() {
       flush_waiters_.push_back(std::move(entry));
     }
   }
-  const StorageStatus status =
-      last_error.empty() ? StorageStatus::Ok() : StorageStatus::Fail(last_error);
+  const StorageStatus status = last_error.empty()
+                                   ? StorageStatus::Ok()
+                                   : StorageStatus::Fail(last_error);
   for (auto& entry : ready) {
     if (entry.second) entry.second(status);
   }

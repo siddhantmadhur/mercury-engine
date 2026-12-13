@@ -273,10 +273,24 @@ func (r *runner) logf(format string, args ...any) {
 	_, _ = fmt.Fprintf(r.out, format+"\n", args...)
 }
 
+func (r *runner) recordStep(step StepResult) {
+	r.steps = append(r.steps, step)
+	if !r.opts.DryRun {
+		return
+	}
+	switch {
+	case len(step.Command) > 0:
+		r.logf("[dry-run] %s: %s", step.Name, strings.Join(step.Command, " "))
+	case step.Detail != "":
+		r.logf("[dry-run] %s: %s (%s)", step.Name, step.Status, step.Detail)
+	default:
+		r.logf("[dry-run] %s: %s", step.Name, step.Status)
+	}
+}
+
 func (r *runner) execStep(name string, cmd ...string) error {
 	if r.opts.DryRun {
-		r.logf("[dry-run] %s: %s", name, strings.Join(cmd, " "))
-		r.steps = append(r.steps, StepResult{
+		r.recordStep(StepResult{
 			Name:    name,
 			Command: cmd,
 			Status:  "planned",
@@ -301,28 +315,16 @@ func (r *runner) execStep(name string, cmd ...string) error {
 
 func (r *runner) setupLinux() error {
 	if !r.opts.SkipSystemPackages {
-		if _, err := exec.LookPath("apt-get"); err == nil || r.opts.DryRun {
-			if _, err := exec.LookPath("apt-get"); err == nil {
-				if err := r.installApt(); err != nil {
-					return err
-				}
-			} else if _, err := exec.LookPath("pacman"); err == nil {
-				if err := r.installPacman(); err != nil {
-					return err
-				}
-			} else {
-				r.steps = append(r.steps, StepResult{
-					Name:   "system-packages",
-					Status: "skipped",
-					Detail: "unsupported Linux package manager; install dependencies manually",
-				})
+		if _, err := exec.LookPath("apt-get"); err == nil {
+			if err := r.installApt(); err != nil {
+				return err
 			}
 		} else if _, err := exec.LookPath("pacman"); err == nil {
 			if err := r.installPacman(); err != nil {
 				return err
 			}
 		} else {
-			r.steps = append(r.steps, StepResult{
+			r.recordStep(StepResult{
 				Name:   "system-packages",
 				Status: "skipped",
 				Detail: "unsupported Linux package manager; install dependencies manually",
@@ -401,12 +403,12 @@ func (r *runner) installPacman() error {
 
 func (r *runner) installDXCLinux() error {
 	if dxc := findDXC(r.repoRoot); dxc != "" {
-		r.steps = append(r.steps, StepResult{Name: "dxc", Status: "present", Detail: dxc})
+		r.recordStep(StepResult{Name: "dxc", Status: "present", Detail: dxc})
 		return nil
 	}
 	if r.goarch != "amd64" {
 		if r.opts.DryRun {
-			r.steps = append(r.steps, StepResult{
+			r.recordStep(StepResult{
 				Name:   "dxc",
 				Status: "skipped",
 				Detail: fmt.Sprintf("no prebuilt dxc for %s; install LunarG Vulkan SDK and set VULKAN_SDK", r.goarch),
@@ -416,13 +418,13 @@ func (r *runner) installDXCLinux() error {
 		return fmt.Errorf("no prebuilt dxc for %s; install the LunarG Vulkan SDK and set VULKAN_SDK", r.goarch)
 	}
 	if r.repoRoot == "" {
-		r.steps = append(r.steps, StepResult{Name: "dxc", Status: "skipped", Detail: "not inside Mercury checkout"})
+		r.recordStep(StepResult{Name: "dxc", Status: "skipped", Detail: "not inside Mercury checkout"})
 		return nil
 	}
 	url := fmt.Sprintf("https://github.com/microsoft/DirectXShaderCompiler/releases/download/%s/%s", DXCVersion, DXCArchive)
 	dest := filepath.Join(r.repoRoot, "bin", "dxc")
 	if r.opts.DryRun {
-		r.steps = append(r.steps, StepResult{
+		r.recordStep(StepResult{
 			Name:    "dxc-linux",
 			Command: []string{"download+sha256+extract", url, dest},
 			Status:  "planned",
@@ -456,17 +458,17 @@ func (r *runner) installDXCLinux() error {
 
 func (r *runner) installDXCMacOS() error {
 	if dxc := findDXC(r.repoRoot); dxc != "" {
-		r.steps = append(r.steps, StepResult{Name: "dxc", Status: "present", Detail: dxc})
+		r.recordStep(StepResult{Name: "dxc", Status: "present", Detail: dxc})
 		return nil
 	}
 	if r.repoRoot == "" {
-		r.steps = append(r.steps, StepResult{Name: "dxc", Status: "skipped", Detail: "not inside Mercury checkout"})
+		r.recordStep(StepResult{Name: "dxc", Status: "skipped", Detail: "not inside Mercury checkout"})
 		return nil
 	}
 	url := fmt.Sprintf("https://sdk.lunarg.com/sdk/download/%s/mac/vulkansdk-macos-%s.zip", VulkanSDKVersion, VulkanSDKVersion)
 	dest := filepath.Join(r.repoRoot, "bin", "vulkansdk")
 	if r.opts.DryRun {
-		r.steps = append(r.steps, StepResult{
+		r.recordStep(StepResult{
 			Name:    "dxc-macos",
 			Command: []string{"download+sha256+install", url, dest},
 			Status:  "planned",
@@ -521,7 +523,7 @@ func (r *runner) setupWeb() error {
 			return errors.New("Emscripten (emcc/emcmake) not found; activate emsdk first")
 		}
 	} else {
-		r.steps = append(r.steps, StepResult{Name: "emscripten", Status: "present", Detail: emcc})
+		r.recordStep(StepResult{Name: "emscripten", Status: "present", Detail: emcc})
 	}
 	if embuilder, err := exec.LookPath("embuilder"); err == nil {
 		if err := r.execStep("embuilder-glfw3", embuilder, "build", "contrib.glfw3"); err != nil {

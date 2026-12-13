@@ -196,9 +196,9 @@ std::string EscapeHtml(std::string_view text) {
 }
 
 std::string EscapeJson(std::string_view text) {
-  const std::string dumped = nlohmann::json(std::string(text))
-                                 .dump(-1, ' ', false,
-                                       nlohmann::json::error_handler_t::replace);
+  const std::string dumped =
+      nlohmann::json(std::string(text))
+          .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
   if (dumped.size() >= 2 && dumped.front() == '"' && dumped.back() == '"') {
     return dumped.substr(1, dumped.size() - 2);
   }
@@ -234,8 +234,8 @@ std::string EscapeJsSingleQuote(std::string_view text) {
 }
 
 std::string JsonStringArray(const std::vector<std::string>& items) {
-  return nlohmann::json(items).dump(
-      -1, ' ', false, nlohmann::json::error_handler_t::replace);
+  return nlohmann::json(items).dump(-1, ' ', false,
+                                    nlohmann::json::error_handler_t::replace);
 }
 
 std::string BuildPackMetadataJson(const fs::path& output_dir,

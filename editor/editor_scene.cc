@@ -34,7 +34,7 @@ fs::path NextUniqueFile(const fs::path& dir, std::string_view base,
   }
   return file;
 }
-}
+}  // namespace
 
 const EditorScene::PackSizeOption EditorScene::kPackSizes[kNumPackSizes] = {
     {"Single file", 0}, {"100 MB", 100}, {"256 MB", 256},

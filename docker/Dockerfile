@@ -64,10 +64,10 @@ RUN arch="$(dpkg --print-architecture)" \
     && ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
     && go version
 
-# LLVM coverage tools (llvm-profdata + llvm-cov) for CI code coverage reports.
+# LLVM coverage tools (llvm-profdata + llvm-cov) and profile runtime for CI code coverage.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends -o Dpkg::Options::="--force-unsafe-io" \
-        llvm-${LLVM_VERSION} \
+        llvm-${LLVM_VERSION} libclang-rt-${LLVM_VERSION}-dev \
     && ln -sf /usr/bin/llvm-profdata-${LLVM_VERSION} /usr/local/bin/llvm-profdata \
     && ln -sf /usr/bin/llvm-cov-${LLVM_VERSION} /usr/local/bin/llvm-cov \
     && rm -rf /var/lib/apt/lists/*

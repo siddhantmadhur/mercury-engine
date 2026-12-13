@@ -1388,7 +1388,7 @@ JPH::Ref<JPH::Shape> CharacterShape(float height, float radius,
   if (glm::length(center) < 1e-6f) return capsule;
   JPH::ShapeSettings::ShapeResult result =
       JPH::RotatedTranslatedShapeSettings(ToJoltVec(center),
-                                            JPH::Quat::sIdentity(), capsule)
+                                          JPH::Quat::sIdentity(), capsule)
           .Create();
   if (result.HasError()) {
     PDebug::error("Physics: could not create character shape: {}",

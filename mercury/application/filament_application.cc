@@ -809,8 +809,7 @@ void FilamentApplication::Render() {
   // temporal effects (SSR, TAA) have valid previous-frame history.
   constexpr uint64_t kCaptureWarmupFrames = 8;
   const bool capture_warming =
-      main && !capture_path_.empty() && window_width > 0 &&
-      window_height > 0 &&
+      main && !capture_path_.empty() && window_width > 0 && window_height > 0 &&
       (frame_counter_ + kCaptureWarmupFrames >= capture_frame_);
   const bool offscreen_capturing =
       capture_warming && frame_counter_ >= capture_frame_;

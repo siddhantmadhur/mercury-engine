@@ -26,14 +26,12 @@ std::string FormatNumber(double v) {
 }
 
 std::string_view TrimAsciiSpace(std::string_view text) {
-  while (!text.empty() &&
-         (text.front() == ' ' || text.front() == '\t' ||
-          text.front() == '\r' || text.front() == '\n')) {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t' ||
+                           text.front() == '\r' || text.front() == '\n')) {
     text.remove_prefix(1);
   }
-  while (!text.empty() &&
-         (text.back() == ' ' || text.back() == '\t' ||
-          text.back() == '\r' || text.back() == '\n')) {
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' ||
+                           text.back() == '\r' || text.back() == '\n')) {
     text.remove_suffix(1);
   }
   return text;
@@ -46,8 +44,7 @@ bool ParseFiniteDouble(std::string_view text, double& out) {
     if (text.empty() || text.front() == '-') return false;
   }
   if (text.empty()) return false;
-  auto [ptr, ec] =
-      std::from_chars(text.data(), text.data() + text.size(), out);
+  auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
   return ec == std::errc{} && ptr == text.data() + text.size() &&
          std::isfinite(out);
 }

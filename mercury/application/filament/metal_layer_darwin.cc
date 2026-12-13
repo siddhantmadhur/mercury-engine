@@ -30,8 +30,8 @@ bool ShouldDisableVsync() {
 
 void UpdateLayerGeometry(id ns_window, id layer, int fb_width, int fb_height) {
 #if defined(__x86_64__)
-  const double scale = reinterpret_cast<double (*)(id, SEL)>(objc_msgSend_fpret)(
-      ns_window, sel_registerName("backingScaleFactor"));
+  const double scale = reinterpret_cast<double (*)(id, SEL)>(
+      objc_msgSend_fpret)(ns_window, sel_registerName("backingScaleFactor"));
 #else
   const double scale = reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(
       ns_window, sel_registerName("backingScaleFactor"));

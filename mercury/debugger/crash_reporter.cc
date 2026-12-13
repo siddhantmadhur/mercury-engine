@@ -287,7 +287,8 @@ void PosixSignalHandler(int sig, siginfo_t* info, void* /*ucontext*/) {
     ::close(fd);
   }
 
-  // Unblock and re-raise with default handler so OS / debugger sees the real signal.
+  // Unblock and re-raise with default handler so OS / debugger sees the real
+  // signal.
   sigset_t unblock;
   sigemptyset(&unblock);
   sigaddset(&unblock, sig);

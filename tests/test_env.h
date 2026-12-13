@@ -91,9 +91,9 @@ class ScopedTempDir {
  public:
   explicit ScopedTempDir(std::string_view prefix = "mercury_test") {
     const std::filesystem::path base = detail::BaseTempDir();
-    const std::string clean_prefix =
-        prefix.empty() ? std::string("mercury_test")
-                       : detail::SanitizeToken(prefix);
+    const std::string clean_prefix = prefix.empty()
+                                         ? std::string("mercury_test")
+                                         : detail::SanitizeToken(prefix);
     const std::string test_token = detail::CurrentTestToken();
     const unsigned long long pid = detail::CurrentPid();
 
@@ -158,9 +158,9 @@ class ScopedEnvVar {
       : ScopedEnvVar(std::move(name), std::optional<std::string_view>{}) {}
 
   ScopedEnvVar(std::string name, const char* value)
-      : ScopedEnvVar(std::move(name),
-                     value ? std::optional<std::string_view>(value)
-                           : std::nullopt) {}
+      : ScopedEnvVar(
+            std::move(name),
+            value ? std::optional<std::string_view>(value) : std::nullopt) {}
 
   ScopedEnvVar(std::string name, std::string_view value)
       : ScopedEnvVar(std::move(name), std::optional<std::string_view>(value)) {}
@@ -172,9 +172,9 @@ class ScopedEnvVar {
       : ScopedEnvVar(std::move(name), value.string()) {}
 
   ScopedEnvVar(std::string name, const std::optional<std::string>& value)
-      : ScopedEnvVar(std::move(name),
-                     value ? std::optional<std::string_view>(*value)
-                           : std::nullopt) {}
+      : ScopedEnvVar(
+            std::move(name),
+            value ? std::optional<std::string_view>(*value) : std::nullopt) {}
 
   ~ScopedEnvVar() { Restore(); }
 

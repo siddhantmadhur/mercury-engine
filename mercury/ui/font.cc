@@ -482,7 +482,8 @@ std::vector<StyledChar> ApplyRichText(std::u32string_view text,
               std::isfinite(parsed)) {
             size = percent ? (settings.size * parsed / 100.0f) : parsed;
           }
-          sizes.push_back(size > 0 && std::isfinite(size) ? size : sizes.back());
+          sizes.push_back(size > 0 && std::isfinite(size) ? size
+                                                          : sizes.back());
         } else if (lower == "/size") {
           if (sizes.size() > 1) sizes.pop_back();
         } else if (lower.starts_with("alpha=")) {

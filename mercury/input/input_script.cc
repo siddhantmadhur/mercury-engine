@@ -124,8 +124,8 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   for (std::string arg; arg_stream >> arg;) args.push_back(std::move(arg));
 
   static constexpr const char* kCommands[] = {
-      "press", "release", "tap", "mouse", "look", "hold",
-      "wait",  "capture", "record", "dump", "log", "quit"};
+      "press", "release", "tap",    "mouse", "look", "hold",
+      "wait",  "capture", "record", "dump",  "log",  "quit"};
   if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
       std::end(kCommands)) {
     if (error) {

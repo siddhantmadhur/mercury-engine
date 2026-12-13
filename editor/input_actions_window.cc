@@ -259,9 +259,9 @@ std::string InputActionsWindow::ActionUsageSnippet(int action_idx) const {
   if (action_idx < 0 || action_idx >= static_cast<int>(desc_.actions.size()))
     return "";
   const auto& action = desc_.actions[action_idx];
-  const std::string class_name =
-      desc_.class_name.empty() ? "GameInput"
-                               : InputActionIdentifier(desc_.class_name);
+  const std::string class_name = desc_.class_name.empty()
+                                     ? "GameInput"
+                                     : InputActionIdentifier(desc_.class_name);
   const std::string member =
       desc_.header.empty()
           ? std::format("GetInputActions()->Find(\"{}\")", action.FullName())

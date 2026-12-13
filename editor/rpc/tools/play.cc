@@ -1306,8 +1306,7 @@ void TickRuntimeInspect() {
     if (!LaunchInspectProcess(*slot, &error)) {
       const std::string exe = slot->executable.string();
       std::unique_ptr<InspectJob> job = std::move(slot);
-      FinishInspectJob(std::move(job),
-                       "could not start " + exe + ": " + error);
+      FinishInspectJob(std::move(job), "could not start " + exe + ": " + error);
       return;
     }
   }

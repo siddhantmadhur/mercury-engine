@@ -281,8 +281,10 @@ TEST(ProjectTrust, FailedSaveIsReported) {
 #else
   if (!ReadOnlyFoldersAreEnforced())
     GTEST_SKIP() << "read-only folders are writable here (running as root?)";
-  const Mercury::test::ScopedTempDir temp_config("mercury_trust_savefail_config");
-  const Mercury::test::ScopedTempDir temp_root("mercury_trust_savefail_project");
+  const Mercury::test::ScopedTempDir temp_config(
+      "mercury_trust_savefail_config");
+  const Mercury::test::ScopedTempDir temp_root(
+      "mercury_trust_savefail_project");
   const fs::path& config = temp_config.Path();
   const fs::path& root = temp_root.Path();
   Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);

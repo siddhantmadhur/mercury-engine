@@ -631,9 +631,8 @@ void Panel::DispatchInput(const UIInputFrame& input) {
           // Focus the clicked element (or its nearest focusable ancestor).
           VisualElement* focusable = nullptr;
           for (VisualElement* f = hit; f; f = f->hierarchyParent()) {
-            if (f->canGrabFocus() ||
-                (f->delegatesFocus() && f->focusable() &&
-                 f->enabledInHierarchy())) {
+            if (f->canGrabFocus() || (f->delegatesFocus() && f->focusable() &&
+                                      f->enabledInHierarchy())) {
               focusable = f;
               break;
             }

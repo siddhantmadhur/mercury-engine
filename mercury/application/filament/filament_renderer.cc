@@ -1312,10 +1312,9 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
           const glm::mat3 m3(m);
           const float det = identity ? 1.0f : glm::determinant(m3);
           const bool flip = det < 0.0f;
-          const glm::mat3 norm_mat =
-              (!identity && std::abs(det) > 1e-6f)
-                  ? glm::transpose(glm::inverse(m3))
-                  : glm::mat3(1.0f);
+          const glm::mat3 norm_mat = (!identity && std::abs(det) > 1e-6f)
+                                         ? glm::transpose(glm::inverse(m3))
+                                         : glm::mat3(1.0f);
           const uint32_t base_v = static_cast<uint32_t>(positions.size());
 
           for (const ModelVertex& v : g.vertices) {
@@ -1325,8 +1324,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
             bmin = glm::min(bmin, pos);
             bmax = glm::max(bmax, pos);
             positions.push_back(pos);
-            const glm::vec3 n_raw =
-                identity ? v.normal : (norm_mat * v.normal);
+            const glm::vec3 n_raw = identity ? v.normal : (norm_mat * v.normal);
             const float n_len = glm::length(n_raw);
             const glm::vec3 n =
                 n_len > 1e-6f ? (n_raw / n_len) : glm::vec3(0.0f, 1.0f, 0.0f);
@@ -1942,9 +1940,9 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     ambient_ground_ = lighting.ambient_ground;
   }
 
-  if (ambient_ && (ambient_ != prev_ambient ||
-                    render_settings.skybox_rotation != skybox_rotation_ ||
-                    sun_changed)) {
+  if (ambient_ &&
+      (ambient_ != prev_ambient ||
+       render_settings.skybox_rotation != skybox_rotation_ || sun_changed)) {
     skybox_rotation_ = render_settings.skybox_rotation;
     if (std::abs(skybox_rotation_) > 1e-4f) {
       ambient_->setRotation(filament::math::mat3f::rotation(

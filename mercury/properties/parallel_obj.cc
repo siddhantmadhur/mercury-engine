@@ -490,8 +490,8 @@ std::unique_ptr<aiScene> JoinScenes(
     std::vector<unsigned> remap(scene->mNumMaterials, 0);
     for (unsigned m = 0; m < scene->mNumMaterials; m++) {
       const std::string name = MaterialName(scene->mMaterials[m]);
-      auto [it, added] =
-          material_index.try_emplace(name, static_cast<unsigned>(materials.size()));
+      auto [it, added] = material_index.try_emplace(
+          name, static_cast<unsigned>(materials.size()));
       if (added) {
         materials.emplace_back(scene->mMaterials[m]);
         scene->mMaterials[m] = nullptr;

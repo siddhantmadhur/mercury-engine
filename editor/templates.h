@@ -85,8 +85,8 @@ bool CreateUss(const std::filesystem::path& file);
 
 // Unity's default actions: a Player map with Move, Look, Jump and Fire.
 InputActionsDesc DefaultInputActions(
-    const ProjectLayout& layout = ProjectLayoutForVersion(
-        kLatestProjectLayoutVersion));
+    const ProjectLayout& layout =
+        ProjectLayoutForVersion(kLatestProjectLayoutVersion));
 bool CreateInputActions(const std::filesystem::path& file,
                         const ProjectLayout& layout = ProjectLayoutForVersion(
                             kLatestProjectLayoutVersion));

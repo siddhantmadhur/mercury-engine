@@ -722,10 +722,11 @@ std::shared_ptr<StyleSheet> StyleSheet::Parse(
     size_t parser_at = 0;
     size_t local_at = 0;
     while (parser_at < data.errors.size() || local_at < local_errors.size()) {
-      const bool parser_first = local_at >= local_errors.size() ||
-                                (parser_at < data.errors.size() &&
-                                 static_cast<int>(data.errors[parser_at].line) <=
-                                     local_errors[local_at].line);
+      const bool parser_first =
+          local_at >= local_errors.size() ||
+          (parser_at < data.errors.size() &&
+           static_cast<int>(data.errors[parser_at].line) <=
+               local_errors[local_at].line);
       if (parser_first) {
         errors->push_back({static_cast<int>(data.errors[parser_at].line),
                            data.errors[parser_at].message});

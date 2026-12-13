@@ -130,9 +130,9 @@ class TrustDialogSmokeApp : public wxApp {
     CallAfter([this]() { ClickButton(); });
     watchdog.StartOnce(kWatchdogMs);
 
-    const std::optional<bool> result = ShowTrustSystemsDialog(
-        frame_, temp_dir_->Path(), "smoke_systems",
-        temp_dir_->Path() / "system", false, false);
+    const std::optional<bool> result =
+        ShowTrustSystemsDialog(frame_, temp_dir_->Path(), "smoke_systems",
+                               temp_dir_->Path() / "system", false, false);
     watchdog.Stop();
 
     if (!clicked_) {

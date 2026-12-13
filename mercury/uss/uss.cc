@@ -74,8 +74,8 @@ bool IsNonPrintable(uint32_t cp) {
 }
 
 bool IsIdentStart(uint32_t cp) {
-  return (cp < 0x80 && (IsAsciiAlpha(static_cast<unsigned char>(cp)) ||
-                        cp == '_')) ||
+  return (cp < 0x80 &&
+          (IsAsciiAlpha(static_cast<unsigned char>(cp)) || cp == '_')) ||
          cp >= 0x80;
 }
 
@@ -813,9 +813,9 @@ class CssParser {
       // Distinguish overflow from underflow by checking for a negative
       // exponent.
       const size_t e_idx = num_str.find_first_of("eE");
-      const bool has_neg_exp =
-          e_idx != std::string_view::npos && e_idx + 1 < num_str.size() &&
-          num_str[e_idx + 1] == '-';
+      const bool has_neg_exp = e_idx != std::string_view::npos &&
+                               e_idx + 1 < num_str.size() &&
+                               num_str[e_idx + 1] == '-';
       if (has_neg_exp) {
         value = negative ? -0.0f : 0.0f;
       } else {
@@ -895,9 +895,8 @@ class CssParser {
           if (IsIdentCodePoint(cp) || StartsWithValidEscape(pos_)) {
             const bool is_id = WouldStartIdent(pos_);
             std::string val = ConsumeIdent();
-            return CssToken{
-                is_id ? CssTokenKind::kIDHash : CssTokenKind::kHash,
-                std::move(val)};
+            return CssToken{is_id ? CssTokenKind::kIDHash : CssTokenKind::kHash,
+                            std::move(val)};
           }
         }
         return CssToken{CssTokenKind::kDelim, "#"};
@@ -1082,8 +1081,7 @@ void TokenizeValueImpl(CssParser& parser, uint32_t depth,
               }
               std::string raw(
                   TrimWhitespace(inner.Slice(from, inner.Position())));
-              args.push_back(
-                  MakeToken(kKindString, std::move(raw), depth + 1));
+              args.push_back(MakeToken(kKindString, std::move(raw), depth + 1));
             }
           } else {
             TokenizeValueImpl(inner, depth + 1, args);
@@ -1287,7 +1285,8 @@ UssSelectorResult ParseOneSelector(std::string_view text) {
   if (selector.parts.empty()) {
     return fail("empty selector");
   }
-  if (pending_child || selector.combinators.size() + 1 != selector.parts.size()) {
+  if (pending_child ||
+      selector.combinators.size() + 1 != selector.parts.size()) {
     return fail("selector ends with a combinator");
   }
 
@@ -1360,16 +1359,15 @@ void ParseDeclarationList(CssParser& body,
     std::string value(TrimWhitespace(body.SliceFrom(value_start)));
     StripImportant(value);
     std::vector<UssToken> tokens = TokenizeValueText(value);
-    declarations.push_back(UssDeclaration{
-        std::move(name), std::move(value), std::move(tokens), decl_line});
+    declarations.push_back(UssDeclaration{std::move(name), std::move(value),
+                                          std::move(tokens), decl_line});
   }
 }
 
 std::vector<UssDeclaration> ParseBlockDeclarations(CssParser& parser) {
   std::vector<UssDeclaration> declarations;
-  parser.ParseNestedBlock([&](CssParser& body) {
-    ParseDeclarationList(body, declarations);
-  });
+  parser.ParseNestedBlock(
+      [&](CssParser& body) { ParseDeclarationList(body, declarations); });
   return declarations;
 }
 
@@ -1447,9 +1445,8 @@ void ParseRule(CssParser& parser, UssSheet& sheet, size_t start,
   for (const auto& declaration : declarations) {
     for (const auto& token : declaration.tokens) {
       if (is_unsupported(token)) {
-        sheet.errors.push_back(
-            UssError{declaration.line,
-                     "unsupported unit \"" + token.unit + "\""});
+        sheet.errors.push_back(UssError{
+            declaration.line, "unsupported unit \"" + token.unit + "\""});
         return;
       }
     }
@@ -1473,8 +1470,7 @@ void ParseRule(CssParser& parser, UssSheet& sheet, size_t start,
       rule.selectors.push_back(std::move(parsed.selector));
     } else {
       sheet.errors.push_back(
-          UssError{line, "bad selector \"" +
-                             std::string(TrimWhitespace(part)) +
+          UssError{line, "bad selector \"" + std::string(TrimWhitespace(part)) +
                              "\": " + parsed.error});
     }
 

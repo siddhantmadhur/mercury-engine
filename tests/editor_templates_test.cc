@@ -562,10 +562,10 @@ TEST(EditorSceneScripts, CppCreationSetsTargetAndRemembersSettings) {
   ASSERT_TRUE(scene.CreateScript(Templates::ScriptKind::kCppSystem,
                                  "NetworkSystem", false));
   EXPECT_EQ(project->GetBuildTarget(), "scene_scripts");
-  EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
-                                  "network_system.h"));
-  EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
-                                  "network_system.cc"));
+  EXPECT_TRUE(
+      fs::is_regular_file(project->GetRoot() / "Source" / "network_system.h"));
+  EXPECT_TRUE(
+      fs::is_regular_file(project->GetRoot() / "Source" / "network_system.cc"));
   EXPECT_EQ(scene.Settings().new_script_kind,
             Templates::ScriptKind::kCppSystem);
   EXPECT_FALSE(scene.Settings().open_script_after_create);

@@ -732,8 +732,7 @@ bool LaunchDetached(const std::vector<std::string>& args, std::string* error,
 
   std::vector<std::string> env_storage;
   std::vector<char*> env_ptrs;
-  char** child_env =
-      BuildPosixEnvironment(environment, env_storage, env_ptrs);
+  char** child_env = BuildPosixEnvironment(environment, env_storage, env_ptrs);
 
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);

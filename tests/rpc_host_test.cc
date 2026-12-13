@@ -317,8 +317,8 @@ TEST(RpcHostTest, InstanceDescriptorLifecycleAndPermissions) {
 
   // Opening a project updates the instance descriptor metadata.
   std::string err;
-  const fs::path mproj = Templates::CreateProject(proj_dir.Path(),
-                                                  "RpcInstanceTest", false, &err);
+  const fs::path mproj =
+      Templates::CreateProject(proj_dir.Path(), "RpcInstanceTest", false, &err);
   ASSERT_FALSE(mproj.empty()) << err;
   ASSERT_TRUE(test->scene.OpenProject(mproj));
 
@@ -372,7 +372,8 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   EXPECT_EQ(info_json["project_name"], "CliE2eGame");
 
   // 4. `mercury editor state --json`
-  auto state = RunCliPumpingUi({"editor", "state", "--json"}, config.Path(), ui);
+  auto state =
+      RunCliPumpingUi({"editor", "state", "--json"}, config.Path(), ui);
   ASSERT_EQ(state.exit_code, 0) << state.output;
   auto state_json = nlohmann::json::parse(state.output);
   EXPECT_EQ(state_json["project"]["name"], "CliE2eGame");

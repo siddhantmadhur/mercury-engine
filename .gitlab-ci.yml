@@ -24,7 +24,7 @@ variables:
   # Bump BUILD_IMAGE_TAG whenever docker/Dockerfile changes. Runners use the
   # "if-not-present" pull policy, so a reused tag (like :latest) would keep running
   # jobs in the old cached image instead of the one build-image-job just pushed.
-  BUILD_IMAGE_TAG: "8"
+  BUILD_IMAGE_TAG: "9"
   BUILD_IMAGE: "$CI_REGISTRY_IMAGE/build-env:$BUILD_IMAGE_TAG"
 
 
