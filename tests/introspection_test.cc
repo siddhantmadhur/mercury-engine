@@ -6,6 +6,7 @@
 // suggestions, project validation (typo fixtures, missing res:// files,
 // the roll_a_ball example) and asset inspection.
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>

@@ -10,6 +10,7 @@
 
 #include <wx/wx.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <string>

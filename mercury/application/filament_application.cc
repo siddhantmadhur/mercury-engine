@@ -547,7 +547,12 @@ void FilamentApplication::EnsureOffscreen(Offscreen& target, uint32_t width,
 
 void FilamentApplication::DestroyOffscreen(Offscreen& target) {
   if (!target.target) return;
-  if (target.readback_pending && engine_) {
+  bool pending = false;
+  {
+    std::lock_guard<std::mutex> lock(target.mutex);
+    pending = target.readback_pending;
+  }
+  if (pending && engine_) {
     engine_->flushAndWait();
   }
   if (target.view) target.view->setColorGrading(nullptr);
@@ -562,18 +567,24 @@ void FilamentApplication::DestroyOffscreen(Offscreen& target) {
   target.view = nullptr;
   target.camera = nullptr;
   target.camera_entity = {};
-  target.has_pixels = false;
-  target.readback_pending = false;
-  target.pending_frame_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(target.mutex);
+    target.has_pixels = false;
+    target.readback_pending = false;
+    target.pending_frame_id = 0;
+  }
 }
 
 void FilamentApplication::ReadOffscreen(Offscreen& target) {
-  if (!target.target || target.readback_pending) return;
+  if (!target.target) return;
   const size_t bytes = size_t{target.width} * target.height * 4;
-  if (target.pixels.size() != bytes) target.pixels.resize(bytes);
-
-  target.readback_pending = true;
-  target.pending_frame_id = frame_counter_;
+  {
+    std::lock_guard<std::mutex> lock(target.mutex);
+    if (target.readback_pending) return;
+    if (target.pixels.size() != bytes) target.pixels.resize(bytes);
+    target.readback_pending = true;
+    target.pending_frame_id = frame_counter_;
+  }
   auto* row = new uint8_t[bytes];
   renderer_->readPixels(
       target.target, 0, 0, target.width, target.height,
@@ -582,12 +593,15 @@ void FilamentApplication::ReadOffscreen(Offscreen& target) {
           filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
           [](void* buffer, size_t size, void* user) {
             auto* target = static_cast<Offscreen*>(user);
-            if (target->pixels.size() == size) {
-              std::memcpy(target->pixels.data(), buffer, size);
-              target->has_pixels = true;
-              target->frame_id = target->pending_frame_id;
+            {
+              std::lock_guard<std::mutex> lock(target->mutex);
+              if (target->pixels.size() == size) {
+                std::memcpy(target->pixels.data(), buffer, size);
+                target->has_pixels = true;
+                target->frame_id = target->pending_frame_id;
+              }
+              target->readback_pending = false;
             }
-            target->readback_pending = false;
             delete[] static_cast<uint8_t*>(buffer);
           },
           &target));
@@ -597,6 +611,7 @@ bool FilamentApplication::CopyOffscreen(Offscreen& target, int& width,
                                         int& height,
                                         std::vector<uint8_t>& rgba_out,
                                         uint64_t* frame_id) {
+  std::lock_guard<std::mutex> lock(target.mutex);
   if (!target.has_pixels) return false;
   rgba_out = target.pixels;
   width = static_cast<int>(target.width);
@@ -1114,14 +1129,16 @@ bool FilamentApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
   // readPixels completes asynchronously; flushAndWait both submits the
   // standalone render's readback and runs its callback, so the pixels are
   // ready when we return to the tool.
-  if (scene_target_.readback_pending) engine_->flushAndWait();
+  bool scene_readback_pending = false;
+  {
+    std::lock_guard<std::mutex> lock(scene_target_.mutex);
+    scene_readback_pending = scene_target_.readback_pending;
+  }
+  if (scene_readback_pending) engine_->flushAndWait();
   ReadOffscreen(scene_target_);
   engine_->flushAndWait();
-  if (!scene_target_.has_pixels)
+  if (!CopyOffscreen(scene_target_, *width, *height, *rgba, nullptr))
     return fail("offscreen readback produced no pixels");
-  *width = static_cast<int>(scene_target_.width);
-  *height = static_cast<int>(scene_target_.height);
-  *rgba = scene_target_.pixels;
   return true;
 }
 
@@ -1189,13 +1206,19 @@ bool FilamentApplication::RenderUIPreviewPixelsNow(
   renderer_->renderStandaloneView(ui_preview_target_.view);
   if (!prev) ui_preview_target_.view->setRenderTarget(nullptr);
 
-  if (ui_preview_target_.readback_pending) engine_->flushAndWait();
+  bool ui_readback_pending = false;
+  {
+    std::lock_guard<std::mutex> lock(ui_preview_target_.mutex);
+    ui_readback_pending = ui_preview_target_.readback_pending;
+  }
+  if (ui_readback_pending) engine_->flushAndWait();
   ReadOffscreen(ui_preview_target_);
   engine_->flushAndWait();
-  if (!ui_preview_target_.has_pixels) {
+  int out_w = 0;
+  int out_h = 0;
+  if (!CopyOffscreen(ui_preview_target_, out_w, out_h, *rgba, nullptr)) {
     return fail("UI preview readback produced no pixels");
   }
-  *rgba = ui_preview_target_.pixels;
   return true;
 }
 

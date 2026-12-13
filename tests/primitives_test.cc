@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+
 #include <glm/glm.hpp>
 
 #include "properties/transform.h"

@@ -145,10 +145,14 @@ class MiniaudioBackend final : public IAudioBackend {
 
     ma_engine_config config = ma_engine_config_init();
     config.pResourceManager = &eng->resource_manager;
+    // Always request an explicit stereo 48 kHz format: on headless Linux
+    // systems with PipeWire/PulseAudio and no physical sink, leaving channels
+    // or sampleRate at 0 lets miniaudio forward sinkInfo's 0 channels to
+    // pa_channel_map_init_extend(), which aborts the process.
+    config.channels = 2;
+    config.sampleRate = 48000;
     if (no_device) {
       config.noDevice = MA_TRUE;
-      config.channels = 2;
-      config.sampleRate = 48000;
     }
     if (ma_engine_init(&config, &eng->engine) != MA_SUCCESS) {
       PDebug::warn("Audio: no playback device; sound is off");

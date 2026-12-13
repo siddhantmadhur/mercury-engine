@@ -38,7 +38,7 @@ clangformat-job:
     - bash scripts/check_fedora_deps.sh format-cpp
     - echo "Linting code...."
     - git ls-files '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' ':!third_party/**' ':!build/**' | xargs -r clang-format -i --style=file:.clang-format
-    - git diff --exit-code
+    - git diff --ignore-submodules=all --exit-code
 
 verify-license-job:
   extends: .fedora-shell
@@ -72,6 +72,7 @@ gofmt-job:
 ctest-build-job:
   extends: .fedora-shell
   stage: build
+  needs: []
   interruptible: true
   variables:
     GIT_SUBMODULE_STRATEGY: recursive
@@ -93,6 +94,8 @@ ctest-build-job:
     # (via CMakeLists.txt `check` target) so the main Ninja build uses all cores.
     MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
     LP_NUM_THREADS: "2"
+    MESA_SHADER_CACHE_DISABLE: "true"
+    MERCURY_AUDIO: "none"
     MERCURY_DISABLE_SENTRY: "1"
     LLVM_PROFILE_FILE: "$CI_PROJECT_DIR/build/release/coverage/%p-%m.profraw"
   rules:
@@ -127,6 +130,11 @@ ctest-build-job:
         - ".gitmodules"
   script:
     - bash scripts/check_fedora_deps.sh build
+    - |
+      if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      fi
     - mkdir -p "$GOCACHE" "$GOMODCACHE" build/release/coverage
     - rm -f build/release/coverage/*.profraw build/release/coverage/*.profdata
     - bash -n scripts/install.sh
@@ -148,6 +156,7 @@ ctest-build-job:
 go-test-job:
   extends: .fedora-shell
   stage: build
+  needs: []
   interruptible: true
   variables:
     GIT_SUBMODULE_STRATEGY: none

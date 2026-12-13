@@ -5,6 +5,9 @@
 #include "editor_scene.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <format>
 
 #include "cmake_build.h"

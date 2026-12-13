@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
 
 #include "GLFW/glfw3.h"
 #include "debugger/debugger.h"

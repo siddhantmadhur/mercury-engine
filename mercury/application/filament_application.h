@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -116,6 +117,7 @@ class FilamentApplication : public Application {
     utils::Entity camera_entity;
     uint32_t width = 0;
     uint32_t height = 0;
+    mutable std::mutex mutex;
     std::vector<uint8_t> pixels;  // RGBA, top row first
     bool has_pixels = false;
     uint64_t frame_id = 0;

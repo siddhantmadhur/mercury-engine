@@ -24,6 +24,7 @@
 #include <wx/textentry.h>
 #include <wx/weakref.h>
 
+#include <cctype>
 #include <filesystem>
 #include <format>
 #include <fstream>
