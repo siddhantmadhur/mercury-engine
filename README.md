@@ -1,5 +1,7 @@
 # Mercury
 
+[![Latest Release](https://git.smadhur.dev/mercury/mercury/-/badges/release.svg)](https://git.smadhur.dev/mercury/mercury/-/releases) [![Pipeline Status](https://git.smadhur.dev/mercury/mercury/badges/main/pipeline.svg)](https://git.smadhur.dev/mercury/mercury/-/pipelines)
+
 Mercury is a game-engine built with C++ for performant games
 
 <img width="854" height="508" alt="mercury_engine_example" src="assets/mercury_demo_rc1.gif">
