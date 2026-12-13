@@ -41,7 +41,7 @@ func newSetupCmd(app *App) *cobra.Command {
 					}
 				}
 				if !cmd.Flags().Changed("skip-system-packages") {
-					installSys, err := p.Confirm("Install OS system packages (Homebrew/apt/pacman)?", !skipSys)
+					installSys, err := p.Confirm("Install OS system packages (Homebrew/dnf)?", !skipSys)
 					if err != nil {
 						return err
 					}
@@ -100,7 +100,7 @@ func newSetupCmd(app *App) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&web, "web", false, "Also set up WebAssembly (Emscripten) support")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print planned setup steps without modifying the system")
-	cmd.Flags().BoolVar(&skipSys, "skip-system-packages", false, "Skip OS package manager (Homebrew/apt/pacman) installation")
+	cmd.Flags().BoolVar(&skipSys, "skip-system-packages", false, "Skip OS package manager (Homebrew/dnf) installation")
 	cmd.Flags().StringVar(&repoRoot, "repo-root", "", "Path to Mercury Engine checkout (auto-detected from CWD)")
 	return cmd
 }

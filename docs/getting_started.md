@@ -10,7 +10,7 @@ You do not need the engine source repository or a local engine build to create a
 
 ### Prebuilt binaries (recommended)
 
-Install the `mercury` CLI on macOS (Apple Silicon) or Linux (`x86_64`):
+Install the `mercury` CLI on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash
@@ -30,7 +30,7 @@ game scripts.
 
 ### Build from source (optional)
 
-Only needed if you are modifying the engine itself. Requires macOS 26+ (Apple Silicon) or Linux
+Only needed if you are modifying the engine itself. Requires macOS 26+ (Apple Silicon) or Fedora Linux
 (X11/Wayland) with a Vulkan 1.3 GPU:
 
 ```sh

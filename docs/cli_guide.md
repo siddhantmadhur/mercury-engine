@@ -8,7 +8,7 @@ projects, and packages releases.
 
 ## Install {#cli_install}
 
-Install `mercury` on macOS (Apple Silicon) or Linux (`x86_64`):
+Install `mercury` on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash

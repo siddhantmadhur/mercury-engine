@@ -315,19 +315,15 @@ func (r *runner) execStep(name string, cmd ...string) error {
 
 func (r *runner) setupLinux() error {
 	if !r.opts.SkipSystemPackages {
-		if _, err := exec.LookPath("apt-get"); err == nil {
-			if err := r.installApt(); err != nil {
-				return err
-			}
-		} else if _, err := exec.LookPath("pacman"); err == nil {
-			if err := r.installPacman(); err != nil {
+		if _, err := exec.LookPath("dnf"); err == nil {
+			if err := r.installDnf(); err != nil {
 				return err
 			}
 		} else {
 			r.recordStep(StepResult{
 				Name:   "system-packages",
 				Status: "skipped",
-				Detail: "unsupported Linux package manager; install dependencies manually",
+				Detail: "Fedora (dnf) is the only supported Linux distribution; install dependencies manually",
 			})
 		}
 	}
@@ -373,31 +369,17 @@ func (r *runner) setupMacOS() error {
 	return nil
 }
 
-func (r *runner) installApt() error {
-	if err := r.execStep("apt-update", "sudo", "apt-get", "update"); err != nil {
-		return err
-	}
-	return r.execStep("apt-install",
-		"sudo", "apt-get", "install", "-y",
-		"build-essential", "cmake", "ninja-build", "ccache", "git", "curl",
-		"pkg-config", "python3",
-		"libvulkan-dev", "vulkan-validationlayers", "vulkan-tools", "spirv-tools",
-		"libx11-dev", "libxrandr-dev", "libxinerama-dev", "libxcursor-dev", "libxi-dev",
-		"libwayland-dev", "libxkbcommon-dev", "wayland-protocols",
-		"libwxgtk3.2-dev", "libcurl4-openssl-dev",
-	)
-}
-
-func (r *runner) installPacman() error {
-	return r.execStep("pacman-install",
-		"sudo", "pacman", "-S", "--needed", "--noconfirm",
-		"base-devel", "cmake", "ninja", "ccache", "git", "curl", "pkgconf",
-		"python", "go",
-		"vulkan-icd-loader", "vulkan-headers", "vulkan-validation-layers",
-		"vulkan-tools", "spirv-tools", "directx-shader-compiler",
-		"libx11", "libxrandr", "libxinerama", "libxcursor", "libxi",
-		"wayland", "libxkbcommon", "wayland-protocols",
-		"wxwidgets-gtk3",
+func (r *runner) installDnf() error {
+	return r.execStep("dnf-install",
+		"sudo", "dnf", "install", "-y",
+		"clang", "clang-tools-extra", "lld", "llvm", "compiler-rt", "gcc-c++",
+		"cmake", "ninja-build", "ccache", "git", "curl", "pkgconf-pkg-config",
+		"python3", "golang", "perl",
+		"vulkan-loader-devel", "vulkan-headers", "vulkan-validation-layers",
+		"vulkan-tools", "spirv-tools", "mesa-vulkan-drivers",
+		"libX11-devel", "libXrandr-devel", "libXinerama-devel", "libXcursor-devel", "libXi-devel",
+		"wayland-devel", "libxkbcommon-devel", "wayland-protocols-devel",
+		"wxGTK-devel", "libcurl-devel",
 	)
 }
 
@@ -585,7 +567,7 @@ func checkLibcurlWith(
 		"libcurl-dev",
 		"fail",
 		"libcurl development headers/pkg-config not found (required by MercuryConfig.cmake)",
-		"Run `mercury setup` or install libcurl4-openssl-dev (Debian/Ubuntu) / curl (Arch).",
+		"Run `mercury setup` or install libcurl-devel on Fedora (`sudo dnf install -y libcurl-devel`).",
 	)
 }
 

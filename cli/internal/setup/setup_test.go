@@ -132,8 +132,45 @@ func TestCheckLibcurlWith(t *testing.T) {
 			got = DoctorCheck{Name: name, Status: status, Detail: detail, Fix: fix}
 		},
 	)
-	if got.Status != "fail" || got.Fix == "" {
-		t.Fatalf("expected fail status when libcurl missing, got %+v", got)
+	if got.Status != "fail" || !strings.Contains(got.Fix, "libcurl-devel") {
+		t.Fatalf("expected fail status with Fedora libcurl-devel hint when libcurl missing, got %+v", got)
+	}
+}
+
+func TestSetupDryRunFedoraDnf(t *testing.T) {
+	binDir := t.TempDir()
+	dnfPath := filepath.Join(binDir, "dnf")
+	if err := os.WriteFile(dnfPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("VULKAN_SDK", "")
+
+	var buf bytes.Buffer
+	rep, err := Run(Options{
+		OS:       "linux",
+		Arch:     "amd64",
+		DryRun:   true,
+		RepoRoot: t.TempDir(),
+		Stdout:   &buf,
+	})
+	if err != nil {
+		t.Fatalf("Fedora dry-run failed: %v", err)
+	}
+	foundDnf := false
+	for _, s := range rep.Steps {
+		if s.Name == "dnf-install" && s.Status == "planned" {
+			foundDnf = true
+			joined := strings.Join(s.Command, " ")
+			for _, pkg := range []string{"clang", "wxGTK-devel", "libcurl-devel", "mesa-vulkan-drivers"} {
+				if !strings.Contains(joined, pkg) {
+					t.Fatalf("expected Fedora package %q in dnf-install command %q", pkg, joined)
+				}
+			}
+		}
+	}
+	if !foundDnf {
+		t.Fatalf("expected planned dnf-install step, got %+v", rep.Steps)
 	}
 }
 

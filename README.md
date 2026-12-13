@@ -17,7 +17,7 @@ Mercury is a game-engine built with C++ for performant games
   - [Installing the CLI](#installing-the-cli)
   - [Building](#building)
     - [macOS (Apple Silicon)](#macos-apple-silicon)
-    - [Linux (X11 and Wayland)](#linux-x11-and-wayland)
+    - [Fedora Linux (X11 and Wayland)](#fedora-linux-x11-and-wayland)
     - [Windows](#windows)
   - [Issues](#issues)
   - [Contributing](#contributing)
@@ -71,7 +71,7 @@ If a platform is not on the list then that means supporting is not a goal of thi
 | Platform      | Renderer | Support |
 |---------------|----------|---------|
 | Windows 10/11 | Vulkan   | Yes     |
-| Linux         | Vulkan   | Yes     |
+| Linux (Fedora) | Vulkan   | Yes     |
 | MacOS         | MoltenVK | Yes     |
 | SteamOS       | Vulkan   | No [^1] |
 
@@ -104,7 +104,7 @@ a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 
 ## Installing the CLI
 
-Install the `mercury` CLI on macOS (Apple Silicon) or Linux (`x86_64`):
+Install the `mercury` CLI on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash
@@ -177,11 +177,11 @@ To publish the editor itself (Play and Build Game work without this checkout):
 mercury editor package --target editor --name "Mercury" --zip
 ```
 
-### Linux (X11 and Wayland)
+### Fedora Linux (X11 and Wayland)
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Go
+mercury setup                           # detects Fedora; dnf: Clang, Vulkan, GLFW deps, wxGTK, DXC, CMake, Ninja, ccache, Go
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
@@ -190,9 +190,9 @@ cmake --build --preset check            # build and run the tests
 ./build/release/bin/cpp_hello
 ```
 
-Debian/Ubuntu don't package DXC, so the setup script downloads the official release into
-`bin/dxc/`. If you use the [LunarG Vulkan SDK](https://vulkan.lunarg.com) instead, set
-`VULKAN_SDK` and its `dxc` is used.
+Fedora is the only supported Linux distribution. If `dxc` is not already installed on `PATH`,
+`mercury setup` downloads the official release into `bin/dxc/`. If you use the
+[LunarG Vulkan SDK](https://vulkan.lunarg.com) instead, set `VULKAN_SDK` and its `dxc` is used.
 
 Debug builds enable `VK_LAYER_KHRONOS_validation` when it is installed.
 
