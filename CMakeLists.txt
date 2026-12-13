@@ -688,7 +688,7 @@ if (MERCURY_BUILD_TESTS)
         # oversubscribe CPU/RAM on CI runners.
         gtest_discover_tests(filament_smoke_test
                 DISCOVERY_MODE PRE_TEST
-                PROPERTIES PROCESSORS 2 ENVIRONMENT "LP_NUM_THREADS=2")
+                PROPERTIES PROCESSORS 2 ENVIRONMENT "LP_NUM_THREADS=1")
     else ()
         gtest_discover_tests(filament_smoke_test DISCOVERY_MODE PRE_TEST)
     endif ()
@@ -781,8 +781,19 @@ if (MERCURY_BUILD_TESTS)
         file(GLOB RPC_TOOLS_TESTS CONFIGURE_DEPENDS
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/rpc_tools_*_test.cc")
         if (RPC_TOOLS_TESTS)
-            mercury_add_test(rpc_tools_test EDITOR DISCOVER ${RPC_TOOLS_TESTS}
+            mercury_add_test(rpc_tools_test EDITOR CUSTOM_DISCOVER ${RPC_TOOLS_TESTS}
                     tests/rpc_tools_fixture.h)
+            if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+                # rpc_tools_test links Go's c-archive (libmercury_rpc_server.a)
+                # and also runs headless Vulkan/lavapipe in-process; disable Go's
+                # SIGURG async preemption signals so they do not interrupt Mesa
+                # LLVM-JIT threads.
+                gtest_discover_tests(rpc_tools_test
+                        DISCOVERY_MODE PRE_TEST
+                        PROPERTIES ENVIRONMENT "GODEBUG=asyncpreemptoff=1")
+            else ()
+                gtest_discover_tests(rpc_tools_test DISCOVERY_MODE PRE_TEST)
+            endif ()
             target_link_libraries(rpc_tools_test PRIVATE
                     nlohmann_json::nlohmann_json)
             add_dependencies(rpc_tools_test mercury_player)

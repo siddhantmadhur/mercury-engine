@@ -86,6 +86,9 @@ EditorScene::EditorScene(fs::path initial_project, std::string initial_map)
 }
 
 EditorScene::~EditorScene() {
+  lifetime_.reset();
+  rpc_.Stop();
+  release_.Cancel();
   CancelScriptReconfigure();
   play_.Stop();
   PDebug::SetSink(nullptr);

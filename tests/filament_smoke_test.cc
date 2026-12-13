@@ -175,6 +175,9 @@ bool StepUntil(DefaultApplication& app, std::chrono::milliseconds timeout,
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
     app.StepFrame();
+    if (auto* engine = app.GetEngine()) {
+      engine->flushAndWait();
+    }
     if (done()) return true;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }

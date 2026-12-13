@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include <filament/Engine.h>
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
 #include <stb/stb_image.h>
@@ -661,12 +662,15 @@ TEST(RpcToolsSpatialCaptureTest, HeadlessFilamentCapture) {
   bool ready = false;
   while (std::chrono::steady_clock::now() < deadline) {
     app->StepFrame();
+    if (auto* engine = app->GetEngine()) {
+      engine->flushAndWait();
+    }
     if (app->CopyScenePixels(width, height, pixels, &frame_id) &&
         frame_id > 0) {
       ready = true;
       break;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   if (!ready) {
     GTEST_SKIP() << "the headless renderer produced no frames here";
@@ -685,6 +689,10 @@ TEST(RpcToolsSpatialCaptureTest, HeadlessFilamentCapture) {
     EXPECT_EQ(result.images[0].data[0], 137);
   }
   fixture.Scene().SetRenderHost(nullptr);
+  if (auto* engine = app->GetEngine()) {
+    engine->flushAndWait();
+  }
+  app.reset();
 }
 
 TEST(RpcToolsSpatialCaptureTest, CaptureDefaultsToLowResolution) {

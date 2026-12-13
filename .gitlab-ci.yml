@@ -93,7 +93,8 @@ ctest-build-job:
     # lavapipe JIT threads simultaneously on an 8-core runner. Scoped to CTest
     # (via CMakeLists.txt `check` target) so the main Ninja build uses all cores.
     MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
-    LP_NUM_THREADS: "2"
+    LP_NUM_THREADS: "1"
+    GODEBUG: "asyncpreemptoff=1"
     MESA_SHADER_CACHE_DISABLE: "true"
     MERCURY_AUDIO: "none"
     MERCURY_DISABLE_SENTRY: "1"
@@ -142,7 +143,13 @@ ctest-build-job:
     - ccache --zero-stats
     - go -C cli mod download
     - cmake --preset release -DMERCURY_ENABLE_COVERAGE=ON
-    - cmake --build --preset check
+    - |
+      if ! cmake --build --preset check; then
+        if command -v coredumpctl >/dev/null 2>&1; then
+          coredumpctl info --no-pager -n 3 || true
+        fi
+        exit 1
+      fi
     - python3 scripts/ci_coverage.py --build-dir build/release --source-root "$CI_PROJECT_DIR" --cobertura coverage-cpp.xml
     - ccache --show-stats
   coverage: '/C\+\+ TOTAL COVERAGE:\s+(\d+\.\d+%)/'

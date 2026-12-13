@@ -1067,6 +1067,9 @@ bool FilamentApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
   if (!engine_ || !renderer_ || !game_scene_ || !scene_renderer_.scene()) {
     return fail("renderer not ready");
   }
+  // Drain any in-flight StepFrame() render or offscreen readback before
+  // mutating scene_target_ and invoking renderStandaloneView().
+  engine_->flushAndWait();
 
   // The capture tool has already set the editor camera's transform. The target
   // normally exists because SetViewState() calls SetSceneViewportSize(), but a
@@ -1187,6 +1190,7 @@ bool FilamentApplication::RenderUIPreviewPixelsNow(
   if (!engine_ || !renderer_ || !ui_preview_renderer_.scene()) {
     return fail("renderer not ready");
   }
+  engine_->flushAndWait();
   const uint32_t w = static_cast<uint32_t>(std::clamp(width, 1, 8192));
   const uint32_t h = static_cast<uint32_t>(std::clamp(height, 1, 8192));
   EnsureOffscreen(ui_preview_target_, w, h, ui_preview_renderer_.scene(), true);
