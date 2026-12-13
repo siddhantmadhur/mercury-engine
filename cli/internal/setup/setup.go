@@ -4,7 +4,7 @@
 
 // Package setup replaces scripts/setup_project.pl and provides `mercury setup`
 // and `mercury doctor` to install and verify Mercury Engine build tools,
-// graphics SDKs, Rust/cxxbridge, DXC, and WebAssembly support.
+// graphics SDKs, DXC, and WebAssembly support.
 package setup
 
 import (
@@ -27,7 +27,6 @@ const (
 	DXCSHA256          = "96faadc7f5c282d2ffda49804beb4c3ee38127bc252b723234e3c5cdf7aa39a1"
 	VulkanSDKVersion   = "1.4.363.0"
 	VulkanSDKMacSHA256 = "163431e0203c8215286a17cf393643ce6b951f77d1b4f74ab30821a1f0beb09b"
-	CxxbridgeVersion   = "1.0.205"
 )
 
 // Options configures `mercury setup`.
@@ -188,20 +187,6 @@ func Doctor(repoRoot string) DoctorReport {
 		add("ccache", "ok", path, "")
 	}
 
-	checkOptionalCmd("cargo", "Run `mercury setup` to install Rust via rustup if building Mercury Engine from source.", "--version")
-
-	if cxxPath := findCxxbridge(); cxxPath == "" {
-		add("cxxbridge", "warn", "not found (optional; only required when building Mercury Engine from source)", "Run `mercury setup` (installs cxxbridge-cmd "+CxxbridgeVersion+") if building Mercury Engine from source.")
-	} else {
-		out, _ := exec.Command(cxxPath, "--version").CombinedOutput()
-		ver := strings.TrimSpace(string(out))
-		if strings.HasSuffix(ver, CxxbridgeVersion) {
-			add("cxxbridge", "ok", fmt.Sprintf("%s (%s)", cxxPath, ver), "")
-		} else {
-			add("cxxbridge", "warn", fmt.Sprintf("%s (%s; expected %s)", cxxPath, ver, CxxbridgeVersion), "Run `mercury setup` to install cxxbridge "+CxxbridgeVersion+".")
-		}
-	}
-
 	if dxc := findDXC(repoRoot); dxc == "" {
 		add("dxc", "warn", "not found on PATH, VULKAN_SDK, or bin/ (optional; only required when building Mercury Engine from source)", "Run `mercury setup` to download and verify DXC if building Mercury Engine from source.")
 	} else {
@@ -253,8 +238,8 @@ func FindRepoRoot(start string) string {
 	}
 	for {
 		if fileExists(filepath.Join(cur, "CMakeLists.txt")) &&
-			fileExists(filepath.Join(cur, "Cargo.toml")) &&
-			dirExists(filepath.Join(cur, "mercury")) {
+			dirExists(filepath.Join(cur, "mercury")) &&
+			dirExists(filepath.Join(cur, "editor")) {
 			return cur
 		}
 		parent := filepath.Dir(cur)
@@ -348,15 +333,6 @@ func (r *runner) setupLinux() error {
 	if err := r.installDXCLinux(); err != nil {
 		return err
 	}
-	if err := r.installRust(); err != nil {
-		return err
-	}
-	if err := r.installCxxbridge(); err != nil {
-		return err
-	}
-	if err := r.fetchRustDeps(); err != nil {
-		return err
-	}
 	if r.opts.Web {
 		if err := r.setupWeb(); err != nil {
 			return err
@@ -383,15 +359,6 @@ func (r *runner) setupMacOS() error {
 		); err != nil {
 			return err
 		}
-	}
-	if err := r.installRust(); err != nil {
-		return err
-	}
-	if err := r.installCxxbridge(); err != nil {
-		return err
-	}
-	if err := r.fetchRustDeps(); err != nil {
-		return err
 	}
 	if err := r.installDXCMacOS(); err != nil {
 		return err
@@ -423,70 +390,13 @@ func (r *runner) installPacman() error {
 	return r.execStep("pacman-install",
 		"sudo", "pacman", "-S", "--needed", "--noconfirm",
 		"base-devel", "cmake", "ninja", "ccache", "git", "curl", "pkgconf",
-		"python", "rustup", "go",
+		"python", "go",
 		"vulkan-icd-loader", "vulkan-headers", "vulkan-validation-layers",
 		"vulkan-tools", "spirv-tools", "directx-shader-compiler",
 		"libx11", "libxrandr", "libxinerama", "libxcursor", "libxi",
 		"wayland", "libxkbcommon", "wayland-protocols",
 		"wxwidgets-gtk3",
 	)
-}
-
-func (r *runner) installRust() error {
-	if cargo, err := exec.LookPath("cargo"); err == nil {
-		if exec.Command(cargo, "--version").Run() == nil {
-			r.steps = append(r.steps, StepResult{Name: "rust", Status: "present", Detail: cargo})
-			return nil
-		}
-		if rustup, err := exec.LookPath("rustup"); err == nil {
-			if err := r.execStep("rustup-toolchain", rustup, "toolchain", "install", "stable", "--profile", "minimal"); err != nil {
-				return err
-			}
-			return r.execStep("rustup-default", rustup, "default", "stable")
-		}
-	}
-	return r.execStep("install-rustup",
-		"sh", "-c",
-		`curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable`,
-	)
-}
-
-func (r *runner) installCxxbridge() error {
-	if found := findCxxbridge(); found != "" {
-		out, _ := exec.Command(found, "--version").CombinedOutput()
-		if strings.HasSuffix(strings.TrimSpace(string(out)), CxxbridgeVersion) {
-			r.steps = append(r.steps, StepResult{Name: "cxxbridge", Status: "present", Detail: found})
-			return nil
-		}
-	}
-	cargo := findCargo()
-	if cargo == "" {
-		if r.opts.DryRun {
-			cargo = "cargo"
-		} else {
-			return errors.New("cargo was not found; install the Rust toolchain first")
-		}
-	}
-	return r.execStep("install-cxxbridge", cargo, "install", "cxxbridge-cmd", "--version", CxxbridgeVersion, "--locked")
-}
-
-func (r *runner) fetchRustDeps() error {
-	if r.repoRoot == "" {
-		return nil
-	}
-	manifest := filepath.Join(r.repoRoot, "Cargo.toml")
-	if !fileExists(manifest) {
-		return nil
-	}
-	cargo := findCargo()
-	if cargo == "" {
-		if r.opts.DryRun {
-			cargo = "cargo"
-		} else {
-			return nil
-		}
-	}
-	return r.execStep("cargo-fetch", cargo, "fetch", "--manifest-path", manifest)
 }
 
 func (r *runner) installDXCLinux() error {
@@ -613,15 +523,6 @@ func (r *runner) setupWeb() error {
 	} else {
 		r.steps = append(r.steps, StepResult{Name: "emscripten", Status: "present", Detail: emcc})
 	}
-	if rustup, err := exec.LookPath("rustup"); err == nil {
-		if err := r.execStep("rustup-wasm-target", rustup, "target", "add", "wasm32-unknown-emscripten"); err != nil {
-			return err
-		}
-	} else if r.opts.DryRun {
-		if err := r.execStep("rustup-wasm-target", "rustup", "target", "add", "wasm32-unknown-emscripten"); err != nil {
-			return err
-		}
-	}
 	if embuilder, err := exec.LookPath("embuilder"); err == nil {
 		if err := r.execStep("embuilder-glfw3", embuilder, "build", "contrib.glfw3"); err != nil {
 			return err
@@ -684,32 +585,6 @@ func checkLibcurlWith(
 		"libcurl development headers/pkg-config not found (required by MercuryConfig.cmake)",
 		"Run `mercury setup` or install libcurl4-openssl-dev (Debian/Ubuntu) / curl (Arch).",
 	)
-}
-
-func findCargo() string {
-	if p, err := exec.LookPath("cargo"); err == nil {
-		return p
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		p := filepath.Join(home, ".cargo", "bin", "cargo")
-		if isExecutable(p) {
-			return p
-		}
-	}
-	return ""
-}
-
-func findCxxbridge() string {
-	if p, err := exec.LookPath("cxxbridge"); err == nil {
-		return p
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		p := filepath.Join(home, ".cargo", "bin", "cxxbridge")
-		if isExecutable(p) {
-			return p
-		}
-	}
-	return ""
 }
 
 func findDXC(repoRoot string) string {

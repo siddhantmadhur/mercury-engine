@@ -35,7 +35,7 @@
  *
  * [map] sections are optional; they keep empty maps and the map order the
  * editor's Input Actions window shows. `class` and `header` are where that
- * window writes the generated C++ header (input_actions_codegen.rs).
+ * window writes the generated C++ header (input_actions_codegen.h).
  */
 #ifndef MERCURY_INPUT_INPUT_ACTIONS_H
 #define MERCURY_INPUT_INPUT_ACTIONS_H

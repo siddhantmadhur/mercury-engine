@@ -133,9 +133,6 @@ Game scripts are C++ (`src/*.cc`, `src/*.h`) linked into the game executable via
 
 The build uses CMake with Ninja. `ccache` (installed by the setup script) caches compiler
 output, so rebuilding after a branch switch or in a second build directory is fast.
-Rust modules are built by Cargo from the `Cargo.toml` workspace; CMake runs `cxxbridge` to
-generate their C++ bridge code, and both `cargo` and `cxxbridge` are installed by the setup
-script.
 
 Build directories live in `build/<preset>/` and are ignored by git. `cmake --build` builds
 the player, editor, examples and compiled materials; tests are built and run by the `check`
@@ -150,7 +147,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Rust, Go, MoltenVK, Vulkan, DXC
+mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Go, MoltenVK, Vulkan, DXC
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
@@ -182,7 +179,7 @@ mercury editor package --target editor --name "Mercury" --zip
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Rust, Go
+mercury setup                           # detects Linux; apt or pacman: Vulkan, GLFW deps, DXC, CMake, Ninja, ccache, Go
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests

@@ -1978,9 +1978,6 @@ const std::vector<ThirdPartyCredit>& GetThirdPartyCredits() {
        "Cross-platform native GUI toolkit powering Mercury Editor.\n"
        "Licensed under the wxWindows Library Licence (LGPL with static "
        "linking exception)."},
-      {"cxx", "MIT / Apache-2.0",
-       "Safe interop between Rust and C++.\n"
-       "Dual-licensed under the MIT and Apache 2.0 Licenses."},
       {"Sentry Native SDK", "MIT License",
        "Native crash and error reporting SDK.\n"
        "Copyright (c) 2019 Sentry (https://sentry.io) and individual "

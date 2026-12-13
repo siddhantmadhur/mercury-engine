@@ -41,7 +41,7 @@ endif ()
 project(MercuryEngine VERSION 1.0.0 LANGUAGES C CXX ASM)
 
 # Use lld on Linux when available: linking ~15+ static test/editor/example
-# binaries against Filament, Jolt, Assimp, Rust and Go is 5-10x faster than
+# binaries against Filament, Jolt, Assimp and Go is 5-10x faster than
 # single-threaded GNU BFD ld.
 if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     find_program(MERCURY_LLD_LINKER NAMES ld.lld lld)
@@ -73,9 +73,10 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git/HEAD")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/.git/HEAD")
 endif ()
-file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/mercury")
+set(MERCURY_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${MERCURY_GENERATED_DIR}/mercury")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.h.in"
-        "${CMAKE_BINARY_DIR}/generated/mercury/version.h" @ONLY)
+        "${MERCURY_GENERATED_DIR}/mercury/version.h" @ONLY)
 
 # The engine may be built as the top-level project or added to a game with
 # add_subdirectory(); this stays the engine checkout either way.
@@ -186,7 +187,9 @@ endif ()
 target_compile_features(mercury PUBLIC cxx_std_20)
 target_include_directories(mercury PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+        "${MERCURY_GENERATED_DIR}"
+        "${MERCURY_GENERATED_DIR}/mercury")
 target_include_directories(mercury PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp"
@@ -305,7 +308,6 @@ if (APPLE AND NOT EMSCRIPTEN AND Vulkan_LIBRARY)
     target_link_options(mercury PUBLIC "-Wl,-rpath,${MERCURY_VULKAN_LIBRARY_DIR}")
 endif ()
 
-include(cmake/Rust.cmake)
 include(cmake/Go.cmake)
 
 # Link steps need Filament's archives; make a targeted build
@@ -373,7 +375,6 @@ endif ()
 
 add_executable(mercury_player mercury/player/main.cc)
 target_link_libraries(mercury_player PRIVATE mercury)
-mercury_link_rust(mercury_player)
 if (EMSCRIPTEN)
     mercury_apply_emscripten_link_options(mercury_player)
 elseif (APPLE)
@@ -385,7 +386,6 @@ if (NOT EMSCRIPTEN)
     add_executable(mercury_model_info tools/model_info.cc)
     target_link_libraries(mercury_model_info PRIVATE
             mercury nlohmann_json::nlohmann_json)
-    mercury_link_rust(mercury_model_info)
 endif ()
 
 # --------------------------------------------------------------------------
@@ -419,8 +419,8 @@ if (MERCURY_BUILD_EDITOR)
     add_library(mercury_editor_lib STATIC ${MERCURY_EDITOR_SOURCES})
     target_include_directories(mercury_editor_lib PUBLIC
             "${CMAKE_CURRENT_SOURCE_DIR}/editor")
-    target_link_libraries(mercury_editor_lib PUBLIC mercury mercury_wx mercury_rust)
-    add_dependencies(mercury_editor_lib mercury_rust_build mercury_rpc_go_build)
+    target_link_libraries(mercury_editor_lib PUBLIC mercury mercury_wx)
+    add_dependencies(mercury_editor_lib mercury_rpc_go_build)
     # lore_vcs.cc parses .lore/config.toml with toml++; the library is internal
     # (not installed), so the PRIVATE link keeps toml++ out of the SDK surface.
     target_link_libraries(mercury_editor_lib PRIVATE mercury_tomlplusplus)
@@ -508,7 +508,6 @@ if (MERCURY_BUILD_EDITOR)
     endif ()
     target_link_libraries(mercury_editor PRIVATE mercury_editor_lib)
     mercury_link_rpc_tools(mercury_editor)
-    mercury_link_rust(mercury_editor)
     # Editor systems are modules loaded at run time; their engine, editor and
     # wx symbols resolve against this executable, so it exports them. Forcing
     # the archives in also exports symbols the editor itself does not call.
@@ -595,10 +594,8 @@ if (MERCURY_BUILD_TESTS)
         if (TEST_EDITOR)
             target_link_libraries(${TARGET} PRIVATE mercury_editor_lib)
             mercury_link_rpc_tools(${TARGET})
-            mercury_link_rust(${TARGET})
         else ()
             target_link_libraries(${TARGET} PRIVATE mercury)
-            mercury_link_rust(${TARGET})
         endif ()
         target_link_libraries(${TARGET} PRIVATE GTest::gtest_main)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} ${TARGET} PARENT_SCOPE)
@@ -631,7 +628,6 @@ if (MERCURY_BUILD_TESTS)
             tests/project_settings_test.cc
             tests/reflection_test.cc
             tests/render_settings_test.cc
-            tests/rust_bridge_test.cc
             tests/sentry_reporting_test.cc
             tests/sparse_set_test.cc
             tests/test_paths.h
@@ -686,7 +682,6 @@ if (MERCURY_BUILD_TESTS)
             add_executable(${TARGET} ${ARGN})
             target_link_libraries(${TARGET} PRIVATE mercury_editor_lib)
             mercury_link_rpc_tools(${TARGET})
-            mercury_link_rust(${TARGET})
             set_target_properties(${TARGET} PROPERTIES EXCLUDE_FROM_ALL TRUE)
             set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} ${TARGET} PARENT_SCOPE)
         endfunction()
@@ -899,14 +894,13 @@ install(DIRECTORY "${MERCURY_GENERATED_DIR}/"
         COMPONENT sdk
         FILES_MATCHING PATTERN "*.h"
         # The Go c-archive header for the RPC server is internal to the editor,
-        # and mcp/ headers are stale remnants if present in an older build dir.
+        # and mcp/ or rust/ headers are stale remnants if present in an older build dir.
         PATTERN "mercury/rpc" EXCLUDE
         PATTERN "mercury/mcp" EXCLUDE
-        PATTERN "mcp" EXCLUDE)
-if (MERCURY_CXX_INCLUDE_DIR)
-    install(FILES "${MERCURY_CXX_INCLUDE_DIR}/cxx.h"
-            DESTINATION sdk/include COMPONENT sdk)
-endif ()
+        PATTERN "mcp" EXCLUDE
+        PATTERN "mercury/rust" EXCLUDE
+        PATTERN "rust" EXCLUDE
+        PATTERN "*.rs.h" EXCLUDE)
 
 # Only the third-party headers reachable from Mercury's public headers.
 # Native GLFW headers go into sdk/include-glfw so sdk-web (which shares
@@ -960,21 +954,10 @@ if (EMSCRIPTEN)
             libfilament-iblprefilter.a
             libgeometry.a
             libutils.a
-            libzstd.a
-            libmercury_rust.a)
+            libzstd.a)
 else ()
     set(_MERCURY_LIB_PRE "${CMAKE_STATIC_LIBRARY_PREFIX}")
     set(_MERCURY_LIB_SUF "${CMAKE_STATIC_LIBRARY_SUFFIX}")
-    if (UNIX AND NOT APPLE)
-        set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE
-                "${_MERCURY_LIB_PRE}mercury_rust${_MERCURY_LIB_SUF}"
-                "${_MERCURY_LIB_PRE}mercury${_MERCURY_LIB_SUF}")
-        set(MERCURY_SDK_TRAILING_RUST "")
-    else ()
-        set(MERCURY_SDK_RUST_AND_MERCURY_CYCLE "")
-        set(MERCURY_SDK_TRAILING_RUST
-                "${_MERCURY_LIB_PRE}mercury_rust${_MERCURY_LIB_SUF}")
-    endif ()
     set(MERCURY_SDK_SENTRY_ARCHIVE "")
     if (TARGET sentry)
         list(APPEND MERCURY_SDK_SENTRY_ARCHIVE
@@ -990,7 +973,6 @@ else ()
     endif ()
     set(MERCURY_SDK_LIBRARY_NAMES
             "${_MERCURY_LIB_PRE}mercury${_MERCURY_LIB_SUF}"
-            ${MERCURY_SDK_RUST_AND_MERCURY_CYCLE}
             ${MERCURY_SDK_SENTRY_ARCHIVE}
             "${_MERCURY_LIB_PRE}mercury_jolt${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}mercury_meshoptimizer${_MERCURY_LIB_SUF}"
@@ -1011,8 +993,7 @@ else ()
             "${_MERCURY_LIB_PRE}image${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}smol-v${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}utils${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}zstd${_MERCURY_LIB_SUF}"
-            ${MERCURY_SDK_TRAILING_RUST})
+            "${_MERCURY_LIB_PRE}zstd${_MERCURY_LIB_SUF}")
 endif ()
 
 # Archives that Filament builds in its own tree; everything else is in
@@ -1110,9 +1091,6 @@ set(MERCURY_DEV_SDK_INCLUDE_DIRS
 if (NOT EMSCRIPTEN)
     list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include")
-endif ()
-if (MERCURY_CXX_INCLUDE_DIR)
-    list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS "${MERCURY_CXX_INCLUDE_DIR}")
 endif ()
 if (MERCURY_BUILD_EDITOR)
     list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS ${MERCURY_SDK_WX_INCLUDE_DIRS})

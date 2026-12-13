@@ -6,8 +6,9 @@
 
 #include <filesystem>
 #include <string>
+#include <utility>
 
-#include "input/input_actions_codegen.rs.h"
+#include "input/input_actions_codegen.h"
 #include "os/filesystem.h"
 #include "project/project.h"
 
@@ -35,12 +36,9 @@ InputActionsHeaderResult WriteInputActionsHeader(
   const std::string class_name =
       desc.class_name.empty() ? "GameInput" : desc.class_name;
   auto header = GenerateInputActionsCpp(desc, class_name, source_path);
-  result.errors.reserve(header.errors.size());
-  for (const auto& error : header.errors) {
-    result.errors.push_back(std::string(error));
-  }
+  result.errors = std::move(header.errors);
   if (!result.errors.empty()) return result;
-  if (!WriteIfChanged(project.Resolve(desc.header), std::string(header.source)))
+  if (!WriteIfChanged(project.Resolve(desc.header), header.source))
     return result;
   result.written = true;
   return result;

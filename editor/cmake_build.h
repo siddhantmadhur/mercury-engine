@@ -378,16 +378,14 @@ inline std::string BuildAugmentedToolPath(
 }
 
 // Apps launched from Finder / LaunchServices on macOS start with a minimal PATH
-// (/usr/bin:/bin:/usr/sbin:/sbin), so cmake, ninja, ccache, cargo, cxxbridge,
-// and go would not be found by Play or Build Game unless common tool
-// directories are appended.
+// (/usr/bin:/bin:/usr/sbin:/sbin), so cmake, ninja, ccache, and go would not be
+// found by Play or Build Game unless common tool directories are appended.
 inline void EnsureMacOSGuiToolPath() {
 #if defined(__APPLE__)
   std::vector<std::filesystem::path> extra;
   if (const char* home_env = std::getenv("HOME"); home_env && *home_env) {
     const std::filesystem::path home(home_env);
     extra.push_back(home / ".local" / "bin");
-    extra.push_back(home / ".cargo" / "bin");
   }
   extra.emplace_back("/opt/homebrew/bin");
   extra.emplace_back("/opt/homebrew/sbin");

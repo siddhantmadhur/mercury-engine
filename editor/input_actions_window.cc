@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <format>
 
-#include "input/input_actions_codegen.rs.h"
+#include "input/input_actions_codegen.h"
 #include "input_actions_codegen_util.h"
 #include "os/filesystem.h"
 #include "templates.h"
@@ -260,15 +260,14 @@ std::string InputActionsWindow::ActionUsageSnippet(int action_idx) const {
     return "";
   const auto& action = desc_.actions[action_idx];
   const std::string class_name =
-      desc_.class_name.empty()
-          ? "GameInput"
-          : std::string(InputActionIdentifier(desc_.class_name));
+      desc_.class_name.empty() ? "GameInput"
+                               : InputActionIdentifier(desc_.class_name);
   const std::string member =
       desc_.header.empty()
           ? std::format("GetInputActions()->Find(\"{}\")", action.FullName())
           : std::format("GetInputActions()->Find({}::k{}{})", class_name,
-                        std::string(InputActionIdentifier(action.map)),
-                        std::string(InputActionIdentifier(action.name)));
+                        InputActionIdentifier(action.map),
+                        InputActionIdentifier(action.name));
   if (action.type == InputAction::Type::kButton)
     return member + "->WasPressedThisFrame()";
   if (action.vector2) return member + "->ReadValue<glm::vec2>()";

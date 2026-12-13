@@ -1,7 +1,7 @@
 # Build environment for Mercury Engine CI (Linux / Vulkan backend).
 #
 # Everything `mercury setup` would install on Ubuntu is baked in here so CI jobs
-# do not spend time on apt-get/rustup/cargo/go install. Keep this in sync with
+# do not spend time on apt-get/go install. Keep this in sync with
 # installApt() in cli/internal/setup/setup.go.
 #
 # The image is built and pushed to the GitLab container registry by the
@@ -10,7 +10,6 @@ FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG LLVM_VERSION=20
-ARG CXXBRIDGE_VERSION=1.0.205
 ARG GO_VERSION=1.27.1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -53,16 +52,6 @@ ENV CC=clang \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends mesa-vulkan-drivers \
     && rm -rf /var/lib/apt/lists/*
-
-# Rust toolchain + cxxbridge (the C++ side of Mercury's Rust modules).
-ENV RUSTUP_HOME=/usr/local/rustup \
-    CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:$PATH
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --profile minimal --default-toolchain stable \
-    && cargo install cxxbridge-cmd --version ${CXXBRIDGE_VERSION} --locked \
-    && rm -rf ${CARGO_HOME}/registry ${CARGO_HOME}/git \
-    && chmod -R a+rwX ${RUSTUP_HOME} ${CARGO_HOME}
 
 # Go toolchain (editor gRPC c-archive + mercury CLI).
 ENV PATH=/usr/local/go/bin:$PATH

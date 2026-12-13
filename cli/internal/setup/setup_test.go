@@ -125,7 +125,6 @@ func TestDoctorHealthyWithOnlyGameBuildTools(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CARGO_HOME", t.TempDir())
 	t.Setenv("VULKAN_SDK", "")
 
 	rep := Doctor(t.TempDir())
@@ -136,9 +135,34 @@ func TestDoctorHealthyWithOnlyGameBuildTools(t *testing.T) {
 	for _, c := range rep.Checks {
 		seen[c.Name] = c.Status
 	}
-	for _, opt := range []string{"go", "cargo", "cxxbridge", "dxc"} {
+	for _, opt := range []string{"go", "dxc"} {
 		if seen[opt] != "warn" {
 			t.Fatalf("expected %s status to be warn when missing, got %q (checks=%+v)", opt, seen[opt], rep.Checks)
 		}
+	}
+	for _, removed := range []string{"cargo", "cxxbridge"} {
+		if _, ok := seen[removed]; ok {
+			t.Fatalf("did not expect removed check %q in doctor output (checks=%+v)", removed, rep.Checks)
+		}
+	}
+}
+
+func TestFindRepoRootWithoutCargoToml(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "CMakeLists.txt"), []byte("project(MercuryEngine)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "mercury"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "editor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "cli", "internal")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindRepoRoot(sub); got != root {
+		t.Fatalf("FindRepoRoot(%q) = %q, want %q", sub, got, root)
 	}
 }

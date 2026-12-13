@@ -23,7 +23,6 @@
 #include "pack/mpack.h"
 #include "project/map.h"
 #include "project/project.h"
-#include "rust/bridge.h"
 #include "scene/map_scene.h"
 #include "scripting/app_hook.h"
 #include "scripting/type_registry.h"
@@ -238,7 +237,6 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   const bool headless = parsed.headless;
 
   RegisterBuiltinTypes();
-  Mercury::rust::Init();
 
   // The engine's own component types as JSON, for RPC clients and tooling.
   // They do not depend on the project, so this works without one.

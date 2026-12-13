@@ -2,13 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// USS parser front end. Tokenizing, rules, declarations and selectors are
-// parsed in Rust with the cssparser crate (mercury/uss/uss.rs) and cross the
-// cxx bridge as flat structs; this file rebuilds the engine's
-// StyleRule/ComplexSelector and StyleToken types from them, filters
-// declarations against the style property whitelist and keeps the parts that
+// USS parser front end. Tokenizing, rules, declarations, and selectors are
+// parsed in mercury/uss/uss.cc as flat structs; this file rebuilds the
+// engine's StyleRule/ComplexSelector and StyleToken types from them, filters
+// declarations against the style property whitelist, and keeps the parts that
 // are not parsing: value conversion (ParseStyleValue, ExpandDeclaration),
-// color parsing (ParseColor) and serialization (Write).
+// color parsing (ParseColor), and serialization (Write).
 
 #include <algorithm>
 #include <bit>
@@ -21,7 +20,7 @@
 #include <vector>
 
 #include "ui/style_sheet.h"
-#include "uss/uss.rs.h"
+#include "uss/uss.h"
 
 namespace Mercury::UI {
 
@@ -54,45 +53,45 @@ bool IsShorthand(std::string_view property) {
          std::end(kShorthands);
 }
 
-// Token kinds cross the bridge in StyleToken::Type order (mercury/uss/uss.rs).
+// Token kinds match StyleToken::Type order (mercury/uss/uss.h).
 StyleToken ToStyleToken(const Mercury::uss::UssToken& raw) {
   StyleToken token;
   switch (raw.kind) {
-    case 1:
+    case Mercury::uss::kKindNumber:
       token.type = StyleToken::Type::kNumber;
       break;
-    case 2:
+    case Mercury::uss::kKindDimension:
       token.type = StyleToken::Type::kDimension;
       break;
-    case 3:
+    case Mercury::uss::kKindPercentage:
       token.type = StyleToken::Type::kPercentage;
       break;
-    case 4:
+    case Mercury::uss::kKindHash:
       token.type = StyleToken::Type::kHash;
       break;
-    case 5:
+    case Mercury::uss::kKindString:
       token.type = StyleToken::Type::kString;
       break;
-    case 6:
+    case Mercury::uss::kKindFunction:
       token.type = StyleToken::Type::kFunction;
       break;
-    case 7:
+    case Mercury::uss::kKindComma:
       token.type = StyleToken::Type::kComma;
       break;
     default:
       token.type = StyleToken::Type::kIdent;
       break;
   }
-  token.text = std::string(raw.text);
+  token.text = raw.text;
   token.number = raw.number;
-  token.unit = std::string(raw.unit);
+  token.unit = raw.unit;
   return token;
 }
 
 // Function arguments arrive flattened in DFS preorder with a depth per
 // token: a token's arguments follow it with depth + 1 until a token of the
 // same or lower depth ends them.
-TokenList ConvertTokens(const rust::Vec<Mercury::uss::UssToken>& flat) {
+TokenList ConvertTokens(const std::vector<Mercury::uss::UssToken>& flat) {
   std::vector<TokenList> stack;
   for (const auto& raw : flat) {
     while (stack.size() > static_cast<size_t>(raw.depth) + 1) {
@@ -117,31 +116,25 @@ TokenList ConvertTokens(const rust::Vec<Mercury::uss::UssToken>& flat) {
   return stack.empty() ? TokenList{} : std::move(stack.front());
 }
 
-// The Rust parser takes raw bytes: a sheet saved with an encoding other
-// than UTF-8 must not throw when cxx would validate a rust::Str.
-rust::Slice<const std::uint8_t> AsRustBytes(std::string_view text) {
-  return rust::Slice<const std::uint8_t>(
-      reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
-}
-
 ComplexSelector MapSelector(const Mercury::uss::UssSelector& raw) {
   ComplexSelector selector;
-  selector.text = std::string(raw.text);
+  selector.text = raw.text;
+  selector.parts.reserve(raw.parts.size());
   for (const auto& raw_part : raw.parts) {
     SimpleSelector part;
-    part.type = std::string(raw_part.type_name);
-    part.name = std::string(raw_part.name);
-    for (const auto& class_name : raw_part.classes) {
-      part.classes.push_back(std::string(class_name));
-    }
+    part.type = raw_part.type_name;
+    part.name = raw_part.name;
+    part.classes = raw_part.classes;
     part.pseudo = raw_part.pseudo;
     part.not_pseudo = raw_part.not_pseudo;
     selector.parts.push_back(std::move(part));
   }
-  for (const auto& combinator : raw.combinators) {
+  selector.combinators.reserve(raw.combinators.size());
+  for (const auto combinator : raw.combinators) {
     selector.combinators.push_back(
-        combinator == 1 ? ComplexSelector::Combinator::kChild
-                        : ComplexSelector::Combinator::kDescendant);
+        combinator == Mercury::uss::kCombinatorChild
+            ? ComplexSelector::Combinator::kChild
+            : ComplexSelector::Combinator::kDescendant);
   }
   // Unity's specificity: names count most, then classes and pseudo-classes,
   // then types.
@@ -504,7 +497,7 @@ std::string TokensToStringImpl(const TokenList& tokens, int depth) {
 }  // namespace
 
 TokenList TokenizeStyleValue(std::string_view text) {
-  return ConvertTokens(Mercury::uss::TokenizeValue(AsRustBytes(text)));
+  return ConvertTokens(Mercury::uss::TokenizeValue(text));
 }
 
 std::string TokensToString(const TokenList& tokens) {
@@ -608,9 +601,9 @@ std::string ResolveRelativePath(std::string_view base, std::string_view path) {
 std::optional<ComplexSelector> ParseSelector(std::string_view text,
                                              std::string* error) {
   const Mercury::uss::UssSelectorResult result =
-      Mercury::uss::ParseSelectorText(AsRustBytes(text));
+      Mercury::uss::ParseSelectorText(text);
   if (!result.ok) {
-    if (error) *error = std::string(result.error);
+    if (error) *error = result.error;
     return std::nullopt;
   }
   return MapSelector(result.selector);
@@ -649,12 +642,12 @@ void StyleRule::RemoveDeclaration(std::string_view property) {
 }
 
 std::vector<StyleDeclaration> ParseInlineStyle(std::string_view text) {
-  const rust::Vec<Mercury::uss::UssDeclaration> parsed =
-      Mercury::uss::ParseDeclarations(AsRustBytes(text));
+  const std::vector<Mercury::uss::UssDeclaration> parsed =
+      Mercury::uss::ParseDeclarations(text);
   std::vector<StyleDeclaration> out;
+  out.reserve(parsed.size());
   for (const auto& raw : parsed) {
-    out.push_back({std::string(raw.name), std::string(raw.value),
-                   ConvertTokens(raw.tokens), 0});
+    out.push_back({raw.name, raw.value, ConvertTokens(raw.tokens), 0});
     // Property names are lowercased; custom property names are
     // case-sensitive.
     if (!out.back().property.starts_with("--")) {
@@ -669,15 +662,13 @@ std::shared_ptr<StyleSheet> StyleSheet::Parse(
     std::vector<StyleParseError>* errors) {
   auto sheet = std::make_shared<StyleSheet>();
   sheet->path = std::move(path);
-  const Mercury::uss::UssSheet data =
-      Mercury::uss::ParseSheet(AsRustBytes(text));
+  const Mercury::uss::UssSheet data = Mercury::uss::ParseSheet(text);
 
   // Errors raised here (bad imports, unknown properties) are merged with
   // the parser's own by line, so the list stays in source order.
   std::vector<StyleParseError> local_errors;
   for (const auto& import : data.imports) {
-    const std::string import_text = std::string(import.text);
-    const TokenList tokens = TokenizeStyleValue(import_text);
+    const TokenList tokens = TokenizeStyleValue(import.text);
     if (tokens.empty()) continue;
     if (auto resolved = ToPath(tokens[0], sheet->path)) {
       sheet->imports.push_back(std::move(*resolved));
@@ -689,13 +680,14 @@ std::shared_ptr<StyleSheet> StyleSheet::Parse(
   for (const auto& raw : data.rules) {
     StyleRule rule;
     rule.line = static_cast<int>(raw.line);
+    rule.selectors.reserve(raw.selectors.size());
     for (const auto& selector : raw.selectors) {
       rule.selectors.push_back(MapSelector(selector));
     }
     for (const auto& raw_declaration : raw.declarations) {
       StyleDeclaration declaration;
-      declaration.property = std::string(raw_declaration.name);
-      declaration.value = std::string(raw_declaration.value);
+      declaration.property = raw_declaration.name;
+      declaration.value = raw_declaration.value;
       declaration.tokens = ConvertTokens(raw_declaration.tokens);
       declaration.line = static_cast<int>(raw_declaration.line);
       // Custom property names are case-sensitive; the rest are lowercased.
@@ -727,17 +719,17 @@ std::shared_ptr<StyleSheet> StyleSheet::Parse(
     if (!rule.selectors.empty()) sheet->rules.push_back(std::move(rule));
   }
   if (errors) {
-    size_t rust_at = 0;
+    size_t parser_at = 0;
     size_t local_at = 0;
-    while (rust_at < data.errors.size() || local_at < local_errors.size()) {
-      const bool rust_first = local_at >= local_errors.size() ||
-                              (rust_at < data.errors.size() &&
-                               static_cast<int>(data.errors[rust_at].line) <=
-                                   local_errors[local_at].line);
-      if (rust_first) {
-        errors->push_back({static_cast<int>(data.errors[rust_at].line),
-                           std::string(data.errors[rust_at].message)});
-        rust_at++;
+    while (parser_at < data.errors.size() || local_at < local_errors.size()) {
+      const bool parser_first = local_at >= local_errors.size() ||
+                                (parser_at < data.errors.size() &&
+                                 static_cast<int>(data.errors[parser_at].line) <=
+                                     local_errors[local_at].line);
+      if (parser_first) {
+        errors->push_back({static_cast<int>(data.errors[parser_at].line),
+                           data.errors[parser_at].message});
+        parser_at++;
       } else {
         errors->push_back(std::move(local_errors[local_at++]));
       }

@@ -27,7 +27,7 @@ func newSetupCmd(app *App) *cobra.Command {
 	var repoRoot string
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Install and configure Mercury Engine build tools, Vulkan/DXC, and Rust/cxxbridge",
+		Short: "Install and configure Mercury Engine build tools, Vulkan/DXC, and WebAssembly support",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if app.shouldPromptAll(cmd) {
