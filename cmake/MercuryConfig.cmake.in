@@ -65,6 +65,11 @@ if (NOT EMSCRIPTEN AND @MERCURY_HAS_EMBREE_FLAG@ AND TARGET embree)
     list(APPEND Mercury_LIBRARIES embree)
 endif ()
 
+set(Mercury_LINK_OPTIONS "")
+if (NOT EMSCRIPTEN AND @MERCURY_HAS_COVERAGE_FLAG@)
+    list(APPEND Mercury_LINK_OPTIONS -fprofile-instr-generate)
+endif ()
+
 set(Mercury_SDK_MATERIALS_DIR "")
 if (EXISTS "${Mercury_SDK_DIR}/materials")
     set(Mercury_SDK_MATERIALS_DIR "${Mercury_SDK_DIR}/materials")

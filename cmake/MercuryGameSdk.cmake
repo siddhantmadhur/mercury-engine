@@ -136,6 +136,9 @@ function(mercury_add_game TARGET)
                     Vulkan::Vulkan Threads::Threads ${_MERCURY_SENTRY_LIBS} ${CMAKE_DL_LIBS})
         endif ()
     endif ()
+    if (Mercury_LINK_OPTIONS)
+        target_link_options(${TARGET} PRIVATE ${Mercury_LINK_OPTIONS})
+    endif ()
 
     set_target_properties(${TARGET} PROPERTIES
             OUTPUT_NAME "${TARGET}"

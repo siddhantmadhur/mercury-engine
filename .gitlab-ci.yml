@@ -1,8 +1,9 @@
-# Run CI pipelines on merge requests and release pipelines on pushed tags
-# (never on plain branch pushes).
+# Run CI pipelines on merge requests, default-branch pushes, and release tags
+# (never on plain feature-branch pushes).
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG
 
 stages:
@@ -23,7 +24,7 @@ variables:
   # Bump BUILD_IMAGE_TAG whenever docker/Dockerfile changes. Runners use the
   # "if-not-present" pull policy, so a reused tag (like :latest) would keep running
   # jobs in the old cached image instead of the one build-image-job just pushed.
-  BUILD_IMAGE_TAG: "7"
+  BUILD_IMAGE_TAG: "8"
   BUILD_IMAGE: "$CI_REGISTRY_IMAGE/build-env:$BUILD_IMAGE_TAG"
 
 
@@ -66,6 +67,7 @@ variables:
       --context "$CI_PROJECT_DIR/docker"
       --dockerfile "$CI_PROJECT_DIR/docker/Dockerfile"
       --destination "$PUSH_REPO/build-env:$BUILD_IMAGE_TAG"
+      --snapshot-mode=redo
       --cache=true
       --cache-repo "$PUSH_REPO/build-env/cache"
       $KANIKO_PUSH_ARGS
@@ -91,6 +93,7 @@ build-image-manual-job:
 clangformat-job:
   tags: ['us-east-2b']
   stage: format
+  interruptible: true
   image: $BUILD_IMAGE
   needs:
     - job: build-image-job
@@ -107,6 +110,7 @@ clangformat-job:
 verify-license-job:
   tags: ['us-east-2b']
   stage: format
+  interruptible: true
   image: $BUILD_IMAGE
   needs:
     - job: build-image-job
@@ -122,6 +126,7 @@ verify-license-job:
 gofmt-job:
   tags: ['us-east-2b']
   stage: format
+  interruptible: true
   image: $BUILD_IMAGE
   needs:
     - job: build-image-job
@@ -140,6 +145,7 @@ gofmt-job:
 ctest-build-job:
   tags: ['us-east-2b']
   stage: build
+  interruptible: true
   image: $BUILD_IMAGE
   # Run in parallel with format jobs on normal MRs; still wait for
   # build-image-job whenever docker/ changes on an MR.
@@ -164,7 +170,9 @@ ctest-build-job:
     MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
     LP_NUM_THREADS: "2"
     MERCURY_DISABLE_SENTRY: "1"
+    LLVM_PROFILE_FILE: "$CI_PROJECT_DIR/build/release/coverage/%p-%m.profraw"
   rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - "**/*.c"
@@ -195,17 +203,27 @@ ctest-build-job:
         - "third_party/**/*"
         - ".gitmodules"
   script:
-    - mkdir -p "$GOCACHE" "$GOMODCACHE"
+    - mkdir -p "$GOCACHE" "$GOMODCACHE" build/release/coverage
+    - rm -f build/release/coverage/*.profraw build/release/coverage/*.profdata
     - bash -n scripts/install.sh
     - ccache --zero-stats
     - go -C cli mod download
-    - cmake --preset release
+    - cmake --preset release -DMERCURY_ENABLE_COVERAGE=ON
     - cmake --build --preset check
+    - python3 scripts/ci_coverage.py --build-dir build/release --source-root "$CI_PROJECT_DIR" --cobertura coverage-cpp.xml
     - ccache --show-stats
+  coverage: '/C\+\+ TOTAL COVERAGE:\s+(\d+\.\d+%)/'
+  artifacts:
+    expire_in: 1 week
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage-cpp.xml
 
 go-test-job:
   tags: ['us-east-2b']
   stage: build
+  interruptible: true
   image: $BUILD_IMAGE
   needs:
     - job: build-image-job
@@ -216,6 +234,7 @@ go-test-job:
     GOMODCACHE: "$CI_PROJECT_DIR/.ci-cache/go-mod"
     MERCURY_DISABLE_SENTRY: "1"
   rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - "cli/**/*"
@@ -225,7 +244,9 @@ go-test-job:
     - bash -n scripts/install.sh
     - go -C cli mod download
     - go -C cli vet ./...
-    - go -C cli test ./...
+    - go -C cli test -coverprofile=coverage.out ./...
+    - go -C cli tool cover -func=coverage.out
+  coverage: '/total:\s+\(statements\)\s+(\d+\.\d+%)/'
 
 # ---------------------------------------------------------------- Tag Releases
 

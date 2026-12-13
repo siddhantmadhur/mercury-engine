@@ -52,6 +52,16 @@ if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
 endif ()
 
 option(MERCURY_ENABLE_PCH "Enable precompiled headers for faster C++ builds" ON)
+option(MERCURY_ENABLE_COVERAGE
+        "Enable LLVM source-based code coverage for Mercury targets" OFF)
+set(MERCURY_HAS_COVERAGE_FLAG OFF)
+if (MERCURY_ENABLE_COVERAGE)
+    if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR
+                "MERCURY_ENABLE_COVERAGE requires Clang (detected: ${CMAKE_CXX_COMPILER_ID})")
+    endif ()
+    set(MERCURY_HAS_COVERAGE_FLAG ON)
+endif ()
 
 # One version source. The generated version.h is what every engine component,
 # the extension ABI check and the SDK's package version use. A non-release
@@ -280,6 +290,11 @@ elseif (UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(mercury PUBLIC ${CMAKE_DL_LIBS})
 endif ()
 
+if (MERCURY_ENABLE_COVERAGE)
+    target_compile_options(mercury PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+    target_link_options(mercury PUBLIC -fprofile-instr-generate)
+endif ()
+
 if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
     target_precompile_headers(mercury PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
@@ -433,6 +448,10 @@ if (MERCURY_BUILD_EDITOR)
     # Tool handlers pass nlohmann::json values around; the library is internal
     # to the editor (not installed as a link dependency), like toml++ above.
     target_link_libraries(mercury_editor_lib PRIVATE nlohmann_json::nlohmann_json)
+    if (MERCURY_ENABLE_COVERAGE)
+        target_compile_options(mercury_editor_lib PRIVATE
+                -fprofile-instr-generate -fcoverage-mapping)
+    endif ()
     if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
         target_precompile_headers(mercury_editor_lib PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
@@ -462,6 +481,10 @@ if (MERCURY_BUILD_EDITOR)
             "${CMAKE_CURRENT_SOURCE_DIR}/editor")
     target_link_libraries(mercury_rpc_tools PRIVATE
             mercury mercury_wx nlohmann_json::nlohmann_json)
+    if (MERCURY_ENABLE_COVERAGE)
+        target_compile_options(mercury_rpc_tools PRIVATE
+                -fprofile-instr-generate -fcoverage-mapping)
+    endif ()
     if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
         target_precompile_headers(mercury_rpc_tools PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
@@ -1153,6 +1176,10 @@ if (NOT EMSCRIPTEN)
     if (UNIX AND MERCURY_HAS_SENTRY_FLAG)
         string(APPEND _MERCURY_DEV_SDK_CONTENT
                 "find_dependency(CURL)\n")
+    endif ()
+    if (MERCURY_HAS_COVERAGE_FLAG)
+        string(APPEND _MERCURY_DEV_SDK_CONTENT
+                "set(Mercury_LINK_OPTIONS -fprofile-instr-generate)\n")
     endif ()
 endif ()
 file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}/materials" _MERCURY_DEV_MATERIALS_CMAKE)
