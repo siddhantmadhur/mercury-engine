@@ -256,8 +256,10 @@ endif ()
 if (NOT EMSCRIPTEN AND TARGET sentry)
     target_link_libraries(mercury PRIVATE sentry)
     target_compile_definitions(mercury PRIVATE MERCURY_HAS_SENTRY=1)
+    set(MERCURY_HAS_SENTRY_FLAG ON)
 else ()
     target_compile_definitions(mercury PRIVATE MERCURY_HAS_SENTRY=0)
+    set(MERCURY_HAS_SENTRY_FLAG OFF)
 endif ()
 
 if (APPLE AND NOT EMSCRIPTEN)
@@ -381,7 +383,8 @@ endif ()
 
 if (NOT EMSCRIPTEN)
     add_executable(mercury_model_info tools/model_info.cc)
-    target_link_libraries(mercury_model_info PRIVATE mercury)
+    target_link_libraries(mercury_model_info PRIVATE
+            mercury nlohmann_json::nlohmann_json)
     mercury_link_rust(mercury_model_info)
 endif ()
 
@@ -391,26 +394,22 @@ endif ()
 
 if (MERCURY_BUILD_EDITOR)
     find_package(wxWidgets REQUIRED COMPONENTS core base aui propgrid adv richtext)
-    add_library(mercury_wx INTERFACE)
-    target_include_directories(mercury_wx INTERFACE ${wxWidgets_INCLUDE_DIRS})
-    target_compile_definitions(mercury_wx INTERFACE ${wxWidgets_DEFINITIONS})
-    if (wxWidgets_CXX_FLAGS)
-        separate_arguments(WX_CXX_FLAGS NATIVE_COMMAND "${wxWidgets_CXX_FLAGS}")
-        target_compile_options(mercury_wx INTERFACE ${WX_CXX_FLAGS})
-    endif ()
-    target_link_libraries(mercury_wx INTERFACE ${wxWidgets_LIBRARIES})
-
-    # The same include paths and flags without the wx libraries. Editor system
-    # modules use this: they resolve wx symbols against the running editor
-    # instead of linking a second copy of wxWidgets.
+    # Include paths and flags without the wx libraries. Editor system modules
+    # use this: they resolve wx symbols against the running editor instead of
+    # linking a second copy of wxWidgets.
     add_library(mercury_wx_headers INTERFACE)
     target_include_directories(mercury_wx_headers INTERFACE
             ${wxWidgets_INCLUDE_DIRS})
     target_compile_definitions(mercury_wx_headers INTERFACE
             ${wxWidgets_DEFINITIONS})
     if (wxWidgets_CXX_FLAGS)
+        separate_arguments(WX_CXX_FLAGS NATIVE_COMMAND "${wxWidgets_CXX_FLAGS}")
         target_compile_options(mercury_wx_headers INTERFACE ${WX_CXX_FLAGS})
     endif ()
+
+    add_library(mercury_wx INTERFACE)
+    target_link_libraries(mercury_wx INTERFACE
+            mercury_wx_headers ${wxWidgets_LIBRARIES})
 
     file(GLOB MERCURY_EDITOR_SOURCES CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/editor/*.cc")
@@ -523,6 +522,7 @@ if (MERCURY_BUILD_EDITOR)
         target_link_options(mercury_editor PRIVATE
                 "LINKER:--whole-archive"
                 "$<TARGET_FILE:mercury_editor_lib>"
+                "$<TARGET_FILE:mercury>"
                 "LINKER:--no-whole-archive")
     endif ()
 endif ()
@@ -682,101 +682,49 @@ if (MERCURY_BUILD_TESTS)
             --headless --frames 30)
 
     if (MERCURY_BUILD_EDITOR)
-        add_executable(editor_smoke tests/editor_smoke.cc)
-        target_link_libraries(editor_smoke PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(editor_smoke)
-        mercury_link_rust(editor_smoke)
-        set_target_properties(editor_smoke PROPERTIES EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} editor_smoke)
+        function(mercury_add_smoke_target TARGET)
+            add_executable(${TARGET} ${ARGN})
+            target_link_libraries(${TARGET} PRIVATE mercury_editor_lib)
+            mercury_link_rpc_tools(${TARGET})
+            mercury_link_rust(${TARGET})
+            set_target_properties(${TARGET} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+            set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} ${TARGET} PARENT_SCOPE)
+        endfunction()
+
+        mercury_add_smoke_target(editor_smoke tests/editor_smoke.cc)
 
         # Unload-order regression: a module's custom inspector must be gone
         # before its library would be unloaded. Needs a real wx frame, so it
         # is a smoke executable like editor_smoke.
-        add_executable(editor_extension_unload_smoke
+        mercury_add_smoke_target(editor_extension_unload_smoke
                 tests/editor_extension_unload_smoke.cc)
-        target_link_libraries(editor_extension_unload_smoke
-                PRIVATE mercury_editor_lib)
         target_compile_definitions(editor_extension_unload_smoke PRIVATE
                 MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-        set_target_properties(editor_extension_unload_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                editor_extension_unload_smoke)
-        mercury_link_rpc_tools(editor_extension_unload_smoke)
-        mercury_link_rust(editor_extension_unload_smoke)
 
         # The New Script dialog is modal; this smoke drives it with CallAfter
         # and creates all four kinds through EditorScene.
-        add_executable(new_script_dialog_smoke
+        mercury_add_smoke_target(new_script_dialog_smoke
                 tests/new_script_dialog_smoke.cc)
-        target_link_libraries(new_script_dialog_smoke
-                PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(new_script_dialog_smoke)
-        mercury_link_rust(new_script_dialog_smoke)
-        set_target_properties(new_script_dialog_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                new_script_dialog_smoke)
 
         # The systems trust dialog is modal; this smoke clicks Trust, Don't
         # Trust and Cancel and checks the returned decision. A watchdog fails
         # the run if a click leaves the dialog open.
-        add_executable(trust_systems_dialog_smoke
+        mercury_add_smoke_target(trust_systems_dialog_smoke
                 tests/trust_systems_dialog_smoke.cc)
-        target_link_libraries(trust_systems_dialog_smoke
-                PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(trust_systems_dialog_smoke)
-        mercury_link_rust(trust_systems_dialog_smoke)
-        set_target_properties(trust_systems_dialog_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                trust_systems_dialog_smoke)
 
         # The preferences dialog is modal; this smoke flips to its CLI / gRPC
         # tab, applies and cancels through EditorScene's RPC host.
-        add_executable(rpc_prefs_dialog_smoke
+        mercury_add_smoke_target(rpc_prefs_dialog_smoke
                 tests/rpc_prefs_dialog_smoke.cc)
-        target_link_libraries(rpc_prefs_dialog_smoke
-                PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(rpc_prefs_dialog_smoke)
-        mercury_link_rust(rpc_prefs_dialog_smoke)
-        set_target_properties(rpc_prefs_dialog_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                rpc_prefs_dialog_smoke)
 
-        add_executable(about_dialog_smoke
+        mercury_add_smoke_target(about_dialog_smoke
                 tests/about_dialog_smoke.cc)
-        target_link_libraries(about_dialog_smoke
-                PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(about_dialog_smoke)
-        mercury_link_rust(about_dialog_smoke)
-        set_target_properties(about_dialog_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                about_dialog_smoke)
 
-        add_executable(project_migration_dialog_smoke
+        mercury_add_smoke_target(project_migration_dialog_smoke
                 tests/project_migration_dialog_smoke.cc)
-        target_link_libraries(project_migration_dialog_smoke
-                PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(project_migration_dialog_smoke)
-        mercury_link_rust(project_migration_dialog_smoke)
-        set_target_properties(project_migration_dialog_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                project_migration_dialog_smoke)
 
-        add_executable(vcs_panel_smoke
+        mercury_add_smoke_target(vcs_panel_smoke
                 tests/vcs_panel_smoke.cc)
-        target_link_libraries(vcs_panel_smoke
-                PRIVATE mercury_editor_lib)
-        mercury_link_rpc_tools(vcs_panel_smoke)
-        mercury_link_rust(vcs_panel_smoke)
-        set_target_properties(vcs_panel_smoke PROPERTIES
-                EXCLUDE_FROM_ALL TRUE)
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS}
-                vcs_panel_smoke)
 
         mercury_add_test(editor_test EDITOR DISCOVER
                 tests/animator_window_test.cc
@@ -819,6 +767,7 @@ if (MERCURY_BUILD_TESTS)
                     tests/rpc_tools_fixture.h)
             target_link_libraries(rpc_tools_test PRIVATE
                     nlohmann_json::nlohmann_json)
+            add_dependencies(rpc_tools_test mercury_player)
             if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
                 target_precompile_headers(rpc_tools_test PRIVATE
                         $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
@@ -1223,7 +1172,7 @@ if (NOT EMSCRIPTEN)
                 "find_dependency(embree 4)\n"
                 "list(APPEND Mercury_LIBRARIES embree)\n")
     endif ()
-    if (UNIX)
+    if (UNIX AND MERCURY_HAS_SENTRY_FLAG)
         string(APPEND _MERCURY_DEV_SDK_CONTENT
                 "find_dependency(CURL)\n")
     endif ()

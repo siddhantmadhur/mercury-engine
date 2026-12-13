@@ -204,7 +204,6 @@ class FilamentApplication : public Application {
   std::string capture_path_;
   uint64_t capture_frame_ = 90;
   bool capture_quit_ = false;
-  bool capture_ready_ = false;
   std::vector<uint8_t> capture_pixels_;
   uint32_t capture_width_ = 0;
   uint32_t capture_height_ = 0;

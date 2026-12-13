@@ -7,6 +7,8 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <format>
 #include <sstream>
 
@@ -19,12 +21,32 @@ namespace Mercury {
 
 namespace {
 
-bool ParsePositiveU64(const std::string& text, uint64_t* out) {
+bool ParsePositiveU64(std::string_view text, uint64_t* out) {
   if (text.empty()) return false;
-  char* end = nullptr;
-  const unsigned long long value = std::strtoull(text.c_str(), &end, 10);
-  if (end != text.c_str() + text.size() || value == 0) return false;
-  if (out) *out = static_cast<uint64_t>(value);
+  uint64_t value = 0;
+  auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), value, 10);
+  if (ec != std::errc{} || ptr != text.data() + text.size() || value == 0) {
+    return false;
+  }
+  if (out) *out = value;
+  return true;
+}
+
+bool ParseFiniteFloat(std::string_view text, float* out) {
+  if (text.empty()) return false;
+  if (text.front() == '+') {
+    text.remove_prefix(1);
+    if (text.empty() || text.front() == '-') return false;
+  }
+  float value = 0.0f;
+  auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), value);
+  if (ec != std::errc{} || ptr != text.data() + text.size() ||
+      !std::isfinite(value)) {
+    return false;
+  }
+  if (out) *out = value;
   return true;
 }
 
@@ -83,6 +105,75 @@ bool ValidateRecordArgs(const std::vector<std::string>& args,
   return false;
 }
 
+bool ParseAndValidateCommand(std::istringstream& words, bool live,
+                             std::string& command,
+                             std::vector<std::string>& args, std::string& rest,
+                             std::string* error) {
+  std::getline(words, rest);
+  const auto first_non_ws = rest.find_first_not_of(" \t");
+  if (first_non_ws == std::string::npos) {
+    rest.clear();
+  } else {
+    rest.erase(0, first_non_ws);
+  }
+  while (!rest.empty() && (rest.back() == '\r' || rest.back() == ' ')) {
+    rest.pop_back();
+  }
+  args.clear();
+  std::istringstream arg_stream(rest);
+  for (std::string arg; arg_stream >> arg;) args.push_back(std::move(arg));
+
+  static constexpr const char* kCommands[] = {
+      "press", "release", "tap", "mouse", "look", "hold",
+      "wait",  "capture", "record", "dump", "log", "quit"};
+  if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
+      std::end(kCommands)) {
+    if (error) {
+      *error = (live ? "unknown input command " : "unknown command ") + command;
+    }
+    return false;
+  }
+  if (command == "dump" && args.empty()) {
+    if (error) *error = "dump needs a file path";
+    return false;
+  }
+  if ((command == "press" || command == "release" || command == "tap") &&
+      (args.size() != 1 || KeyFromControl(args[0]) == GLFW_KEY_UNKNOWN)) {
+    if (error) {
+      *error = live ? ("unknown key in " + command + " " + rest)
+                    : std::format("unknown key \"{}\"", rest);
+    }
+    return false;
+  }
+  if (command == "hold" &&
+      (args.size() != 2 || KeyFromControl(args[0]) == GLFW_KEY_UNKNOWN ||
+       !ParsePositiveU64(args[1], nullptr))) {
+    if (error) *error = "hold needs a known key and a positive frame count";
+    return false;
+  }
+  if (command == "mouse" &&
+      (args.size() != 2 ||
+       (args[0] != "left" && args[0] != "right" && args[0] != "middle") ||
+       (args[1] != "down" && args[1] != "up"))) {
+    if (error) *error = "mouse needs <left|right|middle> <down|up>";
+    return false;
+  }
+  if (command == "look" &&
+      (args.size() != 2 || !ParseFiniteFloat(args[0], nullptr) ||
+       !ParseFiniteFloat(args[1], nullptr))) {
+    if (error) *error = "look needs two finite numbers";
+    return false;
+  }
+  if (command == "wait" && (args.size() != 1 || args[0] != "map")) {
+    if (error) *error = "wait needs \"map\"";
+    return false;
+  }
+  if (command == "record" && !ValidateRecordArgs(args, error)) {
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 bool InputScript::Load(const std::string& file, std::string* error) {
@@ -115,55 +206,11 @@ bool InputScript::LoadFromString(const std::string& text, std::string* error) {
       if (error) *error = std::format("{}: expected <frame> <command>", number);
       return false;
     }
-    std::getline(words, step.rest);
-    step.rest.erase(0, step.rest.find_first_not_of(" \t"));
-    while (!step.rest.empty() &&
-           (step.rest.back() == '\r' || step.rest.back() == ' ')) {
-      step.rest.pop_back();
-    }
-    std::istringstream args(step.rest);
-    for (std::string arg; args >> arg;) step.args.push_back(arg);
-    static const char* kCommands[] = {"press",  "release", "tap",  "mouse",
-                                      "look",   "hold",    "wait", "capture",
-                                      "record", "dump",    "log",  "quit"};
-    if (std::find(std::begin(kCommands), std::end(kCommands), step.command) ==
-        std::end(kCommands)) {
-      if (error)
-        *error = std::format("{}: unknown command {}", number, step.command);
+    std::string cmd_error;
+    if (!ParseAndValidateCommand(words, false, step.command, step.args,
+                                 step.rest, &cmd_error)) {
+      if (error) *error = std::format("{}: {}", number, cmd_error);
       return false;
-    }
-    if (step.command == "dump" && step.args.empty()) {
-      if (error) *error = std::format("{}: dump needs a file path", number);
-      return false;
-    }
-    if ((step.command == "press" || step.command == "release" ||
-         step.command == "tap") &&
-        (step.args.size() != 1 ||
-         KeyFromControl(step.args[0]) == GLFW_KEY_UNKNOWN)) {
-      if (error)
-        *error = std::format("{}: unknown key \"{}\"", number, step.rest);
-      return false;
-    }
-    if (step.command == "hold" &&
-        (step.args.size() != 2 ||
-         KeyFromControl(step.args[0]) == GLFW_KEY_UNKNOWN ||
-         std::strtoull(step.args[1].c_str(), nullptr, 10) == 0)) {
-      if (error)
-        *error = std::format(
-            "{}: hold needs a known key and a positive frame count", number);
-      return false;
-    }
-    if (step.command == "wait" &&
-        (step.args.size() != 1 || step.args[0] != "map")) {
-      if (error) *error = std::format("{}: wait needs \"map\"", number);
-      return false;
-    }
-    if (step.command == "record") {
-      std::string rec_error;
-      if (!ValidateRecordArgs(step.args, &rec_error)) {
-        if (error) *error = std::format("{}: {}", number, rec_error);
-        return false;
-      }
     }
     steps_.push_back(std::move(step));
   }
@@ -204,9 +251,10 @@ void InputScript::ApplyCommand(const std::string& command,
   } else if (command == "hold") {
     if (args.size() != 2) return;
     const int key = KeyFromControl(args[0]);
-    const uint64_t frames = std::strtoull(args[1].c_str(), nullptr, 10);
+    uint64_t frames = 0;
+    if (!ParsePositiveU64(args[1], &frames)) return;
     input.HandleKeyCallback(window, key, 0, GLFW_PRESS, 0);
-    timed_releases_.push_back({key, frame + std::max<uint64_t>(1, frames)});
+    timed_releases_.push_back({key, frame + frames});
   } else if (command == "mouse" && args.size() == 2) {
     int button = GLFW_MOUSE_BUTTON_LEFT;
     if (args[0] == "right") button = GLFW_MOUSE_BUTTON_RIGHT;
@@ -214,8 +262,11 @@ void InputScript::ApplyCommand(const std::string& command,
     input.HandleMouseButtonCallback(
         window, button, args[1] == "up" ? GLFW_RELEASE : GLFW_PRESS, 0);
   } else if (command == "look" && args.size() == 2) {
-    input.AddFrameCursorDelta(glm::vec2(std::strtof(args[0].c_str(), nullptr),
-                                        std::strtof(args[1].c_str(), nullptr)));
+    float dx = 0.0f;
+    float dy = 0.0f;
+    if (ParseFiniteFloat(args[0], &dx) && ParseFiniteFloat(args[1], &dy)) {
+      input.AddFrameCursorDelta(glm::vec2(dx, dy));
+    }
   } else if (command == "capture") {
     if (hooks.capture) hooks.capture(rest);
   } else if (command == "record") {
@@ -327,43 +378,8 @@ bool InputScript::ApplyLiveLine(const std::string& line, uint64_t frame,
   std::string command;
   words >> command;
   std::string rest;
-  std::getline(words, rest);
-  rest.erase(0, rest.find_first_not_of(" \t"));
-  while (!rest.empty() && (rest.back() == '\r' || rest.back() == ' ')) {
-    rest.pop_back();
-  }
-  std::istringstream args(rest);
   std::vector<std::string> argv;
-  for (std::string arg; args >> arg;) argv.push_back(arg);
-
-  static const char* kCommands[] = {"press",  "release", "tap",  "mouse",
-                                    "look",   "hold",    "wait", "capture",
-                                    "record", "dump",    "log",  "quit"};
-  if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
-      std::end(kCommands)) {
-    if (error) *error = "unknown input command " + command;
-    return false;
-  }
-  if ((command == "press" || command == "release" || command == "tap") &&
-      (argv.size() != 1 || KeyFromControl(argv[0]) == GLFW_KEY_UNKNOWN)) {
-    if (error) *error = "unknown key in " + line;
-    return false;
-  }
-  if (command == "hold" &&
-      (argv.size() != 2 || KeyFromControl(argv[0]) == GLFW_KEY_UNKNOWN ||
-       std::strtoull(argv[1].c_str(), nullptr, 10) == 0)) {
-    if (error) *error = "hold needs a known key and a positive frame count";
-    return false;
-  }
-  if (command == "wait" && (argv.size() != 1 || argv[0] != "map")) {
-    if (error) *error = "wait needs \"map\"";
-    return false;
-  }
-  if (command == "dump" && argv.empty()) {
-    if (error) *error = "dump needs a file path";
-    return false;
-  }
-  if (command == "record" && !ValidateRecordArgs(argv, error)) {
+  if (!ParseAndValidateCommand(words, true, command, argv, rest, error)) {
     return false;
   }
   if (live_wait_map_) {

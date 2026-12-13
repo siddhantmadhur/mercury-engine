@@ -1313,7 +1313,9 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
           const float det = identity ? 1.0f : glm::determinant(m3);
           const bool flip = det < 0.0f;
           const glm::mat3 norm_mat =
-              identity ? glm::mat3(1.0f) : glm::transpose(glm::inverse(m3));
+              (!identity && std::abs(det) > 1e-6f)
+                  ? glm::transpose(glm::inverse(m3))
+                  : glm::mat3(1.0f);
           const uint32_t base_v = static_cast<uint32_t>(positions.size());
 
           for (const ModelVertex& v : g.vertices) {
@@ -1323,8 +1325,11 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
             bmin = glm::min(bmin, pos);
             bmax = glm::max(bmax, pos);
             positions.push_back(pos);
+            const glm::vec3 n_raw =
+                identity ? v.normal : (norm_mat * v.normal);
+            const float n_len = glm::length(n_raw);
             const glm::vec3 n =
-                identity ? v.normal : glm::normalize(norm_mat * v.normal);
+                n_len > 1e-6f ? (n_raw / n_len) : glm::vec3(0.0f, 1.0f, 0.0f);
             const glm::vec3 t_raw =
                 identity ? glm::vec3(v.tangent) : (m3 * glm::vec3(v.tangent));
             const float t_len = glm::length(t_raw);
@@ -1340,14 +1345,15 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
             colors.push_back(static_cast<uint8_t>(c.a * 255.0f + 0.5f));
             uvs.push_back(v.uv);
           }
-          if (!flip) {
-            for (uint32_t idx : g.indices) indices.push_back(base_v + idx);
-          } else {
-            for (size_t i = 0; i + 2 < g.indices.size(); i += 3) {
-              indices.push_back(base_v + g.indices[i + 0]);
-              indices.push_back(base_v + g.indices[i + 2]);
-              indices.push_back(base_v + g.indices[i + 1]);
-            }
+          const uint32_t v_count = static_cast<uint32_t>(g.vertices.size());
+          for (size_t i = 0; i + 2 < g.indices.size(); i += 3) {
+            const uint32_t i0 = g.indices[i + 0];
+            const uint32_t i1 = g.indices[i + 1];
+            const uint32_t i2 = g.indices[i + 2];
+            if (i0 >= v_count || i1 >= v_count || i2 >= v_count) continue;
+            indices.push_back(base_v + i0);
+            indices.push_back(base_v + (flip ? i2 : i1));
+            indices.push_back(base_v + (flip ? i1 : i2));
           }
         }
 
@@ -1868,6 +1874,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     }
   }
 
+  const filament::IndirectLight* prev_ambient = ambient_;
   if (!skybox_path.empty()) {
     if (!skybox_synced_ || skybox_path != skybox_path_ ||
         procedural_sky_active_) {
@@ -1895,18 +1902,6 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
              procedural_sky_active_) {
     procedural_sky_active_ = false;
     SyncSkybox(engine, "", lighting.environment_intensity);
-  }
-
-  if (ambient_ &&
-      (render_settings.skybox_rotation != skybox_rotation_ || sun_changed)) {
-    skybox_rotation_ = render_settings.skybox_rotation;
-    if (std::abs(skybox_rotation_) > 1e-4f) {
-      ambient_->setRotation(filament::math::mat3f::rotation(
-          glm::radians(skybox_rotation_),
-          filament::math::float3{0.0f, 1.0f, 0.0f}));
-    } else {
-      ambient_->setRotation(filament::math::mat3f{});
-    }
   }
 
   // Ambient hemisphere light as band-1 spherical harmonics plus a small
@@ -1945,6 +1940,19 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     scene_revision_++;
     ambient_sky_ = lighting.ambient;
     ambient_ground_ = lighting.ambient_ground;
+  }
+
+  if (ambient_ && (ambient_ != prev_ambient ||
+                    render_settings.skybox_rotation != skybox_rotation_ ||
+                    sun_changed)) {
+    skybox_rotation_ = render_settings.skybox_rotation;
+    if (std::abs(skybox_rotation_) > 1e-4f) {
+      ambient_->setRotation(filament::math::mat3f::rotation(
+          glm::radians(skybox_rotation_),
+          filament::math::float3{0.0f, 1.0f, 0.0f}));
+    } else {
+      ambient_->setRotation(filament::math::mat3f{});
+    }
   }
 }
 
@@ -2294,7 +2302,10 @@ void FilamentRenderer::SyncGI(filament::Engine* engine, GameScene& game) {
   // entities move!
   std::string cur_map_key;
   auto* map_scene = dynamic_cast<MapScene*>(&game);
-  if (map_scene) cur_map_key = map_scene->GetMapPath();
+  if (map_scene) {
+    if (map_scene->IsMapBusy()) return;
+    cur_map_key = map_scene->GetMapPath();
+  }
   if (gi_synced_for_map_ && cur_map_key == gi_map_key_) return;
   gi_synced_for_map_ = true;
   gi_map_key_ = cur_map_key;

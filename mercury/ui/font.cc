@@ -5,6 +5,7 @@
 #include "font.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 
@@ -465,20 +466,37 @@ std::vector<StyledChar> ApplyRichText(std::u32string_view text,
         } else if (lower == "/color") {
           if (colors.size() > 1) colors.pop_back();
         } else if (lower.starts_with("size=")) {
-          std::string v = value();
-          float size = sizes.back();
-          if (v.ends_with('%')) {
-            size = settings.size * std::strtof(v.c_str(), nullptr) / 100.0f;
-          } else {
-            size = std::strtof(v.c_str(), nullptr);
+          const std::string val = value();
+          std::string_view v = val;
+          const bool percent = v.ends_with('%');
+          if (percent) v.remove_suffix(1);
+          if (v.starts_with('+')) {
+            v.remove_prefix(1);
+            if (!v.empty() && v.front() == '-') v = {};
           }
-          sizes.push_back(size > 0 ? size : sizes.back());
+          float parsed = 0.0f;
+          auto [ptr, ec] =
+              std::from_chars(v.data(), v.data() + v.size(), parsed);
+          float size = sizes.back();
+          if (ec == std::errc{} && ptr == v.data() + v.size() &&
+              std::isfinite(parsed)) {
+            size = percent ? (settings.size * parsed / 100.0f) : parsed;
+          }
+          sizes.push_back(size > 0 && std::isfinite(size) ? size : sizes.back());
         } else if (lower == "/size") {
           if (sizes.size() > 1) sizes.pop_back();
         } else if (lower.starts_with("alpha=")) {
-          std::string v = value();
-          if (v.starts_with('#')) v = v.substr(1);
-          alphas.push_back(std::strtol(v.c_str(), nullptr, 16) / 255.0f);
+          const std::string val = value();
+          std::string_view v = val;
+          if (v.starts_with('#')) v.remove_prefix(1);
+          int parsed = 0;
+          auto [ptr, ec] =
+              std::from_chars(v.data(), v.data() + v.size(), parsed, 16);
+          if (ec == std::errc{} && ptr == v.data() + v.size()) {
+            alphas.push_back(std::clamp(parsed, 0, 255) / 255.0f);
+          } else {
+            alphas.push_back(alphas.back());
+          }
         } else if (lower == "/alpha") {
           if (alphas.size() > 1) alphas.pop_back();
         } else {

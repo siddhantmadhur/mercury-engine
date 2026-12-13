@@ -5,6 +5,7 @@
 package bench
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -109,5 +110,79 @@ func TestRenderBenchFlamegraphAndReport(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sponza_flamegraph.html")); err != nil {
 		t.Errorf("expected sponza_flamegraph.html to be generated")
+	}
+}
+
+func TestResolveOutputDirsOutsideProjectAndDotDotPrefix(t *testing.T) {
+	root := t.TempDir()
+
+	// Output directory outside projectRoot stages inside .mercury/bench/<stamp>
+	// while honoring absOut as the final output directory.
+	outside := filepath.Join(t.TempDir(), "bench-out")
+	stage, final, err := resolveOutputDirs(root, outside, "20260101-000000")
+	if err != nil {
+		t.Fatalf("resolveOutputDirs(outside) failed: %v", err)
+	}
+	if final != outside {
+		t.Fatalf("final = %q, want %q", final, outside)
+	}
+	wantStage := filepath.Join(root, ".mercury", "bench", "20260101-000000")
+	if stage != wantStage {
+		t.Fatalf("stage = %q, want %q", stage, wantStage)
+	}
+
+	// A directory inside projectRoot whose name starts with ".." (e.g. "..bench")
+	// is still inside projectRoot and needs no separate staging dir.
+	dotdotName := filepath.Join(root, "..bench")
+	stage, final, err = resolveOutputDirs(root, dotdotName, "20260101-000000")
+	if err != nil {
+		t.Fatalf("resolveOutputDirs(..bench) failed: %v", err)
+	}
+	if stage != dotdotName || final != dotdotName {
+		t.Fatalf("expected stage=final=%q, got stage=%q final=%q", dotdotName, stage, final)
+	}
+}
+
+func TestRunRespectsCanceledContext(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "demo.mproj"), []byte("[project]\nname = \"Demo\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mapsDir := filepath.Join(root, "Maps")
+	if err := os.MkdirAll(mapsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mapsDir, "main.mmap"), []byte("map"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeExe := filepath.Join(root, "fake_player")
+	if err := os.WriteFile(fakeExe, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Run(ctx, RunOptions{
+		ProjectPath: root,
+		Executable:  fakeExe,
+	})
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestBuildDirectoryReportPropagatesWriteErrors(t *testing.T) {
+	dir := t.TempDir()
+	b, _ := json.Marshal(BenchJSON{Frames: 1, AvgMs: 16.6, FPS: 60})
+	if err := os.WriteFile(filepath.Join(dir, "level.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Make the target flamegraph HTML path a directory so os.WriteFile fails.
+	if err := os.MkdirAll(filepath.Join(dir, "level_flamegraph.html"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := BuildDirectoryReport(dir, filepath.Join(dir, "report.html"), "", false)
+	if err == nil {
+		t.Fatal("expected BuildDirectoryReport to propagate os.WriteFile error")
 	}
 }

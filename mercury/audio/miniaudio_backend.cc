@@ -196,6 +196,19 @@ class MiniaudioBackend final : public IAudioBackend {
       source.main.reset(sound);
       ma_sound_set_looping(&sound->sound, source.loop ? MA_TRUE : MA_FALSE);
       Apply(source, *sound);
+      if (source.fading) {
+        const float remaining =
+            std::max(0.0f, source.fade_duration - source.fade_elapsed);
+        const ma_uint64 ms = static_cast<ma_uint64>(remaining * 1000.0f);
+        if (ms == 0) {
+          source.fading = false;
+          source.volume = source.fade_target;
+          Apply(source, *sound);
+        } else {
+          ma_sound_set_fade_in_milliseconds(
+              &sound->sound, CurrentVolume(source), source.fade_target, ms);
+        }
+      }
     }
   }
 
@@ -222,8 +235,14 @@ class MiniaudioBackend final : public IAudioBackend {
     if (it->second->bus == target) return;
     it->second->bus = target;
     BusNode* bus = FindBus(target);
-    if (bus && it->second->main) {
-      ma_node_attach_output_bus(&it->second->main->sound, 0, &bus->group, 0);
+    if (!bus) bus = FindBus("Master");
+    if (bus) {
+      if (it->second->main) {
+        ma_node_attach_output_bus(&it->second->main->sound, 0, &bus->group, 0);
+      }
+      for (auto& shot : it->second->one_shots) {
+        ma_node_attach_output_bus(&shot->sound, 0, &bus->group, 0);
+      }
     }
   }
 
@@ -267,6 +286,7 @@ class MiniaudioBackend final : public IAudioBackend {
     std::unique_ptr<Sound> owned(NewSound(res_path, false, source.bus));
     if (!owned) return;
     Sound* sound = owned.get();
+    sound->volume_scale = std::max(0.0f, volume_scale);
     try {
       source.one_shots.push_back(std::move(owned));
     } catch (...) {
@@ -274,8 +294,6 @@ class MiniaudioBackend final : public IAudioBackend {
       throw;
     }
     Apply(source, *sound);
-    ma_sound_set_volume(&sound->sound,
-                        source.mute ? 0.0f : source.volume * volume_scale);
     ma_sound_start(&sound->sound);
   }
 
@@ -312,26 +330,44 @@ class MiniaudioBackend final : public IAudioBackend {
   void SetVolume(AudioSourceId id, float volume) override {
     auto it = sources_.find(id);
     if (it == sources_.end()) return;
-    it->second->volume = std::max(0.0f, volume);
-    if (it->second->main) Apply(*it->second, *it->second->main);
+    Source& source = *it->second;
+    source.fading = false;
+    source.volume = std::max(0.0f, volume);
+    if (source.main) {
+      ma_sound_set_fade_in_milliseconds(&source.main->sound, 1.0f, 1.0f, 0);
+      Apply(source, *source.main);
+    }
+    for (auto& shot : source.one_shots) Apply(source, *shot);
   }
 
   void FadeVolume(AudioSourceId id, float target_volume,
                   float duration_seconds) override {
     auto it = sources_.find(id);
     if (it == sources_.end()) return;
+    Source& source = *it->second;
     const float clamped = std::max(0.0f, target_volume);
-    const float start_vol = it->second->mute ? 0.0f : it->second->volume;
-    it->second->volume = clamped;
-    if (!it->second->main) return;
-    const ma_uint64 ms =
-        static_cast<ma_uint64>(std::max(0.0f, duration_seconds) * 1000.0f);
+    const float dur = std::max(0.0f, duration_seconds);
+    const ma_uint64 ms = static_cast<ma_uint64>(dur * 1000.0f);
+    const float start_vol = CurrentVolume(source);
     if (ms == 0) {
-      ma_sound_set_volume(&it->second->main->sound,
-                          it->second->mute ? 0.0f : clamped);
-    } else {
-      ma_sound_set_fade_in_milliseconds(&it->second->main->sound, start_vol,
-                                        it->second->mute ? 0.0f : clamped, ms);
+      source.fading = false;
+      source.volume = clamped;
+      if (source.main) {
+        ma_sound_set_fade_in_milliseconds(&source.main->sound, 1.0f, 1.0f, 0);
+        Apply(source, *source.main);
+      }
+      for (auto& shot : source.one_shots) Apply(source, *shot);
+      return;
+    }
+    source.fading = true;
+    source.fade_start = start_vol;
+    source.fade_target = clamped;
+    source.fade_duration = dur;
+    source.fade_elapsed = 0.0f;
+    if (source.main) {
+      ma_sound_set_volume(&source.main->sound, source.mute ? 0.0f : 1.0f);
+      ma_sound_set_fade_in_milliseconds(&source.main->sound, start_vol, clamped,
+                                        ms);
     }
   }
 
@@ -357,8 +393,10 @@ class MiniaudioBackend final : public IAudioBackend {
   void SetMute(AudioSourceId id, bool mute) override {
     auto it = sources_.find(id);
     if (it == sources_.end()) return;
-    it->second->mute = mute;
-    if (it->second->main) Apply(*it->second, *it->second->main);
+    Source& source = *it->second;
+    source.mute = mute;
+    if (source.main) Apply(source, *source.main);
+    for (auto& shot : source.one_shots) Apply(source, *shot);
   }
 
   void SetSpatialConfig(AudioSourceId id,
@@ -447,9 +485,10 @@ class MiniaudioBackend final : public IAudioBackend {
   void SetListenerCone(float inner_deg, float outer_deg,
                        float outer_gain) override {
     if (!engine_) return;
-    const float inner = std::clamp(inner_deg, 0.0f, 360.0f) * kDegToRad;
-    const float outer = std::clamp(outer_deg, inner_deg, 360.0f) * kDegToRad;
-    ma_engine_listener_set_cone(&engine_->engine, 0, inner, outer,
+    const float inner = std::clamp(inner_deg, 0.0f, 360.0f);
+    const float outer = std::clamp(outer_deg, inner, 360.0f);
+    ma_engine_listener_set_cone(&engine_->engine, 0, inner * kDegToRad,
+                                outer * kDegToRad,
                                 std::clamp(outer_gain, 0.0f, 1.0f));
   }
 
@@ -595,8 +634,22 @@ class MiniaudioBackend final : public IAudioBackend {
     }
   }
 
-  void Update(float) override {
+  void Update(float dt) override {
+    const float safe_dt = (std::isfinite(dt) && dt > 0.0f) ? dt : 0.0f;
     for (auto& [id, source] : sources_) {
+      if (source->fading && safe_dt > 0.0f) {
+        source->fade_elapsed += safe_dt;
+        if (source->fade_elapsed >= source->fade_duration) {
+          source->fading = false;
+          source->volume = source->fade_target;
+          if (source->main) {
+            ma_sound_set_fade_in_milliseconds(&source->main->sound, 1.0f, 1.0f,
+                                              0);
+            Apply(*source, *source->main);
+          }
+          for (auto& shot : source->one_shots) Apply(*source, *shot);
+        }
+      }
       for (auto it = source->one_shots.begin();
            it != source->one_shots.end();) {
         if (ma_sound_at_end(&(*it)->sound) ||
@@ -658,6 +711,7 @@ class MiniaudioBackend final : public IAudioBackend {
 
   struct Sound {
     ma_sound sound;
+    float volume_scale = 1.0f;
   };
 
   struct Source {
@@ -667,6 +721,11 @@ class MiniaudioBackend final : public IAudioBackend {
     std::unique_ptr<Sound> main;
     std::list<std::unique_ptr<Sound>> one_shots;
     float volume = 1.0f;
+    bool fading = false;
+    float fade_start = 1.0f;
+    float fade_target = 1.0f;
+    float fade_duration = 0.0f;
+    float fade_elapsed = 0.0f;
     float pitch = 1.0f;
     bool loop = false;
     bool mute = false;
@@ -675,6 +734,14 @@ class MiniaudioBackend final : public IAudioBackend {
     glm::vec3 direction{0.0f, 0.0f, -1.0f};
     glm::vec3 velocity{0.0f};
   };
+
+  static float CurrentVolume(const Source& source) {
+    if (!source.fading) return source.volume;
+    if (source.fade_duration <= 1e-6f) return source.fade_target;
+    const float t =
+        std::clamp(source.fade_elapsed / source.fade_duration, 0.0f, 1.0f);
+    return source.fade_start + (source.fade_target - source.fade_start) * t;
+  }
 
   void Shutdown() {
     for (auto& [id, source] : sources_) {
@@ -728,7 +795,14 @@ class MiniaudioBackend final : public IAudioBackend {
   }
 
   void Apply(Source& source, Sound& sound) const {
-    ma_sound_set_volume(&sound.sound, source.mute ? 0.0f : source.volume);
+    const bool is_main = (&sound == source.main.get());
+    if (is_main && source.fading) {
+      ma_sound_set_volume(&sound.sound, source.mute ? 0.0f : 1.0f);
+    } else {
+      ma_sound_set_volume(
+          &sound.sound,
+          source.mute ? 0.0f : CurrentVolume(source) * sound.volume_scale);
+    }
     ma_sound_set_pitch(&sound.sound, std::max(source.pitch, 0.01f));
     const float blend = std::clamp(source.spatial.spatial_blend, 0.0f, 1.0f);
     const bool spatial = blend > 0.001f;

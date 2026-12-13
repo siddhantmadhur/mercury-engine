@@ -331,6 +331,7 @@ void Application::StepFrame() {
 #else
       glfwWaitEventsTimeout(0.05);
 #endif
+      Profiler::EndFrame();
       return;
     }
   }

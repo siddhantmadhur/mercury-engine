@@ -6,12 +6,28 @@
 
 package discovery
 
-import "os"
+import (
+	"errors"
+
+	"golang.org/x/sys/windows"
+)
+
+// Win32 STILL_ACTIVE exit status returned by GetExitCodeProcess while running.
+const stillActive uint32 = 259
 
 func isProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	_, err := os.FindProcess(pid)
-	return err == nil
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(h)
+
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(h, &exitCode); err != nil {
+		return false
+	}
+	return exitCode == stillActive
 }

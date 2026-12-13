@@ -205,6 +205,7 @@ class AnimatorWindow {
   std::vector<Snapshot> redo_;
   Snapshot last_committed_;
   bool edit_open_ = false;
+  bool edit_dirty_ = false;
   uint64_t state_revision_ = 1;
 };
 

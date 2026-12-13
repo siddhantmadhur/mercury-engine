@@ -326,3 +326,42 @@ func TestStreamConsoleAndPlayLogs(t *testing.T) {
 		// Cancellation expected.
 	}
 }
+
+func TestInvokeToolErrorPropagation(t *testing.T) {
+	host := &mockHost{
+		handler: func(tool, args string, replyCh chan<- Reply) {
+			switch tool {
+			case "find_nodes":
+				close(replyCh)
+			case "get_node":
+				// Never replies; caller cancels context.
+			}
+		},
+	}
+
+	srv, err := Start(Config{
+		Token:               "tok",
+		ToolTimeoutOverride: 5 * time.Second,
+	}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	client := dialTestServer(t, srv.Endpoint())
+
+	// Closed reply channel propagates Unavailable gRPC error instead of swallowing it.
+	if _, err := client.InvokeTool(authCtx("tok"), &rpcv1.InvokeToolRequest{Tool: "find_nodes", ArgsJson: "{}"}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected Unavailable when reply channel closes, got %v", err)
+	}
+
+	// Canceled caller context propagates Canceled gRPC error.
+	ctx, cancel := context.WithCancel(authCtx("tok"))
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := client.InvokeTool(ctx, &rpcv1.InvokeToolRequest{Tool: "get_node", ArgsJson: "{}"}); status.Code(err) != codes.Canceled {
+		t.Fatalf("expected Canceled when caller cancels context, got %v", err)
+	}
+}

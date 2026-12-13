@@ -703,7 +703,7 @@ Map Map::ExtractSubtreeAsPrefab(const MapNode& source) {
     for (auto& child : n.children) {
       // Stop clearing nested prefab children if this child is itself a nested
       // prefab instance root (its children belong to that nested prefab).
-      if (!n.prefab.empty()) continue;
+      if (!child->prefab.empty()) continue;
       clean(*child, false);
     }
   };
@@ -813,6 +813,7 @@ bool Map::RemoveNode(MapNode* node) {
 
 MapNode* Map::DuplicateNode(MapNode* node) {
   if (!node || !node->parent) return nullptr;
+  const std::string old_path = node->GetPath();
   auto copy = CloneNode(*node, node->parent);
   AssignUids(*copy);
   copy->name = UniqueChildName(node->parent, node->name);
@@ -820,6 +821,28 @@ MapNode* Map::DuplicateNode(MapNode* node) {
   auto& siblings = node->parent->children;
   siblings.insert(siblings.begin() + node->IndexInParent() + 1,
                   std::move(copy));
+  const std::string new_path = raw->GetPath();
+  if (!old_path.empty() && old_path != "." && old_path != new_path) {
+    auto rewrite = [&](mtext::Variant& value) {
+      auto path = value.Get<mtext::NodePath>();
+      if (!path) return;
+      if (path->path == old_path) {
+        path->path = new_path;
+      } else if (path->path.starts_with(old_path + "/")) {
+        path->path = new_path + path->path.substr(old_path.size());
+      }
+    };
+    std::function<void(MapNode&)> walk = [&](MapNode& n) {
+      for (auto& component : n.components) {
+        ForEachValue(component.properties, rewrite);
+      }
+      for (auto& component : n.prefab_base) {
+        ForEachValue(component.properties, rewrite);
+      }
+      for (auto& child : n.children) walk(*child);
+    };
+    walk(*raw);
+  }
   return raw;
 }
 

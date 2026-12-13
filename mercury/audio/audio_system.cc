@@ -385,6 +385,7 @@ bool AudioSystem::TransitionToSnapshot(std::string_view name,
   if (duration_seconds <= 1e-4f) {
     active_blend_.reset();
     for (const auto& [bus_name, bt] : target.buses) {
+      if (bt.set_volume) bus_fades_.erase(bus_name);
       if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
       AudioBusState& b = EnsureBusRecord(bus_name);
       if (bt.set_volume) b.volume = std::max(0.0f, bt.volume);
@@ -401,7 +402,8 @@ bool AudioSystem::TransitionToSnapshot(std::string_view name,
   blend->target_name = active_snapshot_;
   blend->duration = duration_seconds;
   blend->target = target;
-  for (const auto& [bus_name, _] : target.buses) {
+  for (const auto& [bus_name, bt] : target.buses) {
+    if (bt.set_volume) bus_fades_.erase(bus_name);
     if (!buses_.contains(bus_name)) CreateBus(bus_name, "Master");
     blend->start_states[bus_name] = EnsureBusRecord(bus_name);
   }

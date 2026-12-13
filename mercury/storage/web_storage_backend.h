@@ -63,7 +63,7 @@ class WebUserStorageBackend : public UserStorageBackend {
   std::string mount_point_;
   bool ready_ = false;
   bool persistent_ = false;
-  std::vector<std::function<void()>> ready_queue_;
+  std::vector<std::function<void(bool)>> ready_queue_;
   std::vector<std::pair<int, std::function<void(StorageStatus)>>>
       flush_waiters_;
 };

@@ -1700,8 +1700,13 @@ void VcsPanel::RebuildUi() {
           const bool valid =
               b->GetProject() &&
               !VcsResolveProjectFile(b->GetProject()->GetRoot(), p).empty();
-          b->LockPaths({p}, true, false);
-          if (valid) lock_path_ctrl_->Clear();
+          if (valid) {
+            b->LockPaths({p}, true, false);
+            lock_path_ctrl_->Clear();
+          } else {
+            wxMessageBox("Lock path must be inside the current project.",
+                         "Invalid Lock Path", wxOK | wxICON_WARNING, this);
+          }
         }
       }
     });
@@ -2016,6 +2021,7 @@ void VcsPanel::RebuildUi() {
             if (wxTheClipboard->Open()) {
               wxTheClipboard->SetData(
                   new wxTextDataObject(wxString::FromUTF8(rev.id)));
+              wxTheClipboard->Flush();
               wxTheClipboard->Close();
             }
             break;

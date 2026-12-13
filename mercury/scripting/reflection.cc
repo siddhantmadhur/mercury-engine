@@ -422,6 +422,7 @@ Reflector& Reflector::Property(
   } else if (mode_ == Mode::kSet && set) {
     set(*in_);
     found_ = true;
+    applied_ = true;
   }
   return *this;
 }

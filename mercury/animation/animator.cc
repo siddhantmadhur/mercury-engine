@@ -300,7 +300,8 @@ void AnimatorRuntime::SampleState(const AnimatorState& state,
   std::vector<float> weights;
   StateWeights(state, weights);
   for (size_t i = 0; i < state.motions.size(); i++) {
-    sample(state.motions[i].clip, 1.0f, weights[i] * weight);
+    sample(state.motions[i].clip, state.motions[i].time_scale,
+           weights[i] * weight);
   }
 }
 
@@ -425,7 +426,10 @@ void AnimatorRuntime::Update(float dt, std::vector<glm::mat4>& locals) {
       const float w = layer_pose_.weight[n];
       if (w <= 1e-6f) continue;
       const glm::vec3 position = layer_pose_.position[n] / w;
-      const glm::quat rotation = glm::normalize(layer_pose_.rotation[n]);
+      const float q_len = glm::length(layer_pose_.rotation[n]);
+      const glm::quat rotation =
+          q_len > 1e-6f ? (layer_pose_.rotation[n] / q_len)
+                        : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
       const glm::vec3 scale = layer_pose_.scale[n] / w;
       if (final_pose_.weight[n] <= 0.0f || layer_weight >= 1.0f) {
         final_pose_.position[n] = position;
@@ -462,10 +466,13 @@ void AnimatorRuntime::Update(float dt, std::vector<glm::mat4>& locals) {
     if (hold_root_ && static_cast<int>(n) == root_motion_node_ &&
         rest.parent >= 0) {
       const glm::mat3 parent = glm::mat3(model_->BindGlobals()[rest.parent]);
-      glm::vec3 delta = parent * (position - rest.position);
-      delta.x = 0.0f;
-      delta.z = 0.0f;
-      position = rest.position + glm::inverse(parent) * delta;
+      const float det = glm::determinant(parent);
+      if (std::abs(det) > 1e-6f) {
+        glm::vec3 delta = parent * (position - rest.position);
+        delta.x = 0.0f;
+        delta.z = 0.0f;
+        position = rest.position + glm::inverse(parent) * delta;
+      }
     }
     locals[n] = glm::translate(glm::mat4(1.0f), position) *
                 glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);

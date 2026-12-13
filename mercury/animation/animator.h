@@ -102,7 +102,6 @@ class AnimatorRuntime {
   std::map<std::string, ParameterValue, std::less<>> parameters_;
   std::vector<LayerState> layers_;
   std::map<std::string, const AnimationClip*, std::less<>> clips_;
-  std::map<const AnimationClip*, std::vector<int>> channel_nodes_;
   int root_motion_node_ = -1;
   bool hold_root_ = true;
   Pose layer_pose_;

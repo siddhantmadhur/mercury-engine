@@ -476,9 +476,9 @@ std::unique_ptr<aiScene> JoinScenes(
   joined->mRootNode->mName.Set(file_name);
   if (!scenes.empty() && scenes[0]) joined->mFlags = scenes[0]->mFlags;
 
-  std::vector<aiNode*> children;
-  std::vector<aiMesh*> meshes;
-  std::vector<aiMaterial*> materials;
+  std::vector<std::unique_ptr<aiNode>> children;
+  std::vector<std::unique_ptr<aiMesh>> meshes;
+  std::vector<std::unique_ptr<aiMaterial>> materials;
   std::unordered_map<std::string, unsigned> material_index;
   std::unordered_map<std::string, aiNode*>
       node_by_name;  // the first of each name
@@ -490,9 +490,10 @@ std::unique_ptr<aiScene> JoinScenes(
     std::vector<unsigned> remap(scene->mNumMaterials, 0);
     for (unsigned m = 0; m < scene->mNumMaterials; m++) {
       const std::string name = MaterialName(scene->mMaterials[m]);
-      auto [it, added] = material_index.try_emplace(name, materials.size());
+      auto [it, added] =
+          material_index.try_emplace(name, static_cast<unsigned>(materials.size()));
       if (added) {
-        materials.push_back(scene->mMaterials[m]);
+        materials.emplace_back(scene->mMaterials[m]);
         scene->mMaterials[m] = nullptr;
       }
       remap[m] = it->second;
@@ -500,17 +501,18 @@ std::unique_ptr<aiScene> JoinScenes(
     const unsigned mesh_base = static_cast<unsigned>(meshes.size());
     for (unsigned i = 0; i < scene->mNumMeshes; i++) {
       aiMesh* mesh = scene->mMeshes[i];
-      if (mesh->mMaterialIndex >= remap.size()) return nullptr;
+      if (!mesh || mesh->mMaterialIndex >= remap.size()) return nullptr;
       mesh->mMaterialIndex = remap[mesh->mMaterialIndex];
-      meshes.push_back(mesh);
+      meshes.emplace_back(mesh);
       scene->mMeshes[i] = nullptr;
     }
     aiNode* root = scene->mRootNode;
     if (root->mNumMeshes != 0) return nullptr;
     for (unsigned i = 0; i < root->mNumChildren; i++) {
-      aiNode* child = root->mChildren[i];
-      OffsetMeshIndices(child, mesh_base);
+      std::unique_ptr<aiNode> child(root->mChildren[i]);
       root->mChildren[i] = nullptr;
+      if (!child) continue;
+      OffsetMeshIndices(child.get(), mesh_base);
       // An "o" line naming an object that exists goes on with that object.
       if (auto name = named[piece].find(child->mName.C_Str());
           name != named[piece].end()) {
@@ -518,49 +520,55 @@ std::unique_ptr<aiScene> JoinScenes(
         if (auto it = node_by_name.find(child->mName.C_Str());
             it != node_by_name.end()) {
           AppendMeshes(*it->second, *child);
-          delete child;
           continue;
         }
       }
-      node_by_name.try_emplace(child->mName.C_Str(), child);
+      node_by_name.try_emplace(child->mName.C_Str(), child.get());
       child->mParent = joined->mRootNode;
-      children.push_back(child);
+      children.push_back(std::move(child));
     }
   }
 
   // Assimp lists the meshes object by object, so an object that continues
   // in a later piece keeps all its meshes together.
   {
-    std::vector<aiMesh*> ordered;
+    std::vector<std::unique_ptr<aiMesh>> ordered;
     ordered.reserve(meshes.size());
-    for (aiNode* child : children) {
+    for (const auto& child : children) {
       for (unsigned i = 0; i < child->mNumMeshes; i++) {
         const unsigned old_index = child->mMeshes[i];
         if (old_index >= meshes.size()) return nullptr;
         child->mMeshes[i] = static_cast<unsigned>(ordered.size());
-        ordered.push_back(meshes[old_index]);
-        meshes[old_index] = nullptr;
+        ordered.push_back(std::move(meshes[old_index]));
       }
     }
-    for (aiMesh* mesh : meshes) {
-      if (mesh) ordered.push_back(mesh);
+    for (auto& mesh : meshes) {
+      if (mesh) ordered.push_back(std::move(mesh));
     }
     meshes = std::move(ordered);
   }
 
   aiNode* root = joined->mRootNode;
   root->mNumChildren = static_cast<unsigned>(children.size());
-  root->mChildren = new aiNode*[children.size()];
-  std::copy(children.begin(), children.end(), root->mChildren);
+  if (!children.empty()) {
+    root->mChildren = new aiNode*[children.size()];
+    for (size_t i = 0; i < children.size(); i++) {
+      root->mChildren[i] = children[i].release();
+    }
+  }
   joined->mNumMeshes = static_cast<unsigned>(meshes.size());
   if (!meshes.empty()) {
     joined->mMeshes = new aiMesh*[meshes.size()];
-    std::copy(meshes.begin(), meshes.end(), joined->mMeshes);
+    for (size_t i = 0; i < meshes.size(); i++) {
+      joined->mMeshes[i] = meshes[i].release();
+    }
   }
   joined->mNumMaterials = static_cast<unsigned>(materials.size());
   if (!materials.empty()) {
     joined->mMaterials = new aiMaterial*[materials.size()];
-    std::copy(materials.begin(), materials.end(), joined->mMaterials);
+    for (size_t i = 0; i < materials.size(); i++) {
+      joined->mMaterials[i] = materials[i].release();
+    }
   }
   return joined;
 }

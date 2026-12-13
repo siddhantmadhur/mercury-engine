@@ -543,17 +543,33 @@
       // Resume WebAudio contexts on the first user gesture so autoplay-blocked
       // browsers start play_on_awake audio immediately upon interaction.
       (function setupWebAudioUnlock() {
+        const cleanup = () => {
+          window.removeEventListener('pointerdown', unlock);
+          window.removeEventListener('keydown', unlock);
+        };
         const unlock = () => {
-          const ctxs = [];
-          if (window.miniaudio && window.miniaudio.devices) {
-            for (const dev of Object.values(window.miniaudio.devices)) {
-              if (dev && dev.webaudio && dev.webaudio.state === 'suspended') {
-                ctxs.push(dev.webaudio);
-              }
-            }
+          const devices = window.miniaudio && window.miniaudio.devices
+            ? Object.values(window.miniaudio.devices)
+            : [];
+          if (devices.length === 0) return;
+          const pending = [];
+          for (const dev of devices) {
+            const ctx = dev && dev.webaudio;
+            if (!ctx || ctx.state !== 'suspended') continue;
+            try {
+              const p = ctx.resume();
+              if (p && typeof p.then === 'function') pending.push(p);
+            } catch (_) {}
           }
-          for (const ctx of ctxs) {
-            try { ctx.resume(); } catch (_) {}
+          if (pending.length > 0) {
+            Promise.allSettled(pending).then(() => {
+              const stillSuspended = devices.some(
+                (dev) => dev && dev.webaudio && dev.webaudio.state === 'suspended'
+              );
+              if (!stillSuspended) cleanup();
+            });
+          } else if (devices.some((dev) => dev && dev.webaudio && dev.webaudio.state === 'running')) {
+            cleanup();
           }
         };
         window.addEventListener('pointerdown', unlock, { passive: true });

@@ -4,6 +4,7 @@
 
 #include "binding.h"
 
+#include <charconv>
 #include <cmath>
 #include <format>
 
@@ -22,6 +23,45 @@ std::string FormatNumber(double v) {
   while (!s.empty() && s.back() == '0') s.pop_back();
   if (!s.empty() && s.back() == '.') s.pop_back();
   return s;
+}
+
+std::string_view TrimAsciiSpace(std::string_view text) {
+  while (!text.empty() &&
+         (text.front() == ' ' || text.front() == '\t' ||
+          text.front() == '\r' || text.front() == '\n')) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() &&
+         (text.back() == ' ' || text.back() == '\t' ||
+          text.back() == '\r' || text.back() == '\n')) {
+    text.remove_suffix(1);
+  }
+  return text;
+}
+
+bool ParseFiniteDouble(std::string_view text, double& out) {
+  text = TrimAsciiSpace(text);
+  if (text.starts_with('+')) {
+    text.remove_prefix(1);
+    if (text.empty() || text.front() == '-') return false;
+  }
+  if (text.empty()) return false;
+  auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), out);
+  return ec == std::errc{} && ptr == text.data() + text.size() &&
+         std::isfinite(out);
+}
+
+bool ParseStrictInt64(std::string_view text, int64_t& out) {
+  text = TrimAsciiSpace(text);
+  if (text.starts_with('+')) {
+    text.remove_prefix(1);
+    if (text.empty() || text.front() == '-') return false;
+  }
+  if (text.empty()) return false;
+  auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), out, 10);
+  return ec == std::errc{} && ptr == text.data() + text.size();
 }
 
 }  // namespace
@@ -80,25 +120,23 @@ std::string VariantToString(const mtext::Variant& value) {
 }
 
 std::optional<double> VariantToFloat(const mtext::Variant& value) {
-  if (auto f = value.ToFloat()) return f;
+  if (auto f = value.ToFloat(); f && std::isfinite(*f)) return f;
   if (auto b = value.Get<bool>()) return *b ? 1.0 : 0.0;
   if (auto s = value.Get<std::string>()) {
-    char* end = nullptr;
-    const double d = std::strtod(s->c_str(), &end);
-    if (end != s->c_str()) return d;
+    double d = 0.0;
+    if (ParseFiniteDouble(*s, d)) return d;
   }
   return std::nullopt;
 }
 
 std::optional<int64_t> VariantToInt(const mtext::Variant& value) {
-  if (auto f = value.Get<double>())
+  if (auto f = value.Get<double>(); f && std::isfinite(*f))
     return static_cast<int64_t>(std::llround(*f));
   if (auto i = value.ToInt()) return i;
   if (auto b = value.Get<bool>()) return *b ? 1 : 0;
   if (auto s = value.Get<std::string>()) {
-    char* end = nullptr;
-    const long long i = std::strtoll(s->c_str(), &end, 10);
-    if (end != s->c_str()) return i;
+    int64_t i = 0;
+    if (ParseStrictInt64(*s, i)) return i;
   }
   return std::nullopt;
 }
@@ -160,7 +198,7 @@ bool ReflectedDataSource::SetValue(std::string_view path,
   if (!Alive() || !reflect_) return false;
   auto reflector = Reflector::Set(path, value);
   reflect_(reflector);
-  return reflector.Found();
+  return reflector.Applied();
 }
 
 // ---------------------------------------------------------------- Update ---

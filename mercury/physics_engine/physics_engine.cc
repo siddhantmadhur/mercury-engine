@@ -172,28 +172,26 @@ PhysicsEngine::JoltGlobalsGuard::~JoltGlobalsGuard() {
 PhysicsEngine::PhysicsEngine(PObjectManager& object_manager)
     : object_manager_(object_manager) {
   PDebug::info("Created physics engine...");
-  temp_allocator_ = new JPH::TempAllocatorImpl(10 * 1024 * 1024);  // 10MB
+  temp_allocator_ = std::make_unique<JPH::TempAllocatorImpl>(10 * 1024 * 1024);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  job_system_thread_pool_ =
+      std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+#else
   // Jolt takes the number of worker threads, so a machine that reports zero
   // cores must not turn into a huge unsigned underflow.
   const JPH::uint worker_threads =
       std::max<JPH::uint>(1, JPH::thread::hardware_concurrency()) - 1;
-  job_system_thread_pool_ = new JPH::JobSystemThreadPool(
+  job_system_thread_pool_ = std::make_unique<JPH::JobSystemThreadPool>(
       JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, worker_threads);
+#endif
 }
 PhysicsEngine::~PhysicsEngine() {
   PDebug::info("Deleting physics engine...");
   characters_.clear();
   if (contact_listener_) {
     physics_system_.SetContactListener(nullptr);
-    delete contact_listener_;
-    contact_listener_ = nullptr;
-  }
-  if (job_system_thread_pool_) {
-    delete job_system_thread_pool_;
-  }
-  if (temp_allocator_) {
-    delete temp_allocator_;
+    contact_listener_.reset();
   }
 }
 
@@ -209,8 +207,8 @@ void PhysicsEngine::Initialize() {
                        object_vs_broad_phase_layer_filter_impl_,
                        object_layer_pair_filter_impl_);
 
-  contact_listener_ = new PhysicsContactListener(this);
-  physics_system_.SetContactListener(contact_listener_);
+  contact_listener_ = std::make_unique<PhysicsContactListener>(this);
+  physics_system_.SetContactListener(contact_listener_.get());
   physics_system_.SetGravity(JPH::Vec3Arg{0.0, -98.0, 0.0});
   PDebug::info("Initialized Jolt Physics System");
 }
@@ -470,13 +468,13 @@ void PhysicsEngine::SynchronizePObjects() {
     auto jolt_id = pair.second;
     auto transform = object_manager_.GetProperty<Transform>(entity_id);
     if (transform) {
-      auto transformations = transform->GetTransformations();
-      auto jolt_id = entity_bodies_ref_[entity_id];
+      const auto& transformations = transform->GetTransformations();
 
       for (auto transform_type : transformations) {
         switch (transform_type) {
           case kTransformLinearVelocity: {
             auto vel = transform->GetVelocity();
+            if (!IsFiniteVec(vel)) break;
             body_interface.SetLinearVelocity(jolt_id,
                                              JPH::Vec3(vel.x, vel.y, vel.z));
             break;
@@ -535,7 +533,8 @@ void PhysicsEngine::Compute(int steps) {
     MERCURY_PROFILE_SCOPE_CAT("jolt_update", "physics");
     for (int i = 0; i < steps; i++) {
       in_step_ = true;
-      physics_system_.Update(step, 1, temp_allocator_, job_system_thread_pool_);
+      physics_system_.Update(step, 1, temp_allocator_.get(),
+                             job_system_thread_pool_.get());
       in_step_ = false;
     }
   }
@@ -685,12 +684,10 @@ kEntityId PhysicsEngine::Get(JPH::BodyID jolt_id) {
   return entt::null;
 }
 bool PhysicsEngine::IsRegistered(kEntityId id) {
-  if (this->entity_bodies_ref_.contains(id)) {
-    auto jolt_id = this->entity_bodies_ref_[id];
-    return this->jolt_bodies_ref_[jolt_id] != entt::null;
-  } else {
-    return false;
-  }
+  auto it = entity_bodies_ref_.find(id);
+  if (it == entity_bodies_ref_.end()) return false;
+  auto jolt_it = jolt_bodies_ref_.find(it->second);
+  return jolt_it != jolt_bodies_ref_.end() && jolt_it->second != entt::null;
 }
 
 template <>
@@ -1160,7 +1157,6 @@ std::vector<RaycastHit> PhysicsEngine::RaycastAll(glm::vec3 origin,
                                                 {}, filter);
   collector.Sort();
 
-  std::set<kEntityId> seen;
   for (const auto& hit : collector.mHits) {
     const kEntityId entity = Get(hit.mBodyID);
     RaycastHit result;
@@ -1390,10 +1386,16 @@ JPH::Ref<JPH::Shape> CharacterShape(float height, float radius,
     capsule = new JPH::CapsuleShape(half_height, radius);
   }
   if (glm::length(center) < 1e-6f) return capsule;
-  return JPH::RotatedTranslatedShapeSettings(ToJoltVec(center),
-                                             JPH::Quat::sIdentity(), capsule)
-      .Create()
-      .Get();
+  JPH::ShapeSettings::ShapeResult result =
+      JPH::RotatedTranslatedShapeSettings(ToJoltVec(center),
+                                            JPH::Quat::sIdentity(), capsule)
+          .Create();
+  if (result.HasError()) {
+    PDebug::error("Physics: could not create character shape: {}",
+                  result.GetError().c_str());
+    return nullptr;
+  }
+  return result.Get();
 }
 
 // Characters collide with solid bodies but not with their own inner body.
@@ -1435,10 +1437,13 @@ bool PhysicsEngine::CreateCharacter(kEntityId self, const CharacterDesc& desc,
   if (!transform) return false;
   RemoveCharacter(self);
 
+  JPH::Ref<JPH::Shape> shape =
+      CharacterShape(desc.height, desc.radius, desc.center);
+  if (!shape) return false;
   JPH::Ref<JPH::CharacterVirtualSettings> settings =
       new JPH::CharacterVirtualSettings();
-  settings->mShape = CharacterShape(desc.height, desc.radius, desc.center);
-  settings->mInnerBodyShape = settings->mShape;
+  settings->mShape = shape;
+  settings->mInnerBodyShape = shape;
   settings->mInnerBodyLayer = desc.collide_with_characters
                                   ? Layers::CHARACTER
                                   : Layers::GHOST_CHARACTER;
@@ -1559,15 +1564,16 @@ bool PhysicsEngine::SetCharacterShape(kEntityId self, float height,
   auto it = characters_.find(self);
   if (it == characters_.end()) return false;
   JPH::Ref<JPH::Shape> shape = CharacterShape(height, radius, center);
+  if (!shape) return false;
   CharacterBodyFilter body_filter(it->second.character->GetInnerBodyID());
   const JPH::BroadPhaseLayerFilter broad_phase_filter;
   const JPH::ObjectLayerFilter layer_filter;
   const JPH::ShapeFilter shape_filter;
-  // Unity resizes a CharacterController unconditionally; the caller checks
-  // for room first (as PlayerMotor does with a raycast).
-  it->second.character->SetShape(shape, FLT_MAX, broad_phase_filter,
-                                 layer_filter, body_filter, shape_filter,
-                                 *temp_allocator_);
+  if (!it->second.character->SetShape(shape, FLT_MAX, broad_phase_filter,
+                                      layer_filter, body_filter, shape_filter,
+                                      *temp_allocator_)) {
+    return false;
+  }
   it->second.character->SetInnerBodyShape(shape);
   it->second.desc.height = height;
   it->second.desc.radius = radius;

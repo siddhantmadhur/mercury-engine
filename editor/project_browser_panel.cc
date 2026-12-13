@@ -326,7 +326,8 @@ void ProjectBrowserPanel::RefreshAll(bool force_tree) {
     current_dir_ = last_project_root_;
     last_signature_ = ComputeDirSignature(last_project_root_);
   }
-  if (current_dir_.empty() || !fs::exists(current_dir_)) {
+  std::error_code ec;
+  if (current_dir_.empty() || !fs::exists(current_dir_, ec)) {
     current_dir_ = project->GetRoot();
   }
   path_label_->SetLabel(wxString::FromUTF8(project->ToResPath(current_dir_)));
@@ -730,6 +731,7 @@ void ProjectBrowserPanel::ShowFileContextMenu(const fs::path& file,
     if (wxTheClipboard->Open()) {
       wxTheClipboard->SetData(
           new wxTextDataObject(wxString::FromUTF8(res_path)));
+      wxTheClipboard->Flush();
       wxTheClipboard->Close();
     }
   });

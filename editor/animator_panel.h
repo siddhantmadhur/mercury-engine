@@ -113,7 +113,8 @@ class AnimatorPanel : public wxPanel {
   void RefreshModelSettings();
   void RefreshInspector();
   void RefreshWarningsBar();
-  void ScheduleInspectorRefresh();
+  void BeginDragEdit();
+  void EndDragEdit();
   void OnCharHook(wxKeyEvent& evt);
 
   EditorScene& scene_;
@@ -126,7 +127,7 @@ class AnimatorPanel : public wxPanel {
   int last_layer_ = -1;
   std::vector<std::string> manim_files_;
   bool syncing_ = false;
-  bool inspector_refresh_pending_ = false;
+  bool dragging_ = false;
 
   // Top bar
   wxChoice* file_choice_ = nullptr;
@@ -172,6 +173,7 @@ class AnimatorFrame : public wxFrame {
   void ClearOnClosed() { on_closed_ = nullptr; }
 
  private:
+  EditorScene& scene_;
   AnimatorPanel* panel_ = nullptr;
   std::function<void()> on_closed_;
   bool last_dirty_ = false;

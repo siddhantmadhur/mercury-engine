@@ -349,6 +349,24 @@ const DATA = {payload_json};
 const CAT_COLORS = {json.dumps(CATEGORY_COLORS)};
 const tip = document.getElementById('tooltip');
 let searchQuery = '';
+const flameCharts = [];
+
+function escHtml(s) {{
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}}
+
+document.getElementById('resetZoom').addEventListener('click', () => {{
+  for (const chart of flameCharts) chart.reset();
+}});
+document.getElementById('search').addEventListener('input', (e) => {{
+  searchQuery = e.target.value.trim().toLowerCase();
+  for (const chart of flameCharts) chart.render();
+}});
 
 function hashColor(name, cat) {{
   if (cat && CAT_COLORS[cat]) return CAT_COLORS[cat];
@@ -424,8 +442,10 @@ function drawFlameCanvas(canvas, items, total, unitLabel, bottomUp) {{
     const hit = renderedRects.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
     if (hit) {{ viewStart = hit.r.x0; viewEnd = hit.r.x1; render(); }}
   }});
-  document.getElementById('resetZoom').addEventListener('click', () => {{ viewStart = 0; viewEnd = total; render(); }});
-  document.getElementById('search').addEventListener('input', (e) => {{ searchQuery = e.target.value.trim().toLowerCase(); render(); }});
+  flameCharts.push({{
+    reset: () => {{ viewStart = 0; viewEnd = total; render(); }},
+    render,
+  }});
   render();
 }}
 
@@ -447,14 +467,14 @@ if (DATA.bench) {{
   ];
   const cardEl = document.createElement('div');
   cardEl.className = 'cards';
-  cardEl.innerHTML = cards.map(([l,v]) => `<div class="card"><div class="label">${{l}}</div><div class="val">${{v}}</div></div>`).join('');
+  cardEl.innerHTML = cards.map(([l,v]) => `<div class="card"><div class="label">${{escHtml(l)}}</div><div class="val">${{escHtml(v)}}</div></div>`).join('');
   app.appendChild(cardEl);
 
   for (const key of ['slowest_frame', 'latest_frame']) {{
     const fr = b[key];
     if (!fr || !fr.spans || !fr.spans.length) continue;
     const p = document.createElement('div'); p.className = 'panel';
-    p.innerHTML = `<h2>Engine Span Flamegraph — ${{key.replace('_',' ')}} (Frame #${{fr.frame_index}}, ${{fr.total_ms.toFixed(3)}} ms) — click any bar to zoom</h2><canvas></canvas>`;
+    p.innerHTML = `<h2>Engine Span Flamegraph — ${{escHtml(key.replace('_',' '))}} (Frame #${{escHtml(fr.frame_index)}}, ${{escHtml(fr.total_ms.toFixed(3))}} ms) — click any bar to zoom</h2><canvas></canvas>`;
     app.appendChild(p);
     let total = Math.max(fr.total_ms * 1000, 1);
     for (const s of fr.spans) total = Math.max(total, s.start_us + s.duration_us);
@@ -470,7 +490,7 @@ if (DATA.bench) {{
   const maxAvg = Math.max(...rows.map(r => r[2]), 0.001);
   const tp = document.createElement('div'); tp.className = 'panel';
   tp.innerHTML = `<h2>Per-Scope Timings</h2><table><thead><tr><th>Kind</th><th>Scope</th><th class="num">Avg ms</th><th class="num">Max ms</th><th>Share</th></tr></thead><tbody>` +
-    rows.map(([kind,name,avg,mx]) => `<tr><td>${{kind}}</td><td>${{name}}</td><td class="num">${{avg.toFixed(3)}}</td><td class="num">${{mx.toFixed(3)}}</td><td><span class="bar-bg"><span class="bar-fg" style="width:${{Math.min(100,100*avg/maxAvg).toFixed(1)}}%;background:${{kind==='gpu'?'#e85d75':'#4f8ef7'}}"></span></span></td></tr>`).join('') +
+    rows.map(([kind,name,avg,mx]) => `<tr><td>${{escHtml(kind)}}</td><td>${{escHtml(name)}}</td><td class="num">${{escHtml(avg.toFixed(3))}}</td><td class="num">${{escHtml(mx.toFixed(3))}}</td><td><span class="bar-bg"><span class="bar-fg" style="width:${{Math.min(100,100*avg/maxAvg).toFixed(1)}}%;background:${{kind==='gpu'?'#e85d75':'#4f8ef7'}}"></span></span></td></tr>`).join('') +
     `</tbody></table>`;
   app.appendChild(tp);
 }}
@@ -495,7 +515,7 @@ if (DATA.folded && Object.keys(DATA.folded).length > 0) {{
   }}
   walk(root, 0, 0);
   const p = document.createElement('div'); p.className = 'panel';
-  p.innerHTML = `<h2>CPU Call-Stack Sampling Flamegraph (${{root.value.toLocaleString()}} active samples) — click any bar to zoom</h2><canvas></canvas>`;
+  p.innerHTML = `<h2>CPU Call-Stack Sampling Flamegraph (${{escHtml(root.value.toLocaleString())}} active samples) — click any bar to zoom</h2><canvas></canvas>`;
   app.appendChild(p);
   drawFlameCanvas(p.querySelector('canvas'), items, root.value, v => `${{Math.round(v).toLocaleString()}} samples`, true);
 }}
@@ -640,8 +660,9 @@ def main():
             args.svg.write_text(render_svg_from_bench_json(bench_data, title))
             print(f"Wrote SVG flamegraph: {args.svg}")
     else:
-        head = inp.read_text(errors="replace")[:512]
-        if "Sampling process" in head or "Call graph:" in inp.read_text(errors="replace")[:4096]:
+        with inp.open(encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)
+        if "Sampling process" in head[:512] or "Call graph:" in head:
             folded = parse_macos_sample(inp, include_idle=args.include_idle)
         else:
             folded = parse_folded_file(inp)

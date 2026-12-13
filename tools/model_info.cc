@@ -12,95 +12,89 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "properties/model.h"
 
 namespace {
 
-std::string Escape(std::string_view text) {
-  std::string out;
-  for (char c : text) {
-    if (c == '"' || c == '\\') out.push_back('\\');
-    if (static_cast<unsigned char>(c) < 0x20) continue;
-    out.push_back(c);
-  }
-  return out;
-}
-
-void PrintModel(const std::string& path, bool unity) {
+nlohmann::json ModelToJson(const std::string& path, bool unity) {
   Mercury::ModelImportSettings settings;
   settings.convention = unity ? Mercury::ModelConvention::kUnity
                               : Mercury::ModelConvention::kNative;
   std::string error;
   auto model = Mercury::Model::Load(path, settings, &error);
   if (!model) {
-    std::printf("{\"path\": \"%s\", \"error\": \"%s\"}", Escape(path).c_str(),
-                Escape(error).c_str());
-    return;
+    return {{"path", path}, {"error", error}};
   }
-  std::printf("{\"path\": \"%s\", \"nodes\": [", Escape(path).c_str());
-  const auto& nodes = model->Nodes();
-  for (size_t i = 0; i < nodes.size(); i++) {
-    const auto& n = nodes[i];
-    std::printf(
-        "%s{\"name\": \"%s\", \"parent\": %d, \"position\": [%g, %g, %g], "
-        "\"rotation\": [%g, %g, %g, %g], \"scale\": [%g, %g, %g], \"meshes\": "
-        "[",
-        i ? ", " : "", Escape(n.name).c_str(), n.parent, n.position.x,
-        n.position.y, n.position.z, n.rotation.x, n.rotation.y, n.rotation.z,
-        n.rotation.w, n.scale.x, n.scale.y, n.scale.z);
-    for (size_t m = 0; m < n.meshes.size(); m++)
-      std::printf("%s%d", m ? ", " : "", n.meshes[m]);
-    std::printf("]}");
+
+  nlohmann::json nodes_json = nlohmann::json::array();
+  for (const auto& n : model->Nodes()) {
+    nodes_json.push_back({
+        {"name", n.name},
+        {"parent", n.parent},
+        {"position", {n.position.x, n.position.y, n.position.z}},
+        {"rotation", {n.rotation.x, n.rotation.y, n.rotation.z, n.rotation.w}},
+        {"scale", {n.scale.x, n.scale.y, n.scale.z}},
+        {"meshes", n.meshes},
+    });
   }
-  std::printf("], \"meshes\": [");
-  const auto& meshes = model->Meshes();
-  for (size_t i = 0; i < meshes.size(); i++) {
-    const auto& m = meshes[i];
+
+  nlohmann::json meshes_json = nlohmann::json::array();
+  for (const auto& m : model->Meshes()) {
     const auto& g = *m.geometry;
-    std::printf(
-        "%s{\"name\": \"%s\", \"node\": %d, \"material\": %d, \"skinned\": %s, "
-        "\"vertices\": %zu, \"bounds\": [[%g, %g, %g], [%g, %g, %g]]}",
-        i ? ", " : "", Escape(m.name).c_str(), m.node, m.material,
-        m.bones.empty() ? "false" : "true", g.vertices.size(), g.bounds_min.x,
-        g.bounds_min.y, g.bounds_min.z, g.bounds_max.x, g.bounds_max.y,
-        g.bounds_max.z);
+    meshes_json.push_back({
+        {"name", m.name},
+        {"node", m.node},
+        {"material", m.material},
+        {"skinned", !m.bones.empty()},
+        {"vertices", g.vertices.size()},
+        {"bounds",
+         {{g.bounds_min.x, g.bounds_min.y, g.bounds_min.z},
+          {g.bounds_max.x, g.bounds_max.y, g.bounds_max.z}}},
+    });
   }
-  std::printf("], \"materials\": [");
-  const auto& materials = model->Materials();
-  for (size_t i = 0; i < materials.size(); i++) {
-    const auto& m = materials[i];
-    std::printf(
-        "%s{\"name\": \"%s\", \"color\": [%g, %g, %g, %g], \"texture\": "
-        "\"%s\"}",
-        i ? ", " : "", Escape(m.name).c_str(), m.color.r, m.color.g, m.color.b,
-        m.color.a, m.texture ? Escape(m.texture->source).c_str() : "");
+
+  nlohmann::json materials_json = nlohmann::json::array();
+  for (const auto& m : model->Materials()) {
+    materials_json.push_back({
+        {"name", m.name},
+        {"color", {m.color.r, m.color.g, m.color.b, m.color.a}},
+        {"texture", m.texture ? m.texture->source : ""},
+    });
   }
-  std::printf("], \"clips\": [");
-  const auto& clips = model->Clips();
-  for (size_t i = 0; i < clips.size(); i++) {
-    std::printf("%s{\"name\": \"%s\", \"duration\": %g}", i ? ", " : "",
-                Escape(clips[i].name).c_str(), clips[i].duration);
+
+  nlohmann::json clips_json = nlohmann::json::array();
+  for (const auto& c : model->Clips()) {
+    clips_json.push_back({{"name", c.name}, {"duration", c.duration}});
   }
-  std::printf("]}");
+
+  return {
+      {"path", path},
+      {"nodes", std::move(nodes_json)},
+      {"meshes", std::move(meshes_json)},
+      {"materials", std::move(materials_json)},
+      {"clips", std::move(clips_json)},
+  };
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   bool unity = false;
-  bool first = true;
-  std::printf("[");
+  nlohmann::json results = nlohmann::json::array();
   for (int i = 1; i < argc; i++) {
     std::string_view arg = argv[i];
     if (arg == "--unity") {
       unity = true;
       continue;
     }
-    if (!first) std::printf(",\n");
-    first = false;
-    PrintModel(argv[i], unity);
+    results.push_back(ModelToJson(argv[i], unity));
   }
-  std::printf("]\n");
+  std::puts(
+      results.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)
+          .c_str());
   return 0;
 }

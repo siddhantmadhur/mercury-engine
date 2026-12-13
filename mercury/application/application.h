@@ -246,7 +246,6 @@ class Application : public RenderHost {
 
   GLFWimage* current_cursor = nullptr;
   GLFWcursor* cursor_ = nullptr;
-  bool default_arrow_ = false;
 
   std::deque<double> fps_sliding_window_;
 

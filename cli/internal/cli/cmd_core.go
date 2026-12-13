@@ -204,10 +204,7 @@ func newToolsCmd(app *App) *cobra.Command {
 			tw := newTabWriter(app.Stdout)
 			fmt.Fprintln(tw, "NAME\tMODE\tTIMEOUT\tDESCRIPTION")
 			for _, t := range resp.GetTools() {
-				desc := t.GetDescription()
-				if len(desc) > 72 {
-					desc = desc[:69] + "..."
-				}
+				desc := truncateRunes(t.GetDescription(), 72)
 				fmt.Fprintf(tw, "%s\t%s\t%ds\t%s\n", t.GetName(), t.GetMode(), t.GetTimeoutSecs(), desc)
 			}
 			return tw.Flush()
@@ -240,11 +237,7 @@ func newCallCmd(app *App) *cobra.Command {
 					if err := os.MkdirAll(outDir, 0o755); err != nil {
 						return err
 					}
-					name := img.GetLabel()
-					if name == "" {
-						name = fmt.Sprintf("image_%d", i)
-					}
-					p := filepath.Join(outDir, name+".png")
+					p := filepath.Join(outDir, safePNGName(img.GetLabel(), fmt.Sprintf("image_%d", i)))
 					if err := os.WriteFile(p, img.GetData(), 0o644); err != nil {
 						return err
 					}
@@ -258,6 +251,31 @@ func newCallCmd(app *App) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&outDir, "output-dir", "", "Directory to write any captured PNG images into")
 	return cmd
+}
+
+func safePNGName(rawLabel, fallback string) string {
+	label := filepath.Base(strings.TrimSpace(rawLabel))
+	if label == "" || label == "." || label == ".." || label == string(filepath.Separator) {
+		label = fallback
+	}
+	if !strings.HasSuffix(strings.ToLower(label), ".png") {
+		label += ".png"
+	}
+	return label
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 func newStateCmd(app *App) *cobra.Command {

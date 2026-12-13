@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <unordered_set>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -316,6 +317,8 @@ void MapScene::SetProject(std::shared_ptr<Project> project) {
   ClearMap();
   model_assets_.clear();
   images_.clear();
+  text_atlases_.clear();
+  controllers_.clear();
   project_ = std::move(project);
   assets_ = std::make_unique<AssetDatabase>(project_);
   prefabs_.SetProject(project_);
@@ -1372,6 +1375,7 @@ void MapScene::UpdateFrameSystems(float dt) {
       if (!listener || !listener->enabled || !IsActiveInHierarchy(entity))
         continue;
       auto transform = object_manager_->GetProperty<Transform>(entity);
+      if (!transform) continue;
       const glm::vec3 pos = transform->GetPosition();
       const glm::quat rotation = transform->GetRotationQuat();
       const glm::vec3 vel =
@@ -1767,20 +1771,83 @@ bool MapScene::AddComponent(GameObject object, std::string_view type,
 void MapScene::RemoveComponent(GameObject object, std::string_view type) {
   if (!object.IsValid()) return;
   const kEntityId entity = object.GetEntity();
-  if (type == "MeshRenderer") {
-    object_manager_->GetRegistry().remove<MeshRenderer, Mesh, TextureRef>(
-        entity);
-  } else if (type == "Rigidbody") {
-    object_manager_->GetRegistry().remove<Rigidbody>(entity);
+  auto& registry = object_manager_->GetRegistry();
+  auto remove_collider_kind = [&](auto... kinds) {
+    if (auto* set = object_manager_->GetProperty<ColliderSet>(entity)) {
+      std::erase_if(set->shapes, [&](const ColliderShape& shape) {
+        return ((shape.kind == kinds) || ...);
+      });
+      if (set->shapes.empty()) registry.remove<ColliderSet>(entity);
+    }
     CreatePhysicsBody(entity);
-  } else if (type.ends_with("Collider")) {
-    object_manager_->GetRegistry()
-        .remove<ColliderSet, BoxCollider, SphereCollider, CapsuleCollider,
-                CylinderCollider, MeshCollider, PlaneCollider>(entity);
+  };
+
+  if (type == "MeshRenderer") {
+    registry.remove<MeshRenderer, Mesh, TextureRef>(entity);
+    if (!registry.any_of<SpriteRenderer, TextMesh>(entity)) {
+      registry.remove<RenderMesh>(entity);
+    }
+  } else if (type == "SpriteRenderer") {
+    registry.remove<SpriteRenderer>(entity);
+    if (!registry.any_of<MeshRenderer, TextMesh>(entity)) {
+      registry.remove<RenderMesh>(entity);
+    }
+  } else if (type == "TextMesh") {
+    registry.remove<TextMesh>(entity);
+    if (!registry.any_of<MeshRenderer, SpriteRenderer>(entity)) {
+      registry.remove<RenderMesh>(entity);
+    }
+  } else if (type == "Camera") {
+    registry.remove<CameraComponent, Camera>(entity);
+    if (player_camera_ == entity) SetActiveCamera(default_camera_);
+  } else if (type == "DirectionalLight") {
+    registry.remove<DirectionalLight>(entity);
+  } else if (type == "PointLight") {
+    registry.remove<PointLight>(entity);
+  } else if (type == "AreaLight") {
+    registry.remove<AreaLight>(entity);
+  } else if (type == "LightProbeVolume") {
+    registry.remove<LightProbeVolume>(entity);
+  } else if (type == "Rigidbody") {
+    registry.remove<Rigidbody>(entity);
+    CreatePhysicsBody(entity);
+  } else if (type == "BoxCollider") {
+    registry.remove<BoxCollider>(entity);
+    remove_collider_kind(ColliderShape::Kind::kBox);
+  } else if (type == "SphereCollider") {
+    registry.remove<SphereCollider>(entity);
+    remove_collider_kind(ColliderShape::Kind::kSphere);
+  } else if (type == "CapsuleCollider") {
+    registry.remove<CapsuleCollider>(entity);
+    remove_collider_kind(ColliderShape::Kind::kCapsule);
+  } else if (type == "CylinderCollider") {
+    registry.remove<CylinderCollider>(entity);
+    remove_collider_kind(ColliderShape::Kind::kCylinder);
+  } else if (type == "MeshCollider") {
+    registry.remove<MeshCollider>(entity);
+    remove_collider_kind(ColliderShape::Kind::kMesh,
+                         ColliderShape::Kind::kConvexHull);
+  } else if (type == "PlaneCollider") {
+    registry.remove<PlaneCollider>(entity);
     CreatePhysicsBody(entity);
   } else if (type == "CharacterController") {
-    object_manager_->GetRegistry().remove<CharacterController>(entity);
+    registry.remove<CharacterController>(entity);
     physics_engine_->RemoveCharacter(entity);
+  } else if (type == "UIDocument") {
+    registry.remove<UIDocument>(entity);
+  } else if (type == "AudioSource") {
+    registry.remove<AudioSource>(entity);
+  } else if (type == "AudioListener") {
+    registry.remove<AudioListener>(entity);
+  } else if (type == "Animator") {
+    registry.remove<Animator, ModelPose>(entity);
+    if (auto* mesh = registry.try_get<RenderMesh>(entity)) {
+      mesh->pose_entity = entt::null;
+    }
+  } else if (type == "BoneAttachment") {
+    registry.remove<BoneAttachment>(entity);
+  } else if (type == "PostProcessVolume") {
+    registry.remove<PostProcessVolume>(entity);
   }
 }
 
@@ -2136,6 +2203,10 @@ void MapScene::SetEntityParent(kEntityId entity, kEntityId new_parent,
         transform->SetWorldTransformInternal(
             world_pos, Transform::QuatToEuler(world_rot), world_scale);
       }
+    } else {
+      transform->SetWorldTransformInternal(transform->GetLocalPosition(),
+                                           transform->GetLocalRotate(),
+                                           transform->GetLocalScale());
     }
   }
 
@@ -2260,6 +2331,8 @@ void MapScene::DestroyPending() {
     collect(root);
     std::reverse(doomed.begin(), doomed.end());
 
+    std::unordered_set<Behaviour*> destroyed_behaviours;
+    std::unordered_set<kEntityId> destroyed_entities;
     for (kEntityId entity : doomed) {
       auto it = behaviours_by_entity_.find(entity);
       if (it != behaviours_by_entity_.end()) {
@@ -2271,13 +2344,16 @@ void MapScene::DestroyPending() {
           }
           if (behaviour->awoken_) behaviour->OnDestroy();
         }
-        for (Behaviour* behaviour : behaviours) {
-          auto owned =
-              std::find_if(behaviours_.begin(), behaviours_.end(),
-                           [&](const auto& b) { return b.get() == behaviour; });
-          if (owned != behaviours_.end()) behaviours_.erase(owned);
+      }
+    }
+    for (kEntityId entity : doomed) {
+      if (!GetRegistry().valid(entity)) continue;
+      auto it = behaviours_by_entity_.find(entity);
+      if (it != behaviours_by_entity_.end()) {
+        for (Behaviour* behaviour : it->second) {
+          destroyed_behaviours.insert(behaviour);
         }
-        behaviours_by_entity_.erase(entity);
+        behaviours_by_entity_.erase(it);
       }
       if (auto node = object_manager_->GetProperty<NodeInfo>(entity)) {
         if (node->parent != entt::null && GetRegistry().valid(node->parent)) {
@@ -2294,7 +2370,17 @@ void MapScene::DestroyPending() {
       }
       if (player_camera_ == entity) SetActiveCamera(default_camera_);
       DestroyNodeEntity(entity);
-      std::erase(entities_, entity);
+      destroyed_entities.insert(entity);
+    }
+    if (!destroyed_behaviours.empty()) {
+      std::erase_if(behaviours_, [&](const auto& b) {
+        return destroyed_behaviours.contains(b.get());
+      });
+    }
+    if (!destroyed_entities.empty()) {
+      std::erase_if(entities_, [&](kEntityId entity) {
+        return destroyed_entities.contains(entity);
+      });
     }
   }
 }

@@ -793,17 +793,21 @@ void InputActionsPanel::RefreshProperties() {
       }
       RefreshActionsTree();
     });
-    auto finish_name = [this, name_ctrl, aidx]() {
+    auto finish_name = [this, name_ctrl, aidx](bool defer_refresh) {
       editing_prop_text_ = false;
       std::string committed = scene_.InputActionsRef().SetActionName(
           aidx, name_ctrl->GetValue().ToStdString(), true);
       scene_.InputActionsRef().CommitEdit();
-      RefreshAll(true);
+      if (defer_refresh) {
+        CallAfter([this]() { RefreshAll(true); });
+      } else {
+        RefreshAll(true);
+      }
     };
     name_ctrl->Bind(wxEVT_TEXT_ENTER,
-                    [finish_name](wxCommandEvent&) { finish_name(); });
+                    [finish_name](wxCommandEvent&) { finish_name(false); });
     name_ctrl->Bind(wxEVT_KILL_FOCUS, [finish_name](wxFocusEvent& evt) {
-      finish_name();
+      finish_name(true);
       evt.Skip();
     });
 
@@ -878,6 +882,7 @@ void InputActionsPanel::RefreshProperties() {
         if (wxTheClipboard->Open()) {
           wxTheClipboard->SetData(
               new wxTextDataObject(wxString::FromUTF8(snippet)));
+          wxTheClipboard->Flush();
           wxTheClipboard->Close();
         }
       });

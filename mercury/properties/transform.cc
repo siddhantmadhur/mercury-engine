@@ -29,6 +29,8 @@ Transform::Transform() : transformations_(0) {
   this->local_position_ = glm::vec3(0.0f);
   this->local_rotation_ = glm::vec3(0.0f);
   this->local_scale_ = glm::vec3(1.0f);
+  this->interpolated_scale_ = glm::vec3(1.0f);
+  this->previous_scale_ = glm::vec3(1.0f);
 }
 Transform::Transform(glm::vec3 position) : transformations_(0) {
   this->position_ = position;
@@ -41,6 +43,8 @@ Transform::Transform(glm::vec3 position) : transformations_(0) {
   this->local_position_ = position;
   this->local_rotation_ = glm::vec3(0.0f);
   this->local_scale_ = glm::vec3(1.0f);
+  this->interpolated_scale_ = glm::vec3(1.0f);
+  this->previous_scale_ = glm::vec3(1.0f);
 }
 
 glm::vec3 Transform::GetPosition() const { return this->position_; }

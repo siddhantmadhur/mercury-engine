@@ -522,9 +522,6 @@ class EditorScene : public MapScene {
   std::string selected_asset_;
   uint64_t rename_uid_ = 0;
   std::string pending_import_;
-  std::filesystem::path pending_script_;
-  int pending_script_line_ = 0;
-  uint64_t script_files_revision_ = 1;
 
   bool focus_ui_builder_ = false;
   bool focus_input_actions_ = false;

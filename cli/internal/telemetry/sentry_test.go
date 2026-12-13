@@ -574,3 +574,18 @@ func TestGranularTracesOnlyAndTransactionScrubbing(t *testing.T) {
 		t.Errorf("expected home dir scrubbed from transaction name: %q", foundTx.Transaction)
 	}
 }
+
+func TestIsTerminalWriterRejectsDevNullAndBuffers(t *testing.T) {
+	var buf bytes.Buffer
+	if isTerminalWriter(&buf) {
+		t.Fatal("expected bytes.Buffer not to be treated as terminal")
+	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Skipf("cannot open %s: %v", os.DevNull, err)
+	}
+	defer devNull.Close()
+	if isTerminalWriter(devNull) {
+		t.Fatalf("expected %s not to be treated as terminal", os.DevNull)
+	}
+}

@@ -369,12 +369,15 @@ bool VisualElement::enabledInHierarchy() const {
 
 void VisualElement::SetEnabled(bool enabled) {
   enabled_self_ = enabled;
-  std::function<void(VisualElement*)> update = [&](VisualElement* e) {
-    e->SetPseudoState(kPseudoDisabled, !e->enabledInHierarchy());
-    for (auto& child : e->children_) update(child.get());
+  const bool parent_enabled =
+      hierarchy_parent_ ? hierarchy_parent_->enabledInHierarchy() : true;
+  auto update = [](auto& self, VisualElement* e, bool p_enabled) -> void {
+    const bool now_enabled = p_enabled && e->enabled_self_;
+    e->SetPseudoState(kPseudoDisabled, !now_enabled);
+    for (auto& child : e->children_) self(self, child.get(), now_enabled);
   };
-  update(this);
-  if (!enabledInHierarchy() && IsFocused()) Blur();
+  update(update, this, parent_enabled);
+  if (!(parent_enabled && enabled_self_) && IsFocused()) Blur();
 }
 
 bool VisualElement::visible() const {
@@ -684,7 +687,9 @@ glm::mat3 VisualElement::worldTransform() const {
 }
 
 glm::vec2 VisualElement::WorldToLocal(glm::vec2 world) const {
-  return glm::vec2(glm::inverse(worldTransform()) * glm::vec3(world, 1.0f));
+  const glm::mat3 m = worldTransform();
+  if (std::abs(glm::determinant(m)) <= 1e-7f) return glm::vec2(0.0f);
+  return glm::vec2(glm::inverse(m) * glm::vec3(world, 1.0f));
 }
 
 glm::vec2 VisualElement::LocalToWorld(glm::vec2 local) const {

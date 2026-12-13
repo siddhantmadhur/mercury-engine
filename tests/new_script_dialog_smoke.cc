@@ -16,15 +16,16 @@
 #include <wx/textctrl.h>
 #include <wx/wx.h>
 
-#include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "dialogs.h"
 #include "editor_scene.h"
 #include "project/project.h"
 #include "templates.h"
+#include "test_env.h"
 
 namespace {
 
@@ -57,19 +58,10 @@ class NewScriptSmokeApp : public wxApp {
   bool OnInit() override {
     wxInitAllImageHandlers();
 
-    config_dir_ =
-        fs::temp_directory_path() /
-        ("mercury_new_script_smoke_" +
-         std::to_string(
-             std::chrono::steady_clock::now().time_since_epoch().count()));
-    fs::create_directories(config_dir_);
-    previous_xdg_ = std::getenv("XDG_CONFIG_HOME")
-                        ? std::getenv("XDG_CONFIG_HOME")
-                        : std::string();
-    had_xdg_ = std::getenv("XDG_CONFIG_HOME") != nullptr;
-    setenv("XDG_CONFIG_HOME", config_dir_.c_str(), 1);
+    temp_dir_.emplace("mercury_new_script_smoke");
+    xdg_guard_.emplace("XDG_CONFIG_HOME", temp_dir_->Path());
 
-    const fs::path parent = config_dir_ / "project";
+    const fs::path parent = temp_dir_->Path() / "project";
     std::string error;
     const fs::path mproj =
         Templates::CreateProject(parent, "Dialog Smoke", false, &error);
@@ -100,13 +92,8 @@ class NewScriptSmokeApp : public wxApp {
   int OnExit() override {
     scene_.reset();
     frame_ = nullptr;
-    if (had_xdg_) {
-      setenv("XDG_CONFIG_HOME", previous_xdg_.c_str(), 1);
-    } else {
-      unsetenv("XDG_CONFIG_HOME");
-    }
-    std::error_code ec;
-    fs::remove_all(config_dir_, ec);
+    xdg_guard_.reset();
+    temp_dir_.reset();
     return exit_code_;
   }
 
@@ -199,11 +186,10 @@ class NewScriptSmokeApp : public wxApp {
   std::string pending_name_;
   bool pending_open_ = false;
   int pending_choice_index_ = -1;
+  std::optional<Mercury::test::ScopedTempDir> temp_dir_;
+  std::optional<Mercury::test::ScopedEnvVar> xdg_guard_;
   std::unique_ptr<EditorScene> scene_;
   wxFrame* frame_ = nullptr;
-  fs::path config_dir_;
-  std::string previous_xdg_;
-  bool had_xdg_ = false;
   int exit_code_ = 0;
 };
 

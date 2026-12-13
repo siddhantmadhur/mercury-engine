@@ -556,7 +556,7 @@ bool CreateUss(const fs::path& file) {
   return WriteText(file, "/* Style sheet for UI Toolkit (USS). */\n", nullptr);
 }
 
-bool CreateInputActions(const fs::path& file, const ProjectLayout& layout) {
+InputActionsDesc DefaultInputActions(const ProjectLayout& layout) {
   InputActionsDesc desc;
   desc.maps = {"Player"};
   InputActionDesc move;
@@ -589,6 +589,11 @@ bool CreateInputActions(const fs::path& file, const ProjectLayout& layout) {
   // file loads with class_name "" and no header is written at all.
   desc.class_name = "GameInput";
   desc.header = std::string(layout.default_input_header);
+  return desc;
+}
+
+bool CreateInputActions(const fs::path& file, const ProjectLayout& layout) {
+  const InputActionsDesc desc = DefaultInputActions(layout);
   std::error_code ec;
   fs::create_directories(file.parent_path(), ec);
   return SaveInputActions(file, desc);

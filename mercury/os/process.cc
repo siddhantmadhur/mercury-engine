@@ -31,13 +31,29 @@ Process::~Process() {
 #if !defined(__EMSCRIPTEN__)
   Kill();
   if (reader_.joinable()) reader_.join();
+  std::lock_guard lock(state_mutex_);
 #if defined(_WIN32)
-  if (read_pipe_) CloseHandle(read_pipe_);
-  if (write_pipe_) CloseHandle(write_pipe_);
-  if (process_) CloseHandle(process_);
+  if (read_pipe_) {
+    CloseHandle(read_pipe_);
+    read_pipe_ = nullptr;
+  }
+  if (write_pipe_) {
+    CloseHandle(write_pipe_);
+    write_pipe_ = nullptr;
+  }
+  if (process_) {
+    CloseHandle(process_);
+    process_ = nullptr;
+  }
 #else
-  if (read_fd_ >= 0) close(read_fd_);
-  if (write_fd_ >= 0) close(write_fd_);
+  if (read_fd_ >= 0) {
+    close(read_fd_);
+    read_fd_ = -1;
+  }
+  if (write_fd_ >= 0) {
+    close(write_fd_);
+    write_fd_ = -1;
+  }
 #endif
 #endif
 }
@@ -47,6 +63,7 @@ bool Process::WriteStdin(std::string_view text) {
   (void)text;
   return false;
 #else
+  std::lock_guard lock(state_mutex_);
   if (!running_.load()) return false;
 #if defined(_WIN32)
   if (!write_pipe_) return false;
@@ -82,16 +99,19 @@ bool Process::WriteStdin(std::string_view text) {
 }
 
 void Process::CloseStdin() {
+#if !defined(__EMSCRIPTEN__)
+  std::lock_guard lock(state_mutex_);
 #if defined(_WIN32)
   if (write_pipe_) {
     CloseHandle(write_pipe_);
     write_pipe_ = nullptr;
   }
-#elif !defined(__EMSCRIPTEN__)
+#else
   if (write_fd_ >= 0) {
     close(write_fd_);
     write_fd_ = -1;
   }
+#endif
 #endif
 }
 
@@ -155,6 +175,7 @@ std::vector<std::string> Process::TakeOutput() {
 
 std::optional<int> Process::GetExitCode() {
   IsRunning();
+  std::lock_guard lock(state_mutex_);
   return exit_code_;
 }
 
@@ -180,7 +201,76 @@ bool LaunchDetached(const std::vector<std::string>& /*args*/,
 }
 bool OpenWithDefaultApp(const std::filesystem::path& /*path*/) { return false; }
 
-#elif defined(_WIN32)
+#else  // !__EMSCRIPTEN__
+
+namespace {
+
+std::vector<std::string> MergeEnvironmentEntries(
+    const std::vector<std::string>& overrides) {
+  std::vector<std::string> keys;
+  keys.reserve(overrides.size());
+  for (const auto& entry : overrides) {
+    const auto equal = entry.find('=');
+    if (equal != std::string::npos) {
+      keys.push_back(entry.substr(0, equal));
+    } else if (!entry.empty()) {
+      keys.push_back(entry);
+    }
+  }
+  std::vector<std::string> merged;
+#if defined(_WIN32)
+  if (LPCH raw = GetEnvironmentStringsA()) {
+    for (const char* p = raw; *p; p += std::strlen(p) + 1) {
+      const std::string entry(p);
+      const std::string key = entry.substr(0, entry.find('='));
+      if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+        merged.push_back(entry);
+      }
+    }
+    FreeEnvironmentStringsA(raw);
+  }
+#else
+  for (char** item = environ; *item; ++item) {
+    const std::string entry(*item);
+    const std::string key = entry.substr(0, entry.find('='));
+    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+      merged.push_back(entry);
+    }
+  }
+#endif
+  for (const auto& entry : overrides) {
+    if (entry.find('=') != std::string::npos) merged.push_back(entry);
+  }
+  return merged;
+}
+
+#if defined(_WIN32)
+std::string BuildWin32EnvironmentBlock(
+    const std::vector<std::string>& overrides) {
+  std::string block;
+  for (const auto& entry : MergeEnvironmentEntries(overrides)) {
+    block.append(entry);
+    block.push_back('\0');
+  }
+  block.push_back('\0');
+  return block;
+}
+#else
+char** BuildPosixEnvironment(const std::vector<std::string>& overrides,
+                             std::vector<std::string>& storage,
+                             std::vector<char*>& pointers) {
+  if (overrides.empty()) return environ;
+  storage = MergeEnvironmentEntries(overrides);
+  pointers.reserve(storage.size() + 1);
+  for (auto& entry : storage) pointers.push_back(entry.data());
+  pointers.push_back(nullptr);
+  return pointers.data();
+}
+#endif
+
+}  // namespace
+
+#if defined(_WIN32)
 
 namespace {
 std::string QuoteArgument(const std::string& arg) {
@@ -253,34 +343,7 @@ bool Process::Start(const std::vector<std::string>& args,
   std::string environment_block;
   void* environment_pointer = nullptr;
   if (!environment.empty()) {
-    std::vector<std::string> keys;
-    for (const auto& entry : environment) {
-      const auto equal = entry.find('=');
-      if (equal != std::string::npos) {
-        keys.push_back(entry.substr(0, equal));
-      } else if (!entry.empty()) {
-        keys.push_back(entry);
-      }
-    }
-    std::vector<std::string> entries;
-    if (LPCH current = GetEnvironmentStringsA()) {
-      for (LPCH item = current; *item; item += std::strlen(item) + 1) {
-        const std::string entry(item);
-        const std::string key = entry.substr(0, entry.find('='));
-        if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-          entries.push_back(entry);
-        }
-      }
-      FreeEnvironmentStringsA(current);
-    }
-    for (const auto& entry : environment) {
-      if (entry.find('=') != std::string::npos) entries.push_back(entry);
-    }
-    for (const auto& entry : entries) {
-      environment_block.append(entry);
-      environment_block.push_back('\0');
-    }
-    environment_block.push_back('\0');
+    environment_block = BuildWin32EnvironmentBlock(environment);
     environment_pointer = environment_block.data();
   }
 
@@ -304,13 +367,16 @@ bool Process::Start(const std::vector<std::string>& args,
     return false;
   }
   CloseHandle(info.hThread);
-  process_ = info.hProcess;
-  read_pipe_ = read_pipe;
-  write_pipe_ = stdin_write;
-  stop_reading_.store(false);
-  reader_done_.store(false);
-  running_.store(true);
-  exit_code_.reset();
+  {
+    std::lock_guard lock(state_mutex_);
+    process_ = info.hProcess;
+    read_pipe_ = read_pipe;
+    write_pipe_ = stdin_write;
+    stop_reading_.store(false);
+    reader_done_.store(false);
+    running_.store(true);
+    exit_code_.reset();
+  }
   reader_ = std::thread([this] { ReadLoop(); });
   return true;
 }
@@ -336,15 +402,27 @@ void Process::ReadLoop() {
 }
 
 void Process::Reap(bool block) {
-  if (!running_.load() || !process_) return;
-  if (WaitForSingleObject(process_, block ? INFINITE : 0) != WAIT_OBJECT_0) {
+  void* proc = nullptr;
+  void* read_p = nullptr;
+  {
+    std::lock_guard lock(state_mutex_);
+    if (!running_.load() || !process_) return;
+    proc = process_;
+    read_p = read_pipe_;
+  }
+  if (WaitForSingleObject(proc, block ? INFINITE : 0) != WAIT_OBJECT_0) {
     return;
   }
   DWORD code = 0;
-  GetExitCodeProcess(process_, &code);
-  exit_code_ = static_cast<int>(code);
-  running_.store(false);
-  stop_reading_.store(true);
+  GetExitCodeProcess(proc, &code);
+  {
+    std::lock_guard lock(state_mutex_);
+    if (process_ != proc) return;
+    exit_code_ = static_cast<int>(code);
+    running_.store(false);
+    stop_reading_.store(true);
+    process_ = nullptr;
+  }
   if (reader_.joinable()) {
     // Allow a brief grace period for normal pipe EOF draining; if a background
     // grandchild inherited stdout/stderr, cancel the blocked ReadFile so the
@@ -355,11 +433,13 @@ void Process::Reap(bool block) {
            std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!reader_done_.load() && read_pipe_) {
-      CancelIoEx(read_pipe_, nullptr);
+    if (!reader_done_.load() && read_p) {
+      CancelIoEx(read_p, nullptr);
     }
     reader_.join();
   }
+  CloseHandle(proc);
+  std::lock_guard lock(state_mutex_);
   if (write_pipe_) {
     CloseHandle(write_pipe_);
     write_pipe_ = nullptr;
@@ -367,10 +447,6 @@ void Process::Reap(bool block) {
   if (read_pipe_) {
     CloseHandle(read_pipe_);
     read_pipe_ = nullptr;
-  }
-  if (process_) {
-    CloseHandle(process_);
-    process_ = nullptr;
   }
 }
 
@@ -380,8 +456,13 @@ bool Process::IsRunning() {
 }
 
 void Process::Kill() {
-  if (!running_.load() || !process_) return;
-  TerminateProcess(process_, 1);
+  void* proc = nullptr;
+  {
+    std::lock_guard lock(state_mutex_);
+    if (!running_.load() || !process_) return;
+    proc = process_;
+  }
+  TerminateProcess(proc, 1);
   Reap(true);
 }
 
@@ -396,29 +477,7 @@ bool LaunchDetached(const std::vector<std::string>& args, std::string* error,
   std::string env_block;
   void* env_ptr = nullptr;
   if (!environment.empty()) {
-    std::vector<std::string> keys;
-    for (const auto& entry : environment) {
-      const auto eq = entry.find('=');
-      keys.push_back(eq != std::string::npos ? entry.substr(0, eq) : entry);
-    }
-    if (LPCH raw = GetEnvironmentStringsA()) {
-      for (const char* p = raw; *p; p += std::strlen(p) + 1) {
-        std::string entry(p);
-        std::string key = entry.substr(0, entry.find('='));
-        if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-          env_block.append(entry);
-          env_block.push_back('\0');
-        }
-      }
-      FreeEnvironmentStringsA(raw);
-    }
-    for (const auto& entry : environment) {
-      if (entry.find('=') != std::string::npos) {
-        env_block.append(entry);
-        env_block.push_back('\0');
-      }
-    }
-    env_block.push_back('\0');
+    env_block = BuildWin32EnvironmentBlock(environment);
     env_ptr = env_block.data();
   }
   STARTUPINFOA startup = {sizeof(startup)};
@@ -525,34 +584,8 @@ bool Process::Start(const std::vector<std::string>& args,
   // the parent process is modified, so only this child sees them.
   std::vector<std::string> environment_storage;
   std::vector<char*> environment_pointers;
-  char** child_environment = environ;
-  if (!environment.empty()) {
-    std::vector<std::string> keys;
-    for (const auto& entry : environment) {
-      const auto equal = entry.find('=');
-      if (equal != std::string::npos) {
-        keys.push_back(entry.substr(0, equal));
-      } else if (!entry.empty()) {
-        keys.push_back(entry);
-      }
-    }
-    for (char** item = environ; *item; ++item) {
-      const std::string entry(*item);
-      const std::string key = entry.substr(0, entry.find('='));
-      if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-        environment_storage.push_back(entry);
-      }
-    }
-    for (const auto& entry : environment) {
-      if (entry.find('=') != std::string::npos)
-        environment_storage.push_back(entry);
-    }
-    for (auto& entry : environment_storage) {
-      environment_pointers.push_back(entry.data());
-    }
-    environment_pointers.push_back(nullptr);
-    child_environment = environment_pointers.data();
-  }
+  char** child_environment = BuildPosixEnvironment(
+      environment, environment_storage, environment_pointers);
 
   pid_t pid = -1;
   const int result = posix_spawnp(&pid, argv[0], &actions, &attributes,
@@ -569,13 +602,16 @@ bool Process::Start(const std::vector<std::string>& args,
     return false;
   }
 
-  pid_ = pid;
-  read_fd_ = fds[0];
-  write_fd_ = input_fds[1];
-  stop_reading_.store(false);
-  reader_done_.store(false);
-  running_.store(true);
-  exit_code_.reset();
+  {
+    std::lock_guard lock(state_mutex_);
+    pid_ = pid;
+    read_fd_ = fds[0];
+    write_fd_ = input_fds[1];
+    stop_reading_.store(false);
+    reader_done_.store(false);
+    running_.store(true);
+    exit_code_.reset();
+  }
   reader_ = std::thread([this] { ReadLoop(); });
   return true;
 }
@@ -622,23 +658,33 @@ void Process::ReadLoop() {
 }
 
 void Process::Reap(bool block) {
-  if (!running_.load() || pid_ <= 0) return;
-  int status = 0;
-  pid_t done = waitpid(pid_, &status, block ? 0 : WNOHANG);
-  if (done != pid_) return;
-  if (WIFEXITED(status)) {
-    exit_code_ = WEXITSTATUS(status);
-  } else if (WIFSIGNALED(status)) {
-    exit_code_ = 128 + WTERMSIG(status);
-  } else {
-    exit_code_ = -1;
+  pid_t pid = -1;
+  {
+    std::lock_guard lock(state_mutex_);
+    if (!running_.load() || pid_ <= 0) return;
+    pid = pid_;
   }
-  running_.store(false);
-  stop_reading_.store(true);
-  pid_ = -1;
+  int status = 0;
+  pid_t done = waitpid(pid, &status, block ? 0 : WNOHANG);
+  if (done != pid) return;
+  int code = -1;
+  if (WIFEXITED(status)) {
+    code = WEXITSTATUS(status);
+  } else if (WIFSIGNALED(status)) {
+    code = 128 + WTERMSIG(status);
+  }
+  {
+    std::lock_guard lock(state_mutex_);
+    if (pid_ != pid) return;
+    exit_code_ = code;
+    running_.store(false);
+    stop_reading_.store(true);
+    pid_ = -1;
+  }
   // Drain remaining pipe data and join ReadLoop without hanging forever if a
   // detached grandchild kept stdout/stderr inherited.
   if (reader_.joinable()) reader_.join();
+  std::lock_guard lock(state_mutex_);
   if (read_fd_ >= 0) {
     close(read_fd_);
     read_fd_ = -1;
@@ -655,17 +701,26 @@ bool Process::IsRunning() {
 }
 
 void Process::Kill() {
-  if (!running_.load() || pid_ <= 0) return;
-  kill(-pid_, SIGTERM);
+  pid_t pid = -1;
+  {
+    std::lock_guard lock(state_mutex_);
+    if (!running_.load() || pid_ <= 0) return;
+    pid = pid_;
+  }
+  kill(-pid, SIGTERM);
   // Give it a moment to exit cleanly, then force it.
   for (int i = 0; i < 50 && running_.load(); i++) {
     Reap(false);
-    if (running_.load()) usleep(10'000);
+    if (running_.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
   }
   if (running_.load()) {
-    kill(-pid_, SIGKILL);
-    Reap(true);
+    std::lock_guard lock(state_mutex_);
+    pid = pid_;
+    if (pid > 0) kill(-pid, SIGKILL);
   }
+  if (running_.load()) Reap(true);
 }
 
 bool LaunchDetached(const std::vector<std::string>& args, std::string* error,
@@ -677,27 +732,8 @@ bool LaunchDetached(const std::vector<std::string>& args, std::string* error,
 
   std::vector<std::string> env_storage;
   std::vector<char*> env_ptrs;
-  char** child_env = environ;
-  if (!environment.empty()) {
-    std::vector<std::string> keys;
-    for (const auto& entry : environment) {
-      const auto eq = entry.find('=');
-      keys.push_back(eq != std::string::npos ? entry.substr(0, eq) : entry);
-    }
-    for (char** item = environ; *item; ++item) {
-      const std::string entry(*item);
-      const std::string key = entry.substr(0, entry.find('='));
-      if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-        env_storage.push_back(entry);
-      }
-    }
-    for (const auto& entry : environment) {
-      if (entry.find('=') != std::string::npos) env_storage.push_back(entry);
-    }
-    for (auto& entry : env_storage) env_ptrs.push_back(entry.data());
-    env_ptrs.push_back(nullptr);
-    child_env = env_ptrs.data();
-  }
+  char** child_env =
+      BuildPosixEnvironment(environment, env_storage, env_ptrs);
 
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
@@ -736,7 +772,8 @@ bool OpenWithDefaultApp(const std::filesystem::path& path) {
 #endif
 }
 
-#endif
+#endif  // _WIN32 / POSIX
+#endif  // !__EMSCRIPTEN__
 
 bool IsOnPath(const std::string& program) {
   namespace fs = std::filesystem;

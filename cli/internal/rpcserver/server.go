@@ -55,6 +55,12 @@ type Host interface {
 	Invoke(tool string, argsJSON string, replyCh chan<- Reply)
 }
 
+// ContextHost is an optional Host extension that receives a call-scoped context
+// canceled when the RPC completes, times out, or is canceled by the caller.
+type ContextHost interface {
+	InvokeContext(ctx context.Context, tool string, argsJSON string, replyCh chan<- Reply)
+}
+
 // Config configures a Server instance.
 type Config struct {
 	Port                uint16
@@ -255,7 +261,14 @@ func (s *Server) invokeHost(ctx context.Context, tool, argsJSON string, timeout 
 	}
 
 	replyCh := make(chan Reply, 1)
-	s.host.Invoke(tool, argsJSON, replyCh)
+	callCtx, cancelCall := context.WithTimeout(ctx, timeout)
+	defer cancelCall()
+
+	if ctxHost, ok := s.host.(ContextHost); ok {
+		ctxHost.InvokeContext(callCtx, tool, argsJSON, replyCh)
+	} else {
+		s.host.Invoke(tool, argsJSON, replyCh)
+	}
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -356,10 +369,16 @@ func (s *Server) InvokeTool(ctx context.Context, req *rpcv1.InvokeToolRequest) (
 	timeout := time.Duration(spec.TimeoutSecs) * time.Second
 	reply, err := s.invokeHost(ctx, spec.Name, argsJSON, timeout)
 	if err != nil {
-		return &rpcv1.InvokeToolResponse{
-			Ok:         false,
-			ResultJson: `{"error":"editor did not respond"}`,
-		}, nil
+		// Preserve structured tool-timeout response when the internal tool deadline
+		// fires while the caller context is still active; propagate cancellations,
+		// caller deadlines, and transport/shutdown errors as real gRPC statuses.
+		if ctx.Err() == nil && status.Code(err) == codes.DeadlineExceeded {
+			return &rpcv1.InvokeToolResponse{
+				Ok:         false,
+				ResultJson: `{"error":"editor did not respond"}`,
+			}, nil
+		}
+		return nil, err
 	}
 
 	images := make([]*rpcv1.ImagePng, 0, len(reply.Images))

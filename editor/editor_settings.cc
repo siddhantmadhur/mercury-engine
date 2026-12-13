@@ -299,11 +299,10 @@ bool EditorSettings::ReloadTrustIfChanged() const {
   std::vector<std::string> disk_distrusted;
   if (!ReadTrustFromFile(path, disk_trusted, disk_distrusted)) return false;
   ApplyTrustOverrides(disk_trusted, disk_distrusted, dirty_trust_decisions_);
-  auto* self = const_cast<EditorSettings*>(this);
   const bool changed = (disk_trusted != trusted_projects) ||
                        (disk_distrusted != distrusted_projects);
-  self->trusted_projects = std::move(disk_trusted);
-  self->distrusted_projects = std::move(disk_distrusted);
+  trusted_projects = std::move(disk_trusted);
+  distrusted_projects = std::move(disk_distrusted);
   disk_cfg_mtime_ = mtime;
   disk_cfg_size_ = size;
   has_disk_cfg_stamp_ = true;
@@ -422,9 +421,8 @@ bool EditorSettings::Save() const {
   updates.Set("interval_hours", static_cast<int64_t>(std::clamp(
                                     update_check_interval_hours, 1, 168)));
   if (!mtext::SaveFile(cfg_path, document)) return false;
-  auto* self = const_cast<EditorSettings*>(this);
-  self->trusted_projects = std::move(save_trusted);
-  self->distrusted_projects = std::move(save_distrusted);
+  trusted_projects = std::move(save_trusted);
+  distrusted_projects = std::move(save_distrusted);
   loaded_from_disk_ = true;
   dirty_trust_decisions_.clear();
   has_disk_cfg_stamp_ = ReadCfgStamp(cfg_path, disk_cfg_mtime_, disk_cfg_size_);

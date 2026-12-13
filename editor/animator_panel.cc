@@ -840,11 +840,18 @@ void AnimatorPanel::SyncFromController(float) {
   }
   const bool selection_or_layer_changed =
       (sel != last_sel_ || layer != last_layer_ || open != last_open_);
+  const bool rev_changed = (rev != last_rev_);
   last_rev_ = rev;
   last_open_ = open;
   last_sel_ = sel;
   last_layer_ = layer;
-  RefreshAll(selection_or_layer_changed || true);
+  if (dragging_ && !selection_or_layer_changed) {
+    RefreshTopBar();
+    RefreshWarningsBar();
+    graph_->RefreshGraph();
+    return;
+  }
+  RefreshAll(selection_or_layer_changed || rev_changed);
 }
 
 void AnimatorPanel::RefreshFileChoices() {
@@ -992,12 +999,12 @@ void AnimatorPanel::RefreshParametersList() {
           p.type == AnimatorParameter::Type::kInt,
           p.type == AnimatorParameter::Type::kInt ? 0 : 2);
       num->SetMinSize(wxSize(64, -1));
-      num->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
-                        [this, i](double v) {
+      num->SetCallbacks([this] { BeginDragEdit(); },
+                        [this, layer_idx = i](double v) {
                           scene_.AnimatorRef().SetParameterDefault(
-                              i, static_cast<float>(v), true);
+                              layer_idx, static_cast<float>(v), true);
                         },
-                        [this] { scene_.AnimatorRef().CommitEdit(); });
+                        [this] { EndDragEdit(); });
       row->Add(num, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     }
 
@@ -1069,12 +1076,12 @@ void AnimatorPanel::RefreshLayersList() {
             wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     auto* weight =
         new DragNumberCtrl(box, "", wxNullColour, l.weight, 0.02, false, 2);
-    weight->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+    weight->SetCallbacks([this] { BeginDragEdit(); },
                          [this, i](double v) {
                            scene_.AnimatorRef().SetLayerWeight(
                                i, static_cast<float>(v), true);
                          },
-                         [this] { scene_.AnimatorRef().CommitEdit(); });
+                         [this] { EndDragEdit(); });
     r2->Add(weight, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
 
     wxArrayString modes;
@@ -1213,13 +1220,16 @@ void AnimatorPanel::RefreshModelSettings() {
   model_scroll_->Thaw();
 }
 
-void AnimatorPanel::ScheduleInspectorRefresh() {
-  if (inspector_refresh_pending_) return;
-  inspector_refresh_pending_ = true;
-  CallAfter([this]() {
-    inspector_refresh_pending_ = false;
-    RefreshInspector();
-  });
+void AnimatorPanel::BeginDragEdit() {
+  dragging_ = true;
+  scene_.AnimatorRef().BeginEdit();
+}
+
+void AnimatorPanel::EndDragEdit() {
+  dragging_ = false;
+  scene_.AnimatorRef().CommitEdit();
+  last_rev_ = scene_.AnimatorRef().StateRevision();
+  RefreshTopBar();
 }
 
 void AnimatorPanel::RefreshInspector() {
@@ -1348,13 +1358,13 @@ void AnimatorPanel::RefreshInspector() {
                  wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     auto* spd_ctrl = new DragNumberCtrl(inspector_scroll_, "", wxNullColour,
                                         st.speed, 0.05, false, 2);
-    spd_ctrl->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+    spd_ctrl->SetCallbacks([this] { BeginDragEdit(); },
                            [this, layer_idx, st_idx](double v) {
                              scene_.AnimatorRef().SetStateSpeed(
                                  layer_idx, st_idx, static_cast<float>(v),
                                  true);
                            },
-                           [this] { scene_.AnimatorRef().CommitEdit(); });
+                           [this] { EndDragEdit(); });
     spd_row->Add(spd_ctrl, 1, wxEXPAND);
     inspector_sizer_->Add(spd_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM,
                           6);
@@ -1484,34 +1494,34 @@ void AnimatorPanel::RefreshInspector() {
                   wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
           auto* thr = new DragNumberCtrl(mbox, "", wxNullColour, mot.threshold,
                                          0.05, false, 2);
-          thr->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+          thr->SetCallbacks([this] { BeginDragEdit(); },
                             [this, layer_idx, st_idx, m](double v) {
                               scene_.AnimatorRef().SetBlendMotionThreshold(
                                   layer_idx, st_idx, m, static_cast<float>(v),
                                   true);
                             },
-                            [this] { scene_.AnimatorRef().CommitEdit(); });
+                            [this] { EndDragEdit(); });
           r2->Add(thr, 1, wxRIGHT, 4);
         } else {
           auto* pos = new Vec2Field(mbox, mot.position, 0.05);
-          pos->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+          pos->SetCallbacks([this] { BeginDragEdit(); },
                             [this, layer_idx, st_idx, m](glm::vec2 v) {
                               scene_.AnimatorRef().SetBlendMotionPosition(
                                   layer_idx, st_idx, m, v, true);
                             },
-                            [this] { scene_.AnimatorRef().CommitEdit(); });
+                            [this] { EndDragEdit(); });
           r2->Add(pos, 1, wxRIGHT, 4);
         }
         auto* ts = new DragNumberCtrl(mbox, "Spd", wxNullColour, mot.time_scale,
                                       0.05, false, 2);
         ts->SetMinSize(wxSize(68, -1));
-        ts->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+        ts->SetCallbacks([this] { BeginDragEdit(); },
                          [this, layer_idx, st_idx, m](double v) {
                            scene_.AnimatorRef().SetBlendMotionTimeScale(
                                layer_idx, st_idx, m, static_cast<float>(v),
                                true);
                          },
-                         [this] { scene_.AnimatorRef().CommitEdit(); });
+                         [this] { EndDragEdit(); });
         r2->Add(ts, 0);
         ms->Add(r2, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
 
@@ -1601,12 +1611,12 @@ void AnimatorPanel::RefreshInspector() {
              wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
       auto* ctrl = new DragNumberCtrl(inspector_scroll_, "", wxNullColour,
                                       tr.exit_time, 0.02, false, 2);
-      ctrl->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+      ctrl->SetCallbacks([this] { BeginDragEdit(); },
                          [this, layer_idx, tr_idx](double v) {
                            scene_.AnimatorRef().SetTransitionExitTime(
                                layer_idx, tr_idx, static_cast<float>(v), true);
                          },
-                         [this] { scene_.AnimatorRef().CommitEdit(); });
+                         [this] { EndDragEdit(); });
       r->Add(ctrl, 1);
       inspector_sizer_->Add(r, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
     }
@@ -1626,12 +1636,12 @@ void AnimatorPanel::RefreshInspector() {
                  wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     auto* dur = new DragNumberCtrl(inspector_scroll_, "", wxNullColour,
                                    tr.duration, 0.02, false, 3);
-    dur->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+    dur->SetCallbacks([this] { BeginDragEdit(); },
                       [this, layer_idx, tr_idx](double v) {
                         scene_.AnimatorRef().SetTransitionDuration(
                             layer_idx, tr_idx, static_cast<float>(v), true);
                       },
-                      [this] { scene_.AnimatorRef().CommitEdit(); });
+                      [this] { EndDragEdit(); });
     dur_row->Add(dur, 1);
     inspector_sizer_->Add(dur_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM,
                           6);
@@ -1641,12 +1651,12 @@ void AnimatorPanel::RefreshInspector() {
                  wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     auto* off = new DragNumberCtrl(inspector_scroll_, "", wxNullColour,
                                    tr.offset, 0.02, false, 2);
-    off->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+    off->SetCallbacks([this] { BeginDragEdit(); },
                       [this, layer_idx, tr_idx](double v) {
                         scene_.AnimatorRef().SetTransitionOffset(
                             layer_idx, tr_idx, static_cast<float>(v), true);
                       },
-                      [this] { scene_.AnimatorRef().CommitEdit(); });
+                      [this] { EndDragEdit(); });
     off_row->Add(off, 1);
     inspector_sizer_->Add(off_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM,
                           6);
@@ -1712,13 +1722,13 @@ void AnimatorPanel::RefreshInspector() {
         auto* thr = new DragNumberCtrl(cbox, "", wxNullColour, cond.threshold,
                                        0.05, false, 2);
         thr->SetMinSize(wxSize(68, -1));
-        thr->SetCallbacks([this] { scene_.AnimatorRef().BeginEdit(); },
+        thr->SetCallbacks([this] { BeginDragEdit(); },
                           [this, layer_idx, tr_idx, c](double v) {
                             scene_.AnimatorRef().SetConditionThreshold(
                                 layer_idx, tr_idx, c, static_cast<float>(v),
                                 true);
                           },
-                          [this] { scene_.AnimatorRef().CommitEdit(); });
+                          [this] { EndDragEdit(); });
         r2->Add(thr, 0);
       }
       cs->Add(r2, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
@@ -1793,15 +1803,22 @@ AnimatorFrame::AnimatorFrame(wxWindow* parent, EditorScene& scene,
                              std::function<void()> on_closed)
     : wxFrame(parent, wxID_ANY, "Animator", wxDefaultPosition,
               wxSize(1120, 680)),
+      scene_(scene),
       on_closed_(std::move(on_closed)) {
   panel_ = new AnimatorPanel(this, scene);
   panel_->SetPoppedOut(true);
+  panel_->SetOnPopout([this](bool want_pop) {
+    if (!want_pop) Close();
+  });
   auto* sizer = new wxBoxSizer(wxVERTICAL);
   sizer->Add(panel_, 1, wxEXPAND);
   SetSizer(sizer);
 
   Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& evt) {
-    if (on_closed_) on_closed_();
+    if (auto cb = std::move(on_closed_)) {
+      on_closed_ = nullptr;
+      cb();
+    }
     evt.Skip();
   });
 }
@@ -1809,12 +1826,18 @@ AnimatorFrame::AnimatorFrame(wxWindow* parent, EditorScene& scene,
 void AnimatorFrame::SyncFromController(float dt) {
   if (panel_) panel_->SyncFromController(dt);
   if (!panel_) return;
-  // Keep title reflecting the current .manim path and dirty marker.
-  const std::string title =
-      last_path_.empty()
-          ? "Animator"
-          : ("Animator - " + last_path_ + (last_dirty_ ? "*" : ""));
-  (void)title;
+  const auto& anim = scene_.AnimatorRef();
+  const std::string& cur_path = anim.path();
+  const bool cur_dirty = anim.IsDirty();
+  if (cur_path != last_path_ || cur_dirty != last_dirty_) {
+    last_path_ = cur_path;
+    last_dirty_ = cur_dirty;
+    const std::string title =
+        last_path_.empty()
+            ? "Animator"
+            : ("Animator - " + last_path_ + (last_dirty_ ? "*" : ""));
+    SetTitle(wxString::FromUTF8(title));
+  }
 }
 
 }  // namespace Mercury::EditorUI

@@ -13,14 +13,15 @@
 #include <wx/wx.h>
 
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
 #include "editor_scene.h"
 #include "templates.h"
+#include "test_env.h"
 #include "vcs_panel.h"
 
 namespace {
@@ -64,21 +65,12 @@ class VcsPanelSmokeApp : public wxApp {
   bool OnInit() override {
     wxInitAllImageHandlers();
 
-    config_dir_ =
-        fs::temp_directory_path() /
-        ("mercury_vcs_panel_smoke_" +
-         std::to_string(
-             std::chrono::steady_clock::now().time_since_epoch().count()));
-    fs::create_directories(config_dir_);
-    if (const char* old = std::getenv("XDG_CONFIG_HOME")) {
-      had_xdg_ = true;
-      prev_xdg_ = old;
-    }
-    setenv("XDG_CONFIG_HOME", config_dir_.c_str(), 1);
+    temp_dir_.emplace("mercury_vcs_panel_smoke");
+    xdg_guard_.emplace("XDG_CONFIG_HOME", temp_dir_->Path());
 
     std::string error;
     const fs::path mproj = Templates::CreateProject(
-        config_dir_ / "project", "Vcs Smoke Game", false, &error);
+        temp_dir_->Path() / "project", "Vcs Smoke Game", false, &error);
     if (mproj.empty()) {
       wxPrintf("FAIL: could not create temp project: %s\n", error);
       return false;
@@ -110,13 +102,8 @@ class VcsPanelSmokeApp : public wxApp {
     scene_.reset();
     frame_ = nullptr;
     panel_ = nullptr;
-    if (had_xdg_) {
-      setenv("XDG_CONFIG_HOME", prev_xdg_.c_str(), 1);
-    } else {
-      unsetenv("XDG_CONFIG_HOME");
-    }
-    std::error_code ec;
-    fs::remove_all(config_dir_, ec);
+    xdg_guard_.reset();
+    temp_dir_.reset();
     return exit_code_;
   }
 
@@ -192,12 +179,11 @@ class VcsPanelSmokeApp : public wxApp {
     wxPrintf("vcs panel smoke: ok\n");
   }
 
+  std::optional<Mercury::test::ScopedTempDir> temp_dir_;
+  std::optional<Mercury::test::ScopedEnvVar> xdg_guard_;
   std::unique_ptr<EditorScene> scene_;
   wxFrame* frame_ = nullptr;
   VcsPanel* panel_ = nullptr;
-  fs::path config_dir_;
-  std::string prev_xdg_;
-  bool had_xdg_ = false;
   int exit_code_ = 0;
 };
 

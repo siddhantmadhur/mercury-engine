@@ -310,11 +310,7 @@ func isTerminalWriter(w io.Writer) bool {
 	if !ok || f == nil {
 		return false
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return prompt.IsTerminal(f)
 }
 
 // readLineUnbuffered reads a single line byte-by-byte without a bufio.Reader so

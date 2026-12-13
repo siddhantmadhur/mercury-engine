@@ -6,53 +6,19 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <string>
 
 #include "player/player.h"
 #include "project/project.h"
+#include "test_env.h"
 
 namespace Mercury {
 namespace {
 
 namespace fs = std::filesystem;
-
-class EnvGuard {
- public:
-  EnvGuard(const char* name, std::optional<std::string> value) : name_(name) {
-    if (const char* cur = std::getenv(name)) {
-      had_prev_ = true;
-      prev_ = cur;
-    }
-    Set(value);
-  }
-  ~EnvGuard() {
-    if (had_prev_) {
-      Set(prev_);
-    } else {
-      Set(std::nullopt);
-    }
-  }
-
- private:
-  void Set(const std::optional<std::string>& value) {
-#if defined(_WIN32)
-    _putenv_s(name_.c_str(), value ? value->c_str() : "");
-#else
-    if (value) {
-      setenv(name_.c_str(), value->c_str(), 1);
-    } else {
-      unsetenv(name_.c_str());
-    }
-#endif
-  }
-
-  std::string name_;
-  bool had_prev_ = false;
-  std::string prev_;
-};
+using EnvGuard = Mercury::test::ScopedEnvVar;
 
 TEST(SentryReportingTest, ValidatesDsnStrings) {
   EXPECT_TRUE(Sentry::IsValidDsn(""));
@@ -246,10 +212,9 @@ TEST(SentryReportingTest, LazyInitAndConsentRevocationLifecycle) {
   EnvGuard g2("DO_NOT_TRACK", std::nullopt);
   EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
 
-  const fs::path db_dir =
-      fs::temp_directory_path() / "mercury_sentry_unit_test_db";
+  const Mercury::test::ScopedTempDir temp("mercury_sentry_unit_test");
+  const fs::path db_dir = temp.Path() / "db";
   std::error_code ec;
-  fs::remove_all(db_dir, ec);
 
   Sentry::Config cfg;
   // Opt-in by default: consent_given must default to false.
@@ -292,7 +257,6 @@ TEST(SentryReportingTest, LazyInitAndConsentRevocationLifecycle) {
   Sentry::Shutdown();
   EXPECT_FALSE(Sentry::IsInitialized());
   EXPECT_FALSE(Sentry::HasConsent());
-  fs::remove_all(db_dir, ec);
 }
 
 TEST(SentryReportingTest, SetConsentRespectsDoNotTrack) {
@@ -300,10 +264,9 @@ TEST(SentryReportingTest, SetConsentRespectsDoNotTrack) {
   EnvGuard g2("DO_NOT_TRACK", std::string("1"));
   EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
 
-  const fs::path db_dir =
-      fs::temp_directory_path() / "mercury_sentry_dnt_test_db";
+  const Mercury::test::ScopedTempDir temp("mercury_sentry_dnt_test");
+  const fs::path db_dir = temp.Path() / "db";
   std::error_code ec;
-  fs::remove_all(db_dir, ec);
 
   Sentry::Config cfg;
   cfg.dsn = "http://testkey@127.0.0.1:9/1";
@@ -323,15 +286,11 @@ TEST(SentryReportingTest, SetConsentRespectsDoNotTrack) {
   EXPECT_FALSE(fs::exists(db_dir, ec));
 
   Sentry::Shutdown();
-  fs::remove_all(db_dir, ec);
 }
 
 TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
-  const fs::path dir = fs::temp_directory_path() / "mercury_proj_sentry_test";
-  std::error_code ec;
-  fs::remove_all(dir, ec);
-  fs::create_directories(dir, ec);
-  const fs::path mproj = dir / "demo.mproj";
+  const Mercury::test::ScopedTempDir temp("mercury_proj_sentry_test");
+  const fs::path mproj = temp.Path() / "demo.mproj";
 
   auto created = Project::Create(mproj, "Demo");
   ASSERT_NE(created, nullptr);
@@ -361,8 +320,6 @@ TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
   auto reloaded = Project::Load(mproj, &err);
   ASSERT_NE(reloaded, nullptr) << err;
   EXPECT_FALSE(reloaded->GetCrashReportingEnabled());
-
-  fs::remove_all(dir, ec);
 }
 
 TEST(SentryReportingTest, PlayerArgsParsesNoCrashReportingFlag) {
@@ -404,10 +361,9 @@ TEST(SentryReportingTest, GranularTelemetryCategoriesGateIndependently) {
 
   EXPECT_GE(Sentry::kCurrentPrivacyPolicyVersion, 2);
 
-  const fs::path db_dir =
-      fs::temp_directory_path() / "mercury_sentry_granular_test_db";
+  const Mercury::test::ScopedTempDir temp("mercury_sentry_granular_test");
+  const fs::path db_dir = temp.Path() / "db";
   std::error_code ec;
-  fs::remove_all(db_dir, ec);
 
   Sentry::Config cfg;
   cfg.dsn = "http://testkey@127.0.0.1:9/1";
@@ -481,7 +437,6 @@ TEST(SentryReportingTest, GranularTelemetryCategoriesGateIndependently) {
   EXPECT_FALSE(Sentry::HasConsent());
 
   Sentry::Shutdown();
-  fs::remove_all(db_dir, ec);
 }
 
 }  // namespace

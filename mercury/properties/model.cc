@@ -14,6 +14,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <set>
@@ -82,6 +83,10 @@ std::shared_ptr<ImageData> ImageData::Load(const std::string& path) {
 std::shared_ptr<ImageData> ImageData::FromMemory(const uint8_t* bytes,
                                                  size_t size,
                                                  std::string source) {
+  if (!bytes || size == 0 ||
+      size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    return nullptr;
+  }
   int width = 0, height = 0, channels = 0;
   stbi_uc* data = stbi_load_from_memory(bytes, static_cast<int>(size), &width,
                                         &height, &channels, 4);
@@ -136,7 +141,8 @@ void MeshGeometry::ComputeTangents() {
       t = std::abs(n.x) < 0.9f ? glm::cross(n, glm::vec3(1, 0, 0))
                                : glm::cross(n, glm::vec3(0, 1, 0));
     }
-    t = glm::normalize(t);
+    const float t_len2 = glm::dot(t, t);
+    t = t_len2 > 1e-20f ? t / std::sqrt(t_len2) : glm::vec3(1.0f, 0.0f, 0.0f);
     const float w = glm::dot(glm::cross(n, t), up[v]) < 0.0f ? -1.0f : 1.0f;
     vertices[v].tangent = glm::vec4(t, w);
   }
@@ -149,7 +155,10 @@ void MeshGeometry::BuildClusters() {
   clusters.clear();
   const size_t triangles = indices.size() / 3;
   // Skinned meshes move away from their bind pose's boxes.
-  if (skinned || triangles < 2 * kClusterTriangles) return;
+  if (skinned || vertices.empty() || triangles < 2 * kClusterTriangles) return;
+  for (uint32_t idx : indices) {
+    if (idx >= vertices.size()) return;
+  }
   std::vector<uint32_t> sorted(indices.size());
   meshopt_spatialSortTriangles(sorted.data(), indices.data(), indices.size(),
                                &vertices[0].position.x, vertices.size(),
@@ -450,6 +459,10 @@ bool LooksLikeNormalMap(const ImageData& image) {
 std::shared_ptr<ImageData> HeightToNormalMap(const ImageData& height,
                                              float strength) {
   const int w = height.width, h = height.height;
+  if (w <= 0 || h <= 0 ||
+      height.pixels.size() < size_t(w) * size_t(h) * 4) {
+    return nullptr;
+  }
   std::vector<float> lum(size_t(w) * h);
   for (size_t i = 0; i < lum.size(); i++) {
     lum[i] =
@@ -528,14 +541,17 @@ std::shared_ptr<ImageData> Model::CompositeOpacityMask(
     const std::shared_ptr<ImageData>& base,
     const std::shared_ptr<ImageData>& opacity) {
   if (!opacity || opacity->width <= 0 || opacity->height <= 0 ||
-      opacity->pixels.empty()) {
+      opacity->pixels.size() <
+          size_t(opacity->width) * size_t(opacity->height) * 4) {
     return base;
   }
-  const int w = base && base->width > 0 ? base->width : opacity->width;
-  const int h = base && base->height > 0 ? base->height : opacity->height;
-  std::vector<uint8_t> pixels(size_t(w) * h * 4, 255);
-  if (base && static_cast<int>(base->pixels.size()) >= w * h * 4) {
-    std::memcpy(pixels.data(), base->pixels.data(), size_t(w) * h * 4);
+  const bool use_base_dims = base && base->width > 0 && base->height > 0;
+  const int w = use_base_dims ? base->width : opacity->width;
+  const int h = use_base_dims ? base->height : opacity->height;
+  const size_t pixel_bytes = size_t(w) * size_t(h) * 4;
+  std::vector<uint8_t> pixels(pixel_bytes, 255);
+  if (base && base->pixels.size() >= pixel_bytes) {
+    std::memcpy(pixels.data(), base->pixels.data(), pixel_bytes);
   }
   const int ow = opacity->width;
   const int oh = opacity->height;
@@ -1233,6 +1249,9 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
       }
     }
   }
+  glm::vec3 axis_pos{}, axis_scale{};
+  glm::quat axis_rot{1.0f, 0.0f, 0.0f, 0.0f};
+  Decompose(axis, axis_pos, axis_rot, axis_scale);
   for (unsigned a = 0; a < scene->mNumAnimations; a++) {
     const aiAnimation* source = scene->mAnimations[a];
     AnimationClip clip;
@@ -1261,10 +1280,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         const auto& key = channel_source->mRotationKeys[k];
         glm::quat q(key.mValue.w, key.mValue.x, key.mValue.y, key.mValue.z);
         if (top) {
-          glm::vec3 ap, as;
-          glm::quat aq;
-          Decompose(axis, ap, aq, as);
-          q = aq * q;
+          q = axis_rot * q;
         }
         if (unity) q = FlipRotation(q);
         channel.rotation_times.push_back(static_cast<float>(key.mTime / ticks));

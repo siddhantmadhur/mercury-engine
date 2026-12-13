@@ -22,6 +22,7 @@
 #include <atomic>
 #include <glm/gtc/quaternion.hpp>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stack>
@@ -247,6 +248,8 @@ using CollisionCallbackLambda =
 class PhysicsEngine {
  public:
   PhysicsEngine(PObjectManager& object_manager);
+  PhysicsEngine(const PhysicsEngine&) = delete;
+  PhysicsEngine& operator=(const PhysicsEngine&) = delete;
   ~PhysicsEngine();
 
   /**
@@ -519,14 +522,15 @@ class PhysicsEngine {
   std::map<kEntityId, JPH::BodyID> entity_bodies_ref_ = {};
 
  private:
-  JPH::TempAllocator* temp_allocator_ = nullptr;
-  JPH::JobSystem* job_system_thread_pool_ = nullptr;
-  JPH::ContactListener* contact_listener_ = nullptr;
-  JPH::PhysicsSystem physics_system_;
+  std::unique_ptr<JPH::TempAllocator> temp_allocator_;
+  std::unique_ptr<JPH::JobSystem> job_system_thread_pool_;
+  std::unique_ptr<JPH::ContactListener> contact_listener_;
 
   BPLayerInterfaceImpl broad_phase_layer_interface_;
   ObjectVsBroadPhaseLayerFilterImpl object_vs_broad_phase_layer_filter_impl_;
   ObjectLayerPairFilterImpl object_layer_pair_filter_impl_;
+
+  JPH::PhysicsSystem physics_system_;
 
   std::vector<kEntityId> disable_queue_;
 

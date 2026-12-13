@@ -129,6 +129,7 @@ VisualElement* PickRec(VisualElement* e, glm::vec2 point,
   const ComputedStyle& s = e->resolvedStyle();
   if (s.display == DisplayStyle::kNone) return nullptr;
   const glm::mat3 m = parent * e->localTransform();
+  if (std::abs(glm::determinant(m)) <= 1e-7f) return nullptr;
   const glm::vec2 local = glm::vec2(glm::inverse(m) * glm::vec3(point, 1.0f));
   const bool inside = e->ContainsPoint(local);
   if (s.overflow == Overflow::kHidden && !inside) return nullptr;
@@ -598,7 +599,8 @@ void Panel::DispatchInput(const UIInputFrame& input) {
   const bool inside = input.pointer_inside && input.mouse_available;
   const glm::vec2 point = input.pointer / scale_;
 
-  if (!pointer_known_ || point != pointer_ || !inside) {
+  if ((pointer_known_ || inside) &&
+      (!pointer_known_ || point != pointer_ || !inside)) {
     UpdateHover(point, inside, kModNone);
     VisualElement* target = capture_ ? capture_ : hovered_;
     if (inside && pointer_known_ && point != pointer_) {
@@ -629,7 +631,9 @@ void Panel::DispatchInput(const UIInputFrame& input) {
           // Focus the clicked element (or its nearest focusable ancestor).
           VisualElement* focusable = nullptr;
           for (VisualElement* f = hit; f; f = f->hierarchyParent()) {
-            if (f->canGrabFocus() || (f->delegatesFocus() && f->focusable())) {
+            if (f->canGrabFocus() ||
+                (f->delegatesFocus() && f->focusable() &&
+                 f->enabledInHierarchy())) {
               focusable = f;
               break;
             }

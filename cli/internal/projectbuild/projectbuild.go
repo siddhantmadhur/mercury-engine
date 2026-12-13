@@ -1166,7 +1166,19 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if opts.Clean {
-		staleDir := filepath.Join(cfg.Root, ".mercury", "build", config)
+		// Verify parent directories are real (not symlinks) before removing staleDir.
+		// Do not require editorBuildMarker here because ensureProjectBuildDir
+		// explicitly instructs users to pass --clean to replace unmarked build dirs.
+		cacheDir := filepath.Join(cfg.Root, ".mercury")
+		buildRoot := filepath.Join(cacheDir, "build")
+		for _, parent := range []string{cacheDir, buildRoot} {
+			if pst, err := os.Lstat(parent); err == nil {
+				if pst.Mode()&os.ModeSymlink != 0 || !pst.IsDir() {
+					return Result{}, fmt.Errorf("%s is a symlink or not a directory", parent)
+				}
+			}
+		}
+		staleDir := filepath.Join(buildRoot, config)
 		if st, err := os.Lstat(staleDir); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
 			if err := os.RemoveAll(staleDir); err != nil {
 				return Result{}, err

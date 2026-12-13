@@ -16,7 +16,6 @@
 #include <fstream>
 #include <memory>
 #include <optional>
-#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,24 +26,13 @@
 #include "os/filesystem.h"
 #include "os/process.h"
 #include "project/project.h"
+#include "test_env.h"
 #include "vcs_backend.h"
 
 namespace fs = std::filesystem;
 using namespace Mercury;
 
 namespace {
-
-fs::path MakeTempDir(const std::string& prefix) {
-  const fs::path dir = fs::temp_directory_path() /
-                       (prefix + "_" + std::to_string(std::random_device{}()));
-  fs::create_directories(dir);
-  return dir;
-}
-
-void RemoveDir(const fs::path& dir) {
-  std::error_code ec;
-  fs::remove_all(dir, ec);
-}
 
 bool RunGitSync(const fs::path& cwd, const std::vector<std::string>& args) {
   os::Process proc;
@@ -234,7 +222,8 @@ TEST(GitVcsParserTest, ParsesGitAttributesAndLfsLocksJson) {
 }
 
 TEST(GitVcsSecurityTest, RejectsTraversalAndFlagInjection) {
-  const fs::path root = MakeTempDir("mercury_git_sec");
+  const Mercury::test::ScopedTempDir temp_root("mercury_git_sec");
+  const fs::path& root = temp_root.Path();
   EXPECT_TRUE(VcsResolveProjectFile(root, "../escape.txt").empty());
   EXPECT_TRUE(VcsResolveProjectFile(root, "/etc/passwd").empty());
   EXPECT_FALSE(VcsResolveProjectFile(root, "Content/valid.txt").empty());
@@ -248,7 +237,8 @@ TEST(GitVcsSecurityTest, RejectsTraversalAndFlagInjection) {
 
 #if !defined(_WIN32)
   // Reject leaf symlinks and directory symlinks escaping project root.
-  const fs::path ext_dir = MakeTempDir("mercury_git_ext");
+  const Mercury::test::ScopedTempDir temp_ext("mercury_git_ext");
+  const fs::path& ext_dir = temp_ext.Path();
   const fs::path secret_file = ext_dir / "secret.txt";
   ASSERT_TRUE(os::WriteFileAtomic(secret_file, "TOP_SECRET_KEY\n"));
   std::error_code ec;
@@ -271,15 +261,13 @@ TEST(GitVcsSecurityTest, RejectsTraversalAndFlagInjection) {
   for (const auto& line : git.DiffLines()) {
     EXPECT_EQ(line.find("TOP_SECRET_KEY"), std::string::npos);
   }
-  RemoveDir(ext_dir);
 #endif
-
-  RemoveDir(root);
 }
 
 TEST(GitVcsSecurityTest,
      LoreInitializeRejectsFlagInjectionBeforeWritingIgnore) {
-  const fs::path root = MakeTempDir("mercury_lore_sec");
+  const Mercury::test::ScopedTempDir temp_root("mercury_lore_sec");
+  const fs::path& root = temp_root.Path();
   auto project = Project::Create(root / "game.mproj", "LoreSecTest");
   ASSERT_TRUE(project);
 
@@ -304,12 +292,11 @@ TEST(GitVcsSecurityTest,
   EXPECT_FALSE(fs::exists(root / ".loreignore"));
   EXPECT_FALSE(lore.IsBusy());
   EXPECT_FALSE(lore.LastError().empty());
-
-  RemoveDir(root);
 }
 
 TEST(VcsManagerTest, GatesAutoRefreshOnUntrustedProjectAndBlocksLfsAlias) {
-  const fs::path root = MakeTempDir("mercury_vcs_trust");
+  const Mercury::test::ScopedTempDir temp_root("mercury_vcs_trust");
+  const fs::path& root = temp_root.Path();
   auto project = Project::Create(root / "game.mproj", "VcsTrustTest");
   ASSERT_TRUE(project);
   ASSERT_TRUE(RunGitSync(root, {"init", "-b", "main"}));
@@ -363,11 +350,11 @@ TEST(VcsManagerTest, GatesAutoRefreshOnUntrustedProjectAndBlocksLfsAlias) {
 
   mgr.CancelPending();
   mgr.SetProject(nullptr);
-  RemoveDir(root);
 }
 
 TEST(VcsManagerTest, AutoDetectsGitAndLoreRepositories) {
-  const fs::path root = MakeTempDir("mercury_vcs_mgr");
+  const Mercury::test::ScopedTempDir temp_root("mercury_vcs_mgr");
+  const fs::path& root = temp_root.Path();
   auto project = Project::Create(root / "game.mproj", "VcsMgrTest");
   ASSERT_TRUE(project);
 
@@ -394,13 +381,13 @@ TEST(VcsManagerTest, AutoDetectsGitAndLoreRepositories) {
   EXPECT_GT(mgr.StateRevision(), rev_before);
 
   // Only .git exists -> auto-detects git.
-  RemoveDir(root / ".lore");
+  std::error_code ec;
+  fs::remove_all(root / ".lore", ec);
   fs::create_directories(root / ".git");
   mgr.SetProject(project);
   EXPECT_EQ(mgr.Active()->Id(), "git");
 
   mgr.SetProject(nullptr);
-  RemoveDir(root);
 }
 
 // ----------------------------------------- End-to-End Local Git Workflows ---
@@ -408,8 +395,10 @@ TEST(VcsManagerTest, AutoDetectsGitAndLoreRepositories) {
 class GitVcsIntegrationTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    root_ = MakeTempDir("mercury_git_e2e");
-    remote_dir_ = MakeTempDir("mercury_git_bare");
+    root_temp_.emplace("mercury_git_e2e");
+    remote_temp_.emplace("mercury_git_bare");
+    root_ = root_temp_->Path();
+    remote_dir_ = remote_temp_->Path();
     ASSERT_TRUE(RunGitSync(remote_dir_, {"init", "--bare", "-b", "main"}));
 
     project_ = Project::Create(root_ / "game.mproj", "Git E2E Test");
@@ -422,8 +411,9 @@ class GitVcsIntegrationTest : public ::testing::Test {
 
   void TearDown() override {
     git_.reset();
-    RemoveDir(root_);
-    RemoveDir(remote_dir_);
+    project_.reset();
+    root_temp_.reset();
+    remote_temp_.reset();
   }
 
   void InitAndConfigureIdentity(bool with_remote = true,
@@ -453,6 +443,8 @@ class GitVcsIntegrationTest : public ::testing::Test {
     }
   }
 
+  std::optional<Mercury::test::ScopedTempDir> root_temp_;
+  std::optional<Mercury::test::ScopedTempDir> remote_temp_;
   fs::path root_;
   fs::path remote_dir_;
   std::shared_ptr<Project> project_;
@@ -567,7 +559,8 @@ TEST_F(GitVcsIntegrationTest, RemotesPushFetchAndPullWorkflow) {
   EXPECT_EQ(git_->BehindCount(), 0);
 
   // Push a commit from a second clone to simulate a teammate.
-  const fs::path clone_dir = MakeTempDir("mercury_git_clone");
+  const Mercury::test::ScopedTempDir clone_temp("mercury_git_clone");
+  const fs::path& clone_dir = clone_temp.Path();
   ASSERT_TRUE(RunGitSync(clone_dir, {"clone", remote_dir_.string(), "."}));
   ASSERT_TRUE(RunGitSync(clone_dir, {"config", "user.name", "Teammate"}));
   ASSERT_TRUE(
@@ -587,8 +580,6 @@ TEST_F(GitVcsIntegrationTest, RemotesPushFetchAndPullWorkflow) {
   PumpUntilIdle(*git_);
   EXPECT_EQ(git_->BehindCount(), 0);
   EXPECT_TRUE(fs::exists(root_ / "teammate.txt"));
-
-  RemoveDir(clone_dir);
 }
 
 TEST_F(GitVcsIntegrationTest, BranchesMergeConflictOursTheirsAndStashes) {

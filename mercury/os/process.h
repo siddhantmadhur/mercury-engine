@@ -90,6 +90,7 @@ class Process {
   std::optional<int> exit_code_;
 
   std::thread reader_;
+  std::mutex state_mutex_;
   std::mutex mutex_;
   std::string partial_line_;
   std::vector<std::string> lines_;

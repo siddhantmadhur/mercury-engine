@@ -852,6 +852,32 @@ void UseBundledVulkanDriver() {
 #endif
 }
 
+namespace {
+
+bool FilesHaveSameBytes(const fs::path& a, const fs::path& b) {
+  std::ifstream fa(a, std::ios::binary);
+  std::ifstream fb(b, std::ios::binary);
+  if (!fa || !fb) return false;
+  constexpr size_t kChunk = 64 * 1024;
+  std::vector<char> buf_a(kChunk);
+  std::vector<char> buf_b(kChunk);
+  while (fa && fb) {
+    fa.read(buf_a.data(), static_cast<std::streamsize>(buf_a.size()));
+    fb.read(buf_b.data(), static_cast<std::streamsize>(buf_b.size()));
+    const std::streamsize got_a = fa.gcount();
+    const std::streamsize got_b = fb.gcount();
+    if (got_a != got_b) return false;
+    if (got_a > 0 &&
+        std::memcmp(buf_a.data(), buf_b.data(), static_cast<size_t>(got_a)) !=
+            0) {
+      return false;
+    }
+  }
+  return fa.eof() && fb.eof() && !fa.bad() && !fb.bad();
+}
+
+}  // namespace
+
 fs::path CopyFileWithoutOverwriting(const fs::path& source,
                                     const fs::path& dest_dir,
                                     std::error_code& ec) {
@@ -861,13 +887,19 @@ fs::path CopyFileWithoutOverwriting(const fs::path& source,
     ec = std::make_error_code(std::errc::invalid_argument);
     return {};
   }
-  auto data = ReadBytes(source);
-  if (!data) {
-    ec = std::make_error_code(std::errc::io_error);
+  const fs::file_status src_st = fs::symlink_status(source, ec);
+  if (ec || !fs::is_regular_file(src_st)) {
+    if (!ec) ec = std::make_error_code(std::errc::invalid_argument);
     return {};
   }
-  const std::string_view bytes(reinterpret_cast<const char*>(data->data()),
-                               data->size());
+  const std::uintmax_t source_size = fs::file_size(source, ec);
+  if (ec) return {};
+  std::ifstream in(source, std::ios::binary);
+  if (!in) {
+    ec = std::make_error_code(std::errc::no_such_file_or_directory);
+    return {};
+  }
+  std::vector<char> buffer(64 * 1024);
   constexpr int kMaxAttempts = 1000;
   for (int attempt = 0; attempt < kMaxAttempts; attempt++) {
     // Built with path operations: a name that is not ANSI-representable (CJK on
@@ -885,12 +917,9 @@ fs::path CopyFileWithoutOverwriting(const fs::path& source,
     if (status.type() == fs::file_type::regular) {
       // The same file dropped again: keep using the copy that is there.
       std::error_code size_ec;
-      if (fs::file_size(candidate, size_ec) == bytes.size() && !size_ec) {
-        if (auto existing = ReadBytes(candidate);
-            existing && existing->size() == data->size() &&
-            std::equal(existing->begin(), existing->end(), data->begin())) {
-          return candidate;
-        }
+      if (fs::file_size(candidate, size_ec) == source_size && !size_ec &&
+          FilesHaveSameBytes(candidate, source)) {
+        return candidate;
       }
       continue;
     }
@@ -904,7 +933,19 @@ fs::path CopyFileWithoutOverwriting(const fs::path& source,
       ec = std::error_code(errno, std::generic_category());
       return {};
     }
-    const bool written = WriteAll(file, bytes);
+    in.clear();
+    in.seekg(0, std::ios::beg);
+    bool written = !in.fail();
+    while (written && in) {
+      in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      const std::streamsize got = in.gcount();
+      if (got > 0 &&
+          !WriteAll(file, std::string_view(buffer.data(),
+                                           static_cast<size_t>(got)))) {
+        written = false;
+      }
+    }
+    if (!in.eof() && in.fail()) written = false;
     const bool closed = CloseFile(file);
     if (!written || !closed) {
       std::error_code remove_ec;

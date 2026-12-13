@@ -9,7 +9,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -17,6 +16,7 @@
 #include "editor_settings.h"
 #include "extension.h"
 #include "extension_loader.h"
+#include "test_env.h"
 
 using namespace Mercury;
 using namespace Mercury::EditorUI;
@@ -73,9 +73,8 @@ TEST(EditorExtensionVersion, ComparesMajorMinor) {
 
 TEST(EditorSettingsTrust, RemembersDecisionsByCanonicalPath) {
   EditorSettings settings;
-  const std::filesystem::path root =
-      std::filesystem::temp_directory_path() / "mercury_trust_test";
-  std::filesystem::create_directories(root);
+  const Mercury::test::ScopedTempDir temp("mercury_trust_test");
+  const std::filesystem::path& root = temp.Path();
   ASSERT_FALSE(settings.HasProjectTrustDecision(root));
   ASSERT_FALSE(settings.IsProjectTrusted(root));
 
@@ -90,7 +89,6 @@ TEST(EditorSettingsTrust, RemembersDecisionsByCanonicalPath) {
   EXPECT_FALSE(settings.IsProjectTrusted(root));
   EXPECT_EQ(settings.distrusted_projects.size(), 1u);
   EXPECT_TRUE(settings.trusted_projects.empty());
-  std::filesystem::remove_all(root);
 }
 
 TEST(EditorExtensionRegistry, IterationSnapshotsEntries) {
@@ -165,10 +163,8 @@ TEST(EditorMenuIdPool, RecyclesIdsAndReportsExhaustion) {
 }
 
 TEST(EditorExtensionLoader, FindsOnlyTheTargetModule) {
-  const std::filesystem::path dir =
-      std::filesystem::temp_directory_path() /
-      ("mercury_systems_" + std::to_string(std::random_device{}()));
-  std::filesystem::create_directories(dir);
+  const Mercury::test::ScopedTempDir temp("mercury_systems");
+  const std::filesystem::path& dir = temp.Path();
   const std::filesystem::path module = dir / "game_systems.so";
   std::ofstream(module) << "not really a library";
   std::ofstream(dir / "stray.so") << "stray";
@@ -184,8 +180,6 @@ TEST(EditorExtensionLoader, FindsOnlyTheTargetModule) {
 
   std::filesystem::remove(module);
   EXPECT_TRUE(FindSystemModule(dir, "game_systems", &error).empty());
-
-  std::filesystem::remove_all(dir);
 }
 
 TEST(EditorExtensionLoader, RejectsAModuleBuiltForAnotherAbi) {
@@ -224,10 +218,9 @@ TEST(EditorExtensionLoader, ReloadingLoadsAFreshImageOfTheSameModule) {
 
 TEST(EditorSceneSecurity,
      CreateFolderRejectsTraversalAndSaveNewMapAsPreservesMap) {
+  const Mercury::test::ScopedTempDir temp("editor_scene_sec");
+  const auto& dir = temp.Path();
   EditorScene scene;
-  const auto dir =
-      std::filesystem::temp_directory_path() /
-      ("editor_scene_sec_" + std::to_string(std::random_device{}()));
   const auto project_dir = dir / "proj";
   std::filesystem::create_directories(project_dir / "maps");
   auto project = Project::Create(project_dir / "t.mproj", "t");
@@ -249,5 +242,4 @@ TEST(EditorSceneSecurity,
   ASSERT_TRUE(reloaded.Load(project_dir / "maps" / "copy.mmap", &error))
       << error;
   EXPECT_NE(reloaded.FindNode("Hero"), nullptr);
-  std::filesystem::remove_all(dir);
 }

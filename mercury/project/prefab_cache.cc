@@ -18,9 +18,15 @@ const Map* PrefabCache::Get(std::string_view res_path) {
     return nullptr;
   }
   loading_.insert(std::string(res_path));
+  const auto resolved = project_->Resolve(res_path);
+  if (resolved.empty()) {
+    PDebug::error("Could not load prefab: invalid path {}", res_path);
+    loading_.erase(loading_.find(res_path));
+    return nullptr;
+  }
   auto map = std::make_unique<Map>();
   std::string error;
-  if (!map->Load(project_->Resolve(res_path), &error, Loader())) {
+  if (!map->Load(resolved, &error, Loader())) {
     PDebug::error("Could not load prefab: {}", error);
     loading_.erase(loading_.find(res_path));
     return nullptr;

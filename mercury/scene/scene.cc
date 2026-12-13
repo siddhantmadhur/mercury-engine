@@ -8,6 +8,8 @@
 
 #include "scene.h"
 
+#include <algorithm>
+
 #include <properties/camera.h>
 
 #include "application/render_hooks.h"
@@ -45,7 +47,7 @@ bool GameScene::GetCameraMatrices(kEntityId camera, float width, float height,
                                   glm::vec3& position) {
   auto cam = object_manager_->GetProperty<Camera>(camera);
   auto transform = object_manager_->GetProperty<Transform>(camera);
-  if (!cam || !transform) {
+  if (!cam || !transform || width <= 0.0f) {
     return false;
   }
   const glm::mat4 view = cam->GetView(*transform);
@@ -73,7 +75,7 @@ bool GameScene::ShouldQuit() const { return should_close; }
 RenderHooks& GameScene::GetRenderHooks() { return RenderHooks::Instance(); }
 
 void GameScene::SimulatePhysics(int steps) {
-  if (steps > 0 && steps < 5) physics_engine_->Compute(steps);
+  if (steps > 0) physics_engine_->Compute(std::min(steps, 5));
 }
 void GameScene::ProcessOnFrame(float alpha) {
   object_manager_->ProcessOnFrame(alpha);

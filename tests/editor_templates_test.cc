@@ -24,6 +24,7 @@
 #include "project/project.h"
 #include "project_scaffold.h"
 #include "templates.h"
+#include "test_env.h"
 #include "test_paths.h"
 #include "version.h"
 
@@ -55,23 +56,10 @@ std::string Relative(const fs::path& root, const fs::path& file) {
 // skip there.
 #if !defined(_WIN32)
 struct ConfigHomeGuard {
-  explicit ConfigHomeGuard(const fs::path& config_dir) : dir(config_dir) {
-    const char* previous = std::getenv("XDG_CONFIG_HOME");
-    previous_value = previous ? previous : "";
-    had_previous = previous != nullptr;
-    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
-  }
-  ~ConfigHomeGuard() {
-    PDebug::SetSink(nullptr);
-    if (had_previous) {
-      setenv("XDG_CONFIG_HOME", previous_value.c_str(), 1);
-    } else {
-      unsetenv("XDG_CONFIG_HOME");
-    }
-  }
-  const fs::path dir;
-  std::string previous_value;
-  bool had_previous = false;
+  explicit ConfigHomeGuard(const fs::path& config_dir)
+      : env("XDG_CONFIG_HOME", config_dir) {}
+  ~ConfigHomeGuard() { PDebug::SetSink(nullptr); }
+  Mercury::test::ScopedEnvVar env;
 };
 #endif  // !_WIN32
 }  // namespace
@@ -359,28 +347,17 @@ TEST(EditorSettings, OpenScriptAfterCreateRoundTrips) {
 #if defined(_WIN32)
   GTEST_SKIP() << "the test changes XDG_CONFIG_HOME";
 #else
-  const fs::path dir = WorkDir("editor_settings_roundtrip");
-  const char* previous = std::getenv("XDG_CONFIG_HOME");
-  const std::string previous_value = previous ? previous : "";
-  const bool had_previous = previous != nullptr;
-  setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+  const Mercury::test::ScopedTempDir config("editor_settings_roundtrip");
+  const Mercury::test::ScopedEnvVar env("XDG_CONFIG_HOME", config.Path());
 
-  {
-    EditorSettings saved;
-    saved.open_script_after_create = false;
-    saved.new_script_kind = Templates::ScriptKind::kCppSystem;
-    saved.Save();
-    EditorSettings loaded;
-    loaded.Load();
-    EXPECT_FALSE(loaded.open_script_after_create);
-    EXPECT_EQ(loaded.new_script_kind, Templates::ScriptKind::kCppSystem);
-  }
-
-  if (had_previous) {
-    setenv("XDG_CONFIG_HOME", previous_value.c_str(), 1);
-  } else {
-    unsetenv("XDG_CONFIG_HOME");
-  }
+  EditorSettings saved;
+  saved.open_script_after_create = false;
+  saved.new_script_kind = Templates::ScriptKind::kCppSystem;
+  saved.Save();
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_FALSE(loaded.open_script_after_create);
+  EXPECT_EQ(loaded.new_script_kind, Templates::ScriptKind::kCppSystem);
 #endif
 }
 
@@ -567,52 +544,41 @@ TEST(EditorSceneScripts, CppCreationSetsTargetAndRemembersSettings) {
 #if defined(_WIN32)
   GTEST_SKIP() << "the test changes XDG_CONFIG_HOME";
 #else
-  const fs::path config = WorkDir("editor_scene_script_settings");
-  const char* previous = std::getenv("XDG_CONFIG_HOME");
-  const std::string previous_value = previous ? previous : "";
-  const bool had_previous = previous != nullptr;
-  setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+  const Mercury::test::ScopedTempDir config("editor_scene_script_settings");
+  const Mercury::test::ScopedEnvVar env("XDG_CONFIG_HOME", config.Path());
 
-  {
-    EditorScene scene;
-    const fs::path parent = WorkDir("editor_scene_scripts");
-    std::string error;
-    const fs::path mproj =
-        Templates::CreateProject(parent, "Scene Scripts", false, &error);
-    ASSERT_FALSE(mproj.empty()) << error;
-    ASSERT_TRUE(scene.OpenProject(mproj));
-    auto project = scene.GetProject();
-    ASSERT_TRUE(project);
-    EXPECT_TRUE(project->GetBuildTarget().empty());
+  EditorScene scene;
+  const fs::path parent = WorkDir("editor_scene_scripts");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "Scene Scripts", false, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+  ASSERT_TRUE(scene.OpenProject(mproj));
+  auto project = scene.GetProject();
+  ASSERT_TRUE(project);
+  EXPECT_TRUE(project->GetBuildTarget().empty());
 
-    // open_after_create = false: nothing is handed to the external editor.
-    ASSERT_TRUE(scene.CreateScript(Templates::ScriptKind::kCppSystem,
-                                   "NetworkSystem", false));
-    EXPECT_EQ(project->GetBuildTarget(), "scene_scripts");
-    EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
-                                    "network_system.h"));
-    EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
-                                    "network_system.cc"));
-    EXPECT_EQ(scene.Settings().new_script_kind,
-              Templates::ScriptKind::kCppSystem);
-    EXPECT_FALSE(scene.Settings().open_script_after_create);
-    // The project is not trusted, so creating C++ files must not run CMake.
-    EXPECT_FALSE(fs::exists(project->GetRoot() / ".mercury" / "build" /
-                            "debug" / "CMakeCache.txt"));
+  // open_after_create = false: nothing is handed to the external editor.
+  ASSERT_TRUE(scene.CreateScript(Templates::ScriptKind::kCppSystem,
+                                 "NetworkSystem", false));
+  EXPECT_EQ(project->GetBuildTarget(), "scene_scripts");
+  EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
+                                  "network_system.h"));
+  EXPECT_TRUE(fs::is_regular_file(project->GetRoot() / "Source" /
+                                  "network_system.cc"));
+  EXPECT_EQ(scene.Settings().new_script_kind,
+            Templates::ScriptKind::kCppSystem);
+  EXPECT_FALSE(scene.Settings().open_script_after_create);
+  // The project is not trusted, so creating C++ files must not run CMake.
+  EXPECT_FALSE(fs::exists(project->GetRoot() / ".mercury" / "build" / "debug" /
+                          "CMakeCache.txt"));
 
-    EditorSettings reloaded;
-    reloaded.Load();
-    EXPECT_EQ(reloaded.new_script_kind, Templates::ScriptKind::kCppSystem);
-    EXPECT_FALSE(reloaded.open_script_after_create);
+  EditorSettings reloaded;
+  reloaded.Load();
+  EXPECT_EQ(reloaded.new_script_kind, Templates::ScriptKind::kCppSystem);
+  EXPECT_FALSE(reloaded.open_script_after_create);
 
-    scene.CloseProject();
-  }
-
-  if (had_previous) {
-    setenv("XDG_CONFIG_HOME", previous_value.c_str(), 1);
-  } else {
-    unsetenv("XDG_CONFIG_HOME");
-  }
+  scene.CloseProject();
 #endif
 }
 
@@ -624,56 +590,46 @@ TEST(EditorSceneScripts, TrustedProjectReconfiguresInTheBackground) {
   if (!sdk.development || !fs::exists(sdk.cmake_dir / "MercuryConfig.cmake")) {
     GTEST_SKIP() << "no development SDK package";
   }
-  const fs::path config = WorkDir("editor_scene_reconfigure_settings");
-  const char* previous = std::getenv("XDG_CONFIG_HOME");
-  const std::string previous_value = previous ? previous : "";
-  const bool had_previous = previous != nullptr;
-  setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+  const Mercury::test::ScopedTempDir config(
+      "editor_scene_reconfigure_settings");
+  const Mercury::test::ScopedEnvVar env("XDG_CONFIG_HOME", config.Path());
 
+  const fs::path parent = WorkDir("editor_scene_reconfigure");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "Reconfigure", false, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+  const fs::path root = mproj.parent_path();
   {
-    const fs::path parent = WorkDir("editor_scene_reconfigure");
-    std::string error;
-    const fs::path mproj =
-        Templates::CreateProject(parent, "Reconfigure", false, &error);
-    ASSERT_FALSE(mproj.empty()) << error;
-    const fs::path root = mproj.parent_path();
-    {
-      EditorSettings settings;
-      settings.SetProjectTrusted(root, true);
-      settings.Save();
-    }
-
-    EditorScene scene;
-    ASSERT_TRUE(scene.OpenProject(mproj));
-    ASSERT_TRUE(scene.CreateScript(Templates::ScriptKind::kCppBehaviour,
-                                   "PlayerController", false));
-
-    const fs::path cache =
-        root / ".mercury" / "build" / "debug" / "CMakeCache.txt";
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (!fs::exists(cache) && std::chrono::steady_clock::now() < deadline) {
-      scene.OnFrame(0.0);
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    ASSERT_TRUE(fs::exists(cache))
-        << "the trusted project was not configured in the background";
-    // The LSP link appears only after the configure this editor ran finishes.
-    const fs::path link = root / "compile_commands.json";
-    while (!fs::exists(link) && std::chrono::steady_clock::now() < deadline) {
-      scene.OnFrame(0.0);
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    EXPECT_TRUE(fs::exists(link))
-        << "the compile database was not linked after the configure";
-    scene.CloseProject();
+    EditorSettings settings;
+    settings.SetProjectTrusted(root, true);
+    settings.Save();
   }
 
-  if (had_previous) {
-    setenv("XDG_CONFIG_HOME", previous_value.c_str(), 1);
-  } else {
-    unsetenv("XDG_CONFIG_HOME");
+  EditorScene scene;
+  ASSERT_TRUE(scene.OpenProject(mproj));
+  ASSERT_TRUE(scene.CreateScript(Templates::ScriptKind::kCppBehaviour,
+                                 "PlayerController", false));
+
+  const fs::path cache =
+      root / ".mercury" / "build" / "debug" / "CMakeCache.txt";
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (!fs::exists(cache) && std::chrono::steady_clock::now() < deadline) {
+    scene.OnFrame(0.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
+  ASSERT_TRUE(fs::exists(cache))
+      << "the trusted project was not configured in the background";
+  // The LSP link appears only after the configure this editor ran finishes.
+  const fs::path link = root / "compile_commands.json";
+  while (!fs::exists(link) && std::chrono::steady_clock::now() < deadline) {
+    scene.OnFrame(0.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_TRUE(fs::exists(link))
+      << "the compile database was not linked after the configure";
+  scene.CloseProject();
 #endif
 }
 

@@ -562,3 +562,33 @@ func TestBundleSDKReusesPrebuiltDir(t *testing.T) {
 		t.Fatal("sdk-manifest.json must be removed from bundled SDK")
 	}
 }
+
+func TestFetchGitLabProjectIconRejectsInsecureHTTP(t *testing.T) {
+	if _, err := FetchGitLabProjectIcon("http://example.com/api/v4/projects/1", t.TempDir()); err == nil {
+		t.Fatal("expected FetchGitLabProjectIcon to reject insecure http:// URL")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"avatar_url":"http://insecure.example.com/logo.png"}`))
+	}))
+	defer srv.Close()
+
+	if _, err := FetchGitLabProjectIcon(srv.URL+"/api", t.TempDir()); err == nil {
+		t.Fatal("expected FetchGitLabProjectIcon to reject insecure http:// avatar_url")
+	}
+}
+
+func TestStreamLogWriterRoutesLinesToLogFn(t *testing.T) {
+	var lines []string
+	w := &streamLogWriter{logFn: func(line string) {
+		lines = append(lines, line)
+	}}
+	_, _ = w.Write([]byte("line one\r\nline "))
+	_, _ = w.Write([]byte("two\npartial"))
+	w.Flush()
+
+	if len(lines) != 3 || lines[0] != "line one" || lines[1] != "line two" || lines[2] != "partial" {
+		t.Fatalf("unexpected routed log lines: %+v", lines)
+	}
+}

@@ -12,11 +12,9 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <random>
 #include <string>
 #include <thread>
 
@@ -27,56 +25,28 @@
 #include "pobject/manager.h"
 #include "project/project.h"
 #include "project_scaffold.h"
+#include "test_env.h"
 
 namespace fs = std::filesystem;
 using namespace Mercury;
 
 namespace {
 
-fs::path TempDir(const char* name) {
-  const fs::path dir =
-      fs::temp_directory_path() /
-      (std::string(name) + "_" + std::to_string(std::random_device{}()));
-  fs::create_directories(dir);
-  return dir;
-}
-
 std::string ReadFile(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-class XdgConfigScope {
- public:
-  explicit XdgConfigScope(const fs::path& dir) {
-    const char* previous = std::getenv("XDG_CONFIG_HOME");
-    had_previous_ = previous != nullptr;
-    if (previous) previous_ = previous;
-    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
-  }
-  ~XdgConfigScope() {
-    if (had_previous_) {
-      setenv("XDG_CONFIG_HOME", previous_.c_str(), 1);
-    } else {
-      unsetenv("XDG_CONFIG_HOME");
-    }
-  }
-
- private:
-  std::string previous_;
-  bool had_previous_ = false;
-};
-
 // The failure-path tests below make a folder read-only to force a write or a
 // delete to fail. Root (the CI container) and anything else with
 // CAP_DAC_OVERRIDE ignores those bits, so check that they actually hold.
 bool ReadOnlyFoldersAreEnforced() {
-  const fs::path dir = TempDir("mercury_trust_perm_probe");
+  const Mercury::test::ScopedTempDir temp("mercury_trust_perm_probe");
+  const fs::path& dir = temp.Path();
   fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec,
                   fs::perm_options::replace);
   const bool wrote = static_cast<bool>(std::ofstream(dir / "probe"));
   fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace);
-  fs::remove_all(dir);
   return !wrote;
 }
 
@@ -86,9 +56,11 @@ TEST(ProjectTrust, FirstGrantClearsShippedBuildOutputWithoutFollowingLinks) {
 #if defined(_WIN32)
   GTEST_SKIP() << "the test uses symlinks and XDG_CONFIG_HOME";
 #else
-  const fs::path config = TempDir("mercury_trust_config");
-  const fs::path root = TempDir("mercury_trust_project");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_project");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
 
   const fs::path build = root / ".mercury" / "build";
   const fs::path systems = root / ".mercury" / "systems";
@@ -118,14 +90,12 @@ TEST(ProjectTrust, FirstGrantClearsShippedBuildOutputWithoutFollowingLinks) {
   std::ofstream(build / "CMakeCache.txt") << "// ours\n";
   EditorUI::SetProjectTrust(settings, root, true, console);
   EXPECT_TRUE(fs::exists(build / "CMakeCache.txt"));
-
-  fs::remove_all(root);
-  fs::remove_all(config);
 #endif
 }
 
 TEST(ProjectTrust, BuildDoesNotRunForAnUntrustedProject) {
-  const fs::path root = TempDir("mercury_untrusted_play");
+  const Mercury::test::ScopedTempDir temp_root("mercury_untrusted_play");
+  const fs::path& root = temp_root.Path();
   auto project = Project::Create(root / "game.mproj", "Game");
   ASSERT_TRUE(project);
   ASSERT_TRUE(project->SetBuildTarget("game"));
@@ -139,7 +109,6 @@ TEST(ProjectTrust, BuildDoesNotRunForAnUntrustedProject) {
   EXPECT_FALSE(session.IsBusy());
   EXPECT_FALSE(
       fs::exists(root / ".mercury" / "build" / "debug" / "CMakeCache.txt"));
-  fs::remove_all(root);
 }
 
 TEST(ProjectTrust, RuntimeGuidsDoNotCollideWithMapUids) {
@@ -164,10 +133,13 @@ TEST(ProjectTrust, SymlinkedCacheRefusesTrustAndWritesNothingOutside) {
 #if defined(_WIN32)
   GTEST_SKIP() << "the test uses symlinks";
 #else
-  const fs::path config = TempDir("mercury_trust_link_config");
-  const fs::path root = TempDir("mercury_trust_link_project");
-  const fs::path outside = TempDir("mercury_trust_link_outside");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_link_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_link_project");
+  const Mercury::test::ScopedTempDir temp_outside("mercury_trust_link_outside");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  const fs::path& outside = temp_outside.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
 
   fs::create_symlink(outside, root / ".mercury");
 
@@ -198,15 +170,12 @@ TEST(ProjectTrust, SymlinkedCacheRefusesTrustAndWritesNothingOutside) {
   EditorUI::ScaffoldProject(*project);
   EXPECT_TRUE(PlaySession::SchemaPath(*project).empty());
   EXPECT_TRUE(fs::is_empty(outside));
-
-  fs::remove_all(root);
-  fs::remove_all(config);
-  fs::remove_all(outside);
 #endif
 }
 
 TEST(ProjectCache, BuildDirsNeedTheEditorMarker) {
-  const fs::path root = TempDir("mercury_build_marker");
+  const Mercury::test::ScopedTempDir temp_root("mercury_build_marker");
+  const fs::path& root = temp_root.Path();
   std::string error;
 
   const fs::path first = os::EnsureProjectBuildDir(root, "debug", &error);
@@ -217,7 +186,8 @@ TEST(ProjectCache, BuildDirsNeedTheEditorMarker) {
   EXPECT_FALSE(os::EnsureProjectBuildDir(root, "debug", &error).empty());
 
   // Build output shipped without the marker is refused.
-  const fs::path ships = TempDir("mercury_build_shipped");
+  const Mercury::test::ScopedTempDir temp_ships("mercury_build_shipped");
+  const fs::path& ships = temp_ships.Path();
   fs::create_directories(ships / ".mercury" / "build" / "debug");
   std::ofstream(ships / ".mercury" / "build" / "debug" / "CMakeCache.txt")
       << "// not ours\n";
@@ -226,18 +196,15 @@ TEST(ProjectCache, BuildDirsNeedTheEditorMarker) {
   EXPECT_NE(error.find("did not create"), std::string::npos) << error;
 
   // A symlinked build folder is refused too.
-  const fs::path linked = TempDir("mercury_build_linked");
-  const fs::path target = TempDir("mercury_build_target");
+  const Mercury::test::ScopedTempDir temp_linked("mercury_build_linked");
+  const Mercury::test::ScopedTempDir temp_target("mercury_build_target");
+  const fs::path& linked = temp_linked.Path();
+  const fs::path& target = temp_target.Path();
   fs::create_directories(linked / ".mercury");
   fs::create_symlink(target, linked / ".mercury" / "build");
   error.clear();
   EXPECT_TRUE(os::EnsureProjectBuildDir(linked, "debug", &error).empty());
   EXPECT_TRUE(fs::is_empty(target));
-
-  fs::remove_all(root);
-  fs::remove_all(ships);
-  fs::remove_all(linked);
-  fs::remove_all(target);
 }
 
 TEST(ProjectTrust, FailedWipeDoesNotPersistTrust) {
@@ -246,9 +213,11 @@ TEST(ProjectTrust, FailedWipeDoesNotPersistTrust) {
 #else
   if (!ReadOnlyFoldersAreEnforced())
     GTEST_SKIP() << "read-only folders are writable here (running as root?)";
-  const fs::path config = TempDir("mercury_trust_fail_config");
-  const fs::path root = TempDir("mercury_trust_fail_project");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_fail_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_fail_project");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
   fs::create_directories(root / ".mercury" / "build");
   std::ofstream(root / ".mercury" / "build" / "CMakeCache.txt") << "// x\n";
   fs::permissions(root / ".mercury",
@@ -262,8 +231,6 @@ TEST(ProjectTrust, FailedWipeDoesNotPersistTrust) {
 
   fs::permissions(root / ".mercury", fs::perms::owner_all,
                   fs::perm_options::replace);
-  fs::remove_all(root);
-  fs::remove_all(config);
 #endif
 }
 
@@ -272,9 +239,11 @@ TEST(ProjectTrust, FailedWipeDoesNotPersistTrust) {
 // only .mercury/scripts + scripts.mschema shipped) must persist that decision
 // without touching the script output.
 TEST(ProjectTrust, FirstGrantPersistsForAProjectWithOnlyScriptOutput) {
-  const fs::path config = TempDir("mercury_trust_dm_config");
-  const fs::path root = TempDir("mercury_trust_dm_project");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_dm_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_dm_project");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
 
   fs::create_directories(root / ".mercury" / "scripts");
   std::ofstream(root / ".mercury" / "scripts.mschema") << "[mschema]\n";
@@ -302,9 +271,6 @@ TEST(ProjectTrust, FirstGrantPersistsForAProjectWithOnlyScriptOutput) {
   loaded.Load();
   EXPECT_TRUE(loaded.IsProjectTrusted(root));
   EXPECT_TRUE(loaded.HasProjectTrustDecision(root));
-
-  fs::remove_all(root);
-  fs::remove_all(config);
 }
 
 // A failed write must not be silent: the decision stays in memory for this
@@ -315,9 +281,11 @@ TEST(ProjectTrust, FailedSaveIsReported) {
 #else
   if (!ReadOnlyFoldersAreEnforced())
     GTEST_SKIP() << "read-only folders are writable here (running as root?)";
-  const fs::path config = TempDir("mercury_trust_savefail_config");
-  const fs::path root = TempDir("mercury_trust_savefail_project");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_savefail_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_savefail_project");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
 
   const fs::path config_dir = EditorSettings::ConfigDir();
   fs::create_directories(config_dir);
@@ -342,17 +310,17 @@ TEST(ProjectTrust, FailedSaveIsReported) {
   EXPECT_TRUE(reported) << "the failed save was reported to the Console";
 
   fs::permissions(config_dir, fs::perms::owner_all, fs::perm_options::replace);
-  fs::remove_all(root);
-  fs::remove_all(config);
 #endif
 }
 
 // A project with no [build] target runs through mercury_player;
 // that path never needs a trust decision.
 TEST(ProjectTrust, DataOnlyProjectBuildsWithoutADecision) {
-  const fs::path config = TempDir("mercury_trust_data_config");
-  const fs::path root = TempDir("mercury_trust_data_project");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_data_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_data_project");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
 
   auto project = Project::Create(root / "game.mproj", "DataOnly");
   ASSERT_TRUE(project);
@@ -374,16 +342,16 @@ TEST(ProjectTrust, DataOnlyProjectBuildsWithoutADecision) {
   EXPECT_FALSE(session.IsBusy());
   EXPECT_TRUE(session.LastBuildSucceeded());
   EXPECT_TRUE(fs::is_regular_file(root / ".mercury" / "scripts.mschema"));
-
-  fs::remove_all(root);
-  fs::remove_all(config);
 }
 
 TEST(ProjectTrust, TrustSyncsAcrossInstancesWithoutClobbering) {
-  const fs::path config = TempDir("mercury_trust_sync_config");
-  const fs::path root_a = TempDir("mercury_trust_sync_a");
-  const fs::path root_b = TempDir("mercury_trust_sync_b");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_sync_config");
+  const Mercury::test::ScopedTempDir temp_root_a("mercury_trust_sync_a");
+  const Mercury::test::ScopedTempDir temp_root_b("mercury_trust_sync_b");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root_a = temp_root_a.Path();
+  const fs::path& root_b = temp_root_b.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
 
   Console console;
   EditorSettings instance_a;
@@ -405,20 +373,19 @@ TEST(ProjectTrust, TrustSyncsAcrossInstancesWithoutClobbering) {
   reloaded.Load();
   EXPECT_TRUE(reloaded.IsProjectTrusted(root_a));
   EXPECT_TRUE(reloaded.IsProjectTrusted(root_b));
-
-  fs::remove_all(root_a);
-  fs::remove_all(root_b);
-  fs::remove_all(config);
 }
 
 TEST(ProjectTrust, SetProjectTrustReturnsFalseAndErrorOnFailure) {
 #if defined(_WIN32)
   GTEST_SKIP() << "the test uses symlinks";
 #else
-  const fs::path config = TempDir("mercury_trust_err_config");
-  const fs::path root = TempDir("mercury_trust_err_proj");
-  const fs::path outside = TempDir("mercury_trust_err_outside");
-  XdgConfigScope scope(config);
+  const Mercury::test::ScopedTempDir temp_config("mercury_trust_err_config");
+  const Mercury::test::ScopedTempDir temp_root("mercury_trust_err_proj");
+  const Mercury::test::ScopedTempDir temp_outside("mercury_trust_err_outside");
+  const fs::path& config = temp_config.Path();
+  const fs::path& root = temp_root.Path();
+  const fs::path& outside = temp_outside.Path();
+  Mercury::test::ScopedEnvVar scope("XDG_CONFIG_HOME", config);
   fs::create_symlink(outside, root / ".mercury");
 
   Console console;
@@ -428,9 +395,5 @@ TEST(ProjectTrust, SetProjectTrustReturnsFalseAndErrorOnFailure) {
       EditorUI::SetProjectTrust(settings, root, true, console, &error));
   EXPECT_FALSE(error.empty());
   EXPECT_FALSE(settings.IsProjectTrusted(root));
-
-  fs::remove_all(root);
-  fs::remove_all(outside);
-  fs::remove_all(config);
 #endif
 }

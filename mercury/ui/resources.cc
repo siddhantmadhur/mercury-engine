@@ -161,6 +161,10 @@ void UIResources::ClearOverrides() {
 void UIResources::Reload() {
   sheets_.clear();
   trees_.clear();
+  for (const auto& [path, tex] : textures_) {
+    (void)tex;
+    UITextureRegistry::Instance().InvalidatePath(Resolve(path).string());
+  }
   textures_.clear();
   default_theme_.reset();
   version_++;

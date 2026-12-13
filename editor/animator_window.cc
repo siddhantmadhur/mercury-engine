@@ -57,6 +57,7 @@ bool AnimatorWindow::Open(const std::string& res_path) {
   undo_.clear();
   redo_.clear();
   edit_open_ = false;
+  edit_dirty_ = false;
   last_committed_ = {controller_, layer_, selection_};
   loaded_model_path_.clear();
   RefreshModelInfo();
@@ -78,6 +79,7 @@ void AnimatorWindow::Close() {
   undo_.clear();
   redo_.clear();
   edit_open_ = false;
+  edit_dirty_ = false;
   ++state_revision_;
 }
 
@@ -109,6 +111,7 @@ bool AnimatorWindow::Save() {
 }
 
 void AnimatorWindow::Undo() {
+  CommitEdit();
   if (undo_.empty()) return;
   redo_.push_back({controller_, layer_, selection_});
   Snapshot snap = std::move(undo_.back());
@@ -124,6 +127,7 @@ void AnimatorWindow::Undo() {
 }
 
 void AnimatorWindow::Redo() {
+  CommitEdit();
   if (redo_.empty()) return;
   undo_.push_back({controller_, layer_, selection_});
   Snapshot snap = std::move(redo_.back());
@@ -141,12 +145,20 @@ void AnimatorWindow::Redo() {
 void AnimatorWindow::BeginEdit() {
   if (edit_open_) return;
   edit_open_ = true;
+  edit_dirty_ = false;
   last_committed_ = {controller_, layer_, selection_};
 }
 
 void AnimatorWindow::CommitEdit() {
   if (!edit_open_) return;
   edit_open_ = false;
+  if (!edit_dirty_) return;
+  edit_dirty_ = false;
+  if (layer_ == last_committed_.layer &&
+      selection_ == last_committed_.selection &&
+      controller_.SaveToString() == last_committed_.controller.SaveToString()) {
+    return;
+  }
   Checkpoint();
 }
 
@@ -159,6 +171,7 @@ void AnimatorWindow::Checkpoint() {
 
 void AnimatorWindow::MarkChanged(bool coalesced) {
   dirty_ = true;
+  if (edit_open_) edit_dirty_ = true;
   if (!coalesced && !edit_open_) {
     Checkpoint();
   }

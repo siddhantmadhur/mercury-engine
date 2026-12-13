@@ -197,8 +197,8 @@ struct EditorSettings {
 
   // Canonical project roots whose editor systems the user trusted or refused.
   // A project in neither list has not been asked about yet.
-  std::vector<std::string> trusted_projects;
-  std::vector<std::string> distrusted_projects;
+  mutable std::vector<std::string> trusted_projects;
+  mutable std::vector<std::string> distrusted_projects;
   // Entries of the form "<target_version>|<canonical_project_root>" for
   // projects where the user chose "Don't ask again" in the layout migration
   // popup. Stored per target version so future layout versions can prompt.

@@ -22,6 +22,7 @@
 #include <string>
 
 #include "dialogs.h"
+#include "test_env.h"
 
 namespace {
 
@@ -62,16 +63,13 @@ class TrustDialogSmokeApp : public wxApp {
   }
 
   int OnExit() override {
-    std::error_code ec;
-    fs::remove_all(root_, ec);
+    temp_dir_.reset();
     return exit_code_;
   }
 
  private:
   void Run() {
-    std::error_code ec;
-    root_ = fs::temp_directory_path() / "mercury-trust-dialog-smoke";
-    fs::create_directories(root_, ec);
+    temp_dir_.emplace("mercury_trust_dialog_smoke");
 
     const bool trust_ok = RunCase("Trust", wxID_YES, true);
     const bool distrust_ok = RunCase("Don't Trust", wxID_NO, false);
@@ -133,7 +131,8 @@ class TrustDialogSmokeApp : public wxApp {
     watchdog.StartOnce(kWatchdogMs);
 
     const std::optional<bool> result = ShowTrustSystemsDialog(
-        frame_, root_, "smoke_systems", root_ / "system", false, false);
+        frame_, temp_dir_->Path(), "smoke_systems",
+        temp_dir_->Path() / "system", false, false);
     watchdog.Stop();
 
     if (!clicked_) {
@@ -150,7 +149,7 @@ class TrustDialogSmokeApp : public wxApp {
   }
 
   wxFrame* frame_ = nullptr;
-  fs::path root_;
+  std::optional<Mercury::test::ScopedTempDir> temp_dir_;
   int pending_button_ = wxID_ANY;
   bool clicked_ = false;
   int exit_code_ = 0;

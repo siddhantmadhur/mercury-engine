@@ -284,7 +284,16 @@ func newBuildCmd(app *App) *cobra.Command {
 				return err
 			}
 			if app.JSON {
-				return app.writeRawJSON(raw)
+				if err := app.writeRawJSON(raw); err != nil {
+					return err
+				}
+				if !res.OK {
+					return &ToolError{
+						Message:     "build_scripts failed",
+						AlreadyJSON: true,
+					}
+				}
+				return nil
 			}
 			fmt.Fprintln(app.Stdout, res.Message)
 			for _, d := range res.Diagnostics {

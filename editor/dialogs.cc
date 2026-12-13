@@ -1490,8 +1490,9 @@ std::optional<bool> ShowTrustSystemsDialog(
 
   const wxString build_info = wxString::Format(
       "Systems target: %s\nSource: %s",
-      systems_target.empty() ? "(none)" : systems_target.c_str(),
-      source_dir.string().c_str());
+      systems_target.empty() ? wxString("(none)")
+                             : wxString::FromUTF8(systems_target),
+      wxString::FromUTF8(source_dir.string()));
   auto* build_label = new wxStaticText(&dlg, wxID_ANY, build_info);
   build_label->SetForegroundColour(
       wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
@@ -1740,7 +1741,8 @@ bool ShowDeleteConfirmDialog(wxWindow* parent, const fs::path& target) {
                wxSize(420, -1));
   auto* root = new wxBoxSizer(wxVERTICAL);
 
-  const wxString kind = fs::is_directory(target) ? "folder" : "file";
+  std::error_code ec;
+  const wxString kind = fs::is_directory(target, ec) ? "folder" : "file";
   auto* lbl = new wxStaticText(
       &dlg, wxID_ANY,
       wxString::Format("Delete %s '%s' from disk? This cannot be undone.", kind,
@@ -2124,6 +2126,7 @@ void ShowAboutDialog(wxWindow* parent) {
     if (wxTheClipboard && wxTheClipboard->Open()) {
       wxTheClipboard->SetData(new wxTextDataObject(
           wxString::FromUTF8(FormatEditorVersionClipboardText(info))));
+      wxTheClipboard->Flush();
       wxTheClipboard->Close();
       copy_btn->SetLabel("Copied");
     }
@@ -2369,6 +2372,7 @@ void ShowCrashReportsDialog(wxWindow* parent, bool unread_banner) {
   copy_btn->Bind(wxEVT_BUTTON, [viewer, copy_btn](wxCommandEvent&) {
     if (wxTheClipboard && wxTheClipboard->Open()) {
       wxTheClipboard->SetData(new wxTextDataObject(viewer->GetValue()));
+      wxTheClipboard->Flush();
       wxTheClipboard->Close();
       copy_btn->SetLabel("Copied");
     }

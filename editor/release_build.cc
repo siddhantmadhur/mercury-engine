@@ -196,41 +196,22 @@ std::string EscapeHtml(std::string_view text) {
 }
 
 std::string EscapeJson(std::string_view text) {
-  std::string out;
-  out.reserve(text.size());
-  for (unsigned char c : text) {
-    switch (c) {
-      case '"':
-        out += "\\\"";
-        break;
-      case '\\':
-        out += "\\\\";
-        break;
-      case '\b':
-        out += "\\b";
-        break;
-      case '\f':
-        out += "\\f";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (c < 0x20) {
-          out += std::format("\\u{:04x}", c);
-        } else {
-          out.push_back(static_cast<char>(c));
-        }
-        break;
-    }
+  const std::string dumped = nlohmann::json(std::string(text))
+                                 .dump(-1, ' ', false,
+                                       nlohmann::json::error_handler_t::replace);
+  if (dumped.size() >= 2 && dumped.front() == '"' && dumped.back() == '"') {
+    return dumped.substr(1, dumped.size() - 2);
   }
-  return out;
+  return dumped;
+}
+
+std::string TruncateUtf8(std::string_view text, size_t max_bytes) {
+  if (text.size() <= max_bytes) return std::string(text);
+  size_t len = max_bytes;
+  while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xC0) == 0x80) {
+    --len;
+  }
+  return std::string(text.substr(0, len));
 }
 
 std::string EscapeJsSingleQuote(std::string_view text) {
@@ -253,24 +234,16 @@ std::string EscapeJsSingleQuote(std::string_view text) {
 }
 
 std::string JsonStringArray(const std::vector<std::string>& items) {
-  std::string out = "[";
-  for (size_t i = 0; i < items.size(); ++i) {
-    if (i > 0) out += ", ";
-    out += "\"" + EscapeJson(items[i]) + "\"";
-  }
-  out += "]";
-  return out;
+  return nlohmann::json(items).dump(
+      -1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 std::string BuildPackMetadataJson(const fs::path& output_dir,
                                   const std::vector<std::string>& pack_files) {
-  std::string out = "{";
-  bool first = true;
+  nlohmann::ordered_json out = nlohmann::ordered_json::object();
   std::error_code ec;
   char buf[65536];
   for (const std::string& name : pack_files) {
-    if (!first) out += ", ";
-    first = false;
     uint64_t size = 0;
     std::string hash_hex;
     const fs::path file_path = output_dir / name;
@@ -292,11 +265,12 @@ std::string BuildPackMetadataJson(const fs::path& output_dir,
         hash_hex = std::format("{:016x}", fnv);
       }
     }
-    out += std::format("\"{}\":{{\"size\":{},\"hash\":\"{}\"}}",
-                       EscapeJson(name), size, hash_hex);
+    nlohmann::ordered_json entry;
+    entry["size"] = size;
+    entry["hash"] = hash_hex;
+    out[name] = std::move(entry);
   }
-  out += "}";
-  return out;
+  return out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 bool ReadTextFile(const fs::path& path, std::string& content,
@@ -539,7 +513,7 @@ bool ReleaseBuild::RenderWebPackage(const fs::path& template_dir,
         manifest,
         {
             {"@TITLE_JSON@", EscapeJson(title)},
-            {"@SHORT_NAME_JSON@", EscapeJson(title.substr(0, 24))},
+            {"@SHORT_NAME_JSON@", EscapeJson(TruncateUtf8(title, 24))},
             {"@DESCRIPTION_JSON@", EscapeJson(metadata.description)},
             {"@ICONS_JSON@",
              has_icon
@@ -641,16 +615,17 @@ bool ReleaseBuild::StageLinuxBundle(const fs::path& output_dir,
     return false;
   }
 
+  nlohmann::ordered_json meta_doc;
+  meta_doc["title"] = title;
+  meta_doc["publisher"] = metadata.publisher;
+  meta_doc["version"] = metadata.version;
+  meta_doc["bundle_id"] = metadata.bundle_id;
+  meta_doc["description"] = metadata.description;
+  meta_doc["target"] = "linux";
+  meta_doc["executable"] = slug;
   const std::string meta_json =
-      "{\n"
-      "  \"title\": \"" +
-      EscapeJson(title) + "\",\n" + "  \"publisher\": \"" +
-      EscapeJson(metadata.publisher) + "\",\n" + "  \"version\": \"" +
-      EscapeJson(metadata.version) + "\",\n" + "  \"bundle_id\": \"" +
-      EscapeJson(metadata.bundle_id) + "\",\n" + "  \"description\": \"" +
-      EscapeJson(metadata.description) + "\",\n" +
-      "  \"target\": \"linux\",\n" + "  \"executable\": \"" + EscapeJson(slug) +
-      "\"\n" + "}\n";
+      meta_doc.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) +
+      "\n";
   if (!os::WriteFileAtomic(output_dir / "metadata.json", meta_json)) {
     if (error) *error = "could not write metadata.json";
     return false;
@@ -817,9 +792,10 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
     return;
   }
 
+  std::error_code ec;
   const bool from_bundle = !os::BundleResourcesDir().empty();
   const bool has_checkout =
-      fs::exists(fs::path(config_->source_dir) / "CMakeLists.txt");
+      fs::exists(fs::path(config_->source_dir) / "CMakeLists.txt", ec);
   if (options_.target == Target::kWeb) {
     LocateExecutable();
     if (!config_->native && !config_->executable.empty()) {
@@ -1210,7 +1186,7 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
     return fail("the engine's UI resources are missing (" + ui.string() + ")");
   }
   for (const auto& entry : fs::recursive_directory_iterator(ui, ec)) {
-    if (!entry.is_regular_file()) continue;
+    if (!entry.is_regular_file(ec) || ec) continue;
     if (entry.path().filename() == "README.md") continue;
     engine.Add(std::string(mpack::kEngineUiFolder) +
                    entry.path().lexically_relative(ui).generic_string(),
@@ -1220,7 +1196,8 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
   const fs::path materials = config.materials_dir;
   int built = 0;
   for (const auto& entry : fs::directory_iterator(materials, ec)) {
-    if (!entry.is_regular_file() || entry.path().extension() != ".filamat")
+    if (!entry.is_regular_file(ec) || ec ||
+        entry.path().extension() != ".filamat")
       continue;
     engine.Add(std::string(mpack::kEngineMaterialFolder) +
                    entry.path().filename().generic_string(),
@@ -1518,8 +1495,12 @@ void ReleaseBuild::Cancel() {
     }
     cancelled_ = true;
     if (packing_.valid()) {
-      PackResult result = packing_.get();
-      (void)result;
+      try {
+        PackResult result = packing_.get();
+        (void)result;
+      } catch (const std::exception& e) {
+        console_.Error(std::string("Build Game packing failed: ") + e.what());
+      }
     }
     if (pack_progress_) {
       for (auto& line : pack_progress_->TakeLines()) {
@@ -1558,7 +1539,13 @@ void ReleaseBuild::Update() {
         std::future_status::ready) {
       return;
     }
-    PackResult result = packing_.get();
+    PackResult result;
+    try {
+      result = packing_.get();
+    } catch (const std::exception& e) {
+      result.ok = false;
+      result.error = e.what();
+    }
     if (pack_progress_) {
       for (auto& line : pack_progress_->TakeLines()) {
         console_.Add(Console::Level::kInfo, Console::Source::kBuild, line);

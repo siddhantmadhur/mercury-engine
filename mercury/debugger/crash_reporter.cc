@@ -31,6 +31,8 @@
 #elif !defined(__EMSCRIPTEN__)
 #include <execinfo.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -285,7 +287,11 @@ void PosixSignalHandler(int sig, siginfo_t* info, void* /*ucontext*/) {
     ::close(fd);
   }
 
-  // Re-raise with default handler so OS / debugger sees the real signal.
+  // Unblock and re-raise with default handler so OS / debugger sees the real signal.
+  sigset_t unblock;
+  sigemptyset(&unblock);
+  sigaddset(&unblock, sig);
+  ::pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
   std::signal(sig, SIG_DFL);
   std::raise(sig);
   _exit(128 + sig);

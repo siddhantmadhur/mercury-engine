@@ -616,9 +616,13 @@ UxmlNode UIBuilder::NewNode(const std::string& type) const {
 
 void UIBuilder::InsertNode(const std::vector<int>& parent_path, int index,
                            UxmlNode node) {
+  if (!NodeAt(parent_path)) return;
   BeginEdit();
   UxmlNode* parent = NodeAt(parent_path);
-  if (!parent) return;
+  if (!parent) {
+    CommitEdit();
+    return;
+  }
   index = std::clamp(index, 0, static_cast<int>(parent->children.size()));
   parent->children.insert(parent->children.begin() + index, std::move(node));
   selection_.kind = Selection::Kind::kElement;

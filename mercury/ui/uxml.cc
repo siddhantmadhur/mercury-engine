@@ -236,6 +236,7 @@ void CloneNode(const UxmlNode& node, VisualElement* parent,
       ApplyUxmlAttribute(container.get(), info, a.name, a.value, asset.path);
     }
     for (const auto& o : node.overrides) {
+      if (o.element_name.empty()) continue;
       container->Query<VisualElement>(o.element_name)
           .ForEach([&](VisualElement* e) {
             const UxmlTypeInfo* type = registry.Find(e->typeName());
@@ -333,6 +334,8 @@ std::shared_ptr<VisualTreeAsset> VisualTreeAsset::Parse(
     if (type == "Style") {
       if (const char* src = child->Attribute("src"))
         asset->root.style_sheets.emplace_back(src);
+      else if (const char* path = child->Attribute("path"))
+        asset->root.style_sheets.emplace_back(path);
     } else if (type == "Template") {
       UxmlTemplateRef ref;
       if (const char* n = child->Attribute("name")) ref.name = n;

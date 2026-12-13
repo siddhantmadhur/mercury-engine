@@ -29,8 +29,13 @@ bool ShouldDisableVsync() {
 }
 
 void UpdateLayerGeometry(id ns_window, id layer, int fb_width, int fb_height) {
+#if defined(__x86_64__)
+  const double scale = reinterpret_cast<double (*)(id, SEL)>(objc_msgSend_fpret)(
+      ns_window, sel_registerName("backingScaleFactor"));
+#else
   const double scale = reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(
       ns_window, sel_registerName("backingScaleFactor"));
+#endif
   reinterpret_cast<void (*)(id, SEL, double)>(objc_msgSend)(
       layer, sel_registerName("setContentsScale:"), scale);
   if (fb_width > 0 && fb_height > 0) {

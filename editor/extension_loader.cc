@@ -616,9 +616,12 @@ bool EditorExtensionLoader::LoadFile(const std::filesystem::path& file,
     if (CopyExclusive(file, copy, &copy_error)) {
       load_path = copy;
       temporary_copy = true;
-    } else if (!fs::exists(copy)) {
-      if (error) *error = copy_error;
-      return false;
+    } else {
+      std::error_code exists_ec;
+      if (!fs::exists(copy, exists_ec)) {
+        if (error) *error = copy_error;
+        return false;
+      }
     }
   }
   if (!temporary_copy) {

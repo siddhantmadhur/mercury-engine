@@ -236,7 +236,7 @@ void InspectorPanel::BuildAssetInspector(const std::string& res_path) {
   if (info) {
     for (const auto& field : info->fields) {
       AddFieldRow(
-          scroll_, content_sizer_, field, get_asset_props, nullptr,
+          scroll_, content_sizer_, field, get_asset_props,
           [save_asset](bool) { save_asset(); }, asset->type);
     }
   } else {
@@ -482,9 +482,8 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
             continue;
           }
         }
-        bool uidoc_src_changed = false;
-        AddFieldRow(body, bs, field, get_comp_props, &uidoc_src_changed,
-                    on_comp_changed, component.type);
+        AddFieldRow(body, bs, field, get_comp_props, on_comp_changed,
+                    component.type);
       }
     }
 
@@ -577,7 +576,7 @@ void InspectorPanel::BuildNodeInspector(MapNode& node) {
 
 void InspectorPanel::AddFieldRow(
     wxWindow* parent, wxBoxSizer* parent_sizer, const FieldInfo& field,
-    PropsAccessor get_props, bool* /*is_uidoc*/,
+    PropsAccessor get_props,
     std::function<void(bool coalesced)> on_prop_changed,
     const std::string& comp_type) {
   mtext::PropertyList* init_props = get_props();
@@ -708,8 +707,13 @@ wxWindow* InspectorPanel::CreateValueEditor(wxWindow* parent,
       auto* ctrl =
           new wxTextCtrl(parent, wxID_ANY, wxString::FromUTF8(s),
                          wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
-      auto commit = [ctrl, write_fn]() {
-        write_fn(mtext::Variant(ctrl->GetValue().ToStdString()), false);
+      auto last_val = std::make_shared<std::string>(s);
+      auto commit = [ctrl, last_val, write_fn]() {
+        const std::string next = ctrl->GetValue().ToStdString();
+        if (next != *last_val) {
+          *last_val = next;
+          write_fn(mtext::Variant(next), false);
+        }
       };
       ctrl->Bind(wxEVT_TEXT_ENTER, [commit](wxCommandEvent&) { commit(); });
       ctrl->Bind(wxEVT_KILL_FOCUS, [commit](wxFocusEvent& e) {

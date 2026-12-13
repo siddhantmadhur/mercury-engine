@@ -112,13 +112,7 @@ func newPlayTestCmd(app *App) *cobra.Command {
 			for idx, img := range resp.GetImages() {
 				outPath := ""
 				if outDir != "" {
-					label := filepath.Base(img.GetLabel())
-					if label == "" || label == "." || label == string(filepath.Separator) {
-						label = fmt.Sprintf("capture_%d.png", idx)
-					} else if !strings.HasSuffix(strings.ToLower(label), ".png") {
-						label += ".png"
-					}
-					outPath = filepath.Join(outDir, label)
+					outPath = filepath.Join(outDir, safePNGName(img.GetLabel(), fmt.Sprintf("capture_%d.png", idx)))
 				}
 				p, err := saveReturnedPNG(img.GetData(), outPath, "mercury-gameplay-test")
 				if err != nil {
@@ -128,6 +122,13 @@ func newPlayTestCmd(app *App) *cobra.Command {
 					saved = append(saved, p)
 				}
 			}
+			var res struct {
+				Passed           bool `json:"passed"`
+				TotalAssertions  int  `json:"total_assertions"`
+				FailedAssertions int  `json:"failed_assertions"`
+				Frames           int  `json:"frames"`
+			}
+			_ = json.Unmarshal([]byte(resp.GetResultJson()), &res)
 			if app.JSON {
 				var meta map[string]any
 				_ = json.Unmarshal([]byte(resp.GetResultJson()), &meta)
@@ -137,15 +138,17 @@ func newPlayTestCmd(app *App) *cobra.Command {
 				if len(saved) > 0 {
 					meta["saved_captures"] = saved
 				}
-				return app.writeJSON(meta)
+				if err := app.writeJSON(meta); err != nil {
+					return err
+				}
+				if !res.Passed {
+					return &ToolError{
+						Message:     fmt.Sprintf("gameplay test failed (%d failed assertions)", res.FailedAssertions),
+						AlreadyJSON: true,
+					}
+				}
+				return nil
 			}
-			var res struct {
-				Passed           bool `json:"passed"`
-				TotalAssertions  int  `json:"total_assertions"`
-				FailedAssertions int  `json:"failed_assertions"`
-				Frames           int  `json:"frames"`
-			}
-			_ = json.Unmarshal([]byte(resp.GetResultJson()), &res)
 			status := "PASSED"
 			if !res.Passed {
 				status = "FAILED"
@@ -330,13 +333,7 @@ func newLightProbesCmd(app *App) *cobra.Command {
 			for idx, img := range resp.GetImages() {
 				outPath := ""
 				if outDir != "" {
-					label := filepath.Base(img.GetLabel())
-					if label == "" || label == "." || label == string(filepath.Separator) {
-						label = fmt.Sprintf("probe_%d.png", idx)
-					} else if !strings.HasSuffix(strings.ToLower(label), ".png") {
-						label += ".png"
-					}
-					outPath = filepath.Join(outDir, label)
+					outPath = filepath.Join(outDir, safePNGName(img.GetLabel(), fmt.Sprintf("probe_%d.png", idx)))
 				}
 				p, err := saveReturnedPNG(img.GetData(), outPath, "mercury-probe-bake")
 				if err != nil {

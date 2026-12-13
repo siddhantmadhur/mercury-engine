@@ -221,23 +221,26 @@ std::optional<float> ToDegrees(const StyleToken& t) {
 std::optional<Color> ToColor(const StyleToken& t) {
   if (t.type == StyleToken::Type::kHash) return ParseColor("#" + t.text);
   if (t.type == StyleToken::Type::kIdent) return ParseColor(t.text);
-  if (t.type == StyleToken::Type::kFunction &&
-      (t.text == "rgb" || t.text == "rgba")) {
-    std::vector<float> values;
-    for (const auto& a : t.args) {
-      if (a.type == StyleToken::Type::kComma) continue;
-      if (a.type == StyleToken::Type::kPercentage) {
-        values.push_back(a.number / 100.0f * 255.0f);
-      } else if (IsNumeric(a)) {
-        values.push_back(a.number);
-      } else {
-        return std::nullopt;
+  if (t.type == StyleToken::Type::kFunction) {
+    const std::string fn = Lower(t.text);
+    if (fn == "rgb" || fn == "rgba") {
+      std::vector<float> values;
+      for (const auto& a : t.args) {
+        if (a.type == StyleToken::Type::kComma) continue;
+        if (a.type == StyleToken::Type::kPercentage) {
+          values.push_back(values.size() == 3 ? a.number / 100.0f
+                                              : a.number / 100.0f * 255.0f);
+        } else if (IsNumeric(a)) {
+          values.push_back(a.number);
+        } else {
+          return std::nullopt;
+        }
       }
+      if (values.size() < 3) return std::nullopt;
+      float alpha = values.size() >= 4 ? values[3] : 1.0f;
+      return Color(values[0] / 255.0f, values[1] / 255.0f, values[2] / 255.0f,
+                   alpha);
     }
-    if (values.size() < 3) return std::nullopt;
-    float alpha = values.size() >= 4 ? values[3] : 1.0f;
-    return Color(values[0] / 255.0f, values[1] / 255.0f, values[2] / 255.0f,
-                 alpha);
   }
   return std::nullopt;
 }
@@ -480,7 +483,12 @@ std::string TokensToStringImpl(const TokenList& tokens, int depth) {
         out += "#" + t.text;
         break;
       case StyleToken::Type::kString:
-        out += "\"" + t.text + "\"";
+        out += '"';
+        for (char c : t.text) {
+          if (c == '\\' || c == '"') out += '\\';
+          out += c;
+        }
+        out += '"';
         break;
       case StyleToken::Type::kFunction:
         out += t.text + "(" + TokensToStringImpl(t.args, depth + 1) + ")";
@@ -529,12 +537,12 @@ std::optional<Color> ParseColor(std::string_view text) {
     if (channels.size() == 3) channels.push_back(1.0f);
     return Color(channels[0], channels[1], channels[2], channels[3]);
   }
-  if (text.starts_with("rgb")) {
-    auto tokens = TokenizeStyleValue(text);
+  const std::string name = Lower(text);
+  if (name.starts_with("rgb")) {
+    auto tokens = TokenizeStyleValue(name);
     if (tokens.size() == 1) return ToColor(tokens[0]);
     return std::nullopt;
   }
-  const std::string name = Lower(text);
   if (name == "transparent" || name == "clear") return Color::Clear();
   for (const auto& named : kNamedColors) {
     if (name == named.name) {

@@ -11,10 +11,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -26,6 +24,7 @@
 #include "project/project.h"
 #include "scripting/reflection.h"
 #include "scripting/type_registry.h"
+#include "test_env.h"
 
 namespace fs = std::filesystem;
 using namespace Mercury;
@@ -37,36 +36,20 @@ using nlohmann::json;
 
 namespace {
 
-fs::path TempDir(const char* name) {
-  const fs::path dir =
-      fs::temp_directory_path() /
-      (std::string(name) + "_" + std::to_string(std::random_device{}()));
-  fs::create_directories(dir);
-  return dir;
-}
-
 // An EditorScene whose settings live in a throwaway config dir.
 struct TestScene {
-  TestScene() : config(TempDir("rpc_scene_json_cfg")) {
-    const char* previous = std::getenv("XDG_CONFIG_HOME");
-    previous_ = previous ? previous : "";
-    setenv("XDG_CONFIG_HOME", config.string().c_str(), 1);
+  TestScene()
+      : config("rpc_scene_json_cfg"),
+        env_guard("XDG_CONFIG_HOME", config.Path()) {
     // Root -> Child -> Grandchild, Root -> Other
     Map& map = scene.GetMap();
     child = map.AddNode(map.GetRoot(), "Child");
     grandchild = map.AddNode(child, "Grandchild");
     other = map.AddNode(map.GetRoot(), "Other");
   }
-  ~TestScene() {
-    if (previous_.empty()) {
-      unsetenv("XDG_CONFIG_HOME");
-    } else {
-      setenv("XDG_CONFIG_HOME", previous_.c_str(), 1);
-    }
-  }
 
-  fs::path config;
-  std::string previous_;
+  Mercury::test::ScopedTempDir config;
+  Mercury::test::ScopedEnvVar env_guard;
   EditorScene scene;
   MapNode* child = nullptr;
   MapNode* grandchild = nullptr;
@@ -439,7 +422,8 @@ TEST(RpcSceneJsonTest, JsonToPropertyValueAcceptsTheLenientForms) {
 }
 
 TEST(RpcSceneJsonTest, ResourceFieldsMustExistInTheProject) {
-  const fs::path root = TempDir("rpc_scene_json_project");
+  const Mercury::test::ScopedTempDir temp("rpc_scene_json_project");
+  const fs::path& root = temp.Path();
   auto project = Project::Create(root / "game.mproj", "Game");
   ASSERT_NE(project, nullptr);
   fs::create_directories(root / "assets");
@@ -466,7 +450,6 @@ TEST(RpcSceneJsonTest, ResourceFieldsMustExistInTheProject) {
                                   project.get()));
   EXPECT_TRUE(
       JsonToPropertyValue(field, json{{"res", "res://anything"}}, out, &error));
-  fs::remove_all(root);
 }
 
 // The shared fixture end to end: a real project opened in a headless editor,

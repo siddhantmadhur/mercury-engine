@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <utility>
@@ -39,9 +40,24 @@ namespace Mercury {
 
 namespace rpc {
 
+std::mutex& DispatcherMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
 RpcHost::Dispatcher& DispatcherSlot() {
   static RpcHost::Dispatcher dispatcher;
   return dispatcher;
+}
+
+RpcHost::Dispatcher GetDispatcher() {
+  std::lock_guard<std::mutex> lock(DispatcherMutex());
+  return DispatcherSlot();
+}
+
+void SetDispatcher(RpcHost::Dispatcher dispatcher) {
+  std::lock_guard<std::mutex> lock(DispatcherMutex());
+  DispatcherSlot() = std::move(dispatcher);
 }
 
 std::uint32_t CurrentPid() {
@@ -171,7 +187,7 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
         }
       };
 
-      if (RpcHost::Dispatcher dispatcher = DispatcherSlot()) {
+      if (RpcHost::Dispatcher dispatcher = GetDispatcher()) {
         dispatcher(run);
         return;
       }
@@ -432,7 +448,7 @@ std::filesystem::path RpcHost::InstanceFilePath() const {
 }
 
 void RpcHost::SetDispatcherForTest(Dispatcher dispatcher) {
-  rpc::DispatcherSlot() = std::move(dispatcher);
+  rpc::SetDispatcher(std::move(dispatcher));
 }
 
 void RpcHost::ApplySettings() { impl_->ApplySettings(); }

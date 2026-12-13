@@ -533,7 +533,8 @@ ToolResult CreatePrefabFromNodeTool(EditorScene& scene, const json& args) {
       args.contains("overwrite") && args["overwrite"].is_boolean()
           ? args["overwrite"].get<bool>()
           : false;
-  if (!overwrite && fs::exists(abs_path)) {
+  std::error_code ec;
+  if (!overwrite && fs::exists(abs_path, ec)) {
     return Error(std::format(
         "prefab '{}' already exists (pass overwrite: true to replace)",
         res_path));
@@ -582,7 +583,7 @@ ToolResult CreatePrefabFromNodeTool(EditorScene& scene, const json& args) {
     }
   }
 
-  std::error_code ec;
+  ec.clear();
   fs::create_directories(abs_path.parent_path(), ec);
   if (ec) {
     return Error(std::format("failed to create directory for '{}': {}",
@@ -683,7 +684,8 @@ ToolResult PreviewUiDocumentTool(EditorScene& scene, const json& args) {
   const std::string res_path =
       NormalizeResPath(args["path"].get<std::string>());
   const fs::path abs_path = project->Resolve(res_path);
-  if (abs_path.empty() || !fs::exists(abs_path)) {
+  std::error_code ec;
+  if (abs_path.empty() || !fs::exists(abs_path, ec) || ec) {
     return Error(std::format("UXML file '{}' not found", res_path));
   }
   auto xml_text = os::ReadText(abs_path);
@@ -1043,7 +1045,8 @@ ToolResult InspectOrEditAnimatorTool(EditorScene& scene, const json& args) {
 
   std::shared_ptr<AnimatorController> ctrl;
   std::vector<std::string> warnings;
-  if (fs::exists(abs_path)) {
+  std::error_code ec;
+  if (fs::exists(abs_path, ec) && !ec) {
     std::string err;
     ctrl = AnimatorController::Load(abs_path.string(), &err, &warnings);
     if (!ctrl)
@@ -1236,7 +1239,8 @@ ToolResult InspectOrEditAnimatorTool(EditorScene& scene, const json& args) {
             if (m.contains("threshold") && m["threshold"].is_number())
               bm.threshold = m["threshold"].get<float>();
             if (m.contains("position") && m["position"].is_array() &&
-                m["position"].size() == 2) {
+                m["position"].size() == 2 && m["position"][0].is_number() &&
+                m["position"][1].is_number()) {
               bm.position = glm::vec2(m["position"][0].get<float>(),
                                       m["position"][1].get<float>());
             }
@@ -1382,8 +1386,14 @@ ToolResult InspectOrEditAnimatorTool(EditorScene& scene, const json& args) {
                 : "Base";
         AnimatorLayer* layer = find_layer(lname);
         if (!layer) return Error(std::format("layer '{}' not found", lname));
-        const std::string from_s = op_obj.value("from", "");
-        const std::string to_s = op_obj.value("to", "");
+        const std::string from_s =
+            op_obj.contains("from") && op_obj["from"].is_string()
+                ? op_obj["from"].get<std::string>()
+                : "";
+        const std::string to_s =
+            op_obj.contains("to") && op_obj["to"].is_string()
+                ? op_obj["to"].get<std::string>()
+                : "";
         const int from_idx =
             from_s == "Any State" ? -1 : find_state_idx(*layer, from_s);
         const int to_idx = find_state_idx(*layer, to_s);
@@ -1414,7 +1424,7 @@ ToolResult InspectOrEditAnimatorTool(EditorScene& scene, const json& args) {
         std::format("generated .manim failed validation: {}", roundtrip_err));
   }
 
-  std::error_code ec;
+  ec.clear();
   fs::create_directories(abs_path.parent_path(), ec);
   if (!os::WriteFileAtomic(abs_path, serialized)) {
     return Error(std::format("failed to write '{}'", res_path));
@@ -1437,7 +1447,8 @@ ToolResult RenderAssetPreviewTool(EditorScene& scene, const json& args) {
   const std::string res_path =
       NormalizeResPath(args["res_path"].get<std::string>());
   const fs::path abs_path = project->Resolve(res_path);
-  if (abs_path.empty() || !fs::exists(abs_path)) {
+  std::error_code ec;
+  if (abs_path.empty() || !fs::exists(abs_path, ec) || ec) {
     return Error(std::format("asset '{}' not found", res_path));
   }
 

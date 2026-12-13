@@ -7,6 +7,7 @@
 #include <wx/dcbuffer.h>
 #include <wx/filedlg.h>
 #include <wx/graphics.h>
+#include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/statline.h>
 
@@ -503,7 +504,10 @@ void FlamegraphPanel::OnExportJson() {
                    {"counters", f.counters},
                    {"spans", std::move(spans)}});
   }
-  os::WriteFileAtomic(dlg.GetPath().ToStdString(), out.dump(2));
+  if (!os::WriteFileAtomic(dlg.GetPath().ToStdString(), out.dump(2))) {
+    wxMessageBox("Failed to write flamegraph JSON to:\n" + dlg.GetPath(),
+                 "Export Failed", wxOK | wxICON_ERROR, this);
+  }
 }
 
 }  // namespace Mercury::EditorUI

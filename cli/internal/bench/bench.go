@@ -283,20 +283,21 @@ func Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	}
 
 	stamp := time.Now().Format("20060102-150405")
-	internalDir := filepath.Join(projectRoot, ".mercury", "bench", stamp)
-	if opts.OutputDir != "" {
-		absOut, err := filepath.Abs(opts.OutputDir)
-		if err == nil {
-			if rel, err := filepath.Rel(projectRoot, absOut); err == nil && !strings.HasPrefix(rel, "..") {
-				internalDir = absOut
-			}
-		}
+	stageDir, internalDir, err := resolveOutputDirs(projectRoot, opts.OutputDir, stamp)
+	if err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(internalDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create benchmark output dir: %w", err)
 	}
+	if stageDir != internalDir {
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create benchmark staging dir: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(stageDir) }()
+	}
 
-	relDir, err := filepath.Rel(projectRoot, internalDir)
+	relDir, err := filepath.Rel(projectRoot, stageDir)
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +312,9 @@ func Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 	}
 
 	for _, m := range maps {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(outW, "==> %s (%s) ...\n", m.Name, m.ResPath)
 		txtRel := filepath.Join(relDir, m.Name+".txt")
 		jsonRel := filepath.Join(relDir, m.Name+".json")
@@ -366,9 +370,23 @@ func Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 		}
 		_ = logFile.Close()
 
+		if stageDir != internalDir {
+			for _, ext := range []string{".txt", ".json", ".png"} {
+				src := filepath.Join(stageDir, m.Name+ext)
+				if _, err := os.Stat(src); err == nil {
+					if err := moveFile(src, filepath.Join(internalDir, m.Name+ext)); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+
 		jsonAbs := filepath.Join(internalDir, m.Name+".json")
 		raw, readErr := os.ReadFile(jsonAbs)
 		if runErr != nil || readErr != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			fmt.Fprintf(outW, "    [FAILED] see %s\n", logPath)
 			continue
 		}
@@ -381,14 +399,20 @@ func Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
 		if samplePath != "" {
 			if f, err := ParseMacOSSample(samplePath, false); err == nil && len(f) > 0 {
 				folded = f
-				_ = os.WriteFile(filepath.Join(internalDir, m.Name+"_cpu_flamegraph.svg"), []byte(RenderSVGFromFolded(folded, m.Name+" CPU Call-Stack Flamegraph", 1280)), 0o644)
+				if err := os.WriteFile(filepath.Join(internalDir, m.Name+"_cpu_flamegraph.svg"), []byte(RenderSVGFromFolded(folded, m.Name+" CPU Call-Stack Flamegraph", 1280)), 0o644); err != nil {
+					return nil, fmt.Errorf("write CPU flamegraph SVG: %w", err)
+				}
 			}
 		}
 
 		fgHTML := filepath.Join(internalDir, m.Name+"_flamegraph.html")
 		fgSVG := filepath.Join(internalDir, m.Name+"_flamegraph.svg")
-		_ = os.WriteFile(fgSVG, []byte(RenderSVGFromBench(&data, m.Name, "slowest_frame", 1280)), 0o644)
-		_ = os.WriteFile(fgHTML, []byte(RenderInteractiveHTML(m.Name, &data, folded)), 0o644)
+		if err := os.WriteFile(fgSVG, []byte(RenderSVGFromBench(&data, m.Name, "slowest_frame", 1280)), 0o644); err != nil {
+			return nil, fmt.Errorf("write flamegraph SVG: %w", err)
+		}
+		if err := os.WriteFile(fgHTML, []byte(RenderInteractiveHTML(m.Name, &data, folded)), 0o644); err != nil {
+			return nil, fmt.Errorf("write flamegraph HTML: %w", err)
+		}
 
 		mr := MapResult{
 			Name:           m.Name,
@@ -965,14 +989,20 @@ func BuildDirectoryReport(benchDir, outHTML, compareDir string, includeIdle bool
 		if _, err := os.Stat(sampleFile); err == nil {
 			if f, err := ParseMacOSSample(sampleFile, includeIdle); err == nil && len(f) > 0 {
 				folded = f
-				_ = os.WriteFile(filepath.Join(benchDir, name+"_cpu_flamegraph.svg"), []byte(RenderSVGFromFolded(folded, name+" CPU Call-Stack Flamegraph", 1280)), 0o644)
+				if err := os.WriteFile(filepath.Join(benchDir, name+"_cpu_flamegraph.svg"), []byte(RenderSVGFromFolded(folded, name+" CPU Call-Stack Flamegraph", 1280)), 0o644); err != nil {
+					return fmt.Errorf("write CPU flamegraph SVG: %w", err)
+				}
 			}
 		}
 
 		fgHTMLName := name + "_flamegraph.html"
 		fgSVGName := name + "_flamegraph.svg"
-		_ = os.WriteFile(filepath.Join(benchDir, fgHTMLName), []byte(RenderInteractiveHTML(name, &data, folded)), 0o644)
-		_ = os.WriteFile(filepath.Join(benchDir, fgSVGName), []byte(RenderSVGFromBench(&data, name, "slowest_frame", 1280)), 0o644)
+		if err := os.WriteFile(filepath.Join(benchDir, fgHTMLName), []byte(RenderInteractiveHTML(name, &data, folded)), 0o644); err != nil {
+			return fmt.Errorf("write flamegraph HTML: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(benchDir, fgSVGName), []byte(RenderSVGFromBench(&data, name, "slowest_frame", 1280)), 0o644); err != nil {
+			return fmt.Errorf("write flamegraph SVG: %w", err)
+		}
 
 		gpuMs := data.GPUScopes["gpu_frame"].AvgMs
 		bkndMs := data.CPUScopes["backend_thread"].AvgMs
@@ -1054,4 +1084,39 @@ func BuildDirectoryReport(benchDir, outHTML, compareDir string, includeIdle bool
 </main></body></html>`, html.EscapeString(filepath.Base(benchDir)), html.EscapeString(filepath.Base(benchDir)), rows.String(), shots.String())
 
 	return os.WriteFile(outHTML, []byte(report), 0o644)
+}
+
+func resolveOutputDirs(projectRoot, outputDir, stamp string) (stageDir, finalDir string, err error) {
+	defaultDir := filepath.Join(projectRoot, ".mercury", "bench", stamp)
+	if strings.TrimSpace(outputDir) == "" {
+		return defaultDir, defaultDir, nil
+	}
+	absOut, err := filepath.Abs(outputDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve output directory %q: %w", outputDir, err)
+	}
+	rel, err := filepath.Rel(projectRoot, absOut)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return absOut, absOut, nil
+	}
+	// The C++ profiler rejects MERCURY_BENCH_OUT paths outside projectRoot, so
+	// stage player outputs under .mercury/bench/<stamp> and move them to absOut.
+	return defaultDir, absOut, nil
+}
+
+func moveFile(src, dst string) error {
+	if src == dst {
+		return nil
+	}
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		return err
+	}
+	return os.Remove(src)
 }

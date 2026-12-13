@@ -352,7 +352,6 @@ void LauncherFrame::SetError(const std::string& msg) {
 
 void LauncherFrame::TryOpenPath(const std::string& path_str) {
   SetError("");
-  const size_t before_err_check = scene_.ConsoleRef().GetVersion();
   if (scene_.OpenProjectOrDirectory(fs::path(path_str))) {
     CaptureWindowGeometry(*this, scene_.Settings().launcher_window);
     scene_.Settings().Save();
@@ -361,7 +360,6 @@ void LauncherFrame::TryOpenPath(const std::string& path_str) {
     }
     return;
   }
-  (void)before_err_check;
   std::string err = LastConsoleError(scene_.ConsoleRef());
   if (err.empty()) err = "Could not open project: " + path_str;
   SetError(err);

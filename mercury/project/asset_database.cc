@@ -59,6 +59,10 @@ AssetDatabase::AssetDatabase(std::shared_ptr<const Project> project)
 std::shared_ptr<const Asset> AssetDatabase::Load(std::string_view res_path) {
   if (res_path.empty() || !project_) return nullptr;
   const auto file = project_->Resolve(res_path);
+  if (file.empty()) {
+    cache_.erase(std::string(res_path));
+    return nullptr;
+  }
   // Packed files never change, so they keep the default time.
   std::error_code ec;
   std::filesystem::file_time_type modified;
@@ -94,7 +98,8 @@ std::shared_ptr<const Asset> AssetDatabase::Load(std::string_view res_path) {
 
 bool AssetDatabase::Save(const Asset& asset) {
   if (!project_) return false;
-  if (!SaveAssetFile(project_->Resolve(asset.path), asset)) {
+  const std::filesystem::path resolved = project_->Resolve(asset.path);
+  if (resolved.empty() || !SaveAssetFile(resolved, asset)) {
     PDebug::error("Could not save asset {}", asset.path);
     return false;
   }

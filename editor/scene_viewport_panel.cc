@@ -131,6 +131,10 @@ void CameraPreviewFrame::SyncFromController() {
   if (sz.x < 4 || sz.y < 4) return;
   auto info = scene_.UpdatePreviewCamera(sz.x, sz.y);
   bool needs_repaint = false;
+  if (redraw_once_more_) {
+    redraw_once_more_ = false;
+    needs_repaint = true;
+  }
   if (info.label != last_label_) {
     last_label_ = info.label;
     SetTitle(info.label.empty()
@@ -150,10 +154,6 @@ void CameraPreviewFrame::SyncFromController() {
 }
 
 void CameraPreviewFrame::OnPaint(wxPaintEvent&) {
-  if (redraw_once_more_) {
-    redraw_once_more_ = false;
-    canvas_->Refresh(false);
-  }
   wxAutoBufferedPaintDC dc(canvas_);
   const wxSize sz = canvas_->GetClientSize();
   dc.SetBrush(wxBrush(wxColour(24, 26, 30)));
@@ -317,7 +317,9 @@ SceneViewportPanel::SceneViewportPanel(wxWindow* parent, EditorScene& scene)
       [this](wxCoord, wxCoord, const wxArrayString& files) -> bool {
         auto proj = scene_.GetProject();
         if (!proj) return false;
-        const fs::path root = fs::weakly_canonical(proj->GetRoot());
+        std::error_code root_ec;
+        const fs::path root = fs::weakly_canonical(proj->GetRoot(), root_ec);
+        if (root_ec || root.empty()) return false;
         for (const wxString& wf : files) {
           fs::path src(wf.ToStdString());
           std::error_code ec;
@@ -633,7 +635,7 @@ void SceneViewportPanel::OnCanvasMouseDown(wxMouseEvent& evt) {
     }
     left_down_ = true;
     if (!canvas_->HasCapture()) canvas_->CaptureMouse();
-    if (!evt.AltDown() && !right_down_ && !middle_down_) {
+    if (!right_down_ && !middle_down_) {
       scene_.OnViewportMouseDown(local_mouse_, 0, evt.AltDown());
     }
   } else if (evt.RightDown()) {
@@ -659,11 +661,10 @@ void SceneViewportPanel::OnCanvasMouseUp(wxMouseEvent& evt) {
   tool_event.position = local_mouse_;
   tool_event.button = evt.GetButton();
   tool_event.modifiers = evt.GetModifiers();
-  if (RouteViewportMouse(tool_event)) return;
-
+  const bool consumed = RouteViewportMouse(tool_event);
   if (evt.LeftUp()) {
     left_down_ = false;
-    scene_.OnViewportMouseUp();
+    if (!consumed) scene_.OnViewportMouseUp();
   } else if (evt.RightUp()) {
     right_down_ = false;
   } else if (evt.MiddleUp()) {

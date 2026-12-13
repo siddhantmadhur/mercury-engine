@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 
+#include "input/input_actions.h"
 #include "project/project_layout.h"
 
 namespace Mercury::Templates {
@@ -83,6 +84,9 @@ bool CreateUxml(const std::filesystem::path& file);
 bool CreateUss(const std::filesystem::path& file);
 
 // Unity's default actions: a Player map with Move, Look, Jump and Fire.
+InputActionsDesc DefaultInputActions(
+    const ProjectLayout& layout = ProjectLayoutForVersion(
+        kLatestProjectLayoutVersion));
 bool CreateInputActions(const std::filesystem::path& file,
                         const ProjectLayout& layout = ProjectLayoutForVersion(
                             kLatestProjectLayoutVersion));

@@ -107,7 +107,8 @@ bool ResolveExecutableForProject(const Project& project, fs::path* out_exe,
   }
   *needs_build = false;
   *out_exe = PlaySession::PlayerPath();
-  if (out_exe->empty() || !fs::exists(*out_exe)) {
+  std::error_code ec;
+  if (out_exe->empty() || !fs::exists(*out_exe, ec) || ec) {
     *error = "mercury_player executable not found";
     return false;
   }
@@ -454,7 +455,8 @@ void FinishSimJob(SimJob job, int exit_code,
     json dumps_json = json::object();
     std::vector<std::string> load_errors;
     for (const auto& [frame, path] : job.dump_paths) {
-      if (!fs::exists(path)) {
+      std::error_code ec;
+      if (!fs::exists(path, ec) || ec) {
         load_errors.push_back(std::format("missing dump for frame {}", frame));
         continue;
       }
@@ -472,7 +474,8 @@ void FinishSimJob(SimJob job, int exit_code,
     std::vector<Png> images;
     json captures_json = json::array();
     for (const auto& [frame, path] : job.capture_paths) {
-      if (!fs::exists(path)) {
+      std::error_code ec;
+      if (!fs::exists(path, ec) || ec) {
         load_errors.push_back(
             std::format("missing capture for frame {}", frame));
         continue;
@@ -521,7 +524,8 @@ void FinishSimJob(SimJob job, int exit_code,
   // kProfileSim
   json profile_json;
   std::string jerr;
-  if (!fs::exists(job.bench_json_path) ||
+  std::error_code ec;
+  if (!fs::exists(job.bench_json_path, ec) || ec ||
       !ReadJsonFile(job.bench_json_path, profile_json, &jerr)) {
     CleanupSimFiles(job);
     done(ToolResult{

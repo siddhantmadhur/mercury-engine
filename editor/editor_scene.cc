@@ -24,6 +24,16 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr size_t kMaxUndoSteps = 200;
+
+fs::path NextUniqueFile(const fs::path& dir, std::string_view base,
+                        std::string_view ext) {
+  std::error_code ec;
+  fs::path file = dir / (std::string(base) + std::string(ext));
+  for (int i = 2; fs::exists(file, ec); i++) {
+    file = dir / (std::string(base) + std::to_string(i) + std::string(ext));
+  }
+  return file;
+}
 }
 
 const EditorScene::PackSizeOption EditorScene::kPackSizes[kNumPackSizes] = {
@@ -360,7 +370,7 @@ void EditorScene::LoadScriptSchema() {
     ++schema_revision_;
     return;
   }
-  if (!fs::exists(schema)) {
+  if (!fs::exists(schema, ec) || ec) {
     registry.ClearSchemaScripts();
     console_.Info(
         "No script list yet; press Build or Play so the Inspector can show "
@@ -930,10 +940,7 @@ void EditorScene::CreateAsset(const fs::path& dir, const std::string& type) {
   std::string base = type == "PhysicsMaterial" ? "physics_material"
                      : type == "PanelSettings" ? "panel_settings"
                                                : "material";
-  fs::path file = dir / (base + std::string(kAssetExtension));
-  for (int i = 2; fs::exists(file); i++) {
-    file = dir / (base + std::to_string(i) + std::string(kAssetExtension));
-  }
+  fs::path file = NextUniqueFile(dir, base, kAssetExtension);
   std::error_code ec;
   fs::create_directories(dir, ec);
   if (Templates::CreateAsset(file, type)) {
@@ -1247,11 +1254,7 @@ void EditorScene::CreateAnimatorFile(const fs::path& dir) {
   if (!project) return;
   std::error_code ec;
   fs::create_directories(dir, ec);
-  fs::path file = dir / ("animator" + std::string(kAnimatorExtension));
-  for (int i = 2; fs::exists(file); i++) {
-    file = dir /
-           ("animator" + std::to_string(i) + std::string(kAnimatorExtension));
-  }
+  fs::path file = NextUniqueFile(dir, "animator", kAnimatorExtension);
   if (!Templates::CreateAnimatorController(file)) {
     console_.Error("Could not create " + file.string());
     return;
@@ -1324,11 +1327,7 @@ void EditorScene::CreateInputActionsFile(const fs::path& dir) {
   if (!project) return;
   std::error_code ec;
   fs::create_directories(dir, ec);
-  fs::path file = dir / ("actions" + std::string(kInputActionsExtension));
-  for (int i = 2; fs::exists(file); i++) {
-    file = dir / ("actions" + std::to_string(i) +
-                  std::string(kInputActionsExtension));
-  }
+  fs::path file = NextUniqueFile(dir, "actions", kInputActionsExtension);
   if (!Templates::CreateInputActions(file, project->GetLayout())) {
     console_.Error("Could not create " + file.string());
     return;
@@ -1351,10 +1350,7 @@ void EditorScene::CreateUIFile(const fs::path& dir, const std::string& kind) {
   const std::string base = uxml ? "new_document" : "new_style";
   const std::string extension =
       uxml ? std::string(kUxmlExtension) : std::string(kUssExtension);
-  fs::path file = dir / (base + extension);
-  for (int i = 2; fs::exists(file); i++) {
-    file = dir / (base + std::to_string(i) + extension);
-  }
+  fs::path file = NextUniqueFile(dir, base, extension);
   const bool ok =
       uxml ? Templates::CreateUxml(file) : Templates::CreateUss(file);
   if (!ok) {

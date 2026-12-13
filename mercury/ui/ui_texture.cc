@@ -90,20 +90,41 @@ std::shared_ptr<UITexture> UITextureRegistry::LoadFile(
   if (!pixels) {
     PDebug::warn("UI: could not load image {}", absolute_path);
     std::lock_guard lock(mutex_);
-    by_path_[absolute_path] = 0;
+    by_path_.try_emplace(absolute_path, 0);
     return nullptr;
   }
   std::vector<uint8_t> rgba(pixels,
                             pixels + static_cast<size_t>(width) * height * 4);
   stbi_image_free(pixels);
-  auto texture = Create(width, height, std::move(rgba));
-  std::lock_guard lock(mutex_);
-  if (!texture) {
-    by_path_[absolute_path] = 0;
+  if (width < 1 || height < 1 || width > kMaxTextureDimension ||
+      height > kMaxTextureDimension) {
+    PDebug::warn("UI: invalid texture size {}x{}", width, height);
+    std::lock_guard lock(mutex_);
+    by_path_.try_emplace(absolute_path, 0);
     return nullptr;
   }
+  auto texture = std::make_shared<UITexture>();
+  texture->width = width;
+  texture->height = height;
+  texture->rgba = std::move(rgba);
+  const size_t required =
+      static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+  texture->rgba.resize(required, 0);
+  std::lock_guard lock(mutex_);
+  auto it = by_path_.find(absolute_path);
+  if (it != by_path_.end()) {
+    auto tex = textures_.find(it->second);
+    return tex != textures_.end() ? tex->second : nullptr;
+  }
+  texture->id = next_id_++;
+  textures_[texture->id] = texture;
   by_path_[absolute_path] = texture->id;
   return texture;
+}
+
+void UITextureRegistry::InvalidatePath(const std::string& absolute_path) {
+  std::lock_guard lock(mutex_);
+  by_path_.erase(absolute_path);
 }
 
 void UITextureRegistry::Release(uint32_t id) {

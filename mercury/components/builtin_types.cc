@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -182,9 +183,16 @@ std::vector<RenderMaterial> MakeMeshMaterials(
 
   if (mesh_indices) *mesh_indices = indices;
   for (int index : indices) {
-    materials.push_back(
-        material_for(materials.size(),
-                     &model->Materials()[model->Meshes()[index].material]));
+    if (index < 0 || static_cast<size_t>(index) >= model->Meshes().size()) {
+      continue;
+    }
+    const int mat_idx = model->Meshes()[index].material;
+    const ModelMaterial* own =
+        (mat_idx >= 0 &&
+         static_cast<size_t>(mat_idx) < model->Materials().size())
+            ? &model->Materials()[mat_idx]
+            : nullptr;
+    materials.push_back(material_for(materials.size(), own));
   }
   return materials;
 }
@@ -266,7 +274,7 @@ void AttachSprite(MapScene& scene, kEntityId entity,
     surface.texture = scene.GetImage(material.texture.path);
   }
   RenderDraw draw;
-  draw.geometry = MakeSpriteQuad(surface.color);
+  draw.geometry = MakeSpriteQuad(glm::vec4(1.0f));
   mesh.draws.push_back(draw);
   mesh.materials.push_back(std::move(surface));
   mesh.ComputeBounds();
@@ -577,14 +585,17 @@ void AttachCamera(MapScene& scene, kEntityId entity,
     // Back the camera off along +Z until fit_height world units fill the
     // view vertically, then look straight down -Z (+X right, +Y up).
     auto transform = scene.Objects().GetProperty<Transform>(entity);
-    const float half_fov = glm::radians(settings.fov) / 2.0f;
-    const float distance = (settings.fit_height / 2.0f) / std::tan(half_fov);
-    auto position = transform->GetPosition();
-    transform->SetPosition(
-        glm::vec3(position.x, position.y, position.z + distance));
-    transform->SetRotate(glm::vec3(0.0f));
-    transform->SnapInterpolation();
-    transform->ClearTransformations();
+    if (transform) {
+      const float clamped_fov = std::clamp(settings.fov, 1e-3f, 179.9f);
+      const float half_fov = glm::radians(clamped_fov) / 2.0f;
+      const float distance = (settings.fit_height / 2.0f) / std::tan(half_fov);
+      auto position = transform->GetPosition();
+      transform->SetPosition(
+          glm::vec3(position.x, position.y, position.z + distance));
+      transform->SetRotate(glm::vec3(0.0f));
+      transform->SnapInterpolation();
+      transform->ClearTransformations();
+    }
   }
 }
 
@@ -831,9 +842,8 @@ void CharacterController::SetCollideWithCharacters(bool collide) {
 }
 
 void RegisterBuiltinTypes() {
-  static bool registered = false;
-  if (registered) return;
-  registered = true;
+  static std::once_flag registered_once;
+  std::call_once(registered_once, [] {
 
   auto& registry = TypeRegistry::Instance();
 
@@ -1016,6 +1026,7 @@ void RegisterBuiltinTypes() {
   registry.RegisterAssetType(
       AssetTypeInfo{"PhysicsMaterial", "Friction and bounciness for a collider",
                     DescribeFields<PhysicsMaterialAsset>()});
+  });
 }
 
 }  // namespace Mercury

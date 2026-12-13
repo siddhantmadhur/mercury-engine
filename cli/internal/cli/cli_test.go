@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
@@ -909,5 +910,97 @@ func TestSkillCLIAndGuidesNoWriteFlag(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "unknown flag: --write") {
 		t.Fatalf("expected unknown flag error for `guides --write`, got %v", err)
+	}
+}
+
+func TestSafePNGNameAndTruncateRunes(t *testing.T) {
+	cases := []struct {
+		label    string
+		fallback string
+		want     string
+	}{
+		{"", "image_0", "image_0.png"},
+		{".", "image_0", "image_0.png"},
+		{"..", "image_0", "image_0.png"},
+		{string(filepath.Separator), "image_0", "image_0.png"},
+		{"../../etc/passwd", "image_0", "passwd.png"},
+		{"../evil.png", "image_0", "evil.png"},
+		{"viewport.PNG", "image_0", "viewport.PNG"},
+		{"  sub/frame  ", "capture_1.png", "frame.png"},
+		{"..", "capture_1.png", "capture_1.png"},
+	}
+	for _, tc := range cases {
+		if got := safePNGName(tc.label, tc.fallback); got != tc.want {
+			t.Errorf("safePNGName(%q, %q) = %q, want %q", tc.label, tc.fallback, got, tc.want)
+		}
+	}
+
+	utf8Input := "日本語テスト文字列αβγδεζηθικ"
+	trunc := truncateRunes(utf8Input, 8)
+	if !utf8.ValidString(trunc) {
+		t.Fatalf("truncateRunes produced invalid UTF-8: %q", trunc)
+	}
+	if len([]rune(trunc)) != 8 || !strings.HasSuffix(trunc, "...") {
+		t.Fatalf("unexpected truncated output: %q", trunc)
+	}
+	if got := truncateRunes("short", 10); got != "short" {
+		t.Fatalf("truncateRunes modified short string: %q", got)
+	}
+}
+
+type failingPlayAndBuildHost struct{}
+
+func (failingPlayAndBuildHost) Invoke(tool string, _ string, replyCh chan<- rpcserver.Reply) {
+	switch tool {
+	case "test_gameplay":
+		replyCh <- rpcserver.Reply{
+			OK:         true,
+			ResultJSON: `{"passed":false,"total_assertions":2,"failed_assertions":1,"frames":10}`,
+		}
+	case "build_scripts":
+		replyCh <- rpcserver.Reply{
+			OK:         true,
+			ResultJSON: `{"ok":false,"message":"compile failed"}`,
+		}
+	default:
+		replyCh <- rpcserver.Reply{OK: false, ResultJSON: `{"error":"unexpected"}`}
+	}
+}
+
+func TestPlayTestAndBuildScriptsJSONFailureReturnsToolError(t *testing.T) {
+	srv, err := rpcserver.Start(rpcserver.Config{
+		Token:       "tok",
+		PID:         uint32(os.Getpid()),
+		ProjectName: "Test",
+		ProjectRoot: t.TempDir(),
+	}, failingPlayAndBuildHost{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	instBytes, _ := json.Marshal(discovery.Instance{
+		PID:      os.Getpid(),
+		Endpoint: srv.Endpoint(),
+		Token:    "tok",
+	})
+	if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"editor", "play", "test", "--json"},
+		{"editor", "build", "--json"},
+	} {
+		out, _, err := runCLI(t, instDir, args...)
+		var toolErr *ToolError
+		if !errors.As(err, &toolErr) || !toolErr.AlreadyJSON {
+			t.Fatalf("%v: expected *ToolError with AlreadyJSON=true, got err=%v out=%q", args, err, out)
+		}
+		var decoded map[string]any
+		if jerr := json.Unmarshal([]byte(out), &decoded); jerr != nil {
+			t.Fatalf("%v: expected valid JSON on stdout, got %q (%v)", args, out, jerr)
+		}
 	}
 }

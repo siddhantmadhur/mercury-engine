@@ -16,6 +16,7 @@
 #include "properties/render_mesh.h"
 #include "properties/transform.h"
 #include "scene/map_scene.h"
+#include "test_env.h"
 
 using namespace Mercury;
 
@@ -24,10 +25,8 @@ namespace {
 // Writes a project whose [render] section is `render` and reads back the
 // settings a MapScene reports for it.
 RenderSettings SettingsFor(const std::string& render) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "mercury_render_settings_test";
-  std::filesystem::remove_all(dir);
-  std::filesystem::create_directories(dir);
+  const Mercury::test::ScopedTempDir temp("mercury_render_settings_test");
+  const auto& dir = temp.Path();
   {
     std::ofstream(dir / "test.mproj")
         << "[project]\nformat = 2\n\n"
@@ -43,7 +42,6 @@ RenderSettings SettingsFor(const std::string& render) {
     MapScene scene(project, MapScene::Mode::kPlay);
     settings = scene.GetRenderSettings();
   }
-  std::filesystem::remove_all(dir);
   return settings;
 }
 
@@ -99,10 +97,8 @@ TEST(RenderSettings, ClampsScaleAndSharpness) {
 }
 
 TEST(RenderSettings, ProjectAccessorsRoundTrip) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "mercury_render_roundtrip_test";
-  std::filesystem::remove_all(dir);
-  std::filesystem::create_directories(dir);
+  const Mercury::test::ScopedTempDir temp("mercury_render_roundtrip_test");
+  const auto& dir = temp.Path();
   std::ofstream(dir / "test.mproj")
       << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n";
   std::string error;
@@ -145,14 +141,11 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   EXPECT_TRUE(reloaded2->GetRenderHighQualityAo());
   EXPECT_FALSE(reloaded2->GetRenderGiEnabled());
   EXPECT_FALSE(reloaded2->GetRenderProceduralSky());
-  std::filesystem::remove_all(dir);
 }
 
 TEST(RenderSettings, SettingAntiAliasingDropsLegacyFxaaKey) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "mercury_render_legacy_test";
-  std::filesystem::remove_all(dir);
-  std::filesystem::create_directories(dir);
+  const Mercury::test::ScopedTempDir temp("mercury_render_legacy_test");
+  const auto& dir = temp.Path();
   std::ofstream(dir / "test.mproj")
       << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n\n"
          "[[render]]\n[render.props]\nfxaa = false\n";
@@ -170,7 +163,6 @@ TEST(RenderSettings, SettingAntiAliasingDropsLegacyFxaaKey) {
   auto reloaded = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(reloaded) << error;
   EXPECT_EQ(reloaded->GetRenderAntiAliasing(), "taa");
-  std::filesystem::remove_all(dir);
 }
 
 namespace {
@@ -242,8 +234,8 @@ TEST(LightingTest, GIBakerAndRoundTripComputeSkyOcclusionAndBounce) {
   EXPECT_GT(max_bounce_r, 100.0f);
 
   // Binary .mgi save/load round-trip.
-  const auto path =
-      std::filesystem::temp_directory_path() / "mercury_gi_roundtrip_test.mgi";
+  const Mercury::test::ScopedTempDir temp("mercury_gi_roundtrip_test");
+  const auto path = temp.Path() / "mercury_gi_roundtrip_test.mgi";
   ASSERT_TRUE(SaveGIGrid(path.string(), grid, &err)) << err;
   GIGridData loaded;
   ASSERT_TRUE(LoadGIGrid(path.string(), &loaded, &err)) << err;
@@ -253,7 +245,6 @@ TEST(LightingTest, GIBakerAndRoundTripComputeSkyOcclusionAndBounce) {
   EXPECT_EQ(loaded.scene_hash, grid.scene_hash);
   ASSERT_EQ(loaded.probes.size(), grid.probes.size());
   EXPECT_FLOAT_EQ(loaded.probes[0].a, grid.probes[0].a);
-  std::filesystem::remove(path);
 }
 
 TEST(LightingTest, ProceduralSkyProducesSunAlignedHdrPanorama) {

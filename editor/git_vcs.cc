@@ -963,6 +963,7 @@ bool GitVcs::AddToGitIgnore(const std::string& raw_pattern) {
 }
 
 void GitVcs::PreviewUntrackedFile(const std::string& path) {
+  if (!project_) return;
   const fs::path file = VcsResolveProjectFile(project_->GetRoot(), path);
   if (file.empty()) {
     diff_lines_ = {"Cannot preview path outside project"};
@@ -2086,14 +2087,20 @@ bool GitVcs::ParseLfsLocksJson(std::string_view json_text,
     if (!arr.is_array()) return;
     for (const auto& item : arr) {
       if (!item.is_object()) continue;
-      const std::string path = item.value("path", "");
+      if (!item.contains("path") || !item["path"].is_string()) continue;
+      const std::string path = item["path"].get<std::string>();
       if (path.empty()) continue;
       VcsLock lock;
-      lock.id = item.value("id", "");
-      lock.locked_at = item.value("locked_at", "");
+      if (item.contains("id") && item["id"].is_string()) {
+        lock.id = item["id"].get<std::string>();
+      }
+      if (item.contains("locked_at") && item["locked_at"].is_string()) {
+        lock.locked_at = item["locked_at"].get<std::string>();
+      }
       lock.ours = ours_flag;
-      if (item.contains("owner") && item["owner"].is_object()) {
-        lock.owner = item["owner"].value("name", "");
+      if (item.contains("owner") && item["owner"].is_object() &&
+          item["owner"].contains("name") && item["owner"]["name"].is_string()) {
+        lock.owner = item["owner"]["name"].get<std::string>();
       }
       (*out)[path] = std::move(lock);
     }

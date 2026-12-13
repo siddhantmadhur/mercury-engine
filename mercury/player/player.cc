@@ -340,7 +340,9 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   // game setup fails.
   struct AppHookGuard {
     std::vector<std::unique_ptr<AppHook>>* hooks;
+    bool active = true;
     ~AppHookGuard() {
+      if (!active) return;
       UserStorage::Shutdown();
       for (auto it = hooks->rbegin(); it != hooks->rend(); ++it) {
         (*it)->OnShutdown();
@@ -440,6 +442,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     const int result = raw_app->Run();
     if (result != 0) {
       delete raw_app;
+      hook_guard.active = false;
       UserStorage::Shutdown();
       for (auto it = persistent_hooks->rbegin(); it != persistent_hooks->rend();
            ++it) {
@@ -447,6 +450,7 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
       }
       return result;
     }
+    hook_guard.active = false;
     (void)persistent_hooks.release();
     return 0;
   }

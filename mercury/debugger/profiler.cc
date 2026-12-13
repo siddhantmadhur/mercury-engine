@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "debugger/debugger.h"
 #include "os/filesystem.h"
 
@@ -158,53 +160,19 @@ double Percentile(std::vector<double> values, double p) {
   return values[i];
 }
 
-std::string EscapeJson(std::string_view s) {
-  std::string out;
-  out.reserve(s.size() + 2);
-  out.push_back('"');
-  for (unsigned char c : s) {
-    switch (c) {
-      case '"':
-        out += "\\\"";
-        break;
-      case '\\':
-        out += "\\\\";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (c < 0x20) {
-          out += std::format("\\u{:04x}", static_cast<unsigned>(c));
-        } else {
-          out.push_back(static_cast<char>(c));
-        }
-    }
+nlohmann::json FrameToJson(const FrameRecord& fr) {
+  nlohmann::json spans = nlohmann::json::array();
+  for (const auto& sp : fr.spans) {
+    spans.push_back({{"name", sp.name},
+                     {"category", sp.category},
+                     {"start_us", sp.start_us},
+                     {"duration_us", sp.duration_us},
+                     {"depth", sp.depth},
+                     {"parent", sp.parent}});
   }
-  out.push_back('"');
-  return out;
-}
-
-void WriteFrameJson(std::ostringstream& os, const FrameRecord& fr) {
-  os << "{\"frame_index\":" << fr.frame_index
-     << ",\"total_ms\":" << std::format("{:.4f}", fr.total_ms)
-     << ",\"spans\":[";
-  for (size_t i = 0; i < fr.spans.size(); ++i) {
-    if (i > 0) os << ',';
-    const auto& sp = fr.spans[i];
-    os << "{\"name\":" << EscapeJson(sp.name)
-       << ",\"category\":" << EscapeJson(sp.category)
-       << ",\"start_us\":" << std::format("{:.2f}", sp.start_us)
-       << ",\"duration_us\":" << std::format("{:.2f}", sp.duration_us)
-       << ",\"depth\":" << sp.depth << ",\"parent\":" << sp.parent << '}';
-  }
-  os << "]}";
+  return {{"frame_index", fr.frame_index},
+          {"total_ms", fr.total_ms},
+          {"spans", std::move(spans)}};
 }
 
 void ReportBench(State& s) {
@@ -261,47 +229,37 @@ void ReportBench(State& s) {
   if (const auto jout_path =
           resolve_bench_path(config.bench_json_out, "MERCURY_BENCH_JSON_OUT");
       !jout_path.empty()) {
-    std::ostringstream jos;
-    jos << '{' << "\"load_ms\":" << std::format("{:.3f}", s.last_load_ms)
-        << ",\"frames\":" << frames.size()
-        << ",\"avg_ms\":" << std::format("{:.4f}", average)
-        << ",\"fps\":" << std::format("{:.2f}", fps)
-        << ",\"p50_ms\":" << std::format("{:.4f}", p50)
-        << ",\"p95_ms\":" << std::format("{:.4f}", p95)
-        << ",\"p99_ms\":" << std::format("{:.4f}", p99)
-        << ",\"max_ms\":" << std::format("{:.4f}", mx) << ",\"cpu_scopes\":{";
-    bool first = true;
+    nlohmann::json cpu_scopes = nlohmann::json::object();
+    nlohmann::json gpu_scopes = nlohmann::json::object();
     for (const auto& [name, stat] : s.stats) {
-      if (stat.gpu) continue;
-      if (!first) jos << ',';
-      first = false;
-      jos << EscapeJson(name) << ":{\"avg_ms\":"
-          << std::format("{:.4f}", stat.bench_sum / std::max(n, 1.0))
-          << ",\"max_ms\":" << std::format("{:.4f}", stat.bench_max) << '}';
+      nlohmann::json scope = {{"avg_ms", stat.bench_sum / std::max(n, 1.0)},
+                              {"max_ms", stat.bench_max}};
+      if (stat.gpu) {
+        gpu_scopes[name] = std::move(scope);
+      } else {
+        cpu_scopes[name] = std::move(scope);
+      }
     }
-    jos << "},\"gpu_scopes\":{";
-    first = true;
-    for (const auto& [name, stat] : s.stats) {
-      if (!stat.gpu) continue;
-      if (!first) jos << ',';
-      first = false;
-      jos << EscapeJson(name) << ":{\"avg_ms\":"
-          << std::format("{:.4f}", stat.bench_sum / std::max(n, 1.0))
-          << ",\"max_ms\":" << std::format("{:.4f}", stat.bench_max) << '}';
-    }
-    jos << "},\"counters\":{";
-    first = true;
+    nlohmann::json counters = nlohmann::json::object();
     for (const auto& [name, value] : s.counters) {
-      if (!first) jos << ',';
-      first = false;
-      jos << EscapeJson(name) << ':' << std::format("{:.3f}", value);
+      counters[name] = value;
     }
-    jos << "},\"slowest_frame\":";
-    WriteFrameJson(jos, s.bench_slowest_frame);
-    jos << ",\"latest_frame\":";
-    WriteFrameJson(jos, s.bench_latest_frame);
-    jos << "}\n";
-    os::WriteFileAtomic(jout_path, jos.str());
+    nlohmann::json root = {
+        {"load_ms", s.last_load_ms},
+        {"frames", frames.size()},
+        {"avg_ms", average},
+        {"fps", fps},
+        {"p50_ms", p50},
+        {"p95_ms", p95},
+        {"p99_ms", p99},
+        {"max_ms", mx},
+        {"cpu_scopes", std::move(cpu_scopes)},
+        {"gpu_scopes", std::move(gpu_scopes)},
+        {"counters", std::move(counters)},
+        {"slowest_frame", FrameToJson(s.bench_slowest_frame)},
+        {"latest_frame", FrameToJson(s.bench_latest_frame)},
+    };
+    os::WriteFileAtomic(jout_path, root.dump() + "\n");
   }
 }
 

@@ -72,7 +72,6 @@ class InspectorPanel : public wxPanel {
                               std::function<void(const std::string&)> on_pick);
   void AddFieldRow(wxWindow* parent, wxBoxSizer* parent_sizer,
                    const FieldInfo& field, PropsAccessor get_props,
-                   bool* is_uidoc_source_btn_dirty,
                    std::function<void(bool coalesced)> on_prop_changed,
                    const std::string& comp_type);
   void AddLockGroupRow(wxWindow* parent, wxBoxSizer* parent_sizer,

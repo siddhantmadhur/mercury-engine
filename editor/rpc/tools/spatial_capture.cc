@@ -1085,7 +1085,10 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
     std::chrono::steady_clock::time_point started =
         std::chrono::steady_clock::now();
     std::shared_ptr<CapturePollTimer> timer;
+    std::shared_ptr<std::function<void()>> poll;
   };
+  static std::shared_ptr<Pending>& active_pending =
+      *new std::shared_ptr<Pending>();
   auto pending = std::make_shared<Pending>();
   pending->plan = plan;
   pending->done = std::move(done);
@@ -1093,11 +1096,15 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
   pending->lifetime = plan->lifetime;
   pending->before = plan->saved_frame;
   auto poll = std::make_shared<std::function<void()>>();
+  pending->poll = poll;
   auto complete = [pending](ToolResult result) {
     // Keep our own reference for the whole call. Releasing the timer (and, on
     // the deferred tick clear, the poll closure that owns this closure) may
     // drop every other reference to `pending` before we return.
     auto self = pending;
+    active_pending.reset();
+    self->poll.reset();
+    self->plan.reset();
     auto timer = std::move(self->timer);
     FinishCaptureTimer(std::move(timer));
     self->done(std::move(result));
@@ -1136,8 +1143,13 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
     pending->timer->Start(kPollIntervalMs, true);
   };
   if (wxTheApp) {
+    active_pending = pending;
     pending->timer = std::make_shared<CapturePollTimer>();
-    pending->timer->tick = [poll] { (*poll)(); };
+    pending->timer->tick = [weak = std::weak_ptr<Pending>(pending)] {
+      if (auto p = weak.lock()) {
+        if (auto fn = p->poll) (*fn)();
+      }
+    };
     pending->timer->Start(kPollIntervalMs, true);
   }
 }

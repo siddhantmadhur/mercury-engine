@@ -20,13 +20,11 @@
 
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -41,6 +39,7 @@
 #include "rpc/json_util.h"
 #include "rpc/tool_registry.h"
 #include "templates.h"
+#include "test_env.h"
 
 namespace fs = std::filesystem;
 using namespace Mercury;
@@ -49,41 +48,12 @@ using Mercury::rpc::ToolResult;
 
 namespace {
 
-fs::path TempDir(const char* name) {
-  const fs::path dir =
-      fs::temp_directory_path() /
-      (std::string(name) + "_" + std::to_string(std::random_device{}()));
-  fs::create_directories(dir);
-  return dir;
-}
-
 #if !defined(_WIN32)
-class ConfigHomeGuard {
- public:
-  explicit ConfigHomeGuard(const fs::path& config_dir) : dir_(config_dir) {
-    const char* previous = std::getenv("XDG_CONFIG_HOME");
-    had_previous_ = previous != nullptr;
-    previous_ = previous ? previous : "";
-    setenv("XDG_CONFIG_HOME", dir_.string().c_str(), 1);
-  }
-  ~ConfigHomeGuard() {
-    if (had_previous_) {
-      setenv("XDG_CONFIG_HOME", previous_.c_str(), 1);
-    } else {
-      unsetenv("XDG_CONFIG_HOME");
-    }
-  }
-
- private:
-  fs::path dir_;
-  bool had_previous_ = false;
-  std::string previous_;
-};
-
 struct TestScene {
-  explicit TestScene(const fs::path& config_dir) : guard(config_dir) {}
+  explicit TestScene(const fs::path& config_dir)
+      : guard("XDG_CONFIG_HOME", config_dir) {}
 
-  ConfigHomeGuard guard;
+  Mercury::test::ScopedEnvVar guard;
   EditorScene scene;
 };
 
@@ -230,7 +200,8 @@ TEST(RpcHostTest, RegistryDispatchAndModeCheck) {
 #if defined(_WIN32)
   GTEST_SKIP() << "uses XDG_CONFIG_HOME";
 #endif
-  TestScene test(TempDir("rpc_dispatch"));
+  const Mercury::test::ScopedTempDir config("rpc_dispatch");
+  TestScene test(config.Path());
 
   auto echo = ToolRegistry::Instance().Invoke(test.scene, "rpc_host_test_echo",
                                               nlohmann::json{{"text", "hi"}});
@@ -259,7 +230,8 @@ TEST(RpcHostTest, BuiltinPingAndResourcesAnswer) {
 #if defined(_WIN32)
   GTEST_SKIP() << "uses XDG_CONFIG_HOME";
 #endif
-  TestScene test(TempDir("rpc_builtin"));
+  const Mercury::test::ScopedTempDir config("rpc_builtin");
+  TestScene test(config.Path());
 
   auto ping = ToolRegistry::Instance().Invoke(test.scene, "ping",
                                               nlohmann::json::object());
@@ -281,8 +253,8 @@ TEST(RpcHostTest, SettingsDefaultsAndPersistence) {
 #if defined(_WIN32)
   GTEST_SKIP() << "uses XDG_CONFIG_HOME";
 #endif
-  const fs::path config = TempDir("rpc_settings");
-  ConfigHomeGuard guard(config);
+  const Mercury::test::ScopedTempDir config("rpc_settings");
+  Mercury::test::ScopedEnvVar guard("XDG_CONFIG_HOME", config.Path());
   {
     EditorSettings defaults;
     EXPECT_TRUE(defaults.rpc_enabled);
@@ -306,7 +278,8 @@ TEST(RpcHostTest, SettingsDefaultsAndPersistence) {
 
 #if !defined(_WIN32)
 TEST(RpcHostTest, DisabledServerLeavesNoSocketAndNoInstanceFile) {
-  TestScene test(TempDir("rpc_disabled"));
+  const Mercury::test::ScopedTempDir config("rpc_disabled");
+  TestScene test(config.Path());
   test.scene.Settings().rpc_enabled = false;
   test.scene.Settings().rpc_port = FreePort();
   test.scene.Rpc().ApplySettings();
@@ -316,8 +289,9 @@ TEST(RpcHostTest, DisabledServerLeavesNoSocketAndNoInstanceFile) {
 }
 
 TEST(RpcHostTest, InstanceDescriptorLifecycleAndPermissions) {
-  const fs::path config = TempDir("rpc_instance");
-  auto test = std::make_unique<TestScene>(config);
+  const Mercury::test::ScopedTempDir config("rpc_instance");
+  const Mercury::test::ScopedTempDir proj_dir("rpc_instance_proj");
+  auto test = std::make_unique<TestScene>(config.Path());
   test->scene.Settings().rpc_enabled = true;
   test->scene.Settings().rpc_ephemeral = true;
   test->scene.Settings().rpc_allow_edits = true;
@@ -343,9 +317,8 @@ TEST(RpcHostTest, InstanceDescriptorLifecycleAndPermissions) {
 
   // Opening a project updates the instance descriptor metadata.
   std::string err;
-  const fs::path proj_dir = TempDir("rpc_instance_proj");
-  const fs::path mproj =
-      Templates::CreateProject(proj_dir, "RpcInstanceTest", false, &err);
+  const fs::path mproj = Templates::CreateProject(proj_dir.Path(),
+                                                  "RpcInstanceTest", false, &err);
   ASSERT_FALSE(mproj.empty()) << err;
   ASSERT_TRUE(test->scene.OpenProject(mproj));
 
@@ -359,14 +332,14 @@ TEST(RpcHostTest, InstanceDescriptorLifecycleAndPermissions) {
 }
 
 TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
-  const fs::path config = TempDir("rpc_cli_e2e");
-  TestScene test(config);
+  const Mercury::test::ScopedTempDir config("rpc_cli_e2e");
+  const Mercury::test::ScopedTempDir proj_dir("rpc_cli_proj");
+  TestScene test(config.Path());
   UiQueue ui;
 
   std::string err;
-  const fs::path proj_dir = TempDir("rpc_cli_proj");
   const fs::path mproj =
-      Templates::CreateProject(proj_dir, "CliE2eGame", false, &err);
+      Templates::CreateProject(proj_dir.Path(), "CliE2eGame", false, &err);
   ASSERT_FALSE(mproj.empty()) << err;
   ASSERT_TRUE(test.scene.OpenProject(mproj));
 
@@ -377,20 +350,21 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   ASSERT_TRUE(test.scene.Rpc().Running());
 
   // 1. Auto-discovery via `mercury editor list --json`.
-  auto editors = RunCliPumpingUi({"editor", "list", "--json"}, config, ui);
+  auto editors =
+      RunCliPumpingUi({"editor", "list", "--json"}, config.Path(), ui);
   ASSERT_EQ(editors.exit_code, 0) << editors.output;
   auto editors_json = nlohmann::json::parse(editors.output);
   ASSERT_EQ(editors_json.size(), 1u);
   EXPECT_EQ(editors_json[0]["project_name"], "CliE2eGame");
 
   // 2. `mercury editor ping --json`
-  auto ping = RunCliPumpingUi({"editor", "ping", "--json"}, config, ui);
+  auto ping = RunCliPumpingUi({"editor", "ping", "--json"}, config.Path(), ui);
   ASSERT_EQ(ping.exit_code, 0) << ping.output;
   auto ping_json = nlohmann::json::parse(ping.output);
   EXPECT_EQ(ping_json["pong"], true);
 
   // 3. `mercury editor info --json`
-  auto info = RunCliPumpingUi({"editor", "info", "--json"}, config, ui);
+  auto info = RunCliPumpingUi({"editor", "info", "--json"}, config.Path(), ui);
   ASSERT_EQ(info.exit_code, 0) << info.output;
   auto info_json = nlohmann::json::parse(info.output);
   EXPECT_EQ(info_json["tool_count"], 45);
@@ -398,15 +372,15 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   EXPECT_EQ(info_json["project_name"], "CliE2eGame");
 
   // 4. `mercury editor state --json`
-  auto state = RunCliPumpingUi({"editor", "state", "--json"}, config, ui);
+  auto state = RunCliPumpingUi({"editor", "state", "--json"}, config.Path(), ui);
   ASSERT_EQ(state.exit_code, 0) << state.output;
   auto state_json = nlohmann::json::parse(state.output);
   EXPECT_EQ(state_json["project"]["name"], "CliE2eGame");
   EXPECT_EQ(state_json["rpc"]["read_only"], false);
 
   // 5. `mercury editor resources list --json`
-  auto res_list =
-      RunCliPumpingUi({"editor", "resources", "list", "--json"}, config, ui);
+  auto res_list = RunCliPumpingUi({"editor", "resources", "list", "--json"},
+                                  config.Path(), ui);
   ASSERT_EQ(res_list.exit_code, 0) << res_list.output;
   auto res_json = nlohmann::json::parse(res_list.output);
   EXPECT_TRUE(res_json["resources"].is_array());
@@ -416,7 +390,7 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   test.scene.Settings().rpc_allow_edits = false;
   test.scene.Rpc().ApplySettings();
   auto denied = RunCliPumpingUi({"editor", "call", "save_map", "{}", "--json"},
-                                config, ui);
+                                config.Path(), ui);
   EXPECT_NE(denied.exit_code, 0);
   EXPECT_NE(denied.output.find("read-only"), std::string::npos)
       << denied.output;
@@ -425,15 +399,15 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   auto bad_auth =
       RunCliPumpingUi({"editor", "ping", "--endpoint", test.scene.Rpc().Url(),
                        "--token", "wrong-token"},
-                      config, ui);
+                      config.Path(), ui);
   EXPECT_NE(bad_auth.exit_code, 0);
 
   test.scene.Rpc().Stop();
 }
 
 TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
-  const fs::path config = TempDir("rpc_cli_async");
-  auto test = std::make_unique<TestScene>(config);
+  const Mercury::test::ScopedTempDir config("rpc_cli_async");
+  auto test = std::make_unique<TestScene>(config.Path());
   UiQueue ui;
   AsyncPingGuard async_ping;
 
@@ -446,9 +420,10 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
   // it.
   os::Process proc;
   std::string err;
-  ASSERT_TRUE(proc.Start(
-      {MERCURY_CLI_PATH, "editor", "ping", "--json"}, {}, &err,
-      {"XDG_CONFIG_HOME=" + config.string(), "MERCURY_DISABLE_SENTRY=1"}))
+  ASSERT_TRUE(proc.Start({MERCURY_CLI_PATH, "editor", "ping", "--json"}, {},
+                         &err,
+                         {"XDG_CONFIG_HOME=" + config.Path().string(),
+                          "MERCURY_DISABLE_SENTRY=1"}))
       << err;
 
   const auto deadline =
@@ -475,9 +450,10 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
   // Now test shutdown while an async call is still open.
   AsyncPingGuard async_ping2;
   os::Process proc2;
-  ASSERT_TRUE(proc2.Start(
-      {MERCURY_CLI_PATH, "editor", "ping", "--json"}, {}, &err,
-      {"XDG_CONFIG_HOME=" + config.string(), "MERCURY_DISABLE_SENTRY=1"}))
+  ASSERT_TRUE(proc2.Start({MERCURY_CLI_PATH, "editor", "ping", "--json"}, {},
+                          &err,
+                          {"XDG_CONFIG_HOME=" + config.Path().string(),
+                           "MERCURY_DISABLE_SENTRY=1"}))
       << err;
   const auto deadline2 =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);

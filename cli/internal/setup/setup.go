@@ -8,7 +8,6 @@
 package setup
 
 import (
-	"archive/zip"
 	"errors"
 	"fmt"
 	"io"
@@ -583,7 +582,7 @@ func (r *runner) installDXCMacOS() error {
 	if err := os.MkdirAll(extracted, 0o755); err != nil {
 		return err
 	}
-	if err := unzipArchive(zipPath, extracted); err != nil {
+	if err := sdk.ExtractArchive(zipPath, zipPath, extracted); err != nil {
 		return err
 	}
 	installer := findVulkanInstaller(extracted)
@@ -749,53 +748,6 @@ func findVulkanInstaller(root string) string {
 		return nil
 	})
 	return found
-}
-
-func unzipArchive(zipPath, dest string) error {
-	r, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	for _, f := range r.File {
-		cleaned := filepath.Clean(f.Name)
-		if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
-			return fmt.Errorf("unsafe zip entry %q", f.Name)
-		}
-		target := filepath.Join(dest, cleaned)
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		mode := f.Mode() & 0o777
-		if mode == 0 {
-			mode = 0o644
-		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			_ = rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out, rc)
-		closeErr := out.Close()
-		_ = rc.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-	}
-	return nil
 }
 
 func fileExists(p string) bool {

@@ -43,6 +43,15 @@ namespace {
 constexpr std::string_view kGuidePrefix = "mercury://guides/";
 constexpr std::string_view kStructureUri = "mercury://project/structure";
 constexpr std::string_view kSchemaUri = "mercury://project/schema";
+
+std::string TruncateUtf8(std::string_view text, size_t max_bytes) {
+  if (text.size() <= max_bytes) return std::string(text);
+  size_t len = max_bytes;
+  while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xC0) == 0x80) {
+    --len;
+  }
+  return std::string(text.substr(0, len));
+}
 constexpr std::string_view kAssetPrefix = "mercury://asset/";
 
 ToolResult Error(std::string message, const std::string& suggestion = {}) {
@@ -185,7 +194,7 @@ std::string DocBefore(const std::vector<std::string>& lines, size_t index) {
     if (!out.empty()) out += " ";
     out += line;
   }
-  if (out.size() > 600) out = out.substr(0, 597) + "...";
+  if (out.size() > 600) out = TruncateUtf8(out, 597) + "...";
   return out;
 }
 
@@ -289,7 +298,7 @@ void BuildApiIndex(ApiIndex& index) {
             signature.substr(name_begin, name_end - name_begin);
         if (!IsIdentifier(name) || IsKeyword(name)) continue;
         if (signature.size() > 400)
-          signature = signature.substr(0, 397) + "...";
+          signature = TruncateUtf8(signature, 397) + "...";
         index.entries.push_back({name, signature, DocBefore(lines, i), header});
         i = end;
       }

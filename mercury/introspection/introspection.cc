@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -226,7 +227,8 @@ std::pair<int, std::string> SplitLoaderError(const fs::path& file,
   if (line_end == 0 || line_end >= rest.size() || rest[line_end] != ':') {
     return {0, std::string(rest)};  // no line: the message stands alone
   }
-  const int line = std::atoi(std::string(rest.substr(0, line_end)).c_str());
+  int line = 0;
+  std::from_chars(rest.data(), rest.data() + line_end, line);
   rest.remove_prefix(line_end + 1);
   // A ":column" follows the line when it came from the parser.
   const size_t column_end = digits(rest);
@@ -952,6 +954,9 @@ ValidationReport ValidateProject(const Project& project) {
     }
   }
 
+  std::shared_ptr<const Project> shared(&project, [](const Project*) {});
+  PrefabCache cache(shared);
+
   for (const fs::path& file : project_files) {
     const std::string res_path = project.ToResPath(file);
     const std::string extension = file.extension().string();
@@ -975,8 +980,6 @@ ValidationReport ValidateProject(const Project& project) {
                       component_names, all_files);
       // The loader's own checks: parents before children, missing nodes,
       // undeclared ext_resources, prefab expansion, format headers.
-      std::shared_ptr<const Project> shared(&project, [](const Project*) {});
-      PrefabCache cache(shared);
       Map map;
       std::string error;
       if (!map.Load(file, &error, cache.Loader())) {
@@ -1008,12 +1011,13 @@ ValidationReport ValidateProject(const Project& project) {
         if (warning.starts_with("line ")) {
           const size_t colon = warning.find(": ");
           if (colon != std::string::npos) {
-            line = std::atoi(warning.c_str() + 5);
+            std::from_chars(warning.data() + 5, warning.data() + colon, line);
             msg = warning.substr(colon + 2);
           }
         } else if (const size_t pos = warning.rfind("(line ");
                    pos != std::string::npos) {
-          line = std::atoi(warning.c_str() + pos + 6);
+          std::from_chars(warning.data() + pos + 6,
+                          warning.data() + warning.size(), line);
         }
         AddDiagnostic(report, "warning", res_path, line, msg);
       }

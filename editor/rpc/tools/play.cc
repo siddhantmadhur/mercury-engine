@@ -953,8 +953,6 @@ struct PlayArtifactJob {
   fs::path file;
   std::string relative;
   std::chrono::steady_clock::time_point deadline;
-  uintmax_t last_size = 0;
-  int stable_polls = 0;
   uint32_t record_frames = 0;
   uint32_t record_fps = 0;
   uint32_t record_width = 0;
@@ -1306,10 +1304,10 @@ void TickRuntimeInspect() {
     slot->deadline = std::chrono::steady_clock::now() + kInspectDeadline;
     std::string error;
     if (!LaunchInspectProcess(*slot, &error)) {
+      const std::string exe = slot->executable.string();
       std::unique_ptr<InspectJob> job = std::move(slot);
-      FinishInspectJob(
-          std::move(job),
-          "could not start " + job->executable.string() + ": " + error);
+      FinishInspectJob(std::move(job),
+                       "could not start " + exe + ": " + error);
       return;
     }
   }

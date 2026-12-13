@@ -5,6 +5,7 @@
 #include "controls.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <format>
 
@@ -32,6 +33,45 @@ std::string FormatFloat(float v) {
   if (!s.empty() && s.back() == '.') s.pop_back();
   if (s == "-0") s = "0";
   return s.empty() ? "0" : s;
+}
+
+std::string_view TrimAsciiSpace(std::string_view text) {
+  while (!text.empty() &&
+         (text.front() == ' ' || text.front() == '\t' ||
+          text.front() == '\r' || text.front() == '\n')) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() &&
+         (text.back() == ' ' || text.back() == '\t' ||
+          text.back() == '\r' || text.back() == '\n')) {
+    text.remove_suffix(1);
+  }
+  return text;
+}
+
+bool ParseStrictInt(std::string_view text, int& out) {
+  text = TrimAsciiSpace(text);
+  if (text.starts_with('+')) {
+    text.remove_prefix(1);
+    if (text.empty() || text.front() == '-') return false;
+  }
+  if (text.empty()) return false;
+  auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), out, 10);
+  return ec == std::errc{} && ptr == text.data() + text.size();
+}
+
+bool ParseFiniteFloat(std::string_view text, float& out) {
+  text = TrimAsciiSpace(text);
+  if (text.starts_with('+')) {
+    text.remove_prefix(1);
+    if (text.empty() || text.front() == '-') return false;
+  }
+  if (text.empty()) return false;
+  auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), out);
+  return ec == std::errc{} && ptr == text.data() + text.size() &&
+         std::isfinite(out);
 }
 
 // Items are real elements and the list is not virtualized, so an
@@ -1236,13 +1276,12 @@ void IntegerField::SetIntValue(int value) {
 }
 
 void IntegerField::CommitText(const std::string& text) {
-  char* end = nullptr;
-  const long parsed = std::strtol(text.c_str(), &end, 10);
-  if (end == text.c_str()) {
+  int parsed = 0;
+  if (!ParseStrictInt(text, parsed)) {
     SetValueWithoutNotify(std::to_string(int_value_));
     return;
   }
-  SetIntValue(static_cast<int>(parsed));
+  SetIntValue(parsed);
 }
 
 bool IntegerField::AcceptsCharacter(char32_t c) const {
@@ -1281,9 +1320,8 @@ void FloatField::SetFloatValue(float value) {
 }
 
 void FloatField::CommitText(const std::string& text) {
-  char* end = nullptr;
-  const float parsed = std::strtof(text.c_str(), &end);
-  if (end == text.c_str()) {
+  float parsed = 0.0f;
+  if (!ParseFiniteFloat(text, parsed)) {
     SetValueWithoutNotify(FormatFloat(float_value_));
     return;
   }
@@ -1746,6 +1784,7 @@ void ListView::HandleEventBubbleUp(EventBase& event) {
     for (size_t i = 0; i < items_.size(); i++) {
       if (!items_[i]->Contains(e.target())) continue;
       const int index = static_cast<int>(i);
+      const auto alive = aliveToken();
       if (e.ctrlKey() && selection_type_ == SelectionType::kMultiple) {
         auto it = std::find(selected_.begin(), selected_.end(), index);
         if (it != selected_.end()) {
@@ -1758,6 +1797,7 @@ void ListView::HandleEventBubbleUp(EventBase& event) {
       } else {
         SetSelection(index);
       }
+      if (!*alive) return;
       if (e.clickCount == 2) itemsChosen(selected_);
       break;
     }

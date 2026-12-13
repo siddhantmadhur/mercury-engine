@@ -388,6 +388,7 @@ EditorFrame::EditorFrame(EditorScene& scene,
   });
   if (scene_.Settings().popout_ui_builder ||
       scene_.Settings().popout_input_actions ||
+      scene_.Settings().popout_animator ||
       scene_.Settings().popout_camera_preview) {
     CallAfter([this]() {
       if (closing_) return;
@@ -490,18 +491,6 @@ EditorFrame::EditorFrame(EditorScene& scene,
 }
 
 EditorFrame::~EditorFrame() {
-  CallAfter([this]() {
-    if (closing_) return;
-    const auto state = EditorUpdater::LoadState();
-    if (state.loaded && state.editor_update_available) {
-      available_update_version_ =
-          state.latest_tag.empty() ? state.latest_version : state.latest_tag;
-    }
-    if (EditorUpdater::ShouldAutoCheck(scene_.Settings(), state)) {
-      EditorUpdater::LaunchUpdateCheck(scene_.Settings());
-    }
-  });
-
   scene_.SetPanelCaptureHooks({}, {});
   DestroyChildFrames();
   aui_.UnInit();
@@ -622,7 +611,7 @@ void EditorFrame::BuildMenuBar() {
   build_menu->Append(kIdBuildPackageLinux, "Package for Linux...");
   build_menu->Append(kIdBuildPackageWeb, "Package for Web (WebAssembly)...");
   build_menu->AppendSeparator();
-  build_menu->Append(kIdBuildScripts, "Build Project Scripts\tF7");
+  build_menu->Append(kIdBuildScripts, "Build Project Scripts");
   mb->Append(build_menu, "&Build");
 
   window_menu_ = new wxMenu();
@@ -936,6 +925,8 @@ void EditorFrame::BuildAuiPanes() {
                                  !scene_.Settings().popout_ui_builder);
     apply_show("input_actions", scene_.Settings().show_input_actions &&
                                     !scene_.Settings().popout_input_actions);
+    apply_show("animator", scene_.Settings().show_animator &&
+                               !scene_.Settings().popout_animator);
     wxAuiPaneInfoArray& panes = aui_.GetAllPanes();
     for (size_t i = 0; i < panes.GetCount(); ++i) {
       auto& p = panes.Item(i);
@@ -1618,6 +1609,11 @@ void EditorFrame::SyncWindowMenuChecks() {
                            input_actions_frame_ != nullptr);
   mi_animator_->Check(is_shown("animator") || animator_frame_ != nullptr);
   mi_cam_preview_->Check(camera_preview_frame_ != nullptr);
+  for (const ExtensionPane& entry : extension_panes_) {
+    if (!entry.window || !entry.menu_item) continue;
+    const wxAuiPaneInfo& pane = aui_.GetPane(entry.window);
+    entry.menu_item->Check(pane.IsOk() && pane.IsShown());
+  }
 }
 
 void EditorFrame::PopulateWindowsPopupMenu(wxMenu& menu) const {
@@ -2015,10 +2011,9 @@ void EditorFrame::OnCharHook(wxKeyEvent& evt) {
   }
 
   if (scene_panel_ && scene_panel_->IsShownOnScreen()) {
-    const bool allow_viewport_keys =
-        scene_panel_->IsCanvasFocused() || scene_panel_->IsRightMouseDown() ||
-        (scene_panel_->IsHovered() && !IsListOrTreeFocused()) ||
-        !IsListOrTreeFocused();
+    const bool allow_viewport_keys = scene_panel_->IsCanvasFocused() ||
+                                     scene_panel_->IsRightMouseDown() ||
+                                     !IsListOrTreeFocused();
     if (allow_viewport_keys && scene_panel_->HandleKeyDown(evt)) {
       return;
     }

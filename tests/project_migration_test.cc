@@ -6,25 +6,18 @@
 
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <set>
 #include <string>
 
 #include "os/filesystem.h"
 #include "project/project.h"
 #include "project/project_migration.h"
+#include "test_env.h"
 
 using namespace Mercury;
 namespace fs = std::filesystem;
 
 namespace {
-
-fs::path MakeTempDir(const std::string& prefix) {
-  const fs::path dir = fs::temp_directory_path() /
-                       (prefix + std::to_string(std::random_device{}()));
-  fs::create_directories(dir);
-  return dir;
-}
 
 void WriteFile(const fs::path& path, const std::string& content) {
   fs::create_directories(path.parent_path());
@@ -77,7 +70,8 @@ TEST(ProjectMigration, RewritesAllV1ToV2ResPrefixes) {
 }
 
 TEST(ProjectMigration, FullV1ToV2MigrationWithBackupAndCaseRenames) {
-  const fs::path root = MakeTempDir("mercury_migrate_full_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_full");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "sample.mproj";
 
   WriteFile(mproj,
@@ -257,12 +251,11 @@ TEST(ProjectMigration, FullV1ToV2MigrationWithBackupAndCaseRenames) {
   const ProjectMigrationPlan second_plan = PlanProjectMigration(mproj, opts);
   EXPECT_TRUE(second_plan.AlreadyUpToDate());
   EXPECT_FALSE(second_plan.CanApply());
-
-  fs::remove_all(root);
 }
 
 TEST(ProjectMigration, RespectsRewriteCppSourcesFalseWithWarnings) {
-  const fs::path root = MakeTempDir("mercury_migrate_nocpp_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_nocpp");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -285,12 +278,11 @@ TEST(ProjectMigration, RespectsRewriteCppSourcesFalseWithWarnings) {
   const auto cpp = os::ReadText(root / "Source" / "game.cc");
   ASSERT_TRUE(cpp.has_value());
   EXPECT_NE(cpp->find("\"res://maps/main.mmap\""), std::string::npos);
-
-  fs::remove_all(root);
 }
 
 TEST(ProjectMigration, DetectsDestinationConflictWithoutMutatingDisk) {
-  const fs::path root = MakeTempDir("mercury_migrate_conflict_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_conflict");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -309,13 +301,13 @@ TEST(ProjectMigration, DetectsDestinationConflictWithoutMutatingDisk) {
   EXPECT_FALSE(res.ok);
   EXPECT_TRUE(fs::is_regular_file(root / "maps" / "main.mmap"));
   EXPECT_TRUE(fs::is_regular_file(root / "Content" / "Maps" / "existing.mmap"));
-
-  fs::remove_all(root);
 }
 
 TEST(ProjectMigration, RejectsSymlinkSourceDirectory) {
-  const fs::path root = MakeTempDir("mercury_migrate_symlink_");
-  const fs::path outside = MakeTempDir("mercury_migrate_outside_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_symlink");
+  const Mercury::test::ScopedTempDir temp_outside("mercury_migrate_outside");
+  const fs::path& root = temp_root.Path();
+  const fs::path& outside = temp_outside.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -327,12 +319,11 @@ TEST(ProjectMigration, RejectsSymlinkSourceDirectory) {
     EXPECT_FALSE(plan.CanApply());
     EXPECT_FALSE(plan.conflicts.empty());
   }
-  fs::remove_all(root);
-  fs::remove_all(outside);
 }
 
 TEST(ProjectMigration, BackupDirInsideProjectDoesNotRecurseAndSkipsLargeBin) {
-  const fs::path root = MakeTempDir("mercury_migrate_bkp_inside_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_bkp_inside");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -362,13 +353,13 @@ TEST(ProjectMigration, BackupDirInsideProjectDoesNotRecurseAndSkipsLargeBin) {
   EXPECT_FALSE(fs::exists(res.backup_path / "backup_v1"));
   EXPECT_FALSE(fs::exists(res.backup_path / "assets" / "big.bin"));
   EXPECT_TRUE(fs::is_regular_file(root / "Content" / "Assets" / "big.bin"));
-
-  fs::remove_all(root);
 }
 
 TEST(ProjectMigration, RejectsSymlinkMercuryBackupsDir) {
-  const fs::path root = MakeTempDir("mercury_migrate_bkp_sym_");
-  const fs::path outside = MakeTempDir("mercury_migrate_bkp_out_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_bkp_sym");
+  const Mercury::test::ScopedTempDir temp_outside("mercury_migrate_bkp_out");
+  const fs::path& root = temp_root.Path();
+  const fs::path& outside = temp_outside.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -385,12 +376,11 @@ TEST(ProjectMigration, RejectsSymlinkMercuryBackupsDir) {
     EXPECT_FALSE(res.ok);
     EXPECT_TRUE(fs::is_empty(outside));
   }
-  fs::remove_all(root);
-  fs::remove_all(outside);
 }
 
 TEST(ProjectMigration, ReadOnlyLockableAssetMigratesAndPreservesMode) {
-  const fs::path root = MakeTempDir("mercury_migrate_ro_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_ro");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -425,11 +415,11 @@ TEST(ProjectMigration, ReadOnlyLockableAssetMigratesAndPreservesMode) {
   // Restore write perms before cleanup (needed on Windows).
   fs::permissions(map_after, fs::perms::owner_read | fs::perms::owner_write,
                   fs::perm_options::replace, ec);
-  fs::remove_all(root, ec);
 }
 
 TEST(ProjectMigration, CaseInsensitiveContentDirectoryNormalized) {
-  const fs::path root = MakeTempDir("mercury_migrate_ci_content_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_ci_content");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -447,13 +437,12 @@ TEST(ProjectMigration, CaseInsensitiveContentDirectoryNormalized) {
   const auto content_entries = ExactDirEntries(root / "Content");
   EXPECT_TRUE(content_entries.count("Maps"));
   EXPECT_TRUE(fs::is_regular_file(root / "Content" / "Maps" / "main.mmap"));
-
-  fs::remove_all(root);
 }
 
 TEST(ProjectMigration, RejectsFutureAndDowngradeLayoutVersions) {
   {
-    const fs::path root = MakeTempDir("mercury_migrate_future_");
+    const Mercury::test::ScopedTempDir temp_root("mercury_migrate_future");
+    const fs::path& root = temp_root.Path();
     const fs::path mproj = root / "future.mproj";
     WriteFile(mproj,
               "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -464,10 +453,10 @@ TEST(ProjectMigration, RejectsFutureAndDowngradeLayoutVersions) {
     EXPECT_FALSE(plan.conflicts.empty());
     const ProjectMigrationResult res = ApplyProjectMigration(mproj);
     EXPECT_FALSE(res.ok);
-    fs::remove_all(root);
   }
   {
-    const fs::path root = MakeTempDir("mercury_migrate_downgrade_");
+    const Mercury::test::ScopedTempDir temp_root("mercury_migrate_downgrade");
+    const fs::path& root = temp_root.Path();
     const fs::path mproj = root / "v2.mproj";
     WriteFile(mproj,
               "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -480,12 +469,12 @@ TEST(ProjectMigration, RejectsFutureAndDowngradeLayoutVersions) {
     EXPECT_FALSE(plan.conflicts.empty());
     const ProjectMigrationResult res = ApplyProjectMigration(mproj, opts);
     EXPECT_FALSE(res.ok);
-    fs::remove_all(root);
   }
 }
 
 TEST(ProjectMigration, RewritesRelativeIncludesUiPathsAndBuildLibraries) {
-  const fs::path root = MakeTempDir("mercury_migrate_rel_");
+  const Mercury::test::ScopedTempDir temp_root("mercury_migrate_rel");
+  const fs::path& root = temp_root.Path();
   const fs::path mproj = root / "game.mproj";
   WriteFile(mproj,
             "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -554,6 +543,4 @@ TEST(ProjectMigration, RewritesRelativeIncludesUiPathsAndBuildLibraries) {
   EXPECT_NE(helper->find("#include \"../Generated/game_input.h\""),
             std::string::npos);
   EXPECT_NE(helper->find("#include \"Source/player.h\""), std::string::npos);
-
-  fs::remove_all(root);
 }

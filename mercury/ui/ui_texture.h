@@ -46,6 +46,7 @@ class UITextureRegistry {
                                     std::vector<uint8_t> rgba = {});
   // Loads (once) an image file; nullptr if it can't be read.
   std::shared_ptr<UITexture> LoadFile(const std::string& absolute_path);
+  void InvalidatePath(const std::string& absolute_path);
   void Release(uint32_t id);
 
   std::shared_ptr<UITexture> Find(uint32_t id) const;

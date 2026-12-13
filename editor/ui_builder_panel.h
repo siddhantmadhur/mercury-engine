@@ -47,7 +47,6 @@ class UIBuilderPanel : public wxPanel {
   void RefreshLibrary();
   void RefreshCodeTabs();
   void RefreshInspector();
-  void ScheduleInspectorRefresh();
   void UpdateCanvasInputPreview(float dt);
 
   // wxKeyEvent / Mouse -> UIInputEvent helpers for Preview mode
@@ -62,7 +61,13 @@ class UIBuilderPanel : public wxPanel {
   bool last_open_ = false;
   bool last_preview_mode_ = false;
   bool dragging_ = false;
-  bool inspector_rebuild_pending_ = false;
+  bool canvas_dirty_ = true;
+  int extra_paint_frames_ = 0;
+  float last_zoom_ = 1.0f;
+  glm::vec2 last_pan_{0.0f, 0.0f};
+  glm::ivec2 last_canvas_size_{0, 0};
+  glm::vec4 last_bg_{0.0f, 0.0f, 0.0f, 0.0f};
+  std::string last_theme_;
 
   // Top bar widgets
   wxStaticText* file_lbl_ = nullptr;

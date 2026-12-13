@@ -652,9 +652,9 @@ func DownloadFile(rawURL, destPath string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 
 	if _, err := io.Copy(out, resp.Body); err != nil {
+		_ = out.Close()
 		return err
 	}
 	return out.Close()
@@ -947,8 +947,8 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
 		return err
 	}
 	return out.Close()

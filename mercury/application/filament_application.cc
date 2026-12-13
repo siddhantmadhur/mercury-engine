@@ -606,6 +606,15 @@ bool FilamentApplication::CopyOffscreen(Offscreen& target, int& width,
 }
 
 void FilamentApplication::Render() {
+  struct PreviewResetGuard {
+    kEntityId& camera;
+    const UI::UIDrawData*& ui_data;
+    ~PreviewResetGuard() {
+      camera = entt::null;
+      ui_data = nullptr;
+    }
+  } preview_reset{preview_camera_, ui_preview_data_};
+
   if (!engine_ || !renderer_ || !game_scene_) return;
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   // Wayland surfaces report an undefined currentExtent, so Filament's
@@ -621,7 +630,7 @@ void FilamentApplication::Render() {
 #endif
   filament::SwapChain* frame_swap = IsHeadless() ? headless_swap_ : swapchain_;
   if (!frame_swap) return;
-  const bool capture_pending = !capture_path_.empty() && !capture_ready_;
+  const bool capture_pending = !capture_path_.empty();
   const bool capture_due =
       capture_pending && (frame_counter_ + 1 >= capture_frame_);
   const double record_dt =
@@ -800,7 +809,7 @@ void FilamentApplication::Render() {
   // temporal effects (SSR, TAA) have valid previous-frame history.
   constexpr uint64_t kCaptureWarmupFrames = 8;
   const bool capture_warming =
-      main && !capture_path_.empty() && !capture_ready_ && window_width > 0 &&
+      main && !capture_path_.empty() && window_width > 0 &&
       window_height > 0 &&
       (frame_counter_ + kCaptureWarmupFrames >= capture_frame_);
   const bool offscreen_capturing =
@@ -976,9 +985,6 @@ void FilamentApplication::Render() {
       }
     }
   }
-
-  preview_camera_ = entt::null;
-  ui_preview_data_ = nullptr;
 }
 
 void FilamentApplication::OnResize(int32_t width, int32_t height) {
@@ -1301,7 +1307,6 @@ void FilamentApplication::RequestCapture(const std::string& file) {
   capture_path_ = path.string();
   capture_frame_ = frame_counter_;
   capture_quit_ = false;
-  capture_ready_ = false;
   if (IsHeadless()) {
     PDebug::info("Headless capture of {} will render offscreen this frame",
                  capture_path_);
@@ -1414,7 +1419,6 @@ void FilamentApplication::WriteCapture(const std::vector<uint8_t>& pixels,
     PDebug::error("Could not write capture to {}", capture_path_);
   }
   capture_path_.clear();
-  capture_ready_ = false;
   if (capture_quit_) Quit();
 }
 

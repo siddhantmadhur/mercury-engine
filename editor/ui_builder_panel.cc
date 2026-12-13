@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <format>
 #include <sstream>
@@ -805,10 +806,14 @@ void UIBuilderPanel::BuildLayout() {
     ub.RenderCanvasOverlay(overlay, origin);
   });
 
-  canvas_->Bind(wxEVT_ENTER_WINDOW,
-                [this](wxMouseEvent&) { canvas_hovered_ = true; });
-  canvas_->Bind(wxEVT_LEAVE_WINDOW,
-                [this](wxMouseEvent&) { canvas_hovered_ = false; });
+  canvas_->Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent&) {
+    canvas_hovered_ = true;
+    canvas_dirty_ = true;
+  });
+  canvas_->Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
+    canvas_hovered_ = false;
+    canvas_dirty_ = true;
+  });
 
   canvas_->Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& evt) {
     canvas_->SetFocus();
@@ -895,8 +900,10 @@ void UIBuilderPanel::BuildLayout() {
         {static_cast<float>(sz.x), static_cast<float>(sz.y)});
     if (canvas_dragging_ && ub.IsDraggingCanvas()) {
       ub.OnCanvasMouseDrag(local_mouse_, delta);
+      canvas_dirty_ = true;
     } else {
       ub.UpdateHoveredElement(local_mouse_, origin);
+      canvas_dirty_ = true;
       const auto h = ub.HitTestHandle(local_mouse_, origin);
       if (h == UIBuilder::Handle::kRight) {
         canvas_->SetCursor(wxCursor(wxCURSOR_SIZEWE));
@@ -924,6 +931,7 @@ void UIBuilderPanel::BuildLayout() {
       return;
     }
     ub.OnCanvasWheel(steps, 0.0f, evt.ControlDown());
+    canvas_dirty_ = true;
   });
 
   canvas_->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& evt) {
@@ -1034,9 +1042,13 @@ void UIBuilderPanel::SyncFromController(float dt) {
   const bool open = ub.IsOpen();
   const uint64_t doc_rev = ub.DocRevision();
   const uint64_t sel_rev = ub.SelectionRevision();
+  bool needs_repaint = canvas_dirty_;
+  canvas_dirty_ = false;
 
   if (open != last_open_) {
     RefreshAll();
+    needs_repaint = true;
+    extra_paint_frames_ = 2;
   } else if (open) {
     if (doc_rev != last_doc_rev_) {
       RefreshTopBar();
@@ -1046,24 +1058,53 @@ void UIBuilderPanel::SyncFromController(float dt) {
       if (!dragging_) RefreshInspector();
       last_doc_rev_ = doc_rev;
       last_sel_rev_ = sel_rev;
+      needs_repaint = true;
+      extra_paint_frames_ = 2;
     } else if (sel_rev != last_sel_rev_) {
       RefreshTopBar();
       RefreshSheetsTree();
       RefreshHierarchyTree();
       RefreshInspector();
       last_sel_rev_ = sel_rev;
+      needs_repaint = true;
     } else if (ub.PreviewMode() != last_preview_mode_) {
       RefreshTopBar();
+      needs_repaint = true;
     }
   }
 
   if (open) {
     const wxSize sz = canvas_->GetClientSize();
-    ub.FitIfRequested({static_cast<float>(sz.x), static_cast<float>(sz.y)});
+    if (ub.FitIfRequested(
+            {static_cast<float>(sz.x), static_cast<float>(sz.y)})) {
+      needs_repaint = true;
+    }
+    const float zoom = ub.Zoom();
+    const glm::vec2 pan = ub.Pan();
+    const glm::ivec2 csize = ub.CanvasSize();
+    const glm::vec4 bg = ub.Background();
+    const std::string& theme = ub.Theme();
+    if (zoom != last_zoom_ || pan != last_pan_ || csize != last_canvas_size_ ||
+        bg != last_bg_ || theme != last_theme_) {
+      last_zoom_ = zoom;
+      last_pan_ = pan;
+      last_canvas_size_ = csize;
+      last_bg_ = bg;
+      last_theme_ = theme;
+      needs_repaint = true;
+      extra_paint_frames_ = 2;
+    }
     UpdateCanvasInputPreview(dt);
     ub.UpdatePreview(scene_.GetRenderHost(), dt);
-    canvas_->Refresh(false);
-    canvas_->Update();
+    if (ub.PreviewMode()) {
+      needs_repaint = true;
+    } else if (extra_paint_frames_ > 0) {
+      --extra_paint_frames_;
+      needs_repaint = true;
+    }
+    if (needs_repaint) {
+      canvas_->Refresh(false);
+    }
   }
 }
 
@@ -1310,15 +1351,6 @@ void UIBuilderPanel::RefreshCodeTabs() {
   code_tabs_->Thaw();
 }
 
-void UIBuilderPanel::ScheduleInspectorRefresh() {
-  if (inspector_rebuild_pending_) return;
-  inspector_rebuild_pending_ = true;
-  CallAfter([this]() {
-    inspector_rebuild_pending_ = false;
-    RefreshInspector();
-  });
-}
-
 void UIBuilderPanel::RefreshInspector() {
   auto& ub = scene_.UIBuilderRef();
   const wxPoint prev_scroll = inspector_scroll_->GetViewStart();
@@ -1525,8 +1557,10 @@ void UIBuilderPanel::RefreshInspector() {
               break;
             }
             case FieldType::kInt: {
+              int parsed_int = 0;
+              std::from_chars(val.data(), val.data() + val.size(), parsed_int);
               auto* dn = new DragNumberCtrl(ab, wxEmptyString, wxNullColour,
-                                            std::atoi(val.c_str()), 1, true, 0);
+                                            parsed_int, 1, true, 0);
               dn->SetCallbacks(
                   [this]() {
                     dragging_ = true;
@@ -1546,9 +1580,11 @@ void UIBuilderPanel::RefreshInspector() {
               break;
             }
             case FieldType::kFloat: {
+              float parsed_float = 0.0f;
+              std::from_chars(val.data(), val.data() + val.size(),
+                              parsed_float);
               auto* dn = new DragNumberCtrl(ab, wxEmptyString, wxNullColour,
-                                            std::strtof(val.c_str(), nullptr),
-                                            0.1, false, 4);
+                                            parsed_float, 0.1, false, 4);
               dn->SetCallbacks(
                   [this]() {
                     dragging_ = true;
@@ -1600,11 +1636,18 @@ void UIBuilderPanel::RefreshInspector() {
               auto* txt = new wxTextCtrl(ab, wxID_ANY, wxString::FromUTF8(val),
                                          wxDefaultPosition, wxDefaultSize,
                                          wxTE_PROCESS_ENTER);
-              txt->Bind(wxEVT_TEXT_ENTER, [txt, apply_attr](wxCommandEvent&) {
-                apply_attr(txt->GetValue().ToStdString(), false);
-              });
-              txt->Bind(wxEVT_KILL_FOCUS, [txt, apply_attr](wxFocusEvent& e) {
-                apply_attr(txt->GetValue().ToStdString(), false);
+              auto last_val = std::make_shared<std::string>(val);
+              auto commit = [txt, last_val, apply_attr]() {
+                const std::string next = txt->GetValue().ToStdString();
+                if (next != *last_val) {
+                  *last_val = next;
+                  apply_attr(next, false);
+                }
+              };
+              txt->Bind(wxEVT_TEXT_ENTER,
+                        [commit](wxCommandEvent&) { commit(); });
+              txt->Bind(wxEVT_KILL_FOCUS, [commit](wxFocusEvent& e) {
+                commit();
                 e.Skip();
               });
               ed = txt;
@@ -1779,8 +1822,6 @@ void UIBuilderPanel::RefreshInspector() {
       const bool is_open = default_open
                                ? (collapsed_groups_.count(gkey) == 0)
                                : (collapsed_groups_.count("open:" + gkey) > 0);
-      if (default_open && is_open) {
-      }
       auto* sec = new CollapsibleSection(
           inspector_scroll_, wxString::FromUTF8(group.name), is_open,
           set_count ? wxString::Format("%d", set_count) : wxString(), nullptr,

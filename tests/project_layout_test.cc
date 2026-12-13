@@ -6,24 +6,13 @@
 
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <string>
 
 #include "project/project.h"
 #include "project/project_layout.h"
+#include "test_env.h"
 
 using namespace Mercury;
-
-namespace {
-
-std::filesystem::path MakeTempDir(const std::string& prefix) {
-  const auto dir = std::filesystem::temp_directory_path() /
-                   (prefix + std::to_string(std::random_device{}()));
-  std::filesystem::create_directories(dir);
-  return dir;
-}
-
-}  // namespace
 
 TEST(ProjectLayout, VersionDescriptorsMatchV1AndV2Conventions) {
   const ProjectLayout& v1 = ProjectLayoutForVersion(1);
@@ -73,7 +62,8 @@ TEST(ProjectLayout, VersionDescriptorsMatchV1AndV2Conventions) {
 }
 
 TEST(ProjectLayout, MissingLayoutVersionDefaultsToLegacyV1) {
-  const auto dir = MakeTempDir("mercury_layout_v1_");
+  const Mercury::test::ScopedTempDir temp("mercury_layout_v1");
+  const auto& dir = temp.Path();
   const auto file = dir / "legacy.mproj";
   {
     std::ofstream out(file);
@@ -89,12 +79,11 @@ TEST(ProjectLayout, MissingLayoutVersionDefaultsToLegacyV1) {
   EXPECT_TRUE(project->NeedsLayoutMigration());
   EXPECT_EQ(project->GetLayout().source_dir, "src");
   EXPECT_EQ(project->GetLayout().extensions_dir, "system");
-
-  std::filesystem::remove_all(dir);
 }
 
 TEST(ProjectLayout, V2ProjectRoundTripsLayoutVersion) {
-  const auto dir = MakeTempDir("mercury_layout_v2_");
+  const Mercury::test::ScopedTempDir temp("mercury_layout_v2");
+  const auto& dir = temp.Path();
   const auto file = dir / "modern.mproj";
   auto created = Project::Create(file, "Modern", kLatestProjectLayoutVersion);
   ASSERT_NE(created, nullptr);
@@ -111,12 +100,11 @@ TEST(ProjectLayout, V2ProjectRoundTripsLayoutVersion) {
   EXPECT_EQ(loaded->GetLayout().source_dir, "Source");
   EXPECT_EQ(loaded->GetLayout().extensions_dir, "Extensions");
   EXPECT_EQ(loaded->GetMainMap(), "res://Content/Maps/main.mmap");
-
-  std::filesystem::remove_all(dir);
 }
 
 TEST(ProjectLayout, RejectsUnsupportedOrInvalidLayoutVersions) {
-  const auto dir = MakeTempDir("mercury_layout_bad_");
+  const Mercury::test::ScopedTempDir temp("mercury_layout_bad");
+  const auto& dir = temp.Path();
   const auto newer = dir / "newer.mproj";
   {
     std::ofstream out(newer);
@@ -138,6 +126,4 @@ TEST(ProjectLayout, RejectsUnsupportedOrInvalidLayoutVersions) {
   EXPECT_EQ(Project::Load(zero, &error), nullptr);
   EXPECT_NE(error.find("invalid [project] layout_version"), std::string::npos)
       << error;
-
-  std::filesystem::remove_all(dir);
 }

@@ -9,6 +9,7 @@
 #include "camera.h"
 
 #include <algorithm>
+#include <cmath>
 #include <glm/glm.hpp>
 
 #include "glm/ext/matrix_clip_space.hpp"
@@ -24,7 +25,6 @@ glm::mat4 Camera::GetProjection(float width, float height) {
   glm::mat4 proj = glm::ortho<float>(-width / 2, width / 2, -height / 2,
                                      height / 2, -1.0f, 1.0f);
 #else
-  float size = 40.0f;
   // Before the first resize (or on a minimized window) the viewport has no
   // height, so fall back to 16:9 instead of dividing by zero.
   float aspect = height > 0.0f ? width / height : 16.0f / 9.0f;
@@ -74,6 +74,7 @@ void Camera::SetClipPlanes(float near_plane, float far_plane) {
 
 glm::vec3 Camera::GetRayFromScreen(glm::vec2 cursor, glm::vec2 res,
                                    const Transform& t) {
+  if (res.x <= 0.0f || res.y <= 0.0f) return GetDirection(t);
   auto mouse = glm::vec2((2.0f * cursor.x) / res.x - 1.0f,
                          1.0 - (2.0f * cursor.y) / res.y);
 
@@ -84,14 +85,16 @@ glm::vec3 Camera::GetRayFromScreen(glm::vec2 cursor, glm::vec2 res,
   glm::mat4 inv_vp = glm::inverse(GetProjection(res.x, res.y) * GetView(t));
 
   glm::vec4 ray_start_world = inv_vp * ray_start_ndc;
+  if (std::abs(ray_start_world.w) < 1e-7f) return GetDirection(t);
   ray_start_world /= ray_start_world.w;
 
   glm::vec4 ray_end_world = inv_vp * ray_end_ndc;
+  if (std::abs(ray_end_world.w) < 1e-7f) return GetDirection(t);
   ray_end_world /= ray_end_world.w;
 
-  glm::vec3 ray_dir =
-      glm::normalize(glm::vec3(ray_end_world) - glm::vec3(ray_start_world));
-  return ray_dir;
+  glm::vec3 delta = glm::vec3(ray_end_world) - glm::vec3(ray_start_world);
+  if (glm::dot(delta, delta) < 1e-12f) return GetDirection(t);
+  return glm::normalize(delta);
 }
 
 glm::mat4 Camera::GetView(const Transform& t) {

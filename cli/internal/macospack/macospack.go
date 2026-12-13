@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"git.smadhur.dev/mercury/cli/internal/sdk"
 )
 
 const (
@@ -443,14 +445,58 @@ func (p *packager) runCmd(name string, args ...string) error {
 	return nil
 }
 
+type streamLogWriter struct {
+	mu    sync.Mutex
+	logFn func(string)
+	buf   strings.Builder
+	all   bytes.Buffer
+}
+
+func (w *streamLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.all.Write(p)
+	if w.logFn != nil {
+		w.buf.Write(p)
+		for {
+			s := w.buf.String()
+			idx := strings.IndexByte(s, '\n')
+			if idx < 0 {
+				break
+			}
+			w.logFn(strings.TrimRight(s[:idx], "\r"))
+			w.buf.Reset()
+			w.buf.WriteString(s[idx+1:])
+		}
+	}
+	return len(p), nil
+}
+
+func (w *streamLogWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.logFn != nil && w.buf.Len() > 0 {
+		line := strings.TrimRight(w.buf.String(), "\r")
+		if line != "" {
+			w.logFn(line)
+		}
+		w.buf.Reset()
+	}
+}
+
 func (p *packager) runCmdStream(name string, args ...string) error {
 	p.detail("%s", formatCmd(name, args...))
 	cmd := exec.Command(name, args...)
-	if p.opts.LogFn != nil {
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-	}
-	if err := cmd.Run(); err != nil {
+	w := &streamLogWriter{logFn: p.opts.LogFn}
+	cmd.Stdout = w
+	cmd.Stderr = w
+	err := cmd.Run()
+	w.Flush()
+	if err != nil {
+		msg := strings.TrimSpace(w.all.String())
+		if msg != "" {
+			return fmt.Errorf("command failed: %s %s: %w (%s)", name, strings.Join(args, " "), err, msg)
+		}
 		return fmt.Errorf("command failed: %s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
@@ -898,6 +944,9 @@ func FetchGitLabProjectIcon(apiURL, destDir string) (string, error) {
 	if strings.TrimSpace(apiURL) == "" {
 		apiURL = DefaultGitLabProjectAPI
 	}
+	if err := sdk.ValidateDownloadURL(apiURL); err != nil {
+		return "", err
+	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -930,6 +979,9 @@ func FetchGitLabProjectIcon(apiURL, destDir string) (string, error) {
 		if rel, err := url.Parse(avatarRaw); err == nil {
 			avatarURL = base.ResolveReference(rel).String()
 		}
+	}
+	if err := sdk.ValidateDownloadURL(avatarURL); err != nil {
+		return "", err
 	}
 
 	imgReq, err := http.NewRequest(http.MethodGet, avatarURL, nil)
@@ -1187,8 +1239,12 @@ func (p *packager) bundleEngineResources() error {
 		if err := os.MkdirAll(wp, 0o755); err != nil {
 			return err
 		}
-		_ = copyFile(jsPath, filepath.Join(wp, "mercury_player.js"), 0o644)
-		_ = copyFile(wasmPath, filepath.Join(wp, "mercury_player.wasm"), 0o644)
+		if err := copyFile(jsPath, filepath.Join(wp, "mercury_player.js"), 0o644); err != nil {
+			return err
+		}
+		if err := copyFile(wasmPath, filepath.Join(wp, "mercury_player.wasm"), 0o644); err != nil {
+			return err
+		}
 		p.log("Bundled prebuilt WebAssembly player")
 	}
 	if !p.opts.NoEngineLibs {

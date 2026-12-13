@@ -451,7 +451,6 @@ class TextField : public BaseField<std::string> {
   int cursor_ = 0;
   int anchor_ = 0;
   bool dragging_ = false;
-  float scroll_x_ = 0.0f;
   double blink_start_ = 0.0;
   bool pending_commit_ = false;
 };

@@ -165,6 +165,18 @@ EM_JS(int, MercuryStorageCurrentSyncGenJs, (const char* mount_point), {
   return (state.syncing || state.resync) ? -1 : state.syncGen;
 });
 
+EM_JS(char*, MercuryStorageLastErrorJs, (const char* mount_point), {
+  var mountPoint = UTF8ToString(mount_point);
+  var root = Module._mercuryUserStorage;
+  var state = (root && root.mounts) ? root.mounts[mountPoint] : null;
+  var msg = (state && state.lastError) ? String(state.lastError) : "";
+  if (!msg) return 0;
+  var len = lengthBytesUTF8(msg) + 1;
+  var buf = _malloc(len);
+  stringToUTF8(msg, buf, len);
+  return buf;
+});
+
 }  // extern "C"
 
 namespace {
@@ -197,6 +209,14 @@ int CurrentSyncGenJs(const char* mount_point) {
   return MercuryStorageCurrentSyncGenJs(mount_point);
 }
 
+std::string LastSyncErrorJs(const char* mount_point) {
+  char* ptr = MercuryStorageLastErrorJs(mount_point);
+  if (!ptr) return {};
+  std::string out(ptr);
+  std::free(ptr);
+  return out;
+}
+
 }  // namespace
 #endif
 
@@ -225,11 +245,19 @@ bool WebUserStorageBackend::Initialize(std::string_view app_scope,
 
 void WebUserStorageBackend::Shutdown() {
   Flush();
+  auto queued = std::move(ready_queue_);
   ready_queue_.clear();
-  for (auto& waiter : flush_waiters_) {
-    if (waiter.second) waiter.second(StorageStatus::Ok());
+  for (auto& task : queued) {
+    if (task) task(false);
   }
+  auto waiters = std::move(flush_waiters_);
   flush_waiters_.clear();
+  for (auto& waiter : waiters) {
+    if (waiter.second) {
+      waiter.second(
+          StorageStatus::Fail("storage backend shut down before flush finished"));
+    }
+  }
   local_.Shutdown();
 }
 
@@ -301,7 +329,7 @@ void WebUserStorageBackend::PumpReadyQueue() {
   auto queued = std::move(ready_queue_);
   ready_queue_.clear();
   for (auto& task : queued) {
-    if (task) task();
+    if (task) task(true);
   }
 }
 
@@ -311,18 +339,28 @@ void WebUserStorageBackend::PumpFlushCallbacks() {
   const int gen =
       mount_point_.empty() ? 0 : CurrentSyncGenJs(mount_point_.c_str());
   if (gen < 0) return;
+  const std::string last_error =
+      mount_point_.empty() ? std::string()
+                           : LastSyncErrorJs(mount_point_.c_str());
 #else
   const int gen = 0;
+  const std::string last_error;
 #endif
-  std::vector<std::pair<int, std::function<void(StorageStatus)>>> remaining;
-  for (auto& entry : flush_waiters_) {
+  auto waiters = std::move(flush_waiters_);
+  flush_waiters_.clear();
+  std::vector<std::pair<int, std::function<void(StorageStatus)>>> ready;
+  for (auto& entry : waiters) {
     if (gen >= entry.first) {
-      if (entry.second) entry.second(StorageStatus::Ok());
+      ready.push_back(std::move(entry));
     } else {
-      remaining.push_back(std::move(entry));
+      flush_waiters_.push_back(std::move(entry));
     }
   }
-  flush_waiters_ = std::move(remaining);
+  const StorageStatus status =
+      last_error.empty() ? StorageStatus::Ok() : StorageStatus::Fail(last_error);
+  for (auto& entry : ready) {
+    if (entry.second) entry.second(status);
+  }
 }
 
 void WebUserStorageBackend::ReadBytesAsync(
@@ -333,18 +371,29 @@ void WebUserStorageBackend::ReadBytesAsync(
     if (callback) callback(std::move(res));
     return;
   }
-  ready_queue_.push_back(
-      [this, k = std::string(key), cb = std::move(callback)]() mutable {
-        auto res = ReadBytes(k);
-        if (cb) cb(std::move(res));
-      });
+  ready_queue_.push_back([this, k = std::string(key),
+                          cb = std::move(callback)](bool ready) mutable {
+    if (!ready) {
+      if (cb) {
+        cb(StorageResult<std::vector<uint8_t>>::Fail(
+            "storage backend shut down"));
+      }
+      return;
+    }
+    auto res = ReadBytes(k);
+    if (cb) cb(std::move(res));
+  });
 }
 
 void WebUserStorageBackend::WriteBytesAsync(
     std::string_view key, std::vector<uint8_t> data,
     std::function<void(StorageStatus)> callback) {
   auto execute = [this, k = std::string(key), bytes = std::move(data),
-                  cb = std::move(callback)]() mutable {
+                  cb = std::move(callback)](bool ready) mutable {
+    if (!ready) {
+      if (cb) cb(StorageStatus::Fail("storage backend shut down"));
+      return;
+    }
     StorageStatus status = local_.WriteBytes(k, bytes);
     if (!status) {
       if (cb) cb(std::move(status));
@@ -353,7 +402,7 @@ void WebUserStorageBackend::WriteBytesAsync(
     FlushAsync(std::move(cb));
   };
   if (IsReady()) {
-    execute();
+    execute(true);
   } else {
     ready_queue_.push_back(std::move(execute));
   }
@@ -362,7 +411,11 @@ void WebUserStorageBackend::WriteBytesAsync(
 void WebUserStorageBackend::RemoveAsync(
     std::string_view key, std::function<void(StorageStatus)> callback) {
   auto execute = [this, k = std::string(key),
-                  cb = std::move(callback)]() mutable {
+                  cb = std::move(callback)](bool ready) mutable {
+    if (!ready) {
+      if (cb) cb(StorageStatus::Fail("storage backend shut down"));
+      return;
+    }
     StorageStatus status = local_.Remove(k);
     if (!status) {
       if (cb) cb(std::move(status));
@@ -371,7 +424,7 @@ void WebUserStorageBackend::RemoveAsync(
     FlushAsync(std::move(cb));
   };
   if (IsReady()) {
-    execute();
+    execute(true);
   } else {
     ready_queue_.push_back(std::move(execute));
   }
@@ -385,11 +438,18 @@ void WebUserStorageBackend::ListFilesAsync(
     if (callback) callback(std::move(res));
     return;
   }
-  ready_queue_.push_back(
-      [this, p = std::string(prefix), cb = std::move(callback)]() mutable {
-        auto res = ListFiles(p);
-        if (cb) cb(std::move(res));
-      });
+  ready_queue_.push_back([this, p = std::string(prefix),
+                          cb = std::move(callback)](bool ready) mutable {
+    if (!ready) {
+      if (cb) {
+        cb(StorageResult<std::vector<std::string>>::Fail(
+            "storage backend shut down"));
+      }
+      return;
+    }
+    auto res = ListFiles(p);
+    if (cb) cb(std::move(res));
+  });
 }
 
 void WebUserStorageBackend::FlushAsync(

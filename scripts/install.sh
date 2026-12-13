@@ -19,7 +19,11 @@ BINARY_NAME="mercury"
 INSTALL_DIR="${INSTALL_DIR:-${HOME}/.local/bin}"
 
 TMP_DIR=""
+TMP_DEST=""
 cleanup() {
+  if [ -n "${TMP_DEST:-}" ]; then
+    rm -f "$TMP_DEST"
+  fi
   if [ -n "${TMP_DIR:-}" ]; then
     rm -rf "$TMP_DIR"
   fi
@@ -118,7 +122,8 @@ main() {
     # If the user passed a bare version like "1.0.0-rc.4" for a v-prefixed tag, retry with "v".
     if [ "$explicit_version" -eq 1 ] && [ "${tag#v}" = "$tag" ] && [ "${tag#release/}" = "$tag" ]; then
       local v_tag="v${tag}"
-      local v_base_url="${GITLAB_HOST}/${PROJECT_PATH}/-/releases/${v_tag}/downloads"
+      local encoded_v_tag="${v_tag//\//%2F}"
+      local v_base_url="${GITLAB_HOST}/${PROJECT_PATH}/-/releases/${encoded_v_tag}/downloads"
       local v_download_url="${v_base_url}/${archive_name}"
       if curl --proto '=https' --tlsv1.2 -fsSL "$v_download_url" -o "${TMP_DIR}/${archive_name}"; then
         tag="$v_tag"
@@ -174,15 +179,16 @@ main() {
   # 6. Install Binary atomically without elevated privileges
   info "Installing to ${INSTALL_DIR}/${BINARY_NAME}..."
   local dest="${INSTALL_DIR}/${BINARY_NAME}"
-  local tmp_dest="${INSTALL_DIR}/.${BINARY_NAME}.tmp.$$"
 
   if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [ ! -w "$INSTALL_DIR" ]; then
     err "Cannot write to ${INSTALL_DIR}. Re-run with a user-writable directory, e.g. INSTALL_DIR=\"\$HOME/.local/bin\"."
   fi
 
-  cp "$binary_path" "$tmp_dest"
-  chmod 0755 "$tmp_dest"
-  mv -f "$tmp_dest" "$dest"
+  TMP_DEST="$(mktemp "${INSTALL_DIR}/.${BINARY_NAME}.tmp.XXXXXX")"
+  cp "$binary_path" "$TMP_DEST"
+  chmod 0755 "$TMP_DEST"
+  mv -f "$TMP_DEST" "$dest"
+  TMP_DEST=""
 
   info "Successfully installed ${BINARY_NAME} (${tag}) to ${dest}!"
 

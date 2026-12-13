@@ -628,32 +628,17 @@ ToolResult ManageInputActions(EditorScene& scene, const json& args) {
   const fs::path file = project->Resolve(res_path);
   if (file.empty()) return Error("path escapes the project root: " + res_path);
 
-  // Read the base desc, staging the template in a temp file when create_file
-  // is requested: the target must not be written until every op succeeded.
+  // Build the base desc in memory when create_file is requested so the target
+  // is not written until every op has succeeded.
   InputActionsDesc desc;
-  fs::path staged;
   if (creating) {
-    staged = fs::temp_directory_path() /
-             ("mercury_rpc_actions_" +
-              std::to_string(std::hash<std::string>{}(res_path)) + "_" +
-              std::to_string(reinterpret_cast<uintptr_t>(&scene)) + ".minput");
-    if (!Templates::CreateInputActions(staged, project->GetLayout())) {
-      return Error("could not stage the input actions template");
-    }
+    desc = Templates::DefaultInputActions(project->GetLayout());
+  } else {
+    auto text = os::ReadText(file);
+    if (!text) return Error("could not read " + res_path);
+    std::string read_error;
+    if (!ParseInputActions(*text, &desc, &read_error)) return Error(read_error);
   }
-  auto load = [&](const fs::path& source, InputActionsDesc* out) {
-    auto text = os::ReadText(source);
-    if (!text) return std::string("could not read " + res_path);
-    std::string error;
-    if (!ParseInputActions(*text, out, &error)) return error;
-    return std::string();
-  };
-  std::string read_error = load(creating ? staged : file, &desc);
-  if (creating) {
-    std::error_code ignored;
-    fs::remove(staged, ignored);
-  }
-  if (!read_error.empty()) return Error(read_error);
 
   // Parse-stage errors already covered shape, enum values and control paths;
   // this pass checks this particular desc (maps, actions, duplicates).
@@ -903,6 +888,10 @@ ToolResult UpdateSettings(Project& project, const json& args) {
       }
       const glm::vec3 gravity(value[0].get<float>(), value[1].get<float>(),
                               value[2].get<float>());
+      if (!std::isfinite(gravity.x) || !std::isfinite(gravity.y) ||
+          !std::isfinite(gravity.z)) {
+        return Error(what + " must contain finite numbers");
+      }
       pending.push_back(
           {key, [&project, gravity] { project.SetGravity(gravity); }});
     } else if (key == "physics.tick_rate") {

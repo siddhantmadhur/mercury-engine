@@ -679,7 +679,20 @@ bool RenameSafe(const fs::path& src, const fs::path& dst, bool case_only,
     fs::path tmp = src.parent_path() /
                    (src.filename().string() + ".__mercury_migrate_tmp__");
     int suffix = 0;
-    while (fs::symlink_status(tmp, ec).type() != fs::file_type::not_found) {
+    while (true) {
+      ec.clear();
+      const fs::file_status st = fs::symlink_status(tmp, ec);
+      if (ec == std::errc::no_such_file_or_directory ||
+          (!ec && st.type() == fs::file_type::not_found)) {
+        break;
+      }
+      if (ec) {
+        if (error) {
+          *error = "failed to inspect temporary path " + tmp.string() + ": " +
+                   ec.message();
+        }
+        return false;
+      }
       ++suffix;
       tmp = src.parent_path() /
             (src.filename().string() + ".__mercury_migrate_tmp_" +
@@ -1146,7 +1159,10 @@ ProjectMigrationPlan PlanProjectMigrationInternal(
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
       const fs::path& path = it->path();
       const fs::file_status st = fs::symlink_status(path, ec);
-      if (ec) continue;
+      if (ec) {
+        ec.clear();
+        continue;
+      }
       if (fs::is_symlink(st)) {
         if (fs::is_directory(st)) it.disable_recursion_pending();
         continue;
@@ -1318,8 +1334,17 @@ ProjectMigrationResult ApplyProjectMigration(
                                      plan.to_version, CurrentTimestampSlug());
       int attempt = 0;
       std::error_code ec;
-      while (fs::symlink_status(backup_dest, ec).type() !=
-             fs::file_type::not_found) {
+      while (true) {
+        ec.clear();
+        const fs::file_status st = fs::symlink_status(backup_dest, ec);
+        if (ec == std::errc::no_such_file_or_directory ||
+            (!ec && st.type() == fs::file_type::not_found)) {
+          break;
+        }
+        if (ec) {
+          result.error = "Could not inspect backup folder: " + ec.message();
+          return result;
+        }
         ++attempt;
         backup_dest =
             backups_root / std::format("layout-v{}-to-v{}-{}-{}",

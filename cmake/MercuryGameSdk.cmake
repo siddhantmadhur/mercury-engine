@@ -100,13 +100,17 @@ function(mercury_add_game TARGET)
         target_link_libraries(${TARGET} PRIVATE ${Mercury_LIBRARIES})
         mercury_apply_emscripten_link_options(${TARGET})
     else ()
+        set(_MERCURY_SENTRY_LIBS "")
+        if (TARGET CURL::libcurl)
+            set(_MERCURY_SENTRY_LIBS CURL::libcurl)
+        endif ()
         if (APPLE)
             target_compile_definitions(${TARGET} PRIVATE
                     MERCURY_GRAPHICS_METAL=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Threads::Threads CURL::libcurl
+                    Threads::Threads ${_MERCURY_SENTRY_LIBS}
                     "-framework AppKit" "-framework Cocoa"
                     "-framework CoreFoundation" "-framework CoreVideo"
                     "-framework IOKit" "-framework Metal"
@@ -129,7 +133,7 @@ function(mercury_add_game TARGET)
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Vulkan::Vulkan Threads::Threads CURL::libcurl ${CMAKE_DL_LIBS})
+                    Vulkan::Vulkan Threads::Threads ${_MERCURY_SENTRY_LIBS} ${CMAKE_DL_LIBS})
         endif ()
     endif ()
 

@@ -285,8 +285,9 @@ func FirstSummaryLine(notes string, maxLen int) string {
 		if line == "" {
 			continue
 		}
-		if maxLen > 3 && len(line) > maxLen {
-			return line[:maxLen-3] + "..."
+		runes := []rune(line)
+		if maxLen > 3 && len(runes) > maxLen {
+			return string(runes[:maxLen-3]) + "..."
 		}
 		return line
 	}

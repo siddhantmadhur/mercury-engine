@@ -10,7 +10,6 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -22,6 +21,7 @@
 #include "pack_dependencies.h"
 #include "project/map.h"
 #include "project/project.h"
+#include "test_env.h"
 
 namespace Mercury {
 namespace {
@@ -43,10 +43,8 @@ TEST(ReleaseBuildTest, SlugifyAndBundleNames) {
 }
 
 TEST(ReleaseBuildTest, ResolveMetadataAppliesDefaultsAndOverrides) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_rb_meta_" + std::to_string(std::random_device{}()));
-  fs::create_directories(dir);
+  const Mercury::test::ScopedTempDir temp("mercury_rb_meta");
+  const fs::path& dir = temp.Path();
   auto project = Project::Create(dir / "pong.mproj", "Neon Pong");
   ASSERT_NE(project, nullptr);
   project->SetPackagePublisher("Indie Co");
@@ -74,18 +72,15 @@ TEST(ReleaseBuildTest, ResolveMetadataAppliesDefaultsAndOverrides) {
   EXPECT_EQ(merged.publisher, "Indie Co");
   EXPECT_EQ(merged.icon_path,
             fs::weakly_canonical(dir / "assets" / "icon.png").string());
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest, RenderWebPackageRendersTemplateAndEscapesMetadata) {
-  const auto dir = fs::temp_directory_path() /
-                   ("mercury_rb_web_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_rb_web");
+  const fs::path& dir = temp.Path();
   const fs::path template_dir =
       fs::path(MERCURY_SOURCE_DIR) / "mercury" / "web";
   const fs::path out_dir = dir / "web_out";
   const fs::path icon_src = dir / "icon.png";
-  fs::create_directories(dir);
   {
     std::ofstream out(icon_src, std::ios::binary);
     out << "PNG_PLACEHOLDER";
@@ -130,18 +125,14 @@ TEST(ReleaseBuildTest, RenderWebPackageRendersTemplateAndEscapesMetadata) {
   const std::string manifest = ReadFile(out_dir / "manifest.webmanifest");
   EXPECT_NE(manifest.find(R"("Game <One> & \"Two\"")"), std::string::npos);
   EXPECT_NE(manifest.find("favicon.png"), std::string::npos);
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest, StageLinuxBundleWritesDesktopLaunchScriptAndMetadata) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_rb_linux_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_rb_linux");
+  const fs::path& dir = temp.Path();
   const fs::path out_dir = dir / "linux_out";
   const fs::path fake_exe = dir / "mercury_player";
   const fs::path icon_src = dir / "game.png";
-  fs::create_directories(dir);
   {
     std::ofstream out(fake_exe, std::ios::binary);
     out << "#!/bin/sh\n";
@@ -178,15 +169,12 @@ TEST(ReleaseBuildTest, StageLinuxBundleWritesDesktopLaunchScriptAndMetadata) {
   EXPECT_NE(meta_json.find(R"("publisher": "Nova Games")"), std::string::npos);
   EXPECT_NE(meta_json.find(R"("executable": "star-fighter")"),
             std::string::npos);
-
-  fs::remove_all(dir);
 }
 
 #if defined(__linux__)
 TEST(ReleaseBuildTest, PackagesAndRunsLinuxBundleAndTarball) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_rb_linux_e2e_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_rb_linux_e2e");
+  const fs::path& dir = temp.Path();
   const fs::path project_dir = dir / "project";
   const fs::path maps_dir = project_dir / "maps";
   fs::create_directories(maps_dir);
@@ -274,14 +262,12 @@ TEST(ReleaseBuildTest, PackagesAndRunsLinuxBundleAndTarball) {
     for (const auto& l : game.TakeOutput()) output += l + "\n";
     EXPECT_EQ(game.GetExitCode().value_or(-1), 0) << output;
   }
-
-  fs::remove_all(dir);
 }
 #endif
 
 TEST(ReleaseBuildTest, RenderWebPackageBlocksScriptBreakoutAndTemplateReeval) {
-  const auto dir = fs::temp_directory_path() /
-                   ("mercury_rb_xss_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_rb_xss");
+  const fs::path& dir = temp.Path();
   const fs::path template_dir =
       fs::path(MERCURY_SOURCE_DIR) / "mercury" / "web";
   const fs::path out_dir = dir / "web_out";
@@ -304,16 +290,12 @@ TEST(ReleaseBuildTest, RenderWebPackageBlocksScriptBreakoutAndTemplateReeval) {
   EXPECT_NE(html.find("\\u003c/script\\u003e"), std::string::npos);
   EXPECT_NE(html.find("Title @CACHE_SCOPE@"), std::string::npos);
   EXPECT_NE(html.find("Desc @ICON_LINK@"), std::string::npos);
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest, StageLinuxBundleStripsDesktopNewlines) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_rb_desk_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_rb_desk");
+  const fs::path& dir = temp.Path();
   const fs::path out_dir = dir / "linux_out";
-  fs::create_directories(dir);
 
   ReleaseBuild::PackageMetadata meta;
   meta.title = "Game\nExec=evil";
@@ -332,15 +314,12 @@ TEST(ReleaseBuildTest, StageLinuxBundleStripsDesktopNewlines) {
   EXPECT_EQ(desktop.find("\nExec=evil"), std::string::npos);
   EXPECT_EQ(desktop.find("\nBadKey=1"), std::string::npos);
   EXPECT_EQ(desktop.find("\nEvil=1"), std::string::npos);
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest,
      StartRejectsOutputDirectoryOutsideProjectBeforeCreating) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_rb_pack_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_rb_pack");
+  const fs::path& dir = temp.Path();
   const fs::path proj_dir = dir / "project";
   const fs::path outside = dir / "outside_out_dir";
   fs::create_directories(proj_dir);
@@ -362,14 +341,11 @@ TEST(ReleaseBuildTest,
 
   EXPECT_FALSE(release.IsBusy());
   EXPECT_FALSE(fs::exists(outside));
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest, BuildAugmentedToolPathPreservesOrderAndDeduplicates) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_path_test_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_path_test");
+  const fs::path& dir = temp.Path();
   const fs::path bin_a = dir / "bin_a";
   const fs::path bin_b = dir / "bin_b";
   const fs::path missing = dir / "does_not_exist";
@@ -397,15 +373,12 @@ TEST(ReleaseBuildTest, BuildAugmentedToolPathPreservesOrderAndDeduplicates) {
                                           {bin_a, missing, bin_b}),
       bin_a.string() + sep + bin_b.string() + ":/usr/bin:/bin:/usr/sbin:/sbin");
 #endif
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest,
      NeedsConfigureDetectsIncompleteBuildAndCleansStaleCache) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_cfg_test_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_cfg_test");
+  const fs::path& dir = temp.Path();
   const fs::path src = dir / "src";
   const fs::path build = dir / "build";
   fs::create_directories(src);
@@ -456,15 +429,12 @@ TEST(ReleaseBuildTest,
   fs::last_write_time(build / "build.ninja",
                       src_time + std::chrono::seconds(15));
   EXPECT_FALSE(cmake_build::NeedsConfigure(src, build));
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest,
      NeedsConfigureDetectsSdkUpgradeSourceMoveAndSdkFileUpdates) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_cfg_upgrade_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_cfg_upgrade");
+  const fs::path& dir = temp.Path();
   const fs::path legacy_src = dir / "project";
   const fs::path managed_src = legacy_src / ".mercury" / "cmake";
   const fs::path build = legacy_src / ".mercury" / "build" / "debug";
@@ -537,14 +507,11 @@ TEST(ReleaseBuildTest,
   cmake_build::CleanStaleConfigure(managed_src, build, sdk_v1);
   EXPECT_FALSE(fs::exists(build / "CMakeCache.txt"));
   EXPECT_FALSE(fs::exists(build / "CMakeFiles"));
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest, PackagedBundleSdkPathsIncludeGlfwAndRejectDevCheckout) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_bundle_sdk_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_bundle_sdk");
+  const fs::path& dir = temp.Path();
   const fs::path app = dir / "Mercury.app";
   const fs::path exe = app / "Contents" / "MacOS";
   const fs::path resources = app / "Contents" / "Resources";
@@ -577,8 +544,6 @@ TEST(ReleaseBuildTest, PackagedBundleSdkPathsIncludeGlfwAndRejectDevCheckout) {
   EXPECT_TRUE(has_dir(sdk / "include" / "mercury"));
   EXPECT_TRUE(has_dir(sdk / "include" / "editor"));
   EXPECT_TRUE(has_dir(sdk / "include-glfw"));
-
-  fs::remove_all(dir);
 }
 
 TEST(ReleaseBuildTest, ShouldBuildBeforePackingHonorsNativeInsideBundle) {
@@ -600,9 +565,8 @@ TEST(ReleaseBuildTest, ShouldBuildBeforePackingHonorsNativeInsideBundle) {
 
 TEST(ReleaseBuildTest,
      CollectReferencedProjectFilesWalksAssetGraphAndSkipsUnused) {
-  const auto dir =
-      fs::temp_directory_path() /
-      ("mercury_deps_test_" + std::to_string(std::random_device{}()));
+  const Mercury::test::ScopedTempDir temp("mercury_deps_test");
+  const fs::path& dir = temp.Path();
   const fs::path root = dir / "project";
   for (const fs::path& sub : {
            root / "maps",
@@ -723,8 +687,6 @@ TEST(ReleaseBuildTest,
        }) {
     EXPECT_FALSE(has_rel(unexpected)) << "unexpected file: " << unexpected;
   }
-
-  fs::remove_all(dir);
 }
 
 }  // namespace

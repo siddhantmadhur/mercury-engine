@@ -14,10 +14,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 #include "dialogs.h"
 #include "project/project_migration.h"
+#include "test_env.h"
 
 namespace {
 
@@ -47,19 +49,18 @@ class MigrationDialogSmokeApp : public wxApp {
   }
 
   int OnExit() override {
-    std::error_code ec;
-    fs::remove_all(root_, ec);
+    temp_dir_.reset();
     return exit_code_;
   }
 
  private:
   void Run() {
+    temp_dir_.emplace("mercury_migration_dialog_smoke");
+    const fs::path& root = temp_dir_->Path();
     std::error_code ec;
-    root_ = fs::temp_directory_path() / "mercury-migration-dialog-smoke";
-    fs::remove_all(root_, ec);
-    fs::create_directories(root_ / "src", ec);
-    fs::create_directories(root_ / "maps", ec);
-    const fs::path mproj = root_ / "smoke.mproj";
+    fs::create_directories(root / "src", ec);
+    fs::create_directories(root / "maps", ec);
+    const fs::path mproj = root / "smoke.mproj";
     {
       std::ofstream out(mproj);
       out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -67,7 +68,7 @@ class MigrationDialogSmokeApp : public wxApp {
              "main_map = \"res://maps/main.mmap\"\n";
     }
     {
-      std::ofstream out(root_ / "maps" / "main.mmap");
+      std::ofstream out(root / "maps" / "main.mmap");
       out << "[mmap]\nformat = 2\neditor_version = \"1.0.0\"\n";
     }
 
@@ -159,7 +160,7 @@ class MigrationDialogSmokeApp : public wxApp {
   }
 
   wxFrame* frame_ = nullptr;
-  fs::path root_;
+  std::optional<Mercury::test::ScopedTempDir> temp_dir_;
   int exit_code_ = 0;
 };
 

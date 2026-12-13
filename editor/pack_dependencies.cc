@@ -673,7 +673,7 @@ PackDependencyResult CollectReferencedProjectFiles(
       walker.SeedPath(extra_icon, "package icon");
     }
   }
-  std::string_view source_dir = "src";
+  std::string source_dir = "src";
   if (auto project = Project::Load(project_file)) {
     source_dir = project->GetLayout().source_dir;
   } else if (fs::is_directory(real_root / "Source", ec)) {

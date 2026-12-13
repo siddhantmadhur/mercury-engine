@@ -40,14 +40,19 @@ static inline void mercury_rpc_call_invoke(
 import "C"
 
 import (
+	"context"
 	"encoding/json"
+	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"git.smadhur.dev/mercury/cli/internal/macospack"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
 )
+
+const maxPendingReplyAge = 15 * time.Minute
 
 type cHost struct {
 	serverHandle uint64
@@ -58,6 +63,8 @@ type cHost struct {
 type pendingReply struct {
 	serverHandle uint64
 	ch           chan<- rpcserver.Reply
+	createdAt    time.Time
+	stopCleanup  func() bool
 }
 
 var (
@@ -71,14 +78,63 @@ var (
 	replies   = make(map[uint64]pendingReply)
 )
 
-func (h *cHost) Invoke(tool string, argsJSON string, replyCh chan<- rpcserver.Reply) {
+func goStringPtr(p *C.char) string {
+	if p == nil {
+		return ""
+	}
+	return C.GoString(p)
+}
+
+func sizeFitsCInt(n uint64) bool {
+	return n <= math.MaxInt32
+}
+
+func pruneExpiredRepliesLocked(now time.Time) {
+	for id, pending := range replies {
+		if now.Sub(pending.createdAt) > maxPendingReplyAge {
+			if pending.stopCleanup != nil {
+				pending.stopCleanup()
+			}
+			delete(replies, id)
+		}
+	}
+}
+
+func registerPendingReply(ctx context.Context, serverHandle uint64, replyCh chan<- rpcserver.Reply, now time.Time) uint64 {
 	id := nextReplyID.Add(1)
 	repliesMu.Lock()
+	pruneExpiredRepliesLocked(now)
 	replies[id] = pendingReply{
-		serverHandle: h.serverHandle,
+		serverHandle: serverHandle,
 		ch:           replyCh,
+		createdAt:    now,
 	}
 	repliesMu.Unlock()
+
+	if ctx != nil && ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() {
+			repliesMu.Lock()
+			delete(replies, id)
+			repliesMu.Unlock()
+		})
+		repliesMu.Lock()
+		if pending, ok := replies[id]; ok {
+			pending.stopCleanup = stop
+			replies[id] = pending
+		} else {
+			stop()
+		}
+		repliesMu.Unlock()
+	}
+	return id
+}
+
+func (h *cHost) Invoke(tool string, argsJSON string, replyCh chan<- rpcserver.Reply) {
+	h.InvokeContext(context.Background(), tool, argsJSON, replyCh)
+}
+
+func (h *cHost) InvokeContext(ctx context.Context, tool string, argsJSON string, replyCh chan<- rpcserver.Reply) {
+	id := registerPendingReply(ctx, h.serverHandle, replyCh, time.Now())
 
 	cTool := C.CString(tool)
 	cArgs := C.CString(argsJSON)
@@ -126,11 +182,11 @@ func MercuryRpcStartServer(
 	cfg := rpcserver.Config{
 		Port:          uint16(port),
 		ReadOnly:      readOnly != 0,
-		Token:         C.GoString(token),
-		EditorVersion: C.GoString(editorVersion),
+		Token:         goStringPtr(token),
+		EditorVersion: goStringPtr(editorVersion),
 		PID:           uint32(pid),
-		ProjectName:   C.GoString(projectName),
-		ProjectRoot:   C.GoString(projectRoot),
+		ProjectName:   goStringPtr(projectName),
+		ProjectRoot:   goStringPtr(projectRoot),
 	}
 
 	srv, err := rpcserver.Start(cfg, host)
@@ -160,7 +216,7 @@ func MercuryRpcUpdateMetadata(
 	if srv == nil {
 		return
 	}
-	srv.UpdateMetadata(C.GoString(projectName), C.GoString(projectRoot), readOnly != 0)
+	srv.UpdateMetadata(goStringPtr(projectName), goStringPtr(projectRoot), readOnly != 0)
 }
 
 //export MercuryRpcStopServer
@@ -178,6 +234,9 @@ func MercuryRpcStopServer(handle C.uint64_t) {
 	repliesMu.Lock()
 	for id, pending := range replies {
 		if pending.serverHandle == h {
+			if pending.stopCleanup != nil {
+				pending.stopCleanup()
+			}
 			close(pending.ch)
 			delete(replies, id)
 		}
@@ -213,6 +272,9 @@ func MercuryRpcCompleteReply(
 	repliesMu.Lock()
 	pending, found := replies[id]
 	if found {
+		if pending.stopCleanup != nil {
+			pending.stopCleanup()
+		}
 		delete(replies, id)
 	}
 	repliesMu.Unlock()
@@ -223,28 +285,45 @@ func MercuryRpcCompleteReply(
 
 	var resStr string
 	if resultJSON != nil && resultLen > 0 {
+		if !sizeFitsCInt(uint64(resultLen)) {
+			pending.ch <- rpcserver.Reply{
+				OK:         false,
+				ResultJSON: `{"error":"reply result exceeds maximum supported length"}`,
+			}
+			return
+		}
 		resStr = C.GoStringN(resultJSON, C.int(resultLen))
 	} else if resultJSON != nil {
-		resStr = C.GoString(resultJSON)
+		resStr = goStringPtr(resultJSON)
 	}
 
 	var imgs []rpcserver.ImagePng
-	count := int(imageCount)
-	if images != nil && count > 0 {
+	if images != nil && imageCount > 0 {
+		if !sizeFitsCInt(uint64(imageCount)) {
+			pending.ch <- rpcserver.Reply{
+				OK:         false,
+				ResultJSON: `{"error":"reply image count exceeds maximum supported limit"}`,
+			}
+			return
+		}
+		count := int(imageCount)
 		slice := unsafe.Slice(images, count)
 		imgs = make([]rpcserver.ImagePng, count)
 		for i := 0; i < count; i++ {
 			var data []byte
 			if slice[i].data != nil && slice[i].data_len > 0 {
+				if !sizeFitsCInt(uint64(slice[i].data_len)) {
+					pending.ch <- rpcserver.Reply{
+						OK:         false,
+						ResultJSON: `{"error":"reply image data exceeds maximum supported length"}`,
+					}
+					return
+				}
 				data = C.GoBytes(unsafe.Pointer(slice[i].data), C.int(slice[i].data_len))
-			}
-			var label string
-			if slice[i].label != nil {
-				label = C.GoString(slice[i].label)
 			}
 			imgs[i] = rpcserver.ImagePng{
 				Data:  data,
-				Label: label,
+				Label: goStringPtr(slice[i].label),
 			}
 		}
 	}
@@ -276,7 +355,7 @@ func MercuryRpcPackageMacOS(
 	}
 
 	var opts macospack.Options
-	if err := json.Unmarshal([]byte(C.GoString(requestJSON)), &opts); err != nil {
+	if err := json.Unmarshal([]byte(goStringPtr(requestJSON)), &opts); err != nil {
 		if errOut != nil {
 			*errOut = C.CString(err.Error())
 		}

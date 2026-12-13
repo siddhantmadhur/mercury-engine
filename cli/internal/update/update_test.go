@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"git.smadhur.dev/mercury/cli/internal/sdk"
 )
@@ -539,5 +540,19 @@ func TestMatchAssetArchPriority(t *testing.T) {
 	_, ok = matchEditorAsset(assets[:1], "darwin", "arm64")
 	if ok {
 		t.Fatal("should not match amd64 archive on darwin/arm64")
+	}
+}
+
+func TestFirstSummaryLineRuneTruncation(t *testing.T) {
+	notes := "\n  日本語のリリースノートと絵文字🚀✨を含む長い説明文です  \nsecond line"
+	got := FirstSummaryLine(notes, 10)
+	if !utf8.ValidString(got) {
+		t.Fatalf("FirstSummaryLine produced invalid UTF-8: %q", got)
+	}
+	if len([]rune(got)) != 10 || !strings.HasSuffix(got, "...") {
+		t.Fatalf("unexpected truncated summary: %q (runes=%d)", got, len([]rune(got)))
+	}
+	if exact := FirstSummaryLine("short", 10); exact != "short" {
+		t.Fatalf("unexpected non-truncated summary: %q", exact)
 	}
 }
