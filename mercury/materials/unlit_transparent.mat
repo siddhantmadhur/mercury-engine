@@ -9,11 +9,13 @@ material {
     shadingModel: unlit,
     blending: transparent,
     culling: none,
+    depthWrite: false,
     flipUV: false,
     variantFilter: [shadowReceiver, fog, ssr, stereo],
     requires: [
         position,
-        uv0
+        uv0,
+        color
     ],
     parameters: [
         { type: float4, name: baseColor },
@@ -29,12 +31,12 @@ fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         vec2 uv = getUV0() * materialParams.tiling + materialParams.offset;
-        vec4 color = materialParams.baseColor *
+        vec4 color = materialParams.baseColor * getColor() *
                      texture(materialParams_baseColorMap, uv);
         material.baseColor = vec4(color.rgb * color.a, color.a);
         material.emissive = vec4(
             materialParams.emissive.rgb *
-                texture(materialParams_emissiveMap, uv).rgb,
+                texture(materialParams_emissiveMap, uv).rgb * color.a,
             materialParams.emissive.a);
     }
 }

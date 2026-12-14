@@ -13,7 +13,8 @@ material {
     variantFilter: [shadowReceiver, fog, ssr, stereo],
     requires: [
         position,
-        uv0
+        uv0,
+        color
     ],
     parameters: [
         { type: float4, name: baseColor },
@@ -29,7 +30,7 @@ fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         vec2 uv = getUV0() * materialParams.tiling + materialParams.offset;
-        material.baseColor = materialParams.baseColor *
+        material.baseColor = materialParams.baseColor * getColor() *
                              texture(materialParams_baseColorMap, uv);
         material.emissive = vec4(
             materialParams.emissive.rgb *

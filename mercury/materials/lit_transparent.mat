@@ -5,8 +5,9 @@
 material {
     name: MercuryLitTransparent,
     shadingModel: lit,
-    blending: transparent,
+    blending: fade,
     culling: back,
+    depthWrite: false,
     flipUV: false,
     specularAntiAliasing: true,
     multiBounceAmbientOcclusion: true,
@@ -47,8 +48,9 @@ fragment {
         n.xy *= materialParams.normalScale;
         material.normal = normalize(n + vec3(0.0, 0.0, 1e-5));
         prepareMaterial(material);
-        material.baseColor = materialParams.baseColor * getColor() *
-                             texture(materialParams_baseColorMap, uv);
+        vec4 c = materialParams.baseColor * getColor() *
+                 texture(materialParams_baseColorMap, uv);
+        material.baseColor = vec4(c.rgb * c.a, c.a);
         vec3 orm = texture(materialParams_ormMap, uv).rgb;
         material.ambientOcclusion = mix(1.0, orm.r, materialParams.aoStrength);
         material.roughness = materialParams.roughness * orm.g;
@@ -56,7 +58,7 @@ fragment {
         material.reflectance = materialParams.reflectance;
         material.emissive = vec4(
             materialParams.emissive.rgb *
-                texture(materialParams_emissiveMap, uv).rgb,
+                texture(materialParams_emissiveMap, uv).rgb * c.a,
             materialParams.emissive.a);
         if (materialParams.giIntensity > 0.0 || materialParams.giSkyOcclusion > 0.0) {
             vec3 nW = normalize(getWorldNormalVector());

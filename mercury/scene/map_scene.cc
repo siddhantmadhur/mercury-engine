@@ -1898,6 +1898,7 @@ bool MapScene::AttachRuntimeModel(GameObject object,
     dst.reflectance = src.reflectance;
     dst.double_sided = src.double_sided;
     dst.unlit = src.unlit;
+    dst.additive = src.additive;
     dst.wrap_s = src.wrap_s;
     dst.wrap_t = src.wrap_t;
     mesh.materials.push_back(std::move(dst));

@@ -51,6 +51,7 @@ struct RenderMaterial {
   float reflectance = 0.5f;  // Filament's dielectric F0 = 0.16 * r^2
   bool double_sided = false;
   bool unlit = false;
+  bool additive = false;
   // The texture is a signed-distance font atlas (TextMesh).
   bool sdf_text = false;
   // Texture wrap modes: 0 = repeat, 1 = clamp to edge, 2 = mirrored repeat.

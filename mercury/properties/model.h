@@ -138,6 +138,7 @@ struct ModelMaterial {
   int wrap_s = 0;
   int wrap_t = 0;
   bool unlit = false;
+  bool additive = false;
 };
 
 struct ModelBone {

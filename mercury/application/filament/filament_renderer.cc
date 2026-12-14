@@ -236,6 +236,7 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
   lit_cubemap_[1] = LoadMaterial("lit_transmissive_cubemap_double_sided");
   unlit_ = LoadMaterial("unlit");
   unlit_transparent_ = LoadMaterial("unlit_transparent");
+  unlit_additive_ = LoadMaterial("unlit_additive");
   sdf_ = LoadMaterial("text_sdf");
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 2; j++) {
@@ -243,7 +244,7 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
     }
   }
   if (!lit_cubemap_[0] || !lit_cubemap_[1]) return false;
-  if (!unlit_ || !unlit_transparent_ || !sdf_) return false;
+  if (!unlit_ || !unlit_transparent_ || !unlit_additive_ || !sdf_) return false;
   scene_ = engine_->createScene();
 
   // The texture shown when a material has no image: 1x1 white, plus a 1x1
@@ -460,6 +461,10 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
   if (unlit_transparent_) {
     engine->destroy(unlit_transparent_);
     unlit_transparent_ = nullptr;
+  }
+  if (unlit_additive_) {
+    engine->destroy(unlit_additive_);
+    unlit_additive_ = nullptr;
   }
   if (sdf_) {
     engine->destroy(sdf_);
@@ -741,7 +746,7 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
     filament::Engine* engine, const RenderMaterial& material,
     const filament::Box* transmissive_box, const glm::mat4* transmissive_world,
     bool* out_transmissive) {
-  const bool is_unlit = material.sdf_text || material.unlit;
+  const bool is_unlit = material.sdf_text || material.unlit || material.additive;
   const bool is_transmissive = !is_unlit && material.transmission > 0.0f;
   if (out_transmissive) *out_transmissive = is_transmissive;
   const int surface =
@@ -770,8 +775,13 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
   }
 
   filament::Material* base =
-      material.sdf_text ? sdf_
-                        : (material.transparent ? unlit_transparent_ : unlit_);
+      material.sdf_text
+          ? sdf_
+          : (material.additive
+                 ? unlit_additive_
+                 : ((material.transparent || material.alpha_masked)
+                        ? unlit_transparent_
+                        : unlit_));
   if (!is_unlit) {
     const int side = material.double_sided ? 1 : 0;
     base = is_transmissive && probe_refraction_ && !slab &&
@@ -997,6 +1007,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     if (m.double_sided) flags |= 4u;
     if (m.unlit) flags |= 8u;
     if (m.sdf_text) flags |= 16u;
+    if (m.additive) flags |= 32u;
     return MaterialKey{
         m.color,
         m.texture ? m.texture->id : 0ULL,
@@ -1133,7 +1144,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
       filament::MaterialInstance* inst =
           CreateMaterialInstance(engine, material, nullptr, nullptr, nullptr);
       mat_instances[key.mat_group] = inst;
-      const bool is_lit = !material.sdf_text && !material.unlit;
+      const bool is_lit =
+          !material.sdf_text && !material.unlit && !material.additive;
       record.shared_materials.push_back(
           {list.front().first_mat_slot, inst, is_lit,
            material.texture ? material.texture->id : 0});
@@ -1187,7 +1199,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
                           vb, ib)
                 .material(0, inst)
                 .culling(true)
-                .castShadows(mesh.cast_shadows)
+                .castShadows(mesh.cast_shadows && !material.additive &&
+                             !material.transparent)
                 .layerMask(0xff, 1u << (layer & 7))
                 .blendOrder(0, mesh.blend_order)
                 .globalBlendOrderEnabled(0, true);
@@ -1200,7 +1213,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
               rec.renderable = renderable;
               rec.material = inst;
               rec.layer = layer;
-              rec.lit = !material.sdf_text && !material.unlit;
+              rec.lit =
+                  !material.sdf_text && !material.unlit && !material.additive;
               rec.owns_material = false;
               rec.batched = true;
               if (!material.sdf_text && glm::length(material.emission) > 0.0f)
@@ -1309,7 +1323,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
                           vb, ib)
                 .material(0, inst)
                 .culling(true)
-                .castShadows(mesh.cast_shadows)
+                .castShadows(mesh.cast_shadows && !material.additive &&
+                             !material.transparent)
                 .layerMask(0xff, 1u << (layer & 7))
                 .blendOrder(0, mesh.blend_order)
                 .globalBlendOrderEnabled(0, true);
@@ -1322,7 +1337,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
               rec.renderable = renderable;
               rec.material = inst;
               rec.layer = layer;
-              rec.lit = !material.sdf_text && !material.unlit;
+              rec.lit =
+                  !material.sdf_text && !material.unlit && !material.additive;
               rec.owns_material = false;
               rec.batched = true;
               if (!material.sdf_text && glm::length(material.emission) > 0.0f)
@@ -1388,7 +1404,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
                   vertices, indices)
         .material(0, instance)
         .culling(true)
-        .castShadows(mesh.cast_shadows)
+        .castShadows(mesh.cast_shadows && !material.additive &&
+                     !material.transparent)
         .layerMask(0xff, 1u << (layer & 7))
         .blendOrder(0, mesh.blend_order)
         .globalBlendOrderEnabled(0, true);
@@ -1416,7 +1433,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     record_draw.layer = layer;
     record_draw.skinned = skinned;
     record_draw.transmissive = is_transmissive;
-    record_draw.lit = !material.sdf_text && !material.unlit;
+    record_draw.lit =
+        !material.sdf_text && !material.unlit && !material.additive;
     record_draw.owns_material = true;
     record_draw.batched = false;
     if (!material.sdf_text && glm::length(material.emission) > 0.0f)

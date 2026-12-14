@@ -202,6 +202,7 @@ class FilamentRenderer {
   filament::Material* lit_cubemap_[2] = {};
   filament::Material* unlit_ = nullptr;
   filament::Material* unlit_transparent_ = nullptr;
+  filament::Material* unlit_additive_ = nullptr;
   filament::Material* sdf_ = nullptr;
   filament::Texture* white_ = nullptr;        // 1x1 white fallback
   filament::Texture* flat_normal_ = nullptr;  // 1x1 (0,0,1) normal fallback
