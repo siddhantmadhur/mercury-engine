@@ -225,7 +225,7 @@ void InputManager::PollGamepads() {
     return;
   }
   gamepad_ = GamepadState{};
-  if (!window_) return;
+  if (ignore_physical_gamepad_ || !window_) return;
 
 #if !defined(__EMSCRIPTEN__)
   static bool mappings_loaded = false;

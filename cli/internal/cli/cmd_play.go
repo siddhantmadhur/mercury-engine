@@ -48,6 +48,7 @@ func newPlayStartCmd(app *App) *cobra.Command {
 	var mapPath string
 	var save bool
 	var paused bool
+	var ignoreUserInput bool
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a Play session in the editor",
@@ -60,13 +61,17 @@ func newPlayStartCmd(app *App) *cobra.Command {
 			if paused {
 				req["paused"] = true
 			}
+			if cmd.Flags().Changed("ignore-user-input") {
+				req["ignore_user_input"] = ignoreUserInput
+			}
 			var res struct {
-				State         string `json:"state"`
-				Map           string `json:"map"`
-				Paused        bool   `json:"paused"`
-				ConsoleCursor uint64 `json:"console_cursor"`
-				Target        string `json:"target"`
-				Executable    string `json:"executable"`
+				State            string `json:"state"`
+				Map              string `json:"map"`
+				Paused           bool   `json:"paused"`
+				UserInputIgnored bool   `json:"user_input_ignored"`
+				ConsoleCursor    uint64 `json:"console_cursor"`
+				Target           string `json:"target"`
+				Executable       string `json:"executable"`
 			}
 			raw, err := app.invokeAndDecode(cmd.Context(), "play_start", req, &res)
 			if err != nil {
@@ -75,14 +80,15 @@ func newPlayStartCmd(app *App) *cobra.Command {
 			if app.JSON {
 				return app.writeRawJSON(raw)
 			}
-			fmt.Fprintf(app.Stdout, "Play started: state=%s map=%s paused=%v console_cursor=%d\n",
-				res.State, res.Map, res.Paused, res.ConsoleCursor)
+			fmt.Fprintf(app.Stdout, "Play started: state=%s map=%s paused=%v user_input_ignored=%v console_cursor=%d\n",
+				res.State, res.Map, res.Paused, res.UserInputIgnored, res.ConsoleCursor)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&mapPath, "map", "", "res:// path to .mmap to play")
 	cmd.Flags().BoolVar(&save, "save", false, "Save dirty open map before playing")
-	cmd.Flags().BoolVar(&paused, "paused", false, "Pause simulation after first frame for live step-by-step control")
+	cmd.Flags().BoolVar(&paused, "paused", false, "Pause simulation after first frame for live step-by-step control (also ignores user input)")
+	cmd.Flags().BoolVar(&ignoreUserInput, "ignore-user-input", false, "Ignore physical user keyboard, mouse, and gamepad input")
 	return cmd
 }
 
@@ -127,12 +133,16 @@ func newPlayStatusCmd(app *App) *cobra.Command {
 				SimTime            *float64 `json:"sim_time"`
 				FPS                *float64 `json:"fps"`
 				Paused             *bool    `json:"paused"`
+				UserInputIgnored   *bool    `json:"user_input_ignored"`
 				MapLoading         *bool    `json:"map_loading"`
 			}
 			_ = json.Unmarshal([]byte(raw), &st)
 			fmt.Fprintf(app.Stdout, "State: %s  Map: %s", st.State, st.Map)
 			if st.Paused != nil && *st.Paused {
 				fmt.Fprint(app.Stdout, "  [PAUSED]")
+			}
+			if st.UserInputIgnored != nil && *st.UserInputIgnored {
+				fmt.Fprint(app.Stdout, "  [LLM Control]")
 			}
 			if st.SimFrames != nil {
 				fmt.Fprintf(app.Stdout, "  SimFrames: %d", *st.SimFrames)
@@ -245,6 +255,7 @@ func newPlayLogsCmd(app *App) *cobra.Command {
 
 func newPlayInputCmd(app *App) *cobra.Command {
 	var filePath string
+	var allowUserInput bool
 	cmd := &cobra.Command{
 		Use:   "input [line...]",
 		Short: "Send live input commands to a running Play session",
@@ -266,7 +277,11 @@ func newPlayInputCmd(app *App) *cobra.Command {
 			if len(lines) == 0 {
 				return errors.New("provide one or more input command lines or --file")
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "play_input", map[string]any{"lines": lines}, nil)
+			req := map[string]any{
+				"lines":             lines,
+				"ignore_user_input": !allowUserInput,
+			}
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_input", req, nil)
 			if err != nil {
 				return err
 			}
@@ -274,6 +289,7 @@ func newPlayInputCmd(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&filePath, "file", "", "Read input command lines from file (or - for stdin)")
+	cmd.Flags().BoolVar(&allowUserInput, "allow-user-input", false, "Keep physical user keyboard/mouse/gamepad active instead of ignoring it")
 	return cmd
 }
 
@@ -330,22 +346,33 @@ func newPlayPauseCmd(app *App) *cobra.Command {
 }
 
 func newPlayResumeCmd(app *App) *cobra.Command {
-	return &cobra.Command{
+	var restoreUserInput bool
+	cmd := &cobra.Command{
 		Use:   "resume",
 		Short: "Resume real-time simulation in a paused Play session",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			raw, err := app.invokeAndDecode(cmd.Context(), "play_resume", nil, nil)
+			var req any
+			if restoreUserInput {
+				req = map[string]any{"restore_user_input": true}
+			}
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_resume", req, nil)
 			if err != nil {
 				return err
 			}
 			if app.JSON {
 				return app.writeRawJSON(raw)
 			}
-			fmt.Fprintln(app.Stdout, "Play session resumed.")
+			if restoreUserInput {
+				fmt.Fprintln(app.Stdout, "Play session resumed (user input restored).")
+			} else {
+				fmt.Fprintln(app.Stdout, "Play session resumed.")
+			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&restoreUserInput, "restore-user-input", false, "Re-enable physical user keyboard, mouse, and gamepad input")
+	return cmd
 }
 
 func newPlayStepCmd(app *App) *cobra.Command {
@@ -356,6 +383,7 @@ func newPlayStepCmd(app *App) *cobra.Command {
 	var noSpreadLook bool
 	var noWaitMap bool
 	var leaveRunning bool
+	var allowUserInput bool
 	var noCapture bool
 	var width uint32
 	var height uint32
@@ -368,11 +396,12 @@ func newPlayStepCmd(app *App) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			req := map[string]any{
-				"fixed_fps":   fixedFPS,
-				"spread_look": !noSpreadLook,
-				"wait_map":    !noWaitMap,
-				"pause_after": !leaveRunning,
-				"capture":     !noCapture,
+				"fixed_fps":         fixedFPS,
+				"spread_look":       !noSpreadLook,
+				"wait_map":          !noWaitMap,
+				"pause_after":       !leaveRunning,
+				"ignore_user_input": !allowUserInput,
+				"capture":           !noCapture,
 			}
 			if len(inputs) > 0 {
 				req["inputs"] = inputs
@@ -443,6 +472,7 @@ func newPlayStepCmd(app *App) *cobra.Command {
 	cmd.Flags().BoolVar(&noSpreadLook, "no-spread-look", false, "Apply look dx dy all on the first frame instead of spreading smoothly across the step")
 	cmd.Flags().BoolVar(&noWaitMap, "no-wait-map", false, "Do not pause step countdown while a map loads")
 	cmd.Flags().BoolVar(&leaveRunning, "leave-running", false, "Keep real-time simulation running after the step instead of auto-pausing")
+	cmd.Flags().BoolVar(&allowUserInput, "allow-user-input", false, "Keep physical user keyboard/mouse/gamepad active instead of ignoring it")
 	cmd.Flags().BoolVar(&noCapture, "no-capture", false, "Skip capturing a screenshot PNG at the end of the step")
 	cmd.Flags().Uint32Var(&width, "width", 640, "Capture width in pixels (0 for native window size)")
 	cmd.Flags().Uint32Var(&height, "height", 360, "Capture height in pixels (0 for native window size)")

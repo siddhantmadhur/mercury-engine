@@ -89,8 +89,9 @@ class InputScript {
     // True while a map is loading in the background. "wait map" blocks on
     // this; the host also freezes script frames while it is true.
     std::function<bool()> map_loading;
-    // Live pause/resume and atomic step requests (RPC play_pause/resume/step).
+    // Live pause/resume, user-input lock, and atomic step requests.
     std::function<void(bool paused)> set_paused;
+    std::function<void(bool ignored)> set_ignore_user_input;
     std::function<void(const std::string& req_file)> step_req;
     // Window dimensions in logical pixels (for normalized `move 0.5n 0.5n`).
     std::function<glm::vec2()> window_size;

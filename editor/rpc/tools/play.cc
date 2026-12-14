@@ -152,9 +152,12 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   std::optional<std::string> map_arg;
   bool save = false;
   bool start_paused = false;
+  bool ignore_user_input = false;
   if (!OptionalString(args, "map", &map_arg, &error) ||
       !OptionalBool(args, "save", false, &save, &error) ||
-      !OptionalBool(args, "paused", false, &start_paused, &error)) {
+      !OptionalBool(args, "paused", false, &start_paused, &error) ||
+      !OptionalBool(args, "ignore_user_input", start_paused,
+                    &ignore_user_input, &error)) {
     return Fail(error);
   }
 
@@ -203,7 +206,7 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   }
 
   const uint64_t console_cursor = scene.ConsoleRef().LatestCursor();
-  play.Play(*project, map, start_paused);
+  play.Play(*project, map, start_paused, ignore_user_input);
   if (!play.IsBusy()) {
     ToolResult result =
         Fail("play could not start; see the console for the reason");
@@ -214,6 +217,7 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   return Ok({{"state", StateName(play.GetState())},
              {"map", map},
              {"paused", start_paused},
+             {"user_input_ignored", ignore_user_input},
              {"target", target},
              {"executable", executable.string()},
              {"console_cursor", console_cursor}});
@@ -256,8 +260,9 @@ ToolResult PlayStatus(EditorScene& scene, const json&) {
         if (!status.is_discarded()) {
           for (const char* key :
                {"frames", "sim_frames", "sim_time", "fps", "map_loading",
-                "paused", "script_frame", "headless", "window_width",
-                "window_height", "held_keys", "held_mouse", "cursor"}) {
+                "paused", "user_input_ignored", "script_frame", "headless",
+                "window_width", "window_height", "held_keys", "held_mouse",
+                "cursor"}) {
             if (status.contains(key)) result[key] = status[key];
           }
         }
@@ -888,16 +893,29 @@ ToolResult PlayPause(EditorScene& scene, const json&) {
   return Ok({{"paused", true}});
 }
 
-ToolResult PlayResume(EditorScene& scene, const json&) {
+ToolResult PlayResume(EditorScene& scene, const json& args) {
   auto project = scene.GetProject();
   if (!project) return Fail("no project is open");
   if (!scene.PlayRef().IsRunning()) {
     return Fail("no Play session is running; call play_start first");
   }
+  bool restore_user_input = false;
+  std::string err;
+  if (!OptionalBool(args, "restore_user_input", false, &restore_user_input,
+                    &err)) {
+    return Fail(err);
+  }
+  if (restore_user_input) {
+    if (!scene.PlayRef().WriteInput("user_input on")) {
+      return Fail("could not write to the game process; is it still running?");
+    }
+  }
   if (!scene.PlayRef().WriteInput("resume")) {
     return Fail("could not write to the game process; is it still running?");
   }
-  return Ok({{"paused", false}});
+  json res = {{"paused", false}};
+  if (restore_user_input) res["user_input_ignored"] = false;
+  return Ok(std::move(res));
 }
 
 ToolResult PlayInput(EditorScene& scene, const json& args) {
@@ -909,6 +927,12 @@ ToolResult PlayInput(EditorScene& scene, const json& args) {
   if (!args.contains("lines") || !args.at("lines").is_array()) {
     return Fail("\"lines\" must be an array of input command strings");
   }
+  bool ignore_user_input = true;
+  std::string err;
+  if (!OptionalBool(args, "ignore_user_input", true, &ignore_user_input,
+                    &err)) {
+    return Fail(err);
+  }
   std::vector<std::string> lines;
   for (const json& value : args.at("lines")) {
     if (!value.is_string()) {
@@ -919,12 +943,16 @@ ToolResult PlayInput(EditorScene& scene, const json& args) {
     if (!ValidateLiveInputLine(line, &error)) return Fail(error);
     lines.push_back(line);
   }
+  if (!scene.PlayRef().WriteInput(ignore_user_input ? "user_input off"
+                                                    : "user_input on")) {
+    return Fail("could not write to the game process; is it still running?");
+  }
   for (const std::string& line : lines) {
     if (!scene.PlayRef().WriteInput(line)) {
       return Fail("could not write to the game process; is it still running?");
     }
   }
-  return Ok({{"sent", lines.size()}});
+  return Ok({{"sent", lines.size()}, {"user_input_ignored", ignore_user_input}});
 }
 
 enum class ArtifactKind { kDump, kCapture, kRecord, kStep };
@@ -1247,10 +1275,13 @@ void PlayStepTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
   bool spread_look = true;
   bool wait_map = true;
   bool pause_after = true;
+  bool ignore_user_input = true;
   bool capture = true;
   if (!OptionalBool(args, "spread_look", true, &spread_look, &err) ||
       !OptionalBool(args, "wait_map", true, &wait_map, &err) ||
       !OptionalBool(args, "pause_after", true, &pause_after, &err) ||
+      !OptionalBool(args, "ignore_user_input", true, &ignore_user_input,
+                    &err) ||
       !OptionalBool(args, "capture", true, &capture, &err)) {
     done(Fail(err));
     return;
@@ -1332,6 +1363,7 @@ void PlayStepTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
       {"spread_look", spread_look},
       {"wait_map", wait_map},
       {"pause_after", pause_after},
+      {"ignore_user_input", ignore_user_input},
       {"capture_path", cap_rel},
       {"capture_width", width},
       {"capture_height", height},

@@ -206,6 +206,8 @@ class Application : public RenderHost {
   bool IsInRunLoop() const { return in_run_loop_; }
   bool IsPaused() const { return paused_; }
   void SetPaused(bool paused);
+  bool IsUserInputIgnored() const { return user_input_ignored_; }
+  void SetUserInputIgnored(bool ignored);
   uint64_t GetSimFrames() const { return sim_frames_; }
   double GetSimTimeSeconds() const { return sim_time_sec_; }
 
@@ -252,6 +254,8 @@ class Application : public RenderHost {
   uint64_t sim_frames_ = 0;
   double sim_time_sec_ = 0.0;
   bool paused_ = false;
+  bool user_input_ignored_ = false;
+  void UpdateWindowTitleDisplay();
   void WriteStatusFile();
 
   // Active atomic live-control step (RPC play_step -> stdin `step_req`).
@@ -267,6 +271,7 @@ class Application : public RenderHost {
     float per_frame_look_dy = 0.0f;
     bool wait_map = true;
     bool pause_after = true;
+    bool ignore_user_input = true;
     bool inputs_applied = false;
     std::string capture_path;
     uint32_t capture_width = 0;

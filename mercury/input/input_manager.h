@@ -85,6 +85,11 @@ class InputManager {
   void SetVirtualGamepadAxis(int axis, float value);
   void ResetVirtualGamepad();
   bool HasVirtualGamepad() const { return virtual_gamepad_active_; }
+  void SetIgnorePhysicalGamepad(bool ignore) {
+    ignore_physical_gamepad_ = ignore;
+    if (ignore && !virtual_gamepad_active_) gamepad_ = GamepadState{};
+  }
+  bool IsPhysicalGamepadIgnored() const { return ignore_physical_gamepad_; }
   static int GamepadButtonFromName(std::string_view name);
   static int GamepadAxisFromName(std::string_view name);
 
@@ -208,6 +213,7 @@ class InputManager {
   bool cursor_visible_ = true;
   GamepadState gamepad_;
   bool virtual_gamepad_active_ = false;
+  bool ignore_physical_gamepad_ = false;
   GamepadState virtual_gamepad_;
   bool trigger_calibrated_[16][2] = {};
 };

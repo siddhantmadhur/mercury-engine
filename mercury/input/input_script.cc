@@ -225,11 +225,11 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   for (std::string arg; arg_stream >> arg;) args.push_back(std::move(arg));
 
   static constexpr const char* kCommands[] = {
-      "press",       "release", "tap",      "mouse",   "move",
-      "click",       "look",    "scroll",   "type",    "pad",
-      "release_all", "hold",    "wait",     "capture", "record",
-      "dump",        "pause",   "resume",   "step_req","log",
-      "quit"};
+      "press",       "release", "tap",      "mouse",      "move",
+      "click",       "look",    "scroll",   "type",       "pad",
+      "release_all", "hold",    "wait",     "capture",    "record",
+      "dump",        "pause",   "resume",   "user_input", "step_req",
+      "log",         "quit"};
   if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
       std::end(kCommands)) {
     if (error) {
@@ -254,6 +254,11 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   }
   if (command == "step_req" && args.size() != 1) {
     if (error) *error = "step_req needs a request JSON file path";
+    return false;
+  }
+  if (command == "user_input" &&
+      (args.size() != 1 || (args[0] != "on" && args[0] != "off"))) {
+    if (error) *error = "user_input needs \"on\" or \"off\"";
     return false;
   }
   if ((command == "pause" || command == "resume" ||
@@ -515,6 +520,10 @@ void InputScript::ApplyCommand(const std::string& command,
     if (hooks.set_paused) hooks.set_paused(true);
   } else if (command == "resume") {
     if (hooks.set_paused) hooks.set_paused(false);
+  } else if (command == "user_input" && args.size() == 1) {
+    if (hooks.set_ignore_user_input) {
+      hooks.set_ignore_user_input(args[0] == "off");
+    }
   } else if (command == "step_req" && args.size() == 1) {
     if (hooks.step_req) hooks.step_req(args[0]);
   } else if (command == "capture" && !args.empty()) {

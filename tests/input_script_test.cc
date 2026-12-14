@@ -249,11 +249,23 @@ TEST(InputScript, LiveControlCommandsMoveClickScrollTypePadAndReleaseAll) {
   EXPECT_TRUE(input.GetHeldMouseButtons().empty());
   EXPECT_FALSE(input.HasVirtualGamepad());
 
-  // Control commands: pause, resume, step_req, resized capture
+  // Control commands: pause, resume, user_input, step_req, resized capture
+  bool user_input_ignored = false;
+  hooks.set_ignore_user_input = [&](bool ig) { user_input_ignored = ig; };
   ASSERT_TRUE(script.ApplyLiveLine("pause", 3, input, nullptr, hooks, &error));
   EXPECT_TRUE(paused);
   ASSERT_TRUE(script.ApplyLiveLine("resume", 3, input, nullptr, hooks, &error));
   EXPECT_FALSE(paused);
+  ASSERT_TRUE(
+      script.ApplyLiveLine("user_input off", 3, input, nullptr, hooks, &error));
+  EXPECT_TRUE(user_input_ignored);
+  ASSERT_TRUE(
+      script.ApplyLiveLine("user_input on", 3, input, nullptr, hooks, &error));
+  EXPECT_FALSE(user_input_ignored);
+  input.SetIgnorePhysicalGamepad(true);
+  EXPECT_TRUE(input.IsPhysicalGamepadIgnored());
+  input.PollGamepads();
+  EXPECT_FALSE(input.GetGamepad().connected);
   ASSERT_TRUE(script.ApplyLiveLine("step_req .mercury/tmp/req.json", 3, input,
                                    nullptr, hooks, &error));
   EXPECT_EQ(step_file, ".mercury/tmp/req.json");
@@ -265,6 +277,7 @@ TEST(InputScript, LiveControlCommandsMoveClickScrollTypePadAndReleaseAll) {
 
   // ValidateLiveCommand blocks internal host commands when allow_control=false
   EXPECT_FALSE(InputScript::ValidateLiveCommand("pause", false, &error));
+  EXPECT_FALSE(InputScript::ValidateLiveCommand("user_input off", false, &error));
   EXPECT_FALSE(InputScript::ValidateLiveCommand("step_req a.json", false, &error));
   EXPECT_TRUE(InputScript::ValidateLiveCommand("move 0.5n 0.5n", false, &error));
   EXPECT_TRUE(InputScript::ValidateLiveCommand("pad axis lx -1", false, &error));

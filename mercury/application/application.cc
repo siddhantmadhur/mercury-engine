@@ -145,36 +145,44 @@ bool Application::Initialize() {
 
   glfwSetKeyCallback(window_, HandleKeyCallback);
   // Each callback finds its own Application (and so its own input manager)
-  // through the window's user pointer.
+  // through the window's user pointer. Real user input is ignored while an
+  // agent/LLM owns live control so human mouse/keyboard bumps never conflict.
   glfwSetCursorPosCallback(
       window_, [](GLFWwindow* win, double xpos, double ypos) {
         auto* app = static_cast<Application*>(glfwGetWindowUserPointer(win));
-        if (app) app->input_manager_.HandleCursorCallback(win, xpos, ypos);
+        if (app && !app->IsUserInputIgnored()) {
+          app->input_manager_.HandleCursorCallback(win, xpos, ypos);
+        }
       });
 
   glfwSetScrollCallback(
       window_, [](GLFWwindow* win, double xoffset, double yoffset) {
         auto* app = static_cast<Application*>(glfwGetWindowUserPointer(win));
-        if (app)
+        if (app && !app->IsUserInputIgnored()) {
           app->input_manager_.HandleScrollCallback(win, xoffset, yoffset);
+        }
       });
 
   glfwSetMouseButtonCallback(window_, [](GLFWwindow* win, int button,
                                          int action, int mods) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(win));
-    if (app) {
+    if (app && !app->IsUserInputIgnored()) {
       app->input_manager_.HandleMouseButtonCallback(win, button, action, mods);
     }
   });
 
   glfwSetCharCallback(window_, [](GLFWwindow* win, unsigned int codepoint) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(win));
-    if (app) app->input_manager_.HandleCharCallback(win, codepoint);
+    if (app && !app->IsUserInputIgnored()) {
+      app->input_manager_.HandleCharCallback(win, codepoint);
+    }
   });
 
   glfwSetCursorEnterCallback(window_, [](GLFWwindow* win, int entered) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(win));
-    if (app) app->input_manager_.HandleCursorEnterCallback(win, entered);
+    if (app && !app->IsUserInputIgnored()) {
+      app->input_manager_.HandleCursorEnterCallback(win, entered);
+    }
   });
 
   return true;
@@ -263,6 +271,9 @@ void Application::StepFrame() {
   hooks.quit = [this] { quit_after_frame_ = true; };
   hooks.map_loading = [this] { return IsMapLoading(); };
   hooks.set_paused = [this](bool p) { SetPaused(p); };
+  hooks.set_ignore_user_input = [this](bool ignored) {
+    SetUserInputIgnored(ignored);
+  };
   hooks.step_req = [this](const std::string& req_file) {
     StartStepRequest(req_file);
   };
@@ -496,6 +507,27 @@ void Application::SetPaused(bool paused) {
   WriteStatusFile();
 }
 
+void Application::UpdateWindowTitleDisplay() {
+  if (!window_) return;
+  const std::string shown =
+      user_input_ignored_ ? (title_ + " [LLM Control]") : title_;
+  glfwSetWindowTitle(window_, shown.c_str());
+}
+
+void Application::SetUserInputIgnored(bool ignored) {
+  if (user_input_ignored_ == ignored) return;
+  user_input_ignored_ = ignored;
+  if (ignored) {
+    // Release any keys/buttons the user happened to hold before agent takeover.
+    input_manager_.ReleaseAllInputs(window_);
+  }
+  input_manager_.SetIgnorePhysicalGamepad(ignored);
+  UpdateWindowTitleDisplay();
+  PDebug::info("User input {}",
+               ignored ? "ignored (LLM control active)" : "restored");
+  WriteStatusFile();
+}
+
 void Application::StartStepRequest(const std::string& req_file) {
   auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
   const auto project = map_scene ? map_scene->GetProject() : nullptr;
@@ -526,6 +558,8 @@ void Application::StartStepRequest(const std::string& req_file) {
   step.spread_look = doc.value("spread_look", true);
   step.wait_map = doc.value("wait_map", true);
   step.pause_after = doc.value("pause_after", true);
+  step.ignore_user_input = doc.value("ignore_user_input", true);
+  SetUserInputIgnored(step.ignore_user_input);
   step.capture_path = doc.value("capture_path", std::string{});
   step.capture_width = doc.value("capture_width", 0u);
   step.capture_height = doc.value("capture_height", 0u);
@@ -598,6 +632,7 @@ void Application::FinishActiveStep(const std::string& dump_json,
       {"sim_frames", sim_frames_},
       {"sim_time", sim_time_sec_},
       {"paused", paused_},
+      {"user_input_ignored", user_input_ignored_},
       {"map_loading", IsMapLoading()},
       {"window_width", width_},
       {"window_height", height_},
@@ -751,6 +786,7 @@ void Application::WriteStatusFile() {
       {"fps", average_fps_},
       {"map_loading", IsMapLoading()},
       {"paused", paused_},
+      {"user_input_ignored", user_input_ignored_},
       {"script_frame", script_frame_},
       {"headless", IsHeadless()},
       {"window_width", width_},
@@ -828,6 +864,12 @@ bool Application::StartHosted() {
         paused_ = true;
         PDebug::info("Starting Play session paused (MERCURY_START_PAUSED=1)");
       }
+    }
+    const char* ignore_user = std::getenv("MERCURY_IGNORE_USER_INPUT");
+    const bool want_ignore_user =
+        ignore_user ? (std::string_view(ignore_user) == "1") : paused_;
+    if (want_ignore_user) {
+      SetUserInputIgnored(true);
     }
   }
   if (stdin_input_) {
@@ -922,7 +964,7 @@ void Application::HandleKeyCallback(GLFWwindow* window, int key, int scancode,
                                     int action, int mods) {
   auto application =
       static_cast<Application*>(glfwGetWindowUserPointer(window));
-  if (application) {
+  if (application && !application->IsUserInputIgnored()) {
     application->input_manager_.HandleKeyCallback(window, key, scancode, action,
                                                   mods);
   }
@@ -955,7 +997,7 @@ void Application::Quit() const {
 }
 void Application::SetWindowTitle(const std::string& title) {
   title_ = title;
-  if (window_) glfwSetWindowTitle(window_, title.c_str());
+  UpdateWindowTitleDisplay();
   if (title_callback_) title_callback_(title);
 }
 void Application::SetGameScene(std::unique_ptr<GameScene> game_scene) {

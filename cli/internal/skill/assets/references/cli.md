@@ -89,8 +89,8 @@ Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI 
 | `mercury editor play start [--save] [--paused]` | Start Play in a separate process (pass `--paused` to freeze after frame 1 for step-by-step control) |
 | `mercury editor play status` | Check `frames`, `sim_frames`, `sim_time`, `fps`, `paused`, `held_keys`, `cursor`, `map_loading` |
 | `mercury editor play logs [--follow]` | Read game stdout/stderr (silent while a healthy game is idle) |
-| `mercury editor play pause` / `resume` | Freeze or unfreeze the running simulation clock without stopping rendering/captures |
-| `mercury editor play step [--duration S \| --frames N] [--input "..."] [--node Path] [-o frame.png]` | Atomic live agent turn: apply inputs, step deterministically at `--fixed-fps 60`, auto-pause, and return screenshot + telemetry + optional state dump |
+| `mercury editor play pause` / `resume [--restore-user-input]` | Freeze or unfreeze the running simulation clock (pass `--restore-user-input` on resume to hand control back to the human) |
+| `mercury editor play step [--duration S \| --frames N] [--input "..."] [--node Path] [-o frame.png]` | Atomic live agent turn: ignores physical user input by default, applies inputs, steps deterministically at `--fixed-fps 60`, auto-pauses, and returns screenshot + telemetry + optional state dump |
 | `mercury editor play control` | Persistent JSON-lines live control loop over stdin/stdout (single warm gRPC connection) |
 | `mercury editor play input "<cmd>"` | Send live input (`press`, `release`, `tap`, `hold`, `mouse`, `move`, `click`, `look`, `scroll`, `type`, `pad`, `release_all`, `wait map`) |
 | `mercury editor play dump` | Dump live world transforms, rigidbodies, reflected script fields, and UI text |

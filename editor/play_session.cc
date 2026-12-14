@@ -86,9 +86,10 @@ fs::path PlaySession::SchemaPath(const Project& project) {
 }
 
 void PlaySession::Play(const Project& project, const std::string& map_res_path,
-                       bool start_paused) {
+                       bool start_paused, bool ignore_user_input) {
   map_ = map_res_path;
   start_paused_ = start_paused;
+  ignore_user_input_ = ignore_user_input;
   Begin(project, true);
 }
 
@@ -307,6 +308,9 @@ bool PlaySession::StartGame() {
   environment.emplace_back("MERCURY_INPUT_STDIN=1");
   if (start_paused_) {
     environment.emplace_back("MERCURY_START_PAUSED=1");
+  }
+  if (ignore_user_input_) {
+    environment.emplace_back("MERCURY_IGNORE_USER_INPUT=1");
   }
   // The game's liveness snapshot for play_status.
   std::string cache_err;

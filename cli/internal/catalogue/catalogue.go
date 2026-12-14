@@ -744,7 +744,11 @@ func buildAll() []ToolSpec {
 				"paused": map[string]any{
 					"type":        "boolean",
 					"default":     false,
-					"description": "Start the simulation paused after the first rendered frame so an agent can drive it deterministically via play_step.",
+					"description": "Start the simulation paused after the first rendered frame so an agent can drive it deterministically via play_step (also ignores local user input by default).",
+				},
+				"ignore_user_input": map[string]any{
+					"type":        "boolean",
+					"description": "Ignore physical keyboard, mouse, and gamepad input from the human user while running (defaults to true when paused is true).",
 				},
 			}, nil, nil),
 		),
@@ -757,7 +761,7 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"play_status",
-			"Reports the Play session's state without changing it: {state, last_build_succeeded, map, target, executable, frames, sim_frames, sim_time, fps, map_loading, paused, window_width, window_height, held_keys, held_mouse, cursor}.",
+			"Reports the Play session's state without changing it: {state, last_build_succeeded, map, target, executable, frames, sim_frames, sim_time, fps, map_loading, paused, user_input_ignored, window_width, window_height, held_keys, held_mouse, cursor}.",
 			ModeRead,
 			DefaultTimeoutSecs,
 			emptyObjSchema(),
@@ -789,7 +793,7 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"play_input",
-			"Sends live input commands (press, release, tap, hold, mouse, move, click, look, scroll, type, pad, release_all, wait) to the running Play session.",
+			"Sends live input commands (press, release, tap, hold, mouse, move, click, look, scroll, type, pad, release_all, wait) to the running Play session. Ignores physical user input by default so human mouse/keyboard activity does not conflict.",
 			ModeExec,
 			DefaultTimeoutSecs,
 			objSchema(map[string]any{
@@ -797,6 +801,11 @@ func buildAll() []ToolSpec {
 					"type":        "array",
 					"items":       map[string]any{"type": "string"},
 					"description": "Input commands without frame numbers (e.g. \"press w\", \"move 0.5n 0.5n\", \"click left\", \"pad axis lx 1.0\", \"release_all\").",
+				},
+				"ignore_user_input": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Ignore physical keyboard, mouse, and gamepad input while the agent controls the game (default true).",
 				},
 			}, []string{"lines"}, nil),
 		),
@@ -809,10 +818,16 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"play_resume",
-			"Unfreezes a paused Play session so real-time simulation continues.",
+			"Unfreezes a paused Play session so real-time simulation continues. Pass restore_user_input: true to hand keyboard/mouse/gamepad control back to the human user.",
 			ModeExec,
 			DefaultTimeoutSecs,
-			emptyObjSchema(),
+			objSchema(map[string]any{
+				"restore_user_input": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Re-enable physical user keyboard, mouse, and gamepad input when resuming.",
+				},
+			}, nil, nil),
 		),
 		spec(
 			"play_step",
@@ -858,6 +873,11 @@ func buildAll() []ToolSpec {
 					"type":        "boolean",
 					"default":     true,
 					"description": "Freeze simulation automatically at the end of the step so the game does not drift while inspecting the screenshot.",
+				},
+				"ignore_user_input": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Ignore physical keyboard, mouse, and gamepad input while the agent controls the game (default true).",
 				},
 				"capture": map[string]any{
 					"type":        "boolean",
