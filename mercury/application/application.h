@@ -172,8 +172,11 @@ class Application : public RenderHost {
   virtual void OnResize(int32_t width, int32_t height);
 
   // Saves the frame being rendered now to a PNG, for scripted input
-  // (MERCURY_INPUT_SCRIPT). Backends without readback log a warning.
+  // (MERCURY_INPUT_SCRIPT) and live RPC captures. When width and height are
+  // positive, renders directly into an offscreen target at that resolution.
   virtual void RequestCapture(const std::string& file);
+  virtual void RequestCaptureSized(const std::string& file, uint32_t width,
+                                   uint32_t height);
 
   // Records a low-res gameplay clip via ffmpeg (MERCURY_INPUT_SCRIPT /
   // MERCURY_RECORD / RPC play_record). `max_frames == 0` records until
@@ -201,6 +204,10 @@ class Application : public RenderHost {
   double GetLastDeltaMs() const { return delta_time_; }
   bool HasInputScript() const { return !input_script_.IsEmpty(); }
   bool IsInRunLoop() const { return in_run_loop_; }
+  bool IsPaused() const { return paused_; }
+  void SetPaused(bool paused);
+  uint64_t GetSimFrames() const { return sim_frames_; }
+  double GetSimTimeSeconds() const { return sim_time_sec_; }
 
  public:
   int GetAverageFps() const override { return average_fps_; }
@@ -242,7 +249,36 @@ class Application : public RenderHost {
   // from a hung one.
   std::string status_path_;
   uint64_t frame_index_ = 0;
+  uint64_t sim_frames_ = 0;
+  double sim_time_sec_ = 0.0;
+  bool paused_ = false;
   void WriteStatusFile();
+
+  // Active atomic live-control step (RPC play_step -> stdin `step_req`).
+  struct ActiveStep {
+    std::vector<std::string> initial_inputs;
+    std::vector<std::string> input_errors;
+    uint32_t total_frames = 0;
+    uint32_t remaining_frames = 0;
+    uint32_t fixed_fps = 60;
+    bool spread_look = true;
+    bool has_spread_look = false;
+    float per_frame_look_dx = 0.0f;
+    float per_frame_look_dy = 0.0f;
+    bool wait_map = true;
+    bool pause_after = true;
+    bool inputs_applied = false;
+    std::string capture_path;
+    uint32_t capture_width = 0;
+    uint32_t capture_height = 0;
+    bool want_dump = false;
+    std::vector<std::string> dump_nodes;
+    std::string response_path;
+  };
+  std::optional<ActiveStep> active_step_;
+  void StartStepRequest(const std::string& req_file);
+  void FinishActiveStep(const std::string& dump_json,
+                        const std::string& dump_error);
 
   GLFWimage* current_cursor = nullptr;
   GLFWcursor* cursor_ = nullptr;

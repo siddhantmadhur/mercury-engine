@@ -1068,8 +1068,12 @@ void FilamentApplication::Render() {
   const bool offscreen_capturing =
       capture_warming && frame_counter_ >= capture_frame_;
   if (capture_warming) {
-    const uint32_t w = std::max(1u, window_width);
-    const uint32_t h = std::max(1u, window_height);
+    const uint32_t w = (capture_width_ > 0)
+                           ? std::clamp(capture_width_, 64u, 3840u)
+                           : std::max(1u, window_width);
+    const uint32_t h = (capture_height_ > 0)
+                           ? std::clamp(capture_height_, 64u, 2160u)
+                           : std::max(1u, window_height);
     EnsureOffscreen(capture_target_, w, h, scene_renderer_.scene(), false);
     const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
     scene_sky_->setColor(
@@ -1687,6 +1691,12 @@ RenderHost::RenderStats FilamentApplication::GetRenderStats() const {
 }
 
 void FilamentApplication::RequestCapture(const std::string& file) {
+  RequestCaptureSized(file, 0, 0);
+}
+
+void FilamentApplication::RequestCaptureSized(const std::string& file,
+                                              uint32_t width,
+                                              uint32_t height) {
   // Like dumps, capture paths belong inside the project root when a project is
   // loaded so an input script cannot write outside it.
   std::filesystem::path path(file);
@@ -1701,6 +1711,8 @@ void FilamentApplication::RequestCapture(const std::string& file) {
     }
   }
   capture_path_ = path.string();
+  capture_width_ = width;
+  capture_height_ = height;
   capture_frame_ = frame_counter_;
   capture_quit_ = false;
   if (IsHeadless()) {
@@ -1815,6 +1827,8 @@ void FilamentApplication::WriteCapture(const std::vector<uint8_t>& pixels,
     PDebug::error("Could not write capture to {}", capture_path_);
   }
   capture_path_.clear();
+  capture_width_ = 0;
+  capture_height_ = 0;
   if (capture_quit_) Quit();
 }
 

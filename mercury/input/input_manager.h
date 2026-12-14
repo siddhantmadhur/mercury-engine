@@ -79,6 +79,21 @@ class InputManager {
   void PollGamepads();
   const GamepadState& GetGamepad() const { return gamepad_; }
 
+  // Virtual gamepad injection for live/scripted agent control. Once active,
+  // virtual state takes precedence over physical polling until ResetVirtualGamepad().
+  void SetVirtualGamepadButton(int button, bool down);
+  void SetVirtualGamepadAxis(int axis, float value);
+  void ResetVirtualGamepad();
+  bool HasVirtualGamepad() const { return virtual_gamepad_active_; }
+  static int GamepadButtonFromName(std::string_view name);
+  static int GamepadAxisFromName(std::string_view name);
+
+  // Live input introspection & cleanup (for agent/LLM step telemetry).
+  static std::string KeyName(Key k);
+  std::vector<std::string> GetHeldKeyNames() const;
+  std::vector<std::string> GetHeldMouseButtons() const;
+  void ReleaseAllInputs(GLFWwindow* window);
+
   void HandleKeyCallback(GLFWwindow* window, int key, int scancode, int action,
                          int mods);
 
@@ -192,6 +207,8 @@ class InputManager {
   bool was_pointer_locked_ = false;
   bool cursor_visible_ = true;
   GamepadState gamepad_;
+  bool virtual_gamepad_active_ = false;
+  GamepadState virtual_gamepad_;
   bool trigger_calibrated_[16][2] = {};
 };
 

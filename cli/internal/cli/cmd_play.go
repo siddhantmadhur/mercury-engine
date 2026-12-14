@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,10 @@ func newPlayCmd(app *App) *cobra.Command {
 		newPlayStatusCmd(app),
 		newPlayLogsCmd(app),
 		newPlayInputCmd(app),
+		newPlayPauseCmd(app),
+		newPlayResumeCmd(app),
+		newPlayStepCmd(app),
+		newPlayControlCmd(app),
 		newPlayDumpCmd(app),
 		newPlayCaptureCmd(app),
 		newPlayRecordCmd(app),
@@ -42,6 +47,7 @@ func newPlayCmd(app *App) *cobra.Command {
 func newPlayStartCmd(app *App) *cobra.Command {
 	var mapPath string
 	var save bool
+	var paused bool
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a Play session in the editor",
@@ -51,9 +57,13 @@ func newPlayStartCmd(app *App) *cobra.Command {
 			if mapPath != "" {
 				req["map"] = mapPath
 			}
+			if paused {
+				req["paused"] = true
+			}
 			var res struct {
 				State         string `json:"state"`
 				Map           string `json:"map"`
+				Paused        bool   `json:"paused"`
 				ConsoleCursor uint64 `json:"console_cursor"`
 				Target        string `json:"target"`
 				Executable    string `json:"executable"`
@@ -65,13 +75,14 @@ func newPlayStartCmd(app *App) *cobra.Command {
 			if app.JSON {
 				return app.writeRawJSON(raw)
 			}
-			fmt.Fprintf(app.Stdout, "Play started: state=%s map=%s console_cursor=%d\n",
-				res.State, res.Map, res.ConsoleCursor)
+			fmt.Fprintf(app.Stdout, "Play started: state=%s map=%s paused=%v console_cursor=%d\n",
+				res.State, res.Map, res.Paused, res.ConsoleCursor)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&mapPath, "map", "", "res:// path to .mmap to play")
 	cmd.Flags().BoolVar(&save, "save", false, "Save dirty open map before playing")
+	cmd.Flags().BoolVar(&paused, "paused", false, "Pause simulation after first frame for live step-by-step control")
 	return cmd
 }
 
@@ -112,13 +123,24 @@ func newPlayStatusCmd(app *App) *cobra.Command {
 				LastBuildSucceeded *bool    `json:"last_build_succeeded"`
 				Map                string   `json:"map"`
 				Frames             *uint64  `json:"frames"`
+				SimFrames          *uint64  `json:"sim_frames"`
+				SimTime            *float64 `json:"sim_time"`
 				FPS                *float64 `json:"fps"`
+				Paused             *bool    `json:"paused"`
 				MapLoading         *bool    `json:"map_loading"`
 			}
 			_ = json.Unmarshal([]byte(raw), &st)
 			fmt.Fprintf(app.Stdout, "State: %s  Map: %s", st.State, st.Map)
-			if st.Frames != nil {
+			if st.Paused != nil && *st.Paused {
+				fmt.Fprint(app.Stdout, "  [PAUSED]")
+			}
+			if st.SimFrames != nil {
+				fmt.Fprintf(app.Stdout, "  SimFrames: %d", *st.SimFrames)
+			} else if st.Frames != nil {
 				fmt.Fprintf(app.Stdout, "  Frames: %d", *st.Frames)
+			}
+			if st.SimTime != nil {
+				fmt.Fprintf(app.Stdout, "  SimTime: %.2fs", *st.SimTime)
 			}
 			if st.FPS != nil {
 				fmt.Fprintf(app.Stdout, "  FPS: %.1f", *st.FPS)
@@ -277,18 +299,303 @@ func newPlayDumpCmd(app *App) *cobra.Command {
 	return cmd
 }
 
+func copyFileToOutput(srcPath, dstPath string) error {
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dstPath, data, 0o644)
+}
+
+func newPlayPauseCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "pause",
+		Short: "Freeze simulation in the running Play session",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_pause", nil, nil)
+			if err != nil {
+				return err
+			}
+			if app.JSON {
+				return app.writeRawJSON(raw)
+			}
+			fmt.Fprintln(app.Stdout, "Play session paused.")
+			return nil
+		},
+	}
+}
+
+func newPlayResumeCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "resume",
+		Short: "Resume real-time simulation in a paused Play session",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_resume", nil, nil)
+			if err != nil {
+				return err
+			}
+			if app.JSON {
+				return app.writeRawJSON(raw)
+			}
+			fmt.Fprintln(app.Stdout, "Play session resumed.")
+			return nil
+		},
+	}
+}
+
+func newPlayStepCmd(app *App) *cobra.Command {
+	var inputs []string
+	var frames uint32
+	var duration float64
+	var fixedFPS uint32
+	var noSpreadLook bool
+	var noWaitMap bool
+	var leaveRunning bool
+	var noCapture bool
+	var width uint32
+	var height uint32
+	var nodes []string
+	var outputPath string
+
+	cmd := &cobra.Command{
+		Use:   "step",
+		Short: "Apply live inputs, advance deterministically, auto-pause, and capture screenshot + state",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			req := map[string]any{
+				"fixed_fps":   fixedFPS,
+				"spread_look": !noSpreadLook,
+				"wait_map":    !noWaitMap,
+				"pause_after": !leaveRunning,
+				"capture":     !noCapture,
+			}
+			if len(inputs) > 0 {
+				req["inputs"] = inputs
+			}
+			if cmd.Flags().Changed("frames") {
+				req["frames"] = frames
+			} else if cmd.Flags().Changed("duration") {
+				req["duration"] = duration
+			} else {
+				req["frames"] = uint32(1)
+			}
+			if cmd.Flags().Changed("width") || cmd.Flags().Changed("height") {
+				req["width"] = width
+				req["height"] = height
+			}
+			if len(nodes) > 0 {
+				req["nodes"] = nodes
+			}
+
+			var res struct {
+				Path          string   `json:"path"`
+				AbsolutePath  string   `json:"absolute_path"`
+				SimFrames     uint64   `json:"sim_frames"`
+				SimTime       float64  `json:"sim_time"`
+				FramesStepped uint32   `json:"frames_stepped"`
+				Paused        bool     `json:"paused"`
+				HeldKeys      []string `json:"held_keys"`
+			}
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_step", req, &res)
+			if err != nil {
+				return err
+			}
+			srcPath := res.AbsolutePath
+			if srcPath == "" {
+				srcPath = res.Path
+			}
+			finalPath := srcPath
+			if outputPath != "" && srcPath != "" {
+				if err := copyFileToOutput(srcPath, outputPath); err != nil {
+					return err
+				}
+				finalPath = outputPath
+			}
+			if app.JSON {
+				if outputPath != "" && srcPath != "" {
+					var merged map[string]any
+					if json.Unmarshal([]byte(raw), &merged) == nil {
+						merged["path"] = finalPath
+						merged["source_path"] = srcPath
+						return app.writeJSON(merged)
+					}
+				}
+				return app.writeRawJSON(raw)
+			}
+			fmt.Fprintf(app.Stdout, "Stepped %d frame(s) -> sim_frames=%d (%.2fs) paused=%v",
+				res.FramesStepped, res.SimFrames, res.SimTime, res.Paused)
+			if finalPath != "" {
+				fmt.Fprintf(app.Stdout, " capture=%s", finalPath)
+			}
+			fmt.Fprintln(app.Stdout)
+			return nil
+		},
+	}
+	cmd.Flags().StringArrayVar(&inputs, "input", nil, "Live input command (repeatable, e.g. \"press w\", \"tap e\", \"look 20 0\", \"click left 0.5n 0.5n\")")
+	cmd.Flags().Uint32Var(&frames, "frames", 1, "Exact simulation frames to advance (0..1800; 0 observes without advancing)")
+	cmd.Flags().Float64Var(&duration, "duration", 0, "Simulation seconds to advance at --fixed-fps (0..30; ignored if --frames is set)")
+	cmd.Flags().Uint32Var(&fixedFPS, "fixed-fps", 60, "Deterministic simulation frame rate during step (10..240)")
+	cmd.Flags().BoolVar(&noSpreadLook, "no-spread-look", false, "Apply look dx dy all on the first frame instead of spreading smoothly across the step")
+	cmd.Flags().BoolVar(&noWaitMap, "no-wait-map", false, "Do not pause step countdown while a map loads")
+	cmd.Flags().BoolVar(&leaveRunning, "leave-running", false, "Keep real-time simulation running after the step instead of auto-pausing")
+	cmd.Flags().BoolVar(&noCapture, "no-capture", false, "Skip capturing a screenshot PNG at the end of the step")
+	cmd.Flags().Uint32Var(&width, "width", 640, "Capture width in pixels (0 for native window size)")
+	cmd.Flags().Uint32Var(&height, "height", 360, "Capture height in pixels (0 for native window size)")
+	cmd.Flags().StringArrayVar(&nodes, "node", nil, "Node path(s) (or \"*\") to dump atomically at the end of the step")
+	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Copy captured PNG to this output path")
+	return cmd
+}
+
+func newPlayControlCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "control",
+		Short: "Persistent JSON-lines live control loop over stdin/stdout (single gRPC connection)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, inst, cleanup, err := app.connect()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+
+			writeLine := func(obj map[string]any) {
+				b, _ := json.Marshal(obj)
+				fmt.Fprintln(app.Stdout, string(b))
+			}
+
+			scanner := bufio.NewScanner(app.Stdin)
+			scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" {
+					continue
+				}
+				var req map[string]any
+				if err := json.Unmarshal([]byte(line), &req); err != nil {
+					writeLine(map[string]any{"ok": false, "error": "invalid JSON: " + err.Error()})
+					continue
+				}
+				idVal, hasID := req["id"]
+				outputPath, _ := req["output"].(string)
+
+				op, _ := req["cmd"].(string)
+				if op == "" {
+					op, _ = req["action"].(string)
+				}
+				op = strings.ToLower(strings.TrimSpace(op))
+				if op == "quit" || op == "exit" {
+					out := map[string]any{"ok": true, "closed": true}
+					if hasID {
+						out["id"] = idVal
+					}
+					writeLine(out)
+					return nil
+				}
+
+				toolMap := map[string]string{
+					"start":   "play_start",
+					"stop":    "play_stop",
+					"status":  "play_status",
+					"logs":    "play_logs",
+					"input":   "play_input",
+					"pause":   "play_pause",
+					"resume":  "play_resume",
+					"step":    "play_step",
+					"capture": "play_capture",
+					"dump":    "play_dump",
+					"record":  "play_record",
+				}
+				tool, ok := toolMap[op]
+				if !ok {
+					out := map[string]any{
+						"ok":    false,
+						"error": fmt.Sprintf("unknown cmd %q (use start, stop, status, logs, input, pause, resume, step, capture, dump, record, quit)", op),
+					}
+					if hasID {
+						out["id"] = idVal
+					}
+					writeLine(out)
+					continue
+				}
+
+				args := make(map[string]any, len(req))
+				for k, v := range req {
+					if k == "cmd" || k == "action" || k == "id" || k == "output" {
+						continue
+					}
+					if op == "step" && k == "input" {
+						args["inputs"] = v
+						continue
+					}
+					args[k] = v
+				}
+				argsBytes, _ := json.Marshal(args)
+				ctx, cancel := app.authContext(cmd.Context(), inst, toolTimeout(tool))
+				resp, callErr := client.InvokeTool(ctx, &rpcv1.InvokeToolRequest{
+					Tool:     tool,
+					ArgsJson: string(argsBytes),
+				})
+				cancel()
+				if callErr != nil {
+					out := map[string]any{"ok": false, "error": callErr.Error()}
+					if hasID {
+						out["id"] = idVal
+					}
+					writeLine(out)
+					continue
+				}
+
+				var result map[string]any
+				if err := json.Unmarshal([]byte(resp.GetResultJson()), &result); err != nil {
+					result = map[string]any{"ok": resp.GetOk(), "raw": resp.GetResultJson()}
+				}
+				if hasID {
+					result["id"] = idVal
+				}
+				if resp.GetOk() && outputPath != "" {
+					src, _ := result["absolute_path"].(string)
+					if src == "" {
+						src, _ = result["path"].(string)
+					}
+					if src != "" {
+						if err := copyFileToOutput(src, outputPath); err != nil {
+							result["copy_error"] = err.Error()
+						} else {
+							result["source_path"] = src
+							result["path"] = outputPath
+						}
+					}
+				}
+				writeLine(result)
+			}
+			return scanner.Err()
+		},
+	}
+}
+
 func newPlayCaptureCmd(app *App) *cobra.Command {
 	var outputPath string
+	var width uint32
+	var height uint32
 	cmd := &cobra.Command{
 		Use:   "capture",
 		Short: "Capture the running Play session's next frame to PNG",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var req any
+			if cmd.Flags().Changed("width") || cmd.Flags().Changed("height") {
+				req = map[string]any{"width": width, "height": height}
+			}
 			var res struct {
 				Path         string `json:"path"`
 				AbsolutePath string `json:"absolute_path"`
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "play_capture", nil, &res)
+			raw, err := app.invokeAndDecode(cmd.Context(), "play_capture", req, &res)
 			if err != nil {
 				return err
 			}
@@ -298,14 +605,7 @@ func newPlayCaptureCmd(app *App) *cobra.Command {
 				srcPath = res.Path
 			}
 			if outputPath != "" && srcPath != "" {
-				data, err := os.ReadFile(srcPath)
-				if err != nil {
-					return err
-				}
-				if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-					return err
-				}
-				if err := os.WriteFile(outputPath, data, 0o644); err != nil {
+				if err := copyFileToOutput(srcPath, outputPath); err != nil {
 					return err
 				}
 				finalPath = outputPath
@@ -321,6 +621,8 @@ func newPlayCaptureCmd(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Copy captured PNG to this output path")
+	cmd.Flags().Uint32Var(&width, "width", 0, "Optional capture width in pixels (64..3840; 0 for native)")
+	cmd.Flags().Uint32Var(&height, "height", 0, "Optional capture height in pixels (64..2160; 0 for native)")
 	return cmd
 }
 

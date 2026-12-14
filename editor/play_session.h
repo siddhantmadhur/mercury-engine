@@ -41,7 +41,8 @@ class PlaySession {
       : console_(console), settings_(settings) {}
   ~PlaySession() { Stop(); }
 
-  void Play(const Project& project, const std::string& map_res_path);
+  void Play(const Project& project, const std::string& map_res_path,
+            bool start_paused = false);
   void Build(const Project& project);
   void Stop();
 
@@ -106,6 +107,7 @@ class PlaySession {
   std::string map_;
   std::string build_target_;
   bool native_ = false;
+  bool start_paused_ = false;
   // Set when this session's configure+build succeeded, so a pre-existing
   // bin/<target> is never executed.
   bool built_this_session_ = false;

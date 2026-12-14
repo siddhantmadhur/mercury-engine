@@ -728,7 +728,7 @@ func buildAll() []ToolSpec {
 	tools = append(tools,
 		spec(
 			"play_start",
-			"Starts a Play session in the editor (same build-and-run path as the editor's Play button). Returns {state, map, console_cursor, target, executable}.",
+			"Starts a Play session in the editor (same build-and-run path as the editor's Play button). Pass paused: true to freeze on the first rendered frame for live step-by-step control. Returns {state, map, paused, console_cursor, target, executable}.",
 			ModeExec,
 			DefaultTimeoutSecs,
 			objSchema(map[string]any{
@@ -741,6 +741,11 @@ func buildAll() []ToolSpec {
 					"default":     false,
 					"description": "Save the open map before playing if it has unsaved changes.",
 				},
+				"paused": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Start the simulation paused after the first rendered frame so an agent can drive it deterministically via play_step.",
+				},
 			}, nil, nil),
 		),
 		spec(
@@ -752,7 +757,7 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"play_status",
-			"Reports the Play session's state without changing it: {state, last_build_succeeded, map, target, executable, frames, fps, map_loading}.",
+			"Reports the Play session's state without changing it: {state, last_build_succeeded, map, target, executable, frames, sim_frames, sim_time, fps, map_loading, paused, window_width, window_height, held_keys, held_mouse, cursor}.",
 			ModeRead,
 			DefaultTimeoutSecs,
 			emptyObjSchema(),
@@ -784,16 +789,99 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"play_input",
-			"Sends input commands (press, release, tap, mouse, look, hold, wait) to the running Play session.",
+			"Sends live input commands (press, release, tap, hold, mouse, move, click, look, scroll, type, pad, release_all, wait) to the running Play session.",
 			ModeExec,
 			DefaultTimeoutSecs,
 			objSchema(map[string]any{
 				"lines": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "string"},
-					"description": "Input-script command lines without frame numbers.",
+					"description": "Input commands without frame numbers (e.g. \"press w\", \"move 0.5n 0.5n\", \"click left\", \"pad axis lx 1.0\", \"release_all\").",
 				},
 			}, []string{"lines"}, nil),
+		),
+		spec(
+			"play_pause",
+			"Freezes the running Play session's simulation clock while keeping rendering, captures, and live input inspection responsive.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"play_resume",
+			"Unfreezes a paused Play session so real-time simulation continues.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"play_step",
+			"Atomic live agent control turn: applies optional inputs (keyboard, mouse, normalized clicks, smooth camera look, virtual gamepad), advances the simulation deterministically by N frames or duration seconds at fixed_fps, optionally auto-pauses, and atomically returns a live PNG screenshot plus held-input telemetry and optional scene node state.",
+			ModeExec,
+			60,
+			objSchema(map[string]any{
+				"inputs": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Live input commands to apply at the start of this step (press, release, tap, hold, mouse, move, click, look, scroll, type, pad, release_all, wait map).",
+				},
+				"frames": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"maximum":     1800,
+					"description": "Exact deterministic simulation frames to advance (0 to 1800; 0 observes without advancing). Overrides duration.",
+				},
+				"duration": map[string]any{
+					"type":        "number",
+					"minimum":     0,
+					"maximum":     30,
+					"description": "Simulation time in seconds to advance at fixed_fps (0 to 30). Ignored when frames is set.",
+				},
+				"fixed_fps": map[string]any{
+					"type":        "integer",
+					"minimum":     10,
+					"maximum":     240,
+					"default":     60,
+					"description": "Deterministic simulation frame rate used during the step (default 60 Hz).",
+				},
+				"spread_look": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "When true and frames > 1, divides `look dx dy` evenly across all stepped frames for smooth camera rotation.",
+				},
+				"wait_map": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Wait for any background map load to finish before counting step frames.",
+				},
+				"pause_after": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Freeze simulation automatically at the end of the step so the game does not drift while inspecting the screenshot.",
+				},
+				"capture": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Capture the final stepped frame as a PNG and include its path in the response.",
+				},
+				"width": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"maximum":     3840,
+					"description": "Capture width in pixels (default 640 when capture is true; 0 for native window size).",
+				},
+				"height": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"maximum":     2160,
+					"description": "Capture height in pixels (default 360 when capture is true; 0 for native window size).",
+				},
+				"nodes": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optional node paths (or \"*\") to dump atomically at the end of the step alongside the screenshot.",
+				},
+			}, nil, nil),
 		),
 		spec(
 			"play_dump",
@@ -810,10 +898,23 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"play_capture",
-			"Captures the running Play session's next frame to a PNG in .mercury/tmp and returns {path}.",
+			"Captures the running Play session's next frame to a PNG in .mercury/tmp (optionally downscaled on GPU via width/height) and returns {path, bytes}.",
 			ModeExec,
 			DefaultTimeoutSecs,
-			emptyObjSchema(),
+			objSchema(map[string]any{
+				"width": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"maximum":     3840,
+					"description": "Optional capture width in pixels (64..3840, or 0 for native window size).",
+				},
+				"height": map[string]any{
+					"type":        "integer",
+					"minimum":     0,
+					"maximum":     2160,
+					"description": "Optional capture height in pixels (64..2160, or 0 for native window size).",
+				},
+			}, nil, nil),
 		),
 		spec(
 			"play_record",

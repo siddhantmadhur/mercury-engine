@@ -218,6 +218,12 @@ void InputManager::SetClipboardHooks(
 }
 
 void InputManager::PollGamepads() {
+  if (virtual_gamepad_active_) {
+    gamepad_ = virtual_gamepad_;
+    gamepad_.connected = true;
+    if (gamepad_.name.empty()) gamepad_.name = "Virtual Gamepad";
+    return;
+  }
   gamepad_ = GamepadState{};
   if (!window_) return;
 
@@ -465,6 +471,198 @@ void InputManager::HandleMouseButtonCallback(GLFWwindow* window, int button,
     }
   }
 #endif
+}
+
+void InputManager::SetVirtualGamepadButton(int button, bool down) {
+  if (button < 0 || button >= 15) return;
+  virtual_gamepad_active_ = true;
+  virtual_gamepad_.connected = true;
+  if (virtual_gamepad_.name.empty()) virtual_gamepad_.name = "Virtual Gamepad";
+  virtual_gamepad_.buttons[button] = down;
+  gamepad_ = virtual_gamepad_;
+}
+
+void InputManager::SetVirtualGamepadAxis(int axis, float value) {
+  if (axis < 0 || axis >= 6) return;
+  virtual_gamepad_active_ = true;
+  virtual_gamepad_.connected = true;
+  if (virtual_gamepad_.name.empty()) virtual_gamepad_.name = "Virtual Gamepad";
+  if (axis == GLFW_GAMEPAD_AXIS_LEFT_TRIGGER ||
+      axis == GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+    virtual_gamepad_.axes[axis] = std::clamp(value, 0.0f, 1.0f);
+  } else {
+    virtual_gamepad_.axes[axis] = std::clamp(value, -1.0f, 1.0f);
+  }
+  gamepad_ = virtual_gamepad_;
+}
+
+void InputManager::ResetVirtualGamepad() {
+  virtual_gamepad_active_ = false;
+  virtual_gamepad_ = GamepadState{};
+  gamepad_ = GamepadState{};
+}
+
+int InputManager::GamepadButtonFromName(std::string_view name) {
+  std::string lower(name);
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  static const std::map<std::string, int> kButtons = {
+      {"a", GLFW_GAMEPAD_BUTTON_A},
+      {"south", GLFW_GAMEPAD_BUTTON_A},
+      {"buttonsouth", GLFW_GAMEPAD_BUTTON_A},
+      {"b", GLFW_GAMEPAD_BUTTON_B},
+      {"east", GLFW_GAMEPAD_BUTTON_B},
+      {"buttoneast", GLFW_GAMEPAD_BUTTON_B},
+      {"x", GLFW_GAMEPAD_BUTTON_X},
+      {"west", GLFW_GAMEPAD_BUTTON_X},
+      {"buttonwest", GLFW_GAMEPAD_BUTTON_X},
+      {"y", GLFW_GAMEPAD_BUTTON_Y},
+      {"north", GLFW_GAMEPAD_BUTTON_Y},
+      {"buttonnorth", GLFW_GAMEPAD_BUTTON_Y},
+      {"lb", GLFW_GAMEPAD_BUTTON_LEFT_BUMPER},
+      {"l1", GLFW_GAMEPAD_BUTTON_LEFT_BUMPER},
+      {"leftshoulder", GLFW_GAMEPAD_BUTTON_LEFT_BUMPER},
+      {"leftbumper", GLFW_GAMEPAD_BUTTON_LEFT_BUMPER},
+      {"rb", GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER},
+      {"r1", GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER},
+      {"rightshoulder", GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER},
+      {"rightbumper", GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER},
+      {"back", GLFW_GAMEPAD_BUTTON_BACK},
+      {"select", GLFW_GAMEPAD_BUTTON_BACK},
+      {"start", GLFW_GAMEPAD_BUTTON_START},
+      {"guide", GLFW_GAMEPAD_BUTTON_GUIDE},
+      {"lstick", GLFW_GAMEPAD_BUTTON_LEFT_THUMB},
+      {"l3", GLFW_GAMEPAD_BUTTON_LEFT_THUMB},
+      {"leftstickpress", GLFW_GAMEPAD_BUTTON_LEFT_THUMB},
+      {"rstick", GLFW_GAMEPAD_BUTTON_RIGHT_THUMB},
+      {"r3", GLFW_GAMEPAD_BUTTON_RIGHT_THUMB},
+      {"rightstickpress", GLFW_GAMEPAD_BUTTON_RIGHT_THUMB},
+      {"up", GLFW_GAMEPAD_BUTTON_DPAD_UP},
+      {"dpadup", GLFW_GAMEPAD_BUTTON_DPAD_UP},
+      {"right", GLFW_GAMEPAD_BUTTON_DPAD_RIGHT},
+      {"dpadright", GLFW_GAMEPAD_BUTTON_DPAD_RIGHT},
+      {"down", GLFW_GAMEPAD_BUTTON_DPAD_DOWN},
+      {"dpaddown", GLFW_GAMEPAD_BUTTON_DPAD_DOWN},
+      {"left", GLFW_GAMEPAD_BUTTON_DPAD_LEFT},
+      {"dpadleft", GLFW_GAMEPAD_BUTTON_DPAD_LEFT},
+  };
+  auto it = kButtons.find(lower);
+  return it == kButtons.end() ? -1 : it->second;
+}
+
+int InputManager::GamepadAxisFromName(std::string_view name) {
+  std::string lower(name);
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  static const std::map<std::string, int> kAxes = {
+      {"lx", GLFW_GAMEPAD_AXIS_LEFT_X},
+      {"left_x", GLFW_GAMEPAD_AXIS_LEFT_X},
+      {"leftx", GLFW_GAMEPAD_AXIS_LEFT_X},
+      {"ly", GLFW_GAMEPAD_AXIS_LEFT_Y},
+      {"left_y", GLFW_GAMEPAD_AXIS_LEFT_Y},
+      {"lefty", GLFW_GAMEPAD_AXIS_LEFT_Y},
+      {"rx", GLFW_GAMEPAD_AXIS_RIGHT_X},
+      {"right_x", GLFW_GAMEPAD_AXIS_RIGHT_X},
+      {"rightx", GLFW_GAMEPAD_AXIS_RIGHT_X},
+      {"ry", GLFW_GAMEPAD_AXIS_RIGHT_Y},
+      {"right_y", GLFW_GAMEPAD_AXIS_RIGHT_Y},
+      {"righty", GLFW_GAMEPAD_AXIS_RIGHT_Y},
+      {"lt", GLFW_GAMEPAD_AXIS_LEFT_TRIGGER},
+      {"left_trigger", GLFW_GAMEPAD_AXIS_LEFT_TRIGGER},
+      {"lefttrigger", GLFW_GAMEPAD_AXIS_LEFT_TRIGGER},
+      {"l2", GLFW_GAMEPAD_AXIS_LEFT_TRIGGER},
+      {"rt", GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER},
+      {"right_trigger", GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER},
+      {"righttrigger", GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER},
+      {"r2", GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER},
+  };
+  auto it = kAxes.find(lower);
+  return it == kAxes.end() ? -1 : it->second;
+}
+
+std::string InputManager::KeyName(Key k) {
+  if (k >= GLFW_KEY_A && k <= GLFW_KEY_Z) {
+    return std::string(1, static_cast<char>('a' + (k - GLFW_KEY_A)));
+  }
+  if (k >= GLFW_KEY_0 && k <= GLFW_KEY_9) {
+    return std::string(1, static_cast<char>('0' + (k - GLFW_KEY_0)));
+  }
+  if (k >= GLFW_KEY_F1 && k <= GLFW_KEY_F25) {
+    return "f" + std::to_string(1 + (k - GLFW_KEY_F1));
+  }
+  switch (k) {
+    case GLFW_KEY_SPACE: return "space";
+    case GLFW_KEY_ESCAPE: return "escape";
+    case GLFW_KEY_ENTER: return "enter";
+    case GLFW_KEY_TAB: return "tab";
+    case GLFW_KEY_BACKSPACE: return "backspace";
+    case GLFW_KEY_UP: return "upArrow";
+    case GLFW_KEY_DOWN: return "downArrow";
+    case GLFW_KEY_LEFT: return "leftArrow";
+    case GLFW_KEY_RIGHT: return "rightArrow";
+    case GLFW_KEY_LEFT_SHIFT: return "leftShift";
+    case GLFW_KEY_RIGHT_SHIFT: return "rightShift";
+    case GLFW_KEY_LEFT_CONTROL: return "leftCtrl";
+    case GLFW_KEY_RIGHT_CONTROL: return "rightCtrl";
+    case GLFW_KEY_LEFT_ALT: return "leftAlt";
+    case GLFW_KEY_RIGHT_ALT: return "rightAlt";
+    case GLFW_KEY_LEFT_BRACKET: return "leftBracket";
+    case GLFW_KEY_RIGHT_BRACKET: return "rightBracket";
+    case GLFW_KEY_MINUS: return "minus";
+    case GLFW_KEY_EQUAL: return "equals";
+    case GLFW_KEY_COMMA: return "comma";
+    case GLFW_KEY_PERIOD: return "period";
+    case GLFW_KEY_SLASH: return "slash";
+    case GLFW_KEY_SEMICOLON: return "semicolon";
+    case GLFW_KEY_APOSTROPHE: return "quote";
+    case GLFW_KEY_GRAVE_ACCENT: return "backquote";
+    case GLFW_KEY_BACKSLASH: return "backslash";
+    default: return "key_" + std::to_string(k);
+  }
+}
+
+std::vector<std::string> InputManager::GetHeldKeyNames() const {
+  std::vector<std::string> out;
+  for (const auto& [k, down] : key_status_) {
+    if (down) out.push_back(KeyName(k));
+  }
+  return out;
+}
+
+std::vector<std::string> InputManager::GetHeldMouseButtons() const {
+  std::vector<std::string> out;
+  for (const auto& [btn, status] : mouse_btn_status_) {
+    if (status == kJustPressed || status == kContinuous) {
+      if (btn == MouseButton::kLeft) out.push_back("left");
+      else if (btn == MouseButton::kRight) out.push_back("right");
+      else if (btn == MouseButton::kMiddle) out.push_back("middle");
+    }
+  }
+  return out;
+}
+
+void InputManager::ReleaseAllInputs(GLFWwindow* window) {
+  std::vector<int> keys;
+  for (const auto& [k, down] : key_status_) {
+    if (down) keys.push_back(k);
+  }
+  for (int k : keys) {
+    HandleKeyCallback(window, k, 0, GLFW_RELEASE, 0);
+  }
+  std::vector<int> buttons;
+  for (const auto& [btn, status] : mouse_btn_status_) {
+    if (status == kJustPressed || status == kContinuous) {
+      if (btn == MouseButton::kLeft) buttons.push_back(GLFW_MOUSE_BUTTON_LEFT);
+      else if (btn == MouseButton::kRight) buttons.push_back(GLFW_MOUSE_BUTTON_RIGHT);
+      else if (btn == MouseButton::kMiddle) buttons.push_back(GLFW_MOUSE_BUTTON_MIDDLE);
+    }
+  }
+  for (int b : buttons) {
+    HandleMouseButtonCallback(window, b, GLFW_RELEASE, 0);
+  }
+  if (virtual_gamepad_active_) {
+    ResetVirtualGamepad();
+  }
 }
 
 float InputManager::GetScroll() { return this->scroll_offset_.y; }

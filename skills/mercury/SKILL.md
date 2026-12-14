@@ -60,7 +60,7 @@ Always pass `--json` (and `--non-interactive`) when automating. If multiple edit
 4. **Batch edits safely:** dry-run scene batches with `mercury editor scene apply --dry-run` (prefer `{"uid": n}` in dry runs) before applying.
 5. **Scaffold & compile C++:** `mercury editor script new <Name> --kind cpp_behaviour|cpp_system|cpp_editor_system --build` and `mercury editor build --json`. Note: no hot reload for game code (Play restarts the game).
 6. **Validate every file:** `mercury editor validate --json` — fix all reported errors.
-7. **Test & visually verify:** `mercury editor play start --save` → `play status` / `play input` / `play dump` / `play capture` / `play stop`, or headless `mercury editor play inspect --frames 60 --json`, plus `mercury editor capture -o shot.png` (use `--detail medium|high|max` only when reading small text).
+7. **Test & visually verify:** For interactive LLM exploration and fine gameplay control, use `mercury editor play start --paused` → `mercury editor play step --duration 0.25 --input "press w" --node Player -o frame.png` (or `play pause` / `play resume` / `play control` JSONL loop); or live `play start --save` → `play status` / `play input` / `play dump` / `play capture` / `play record` / `play stop`, or headless `mercury editor play inspect --frames 60 --json`, plus `mercury editor capture -o shot.png` (use `--detail medium|high|max` only when reading small text).
 8. **Save the map:** `mercury editor scene save` (edits stay unsaved until saved).
 
 ## Deep References

@@ -151,8 +151,10 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   std::string error;
   std::optional<std::string> map_arg;
   bool save = false;
+  bool start_paused = false;
   if (!OptionalString(args, "map", &map_arg, &error) ||
-      !OptionalBool(args, "save", false, &save, &error)) {
+      !OptionalBool(args, "save", false, &save, &error) ||
+      !OptionalBool(args, "paused", false, &start_paused, &error)) {
     return Fail(error);
   }
 
@@ -201,7 +203,7 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   }
 
   const uint64_t console_cursor = scene.ConsoleRef().LatestCursor();
-  play.Play(*project, map);
+  play.Play(*project, map, start_paused);
   if (!play.IsBusy()) {
     ToolResult result =
         Fail("play could not start; see the console for the reason");
@@ -211,6 +213,7 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   RememberMap(scene, map);
   return Ok({{"state", StateName(play.GetState())},
              {"map", map},
+             {"paused", start_paused},
              {"target", target},
              {"executable", executable.string()},
              {"console_cursor", console_cursor}});
@@ -252,7 +255,9 @@ ToolResult PlayStatus(EditorScene& scene, const json&) {
         const json status = json::parse(*text, nullptr, false);
         if (!status.is_discarded()) {
           for (const char* key :
-               {"frames", "fps", "map_loading", "script_frame", "headless"}) {
+               {"frames", "sim_frames", "sim_time", "fps", "map_loading",
+                "paused", "script_frame", "headless", "window_width",
+                "window_height", "held_keys", "held_mouse", "cursor"}) {
             if (status.contains(key)) result[key] = status[key];
           }
         }
@@ -868,31 +873,31 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
 // ------------------------------------------------------- play_input/artifact
 
 bool ValidateLiveInputLine(const std::string& line, std::string* error) {
-  if (line.find('\n') != std::string::npos ||
-      line.find('\r') != std::string::npos ||
-      line.find('\0') != std::string::npos) {
-    *error = "input lines must be single-line commands";
-    return false;
+  return InputScript::ValidateLiveCommand(line, /*allow_control=*/false, error);
+}
+
+ToolResult PlayPause(EditorScene& scene, const json&) {
+  auto project = scene.GetProject();
+  if (!project) return Fail("no project is open");
+  if (!scene.PlayRef().IsRunning()) {
+    return Fail("no Play session is running; call play_start first");
   }
-  const auto first = line.find_first_not_of(" \t");
-  if (first == std::string::npos) {
-    *error = "input lines must not be empty";
-    return false;
+  if (!scene.PlayRef().WriteInput("pause")) {
+    return Fail("could not write to the game process; is it still running?");
   }
-  std::istringstream words(line);
-  std::string command;
-  words >> command;
-  static const char* kAllowed[] = {"press", "release", "tap", "mouse",
-                                   "look",  "hold",    "wait"};
-  if (std::find(std::begin(kAllowed), std::end(kAllowed), command) ==
-      std::end(kAllowed)) {
-    *error = "input command \"" + command +
-             "\" is not allowed; use press, release, tap, mouse, look, hold "
-             "or wait";
-    return false;
+  return Ok({{"paused", true}});
+}
+
+ToolResult PlayResume(EditorScene& scene, const json&) {
+  auto project = scene.GetProject();
+  if (!project) return Fail("no project is open");
+  if (!scene.PlayRef().IsRunning()) {
+    return Fail("no Play session is running; call play_start first");
   }
-  InputScript probe;
-  return probe.LoadFromString("0 " + line + "\n", error);
+  if (!scene.PlayRef().WriteInput("resume")) {
+    return Fail("could not write to the game process; is it still running?");
+  }
+  return Ok({{"paused", false}});
 }
 
 ToolResult PlayInput(EditorScene& scene, const json& args) {
@@ -922,7 +927,7 @@ ToolResult PlayInput(EditorScene& scene, const json& args) {
   return Ok({{"sent", lines.size()}});
 }
 
-enum class ArtifactKind { kDump, kCapture, kRecord };
+enum class ArtifactKind { kDump, kCapture, kRecord, kStep };
 
 struct PlayArtifactJob {
   EditorScene* scene = nullptr;
@@ -930,6 +935,7 @@ struct PlayArtifactJob {
   rpc::ToolDone done;
   ArtifactKind kind = ArtifactKind::kDump;
   fs::path file;
+  fs::path cleanup_file;
   std::string relative;
   std::chrono::steady_clock::time_point deadline;
   uint32_t record_frames = 0;
@@ -953,7 +959,32 @@ void FinishPlayArtifact(std::unique_ptr<PlayArtifactJob> job,
   if (alive) result["absolute_path"] = job->file.string();
   std::string error = forced_error;
   if (!alive) error = "editor shutting down";
-  if (error.empty() && job->kind == ArtifactKind::kDump) {
+  if (error.empty() && job->kind == ArtifactKind::kStep) {
+    const auto text = os::ReadText(job->file);
+    if (!text) {
+      error = "could not read the step response";
+    } else {
+      const json document = json::parse(*text, nullptr, false);
+      if (document.is_discarded() || !document.is_object()) {
+        error = "the step response is not valid JSON";
+      } else {
+        result = document;
+        if (result.contains("capture") && result.at("capture").is_object()) {
+          const auto& cap = result.at("capture");
+          if (cap.contains("path")) result["path"] = cap.at("path");
+          if (cap.contains("absolute_path")) {
+            result["absolute_path"] = cap.at("absolute_path");
+          }
+          if (cap.contains("bytes")) result["bytes"] = cap.at("bytes");
+          if (cap.contains("width")) result["width"] = cap.at("width");
+          if (cap.contains("height")) result["height"] = cap.at("height");
+        }
+      }
+    }
+    std::error_code ec;
+    if (!job->file.empty()) fs::remove(job->file, ec);
+    if (!job->cleanup_file.empty()) fs::remove(job->cleanup_file, ec);
+  } else if (error.empty() && job->kind == ArtifactKind::kDump) {
     const auto text = os::ReadText(job->file);
     if (!text) {
       error = "could not read the dump";
@@ -982,6 +1013,11 @@ void FinishPlayArtifact(std::unique_ptr<PlayArtifactJob> job,
         result["height"] = job->record_height;
       }
     }
+  }
+  if (job->kind == ArtifactKind::kStep) {
+    std::error_code ec;
+    if (!job->file.empty()) fs::remove(job->file, ec);
+    if (!job->cleanup_file.empty()) fs::remove(job->cleanup_file, ec);
   }
   const bool ok = error.empty();
   result["ok"] = ok;
@@ -1078,18 +1114,38 @@ void PlayDumpTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
   }
 }
 
-void PlayCaptureTool(EditorScene& scene, const json&, rpc::ToolDone done) {
+void PlayCaptureTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
   if (!scene.PlayRef().IsRunning()) {
     done(Fail("no Play session is running; call play_start first"));
     return;
   }
   if (ActiveArtifact()) {
-    done(Fail("a play_dump or play_capture is already waiting"));
+    done(Fail("a play_dump, play_capture, play_record or play_step is already "
+              "waiting"));
     return;
   }
   auto project = scene.GetProject();
   if (!project) {
     done(Fail("no project is open"));
+    return;
+  }
+  uint32_t width = 0;
+  uint32_t height = 0;
+  if (args.contains("width") && !args.at("width").is_null()) {
+    if (!ParseUint(args.at("width"), &width) || (width != 0 && (width < 64 || width > 3840))) {
+      done(Fail("\"width\" must be 0 or an integer between 64 and 3840"));
+      return;
+    }
+  }
+  if (args.contains("height") && !args.at("height").is_null()) {
+    if (!ParseUint(args.at("height"), &height) || (height != 0 && (height < 64 || height > 2160))) {
+      done(Fail("\"height\" must be 0 or an integer between 64 and 2160"));
+      return;
+    }
+  }
+  if ((width == 0) != (height == 0)) {
+    done(Fail("provide both \"width\" and \"height\", or omit both for native "
+              "resolution"));
     return;
   }
   std::string cache_error;
@@ -1105,13 +1161,208 @@ void PlayCaptureTool(EditorScene& scene, const json&, rpc::ToolDone done) {
   }
   const std::string relative =
       ".mercury/tmp/play_capture_" + ArtifactStamp() + ".png";
-  if (!scene.PlayRef().WriteInput("capture " + relative)) {
+  std::string command = "capture " + relative;
+  if (width > 0 && height > 0) {
+    command += " " + std::to_string(width) + " " + std::to_string(height);
+  }
+  if (!scene.PlayRef().WriteInput(command)) {
     done(Fail("could not write to the game process; is it still running?"));
     return;
   }
   if (!StartPlayArtifact(scene, ArtifactKind::kCapture, relative, done)) {
     done(Fail("could not start the capture"));
   }
+}
+
+void PlayStepTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
+  if (!scene.PlayRef().IsRunning()) {
+    done(Fail("no Play session is running; call play_start first"));
+    return;
+  }
+  if (ActiveArtifact()) {
+    done(Fail("a play_dump, play_capture, play_record or play_step is already "
+              "waiting"));
+    return;
+  }
+  auto project = scene.GetProject();
+  if (!project) {
+    done(Fail("no project is open"));
+    return;
+  }
+
+  std::vector<std::string> inputs;
+  if (args.contains("inputs") && !args.at("inputs").is_null()) {
+    if (!args.at("inputs").is_array()) {
+      done(Fail("\"inputs\" must be an array of live input command strings"));
+      return;
+    }
+    for (const json& value : args.at("inputs")) {
+      if (!value.is_string()) {
+        done(Fail("\"inputs\" must contain only strings"));
+        return;
+      }
+      const std::string line = value.get<std::string>();
+      std::string err;
+      if (!ValidateLiveInputLine(line, &err)) {
+        done(Fail(err));
+        return;
+      }
+      inputs.push_back(line);
+    }
+  }
+
+  uint32_t fixed_fps = 60;
+  if (args.contains("fixed_fps") && !args.at("fixed_fps").is_null()) {
+    if (!ParseUint(args.at("fixed_fps"), &fixed_fps) || fixed_fps < 10 ||
+        fixed_fps > 240) {
+      done(Fail("\"fixed_fps\" must be an integer between 10 and 240"));
+      return;
+    }
+  }
+
+  uint32_t frames = 1;
+  if (args.contains("frames") && !args.at("frames").is_null()) {
+    if (!ParseUint(args.at("frames"), &frames) || frames > 1800) {
+      done(Fail("\"frames\" must be an integer between 0 and 1800"));
+      return;
+    }
+  } else if (args.contains("duration") && !args.at("duration").is_null()) {
+    if (!args.at("duration").is_number()) {
+      done(Fail("\"duration\" must be a number in seconds (0 to 30)"));
+      return;
+    }
+    const double duration = args.at("duration").get<double>();
+    if (!std::isfinite(duration) || duration < 0.0 || duration > 30.0) {
+      done(Fail("\"duration\" must be between 0 and 30 seconds"));
+      return;
+    }
+    frames = duration == 0.0
+                 ? 0u
+                 : static_cast<uint32_t>(std::clamp<long>(
+                       std::lround(duration * static_cast<double>(fixed_fps)),
+                       1, 1800));
+  }
+
+  std::string err;
+  bool spread_look = true;
+  bool wait_map = true;
+  bool pause_after = true;
+  bool capture = true;
+  if (!OptionalBool(args, "spread_look", true, &spread_look, &err) ||
+      !OptionalBool(args, "wait_map", true, &wait_map, &err) ||
+      !OptionalBool(args, "pause_after", true, &pause_after, &err) ||
+      !OptionalBool(args, "capture", true, &capture, &err)) {
+    done(Fail(err));
+    return;
+  }
+
+  uint32_t width = 0;
+  uint32_t height = 0;
+  const bool has_w = args.contains("width") && !args.at("width").is_null();
+  const bool has_h = args.contains("height") && !args.at("height").is_null();
+  if (has_w) {
+    if (!ParseUint(args.at("width"), &width) ||
+        (width != 0 && (width < 64 || width > 3840))) {
+      done(Fail("\"width\" must be 0 or an integer between 64 and 3840"));
+      return;
+    }
+  }
+  if (has_h) {
+    if (!ParseUint(args.at("height"), &height) ||
+        (height != 0 && (height < 64 || height > 2160))) {
+      done(Fail("\"height\" must be 0 or an integer between 64 and 2160"));
+      return;
+    }
+  }
+  if (has_w != has_h) {
+    done(Fail("provide both \"width\" and \"height\", or omit both"));
+    return;
+  }
+  if (capture && !has_w && !has_h) {
+    // Default to a compact 640x360 capture for fast VLM inspection; pass
+    // width: 0, height: 0 to capture at full native window resolution.
+    width = 640;
+    height = 360;
+  }
+
+  bool want_dump = false;
+  std::vector<std::string> dump_nodes;
+  if (args.contains("nodes") && !args.at("nodes").is_null()) {
+    if (!args.at("nodes").is_array()) {
+      done(Fail("\"nodes\" must be an array of node paths"));
+      return;
+    }
+    want_dump = true;
+    for (const json& value : args.at("nodes")) {
+      if (!value.is_string()) {
+        done(Fail("\"nodes\" must contain only node paths"));
+        return;
+      }
+      const std::string path = value.get<std::string>();
+      if (path == "*") {
+        dump_nodes.clear();
+        break;
+      }
+      dump_nodes.push_back(path);
+    }
+  }
+
+  std::string cache_error;
+  const fs::path cache = project->EnsureCacheDir(&cache_error);
+  if (cache.empty()) {
+    done(Fail("Project cache: " + cache_error));
+    return;
+  }
+  const fs::path tmp = os::EnsureProjectCacheSubdir(cache, "tmp", &cache_error);
+  if (tmp.empty()) {
+    done(Fail("Project cache tmp: " + cache_error));
+    return;
+  }
+
+  const std::string stamp = ArtifactStamp();
+  const std::string req_rel = ".mercury/tmp/play_step_" + stamp + "_req.json";
+  const std::string res_rel = ".mercury/tmp/play_step_" + stamp + "_res.json";
+  const std::string cap_rel =
+      capture ? (".mercury/tmp/play_step_" + stamp + ".png") : std::string{};
+
+  json req_doc = {
+      {"inputs", inputs},
+      {"frames", frames},
+      {"fixed_fps", fixed_fps},
+      {"spread_look", spread_look},
+      {"wait_map", wait_map},
+      {"pause_after", pause_after},
+      {"capture_path", cap_rel},
+      {"capture_width", width},
+      {"capture_height", height},
+      {"want_dump", want_dump},
+      {"dump_nodes", dump_nodes},
+      {"response_path", res_rel},
+  };
+  const fs::path req_abs = project->GetRoot() / req_rel;
+  if (!os::WriteFileAtomic(req_abs, req_doc.dump() + "\n")) {
+    done(Fail("could not write play_step request file"));
+    return;
+  }
+
+  if (!scene.PlayRef().WriteInput("step_req " + req_rel)) {
+    std::error_code ec;
+    fs::remove(req_abs, ec);
+    done(Fail("could not write to the game process; is it still running?"));
+    return;
+  }
+
+  const int64_t step_secs = static_cast<int64_t>(
+      std::ceil(static_cast<double>(frames) / static_cast<double>(fixed_fps)));
+  const auto timeout =
+      std::chrono::seconds(std::max<int64_t>(20, step_secs * 3 + 15));
+  if (!StartPlayArtifact(scene, ArtifactKind::kStep, res_rel, done, timeout)) {
+    std::error_code ec;
+    fs::remove(req_abs, ec);
+    done(Fail("could not start play_step"));
+    return;
+  }
+  ActiveArtifact()->cleanup_file = req_abs;
 }
 
 void PlayRecordTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
@@ -1322,7 +1573,9 @@ void TickPlayArtifacts() {
             ? "the game exited before writing the dump"
             : (kind == ArtifactKind::kRecord
                    ? "the game exited before finishing the recording"
-                   : "the game exited before capturing a frame"));
+                   : (kind == ArtifactKind::kStep
+                          ? "the game exited before finishing the step"
+                          : "the game exited before capturing a frame")));
     return;
   }
   if (std::chrono::steady_clock::now() >= slot->deadline) {
@@ -1334,7 +1587,9 @@ void TickPlayArtifacts() {
             ? "timed out waiting for the game to write the dump"
             : (kind == ArtifactKind::kRecord
                    ? "timed out waiting for the game to finish recording"
-                   : "timed out waiting for the game to capture a frame"));
+                   : (kind == ArtifactKind::kStep
+                          ? "timed out waiting for the game to finish the step"
+                          : "timed out waiting for the game to capture a frame")));
   }
 }
 
@@ -1345,6 +1600,9 @@ MERCURY_RPC_TOOL("play_stop", kExec, &PlayStop);
 MERCURY_RPC_TOOL("play_status", kRead, &PlayStatus);
 MERCURY_RPC_TOOL("play_logs", kRead, &PlayLogs);
 MERCURY_RPC_TOOL("play_input", kExec, &PlayInput);
+MERCURY_RPC_TOOL("play_pause", kExec, &PlayPause);
+MERCURY_RPC_TOOL("play_resume", kExec, &PlayResume);
+MERCURY_RPC_TOOL_ASYNC("play_step", kExec, &PlayStepTool);
 MERCURY_RPC_TOOL_ASYNC("play_dump", kExec, &PlayDumpTool);
 MERCURY_RPC_TOOL_ASYNC("play_capture", kExec, &PlayCaptureTool);
 MERCURY_RPC_TOOL_ASYNC("play_record", kExec, &PlayRecordTool);

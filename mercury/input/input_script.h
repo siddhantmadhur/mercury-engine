@@ -49,6 +49,8 @@
 #include <string>
 #include <vector>
 
+#include "glm/vec2.hpp"
+
 struct GLFWwindow;
 
 namespace Mercury {
@@ -71,6 +73,9 @@ class InputScript {
 
   struct Hooks {
     std::function<void(const std::string& file)> capture;
+    std::function<void(const std::string& file, uint32_t width,
+                       uint32_t height)>
+        capture_sized;
     std::function<void(const std::string& file, uint64_t max_frames,
                        uint32_t width, uint32_t height, uint32_t fps)>
         record_start;
@@ -84,6 +89,11 @@ class InputScript {
     // True while a map is loading in the background. "wait map" blocks on
     // this; the host also freezes script frames while it is true.
     std::function<bool()> map_loading;
+    // Live pause/resume and atomic step requests (RPC play_pause/resume/step).
+    std::function<void(bool paused)> set_paused;
+    std::function<void(const std::string& req_file)> step_req;
+    // Window dimensions in logical pixels (for normalized `move 0.5n 0.5n`).
+    std::function<glm::vec2()> window_size;
   };
 
   // Runs every step due on `frame`. Call once per frame after polling
@@ -99,6 +109,17 @@ class InputScript {
                      const Hooks& hooks, std::string* error);
   void ApplyLiveFrame(uint64_t frame, InputManager& input, GLFWwindow* window,
                       const Hooks& hooks);
+
+  // Validates one live input command line (without a frame number).
+  // When `allow_control` is false, only input commands (press, release, tap,
+  // hold, mouse, move, click, look, scroll, type, pad, release_all, wait) are
+  // accepted; internal host commands (capture, record, dump, pause, resume,
+  // step_req, quit) are rejected.
+  static bool ValidateLiveCommand(const std::string& line, bool allow_control,
+                                  std::string* error);
+
+  // Extracts `look <dx> <dy>` deltas if `line` is a look command.
+  static bool ParseLookCommand(const std::string& line, float* dx, float* dy);
 
   bool IsEmpty() const { return steps_.empty(); }
   // True while a script or live "wait map" has not seen the map load yet.
@@ -116,6 +137,10 @@ class InputScript {
   size_t next_ = 0;
   std::vector<std::pair<int, uint64_t>>
       timed_releases_;  // tap/hold: key, frame
+  std::vector<std::pair<int, uint64_t>>
+      timed_mouse_releases_;  // click: glfw button, frame
+  std::vector<std::pair<int, uint64_t>>
+      timed_pad_releases_;  // pad tap: glfw gamepad button, frame
   bool wait_map_ = false;
   bool live_wait_map_ = false;
   std::vector<std::string> live_lines_;  // queued behind a live "wait map"

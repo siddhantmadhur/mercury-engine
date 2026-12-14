@@ -85,9 +85,10 @@ fs::path PlaySession::SchemaPath(const Project& project) {
   return cache / "scripts.mschema";
 }
 
-void PlaySession::Play(const Project& project,
-                       const std::string& map_res_path) {
+void PlaySession::Play(const Project& project, const std::string& map_res_path,
+                       bool start_paused) {
   map_ = map_res_path;
+  start_paused_ = start_paused;
   Begin(project, true);
 }
 
@@ -304,6 +305,9 @@ bool PlaySession::StartGame() {
   std::vector<std::string> environment;
   // Lets the RPC play_input tool write commands to the game's stdin.
   environment.emplace_back("MERCURY_INPUT_STDIN=1");
+  if (start_paused_) {
+    environment.emplace_back("MERCURY_START_PAUSED=1");
+  }
   // The game's liveness snapshot for play_status.
   std::string cache_err;
   const fs::path cache = os::EnsureProjectCacheDir(project_root_, &cache_err);

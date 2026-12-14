@@ -12,8 +12,8 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 45 {
-		t.Fatalf("expected 45 tools, got %d", len(tools))
+	if len(tools) != 48 {
+		t.Fatalf("expected 48 tools, got %d", len(tools))
 	}
 
 	seen := make(map[string]bool)
@@ -69,6 +69,7 @@ func TestModesAndTimeouts(t *testing.T) {
 		"package_project", "scaffold_script", "create_or_update_asset", "manage_input_actions",
 		"manage_maps_and_settings", "wire_event_callback", "create_prefab_from_node",
 		"inspect_or_edit_animator", "play_start", "play_stop", "play_input",
+		"play_pause", "play_resume", "play_step",
 		"play_dump", "play_capture", "play_record", "inspect_runtime_entity",
 		"test_gameplay", "profile_simulation_frame", "bake_light_probes",
 	}
@@ -86,6 +87,7 @@ func TestModesAndTimeouts(t *testing.T) {
 		"capture_viewport":         60,
 		"preview_ui_document":      60,
 		"render_asset_preview":     60,
+		"play_step":                60,
 		"play_record":              120,
 		"bake_light_probes":        120,
 		"build_scripts":            300,

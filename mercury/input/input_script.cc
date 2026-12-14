@@ -50,6 +50,107 @@ bool ParseFiniteFloat(std::string_view text, float* out) {
   return true;
 }
 
+bool ParseCoord(std::string_view text, float* out_val, bool* out_norm) {
+  if (text.empty()) return false;
+  bool norm = false;
+  if (text.back() == 'n' || text.back() == 'N') {
+    norm = true;
+    text.remove_suffix(1);
+  }
+  float value = 0.0f;
+  if (!ParseFiniteFloat(text, &value)) return false;
+  if (out_val) *out_val = value;
+  if (out_norm) *out_norm = norm;
+  return true;
+}
+
+bool ParseMouseButtonName(std::string_view name, int* out_btn) {
+  if (name == "left") {
+    if (out_btn) *out_btn = GLFW_MOUSE_BUTTON_LEFT;
+    return true;
+  }
+  if (name == "right") {
+    if (out_btn) *out_btn = GLFW_MOUSE_BUTTON_RIGHT;
+    return true;
+  }
+  if (name == "middle") {
+    if (out_btn) *out_btn = GLFW_MOUSE_BUTTON_MIDDLE;
+    return true;
+  }
+  return false;
+}
+
+std::vector<char32_t> DecodeUtf8(std::string_view text) {
+  std::vector<char32_t> out;
+  size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      out.push_back(c);
+      i += 1;
+    } else if ((c & 0xE0) == 0xC0 && i + 1 < text.size()) {
+      char32_t cp = ((c & 0x1Fu) << 6) |
+                    (static_cast<unsigned char>(text[i + 1]) & 0x3Fu);
+      out.push_back(cp);
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < text.size()) {
+      char32_t cp = ((c & 0x0Fu) << 12) |
+                    ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) |
+                    (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+      out.push_back(cp);
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < text.size()) {
+      char32_t cp = ((c & 0x07u) << 18) |
+                    ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 12) |
+                    ((static_cast<unsigned char>(text[i + 2]) & 0x3Fu) << 6) |
+                    (static_cast<unsigned char>(text[i + 3]) & 0x3Fu);
+      out.push_back(cp);
+      i += 4;
+    } else {
+      i += 1;
+    }
+  }
+  return out;
+}
+
+bool ValidatePadArgs(const std::vector<std::string>& args, std::string* error) {
+  if (args.empty()) {
+    if (error) *error = "pad needs button, axis or reset";
+    return false;
+  }
+  if (args[0] == "reset") {
+    if (args.size() != 1) {
+      if (error) *error = "pad reset takes no extra arguments";
+      return false;
+    }
+    return true;
+  }
+  if (args[0] == "button") {
+    if (args.size() != 3 || InputManager::GamepadButtonFromName(args[1]) < 0 ||
+        (args[2] != "down" && args[2] != "up" && args[2] != "tap")) {
+      if (error) {
+        *error =
+            "pad button needs <a|b|x|y|lb|rb|back|start|guide|lstick|rstick|"
+            "up|right|down|left> <down|up|tap>";
+      }
+      return false;
+    }
+    return true;
+  }
+  if (args[0] == "axis") {
+    if (args.size() != 3 || InputManager::GamepadAxisFromName(args[1]) < 0 ||
+        !ParseFiniteFloat(args[2], nullptr)) {
+      if (error) {
+        *error = "pad axis needs <lx|ly|rx|ry|lt|rt> <float>";
+      }
+      return false;
+    }
+    return true;
+  }
+  if (error) *error = "pad needs button, axis or reset";
+  return false;
+}
+
 bool ValidateRecordArgs(const std::vector<std::string>& args,
                         std::string* error) {
   if (args.empty()) {
@@ -124,8 +225,11 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   for (std::string arg; arg_stream >> arg;) args.push_back(std::move(arg));
 
   static constexpr const char* kCommands[] = {
-      "press", "release", "tap",    "mouse", "look", "hold",
-      "wait",  "capture", "record", "dump",  "log",  "quit"};
+      "press",       "release", "tap",      "mouse",   "move",
+      "click",       "look",    "scroll",   "type",    "pad",
+      "release_all", "hold",    "wait",     "capture", "record",
+      "dump",        "pause",   "resume",   "step_req","log",
+      "quit"};
   if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
       std::end(kCommands)) {
     if (error) {
@@ -135,6 +239,27 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   }
   if (command == "dump" && args.empty()) {
     if (error) *error = "dump needs a file path";
+    return false;
+  }
+  if (command == "capture") {
+    if (args.size() != 1 && args.size() != 3) {
+      if (error) *error = "capture expects <file.png> [width height]";
+      return false;
+    }
+    if (args.size() == 3 && (!ParsePositiveU64(args[1], nullptr) ||
+                             !ParsePositiveU64(args[2], nullptr))) {
+      if (error) *error = "capture width and height must be positive";
+      return false;
+    }
+  }
+  if (command == "step_req" && args.size() != 1) {
+    if (error) *error = "step_req needs a request JSON file path";
+    return false;
+  }
+  if ((command == "pause" || command == "resume" ||
+       command == "release_all") &&
+      !args.empty()) {
+    if (error) *error = command + " takes no arguments";
     return false;
   }
   if ((command == "press" || command == "release" || command == "tap") &&
@@ -152,16 +277,51 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
     return false;
   }
   if (command == "mouse" &&
-      (args.size() != 2 ||
-       (args[0] != "left" && args[0] != "right" && args[0] != "middle") ||
+      (args.size() != 2 || !ParseMouseButtonName(args[0], nullptr) ||
        (args[1] != "down" && args[1] != "up"))) {
     if (error) *error = "mouse needs <left|right|middle> <down|up>";
     return false;
+  }
+  if (command == "move" &&
+      (args.size() != 2 || !ParseCoord(args[0], nullptr, nullptr) ||
+       !ParseCoord(args[1], nullptr, nullptr))) {
+    if (error) {
+      *error = "move needs <x> <y> (pixels or 0..1 normalized with 'n' suffix)";
+    }
+    return false;
+  }
+  if (command == "click") {
+    if (args.size() != 1 && args.size() != 3) {
+      if (error) *error = "click needs <left|right|middle> [x y]";
+      return false;
+    }
+    if (!ParseMouseButtonName(args[0], nullptr)) {
+      if (error) *error = "click needs <left|right|middle> [x y]";
+      return false;
+    }
+    if (args.size() == 3 && (!ParseCoord(args[1], nullptr, nullptr) ||
+                             !ParseCoord(args[2], nullptr, nullptr))) {
+      if (error) *error = "click coordinates must be finite numbers";
+      return false;
+    }
   }
   if (command == "look" &&
       (args.size() != 2 || !ParseFiniteFloat(args[0], nullptr) ||
        !ParseFiniteFloat(args[1], nullptr))) {
     if (error) *error = "look needs two finite numbers";
+    return false;
+  }
+  if (command == "scroll" &&
+      (args.size() != 2 || !ParseFiniteFloat(args[0], nullptr) ||
+       !ParseFiniteFloat(args[1], nullptr))) {
+    if (error) *error = "scroll needs two finite numbers";
+    return false;
+  }
+  if (command == "type" && rest.empty()) {
+    if (error) *error = "type needs non-empty text";
+    return false;
+  }
+  if (command == "pad" && !ValidatePadArgs(args, error)) {
     return false;
   }
   if (command == "wait" && (args.size() != 1 || args[0] != "map")) {
@@ -230,6 +390,24 @@ void InputScript::ReleaseDue(uint64_t frame, InputManager& input,
     input.HandleKeyCallback(window, it->first, 0, GLFW_RELEASE, 0);
     it = timed_releases_.erase(it);
   }
+  for (auto it = timed_mouse_releases_.begin();
+       it != timed_mouse_releases_.end();) {
+    if (it->second > frame) {
+      ++it;
+      continue;
+    }
+    input.HandleMouseButtonCallback(window, it->first, GLFW_RELEASE, 0);
+    it = timed_mouse_releases_.erase(it);
+  }
+  for (auto it = timed_pad_releases_.begin();
+       it != timed_pad_releases_.end();) {
+    if (it->second > frame) {
+      ++it;
+      continue;
+    }
+    input.SetVirtualGamepadButton(it->first, false);
+    it = timed_pad_releases_.erase(it);
+  }
 }
 
 void InputScript::ApplyCommand(const std::string& command,
@@ -257,18 +435,100 @@ void InputScript::ApplyCommand(const std::string& command,
     timed_releases_.push_back({key, frame + frames});
   } else if (command == "mouse" && args.size() == 2) {
     int button = GLFW_MOUSE_BUTTON_LEFT;
-    if (args[0] == "right") button = GLFW_MOUSE_BUTTON_RIGHT;
-    if (args[0] == "middle") button = GLFW_MOUSE_BUTTON_MIDDLE;
-    input.HandleMouseButtonCallback(
-        window, button, args[1] == "up" ? GLFW_RELEASE : GLFW_PRESS, 0);
+    if (ParseMouseButtonName(args[0], &button)) {
+      input.HandleMouseButtonCallback(
+          window, button, args[1] == "up" ? GLFW_RELEASE : GLFW_PRESS, 0);
+    }
+  } else if (command == "move" && args.size() == 2) {
+    float x = 0.0f, y = 0.0f;
+    bool nx = false, ny = false;
+    if (ParseCoord(args[0], &x, &nx) && ParseCoord(args[1], &y, &ny)) {
+      const glm::vec2 win =
+          hooks.window_size ? hooks.window_size() : glm::vec2(1280.0f, 720.0f);
+      if (nx) x *= win.x;
+      if (ny) y *= win.y;
+      input.HandleCursorEnterCallback(window, 1);
+      input.HandleCursorCallback(window, x, y);
+    }
+  } else if (command == "click" && (args.size() == 1 || args.size() == 3)) {
+    int button = GLFW_MOUSE_BUTTON_LEFT;
+    if (ParseMouseButtonName(args[0], &button)) {
+      if (args.size() == 3) {
+        float x = 0.0f, y = 0.0f;
+        bool nx = false, ny = false;
+        if (ParseCoord(args[1], &x, &nx) && ParseCoord(args[2], &y, &ny)) {
+          const glm::vec2 win = hooks.window_size ? hooks.window_size()
+                                                  : glm::vec2(1280.0f, 720.0f);
+          if (nx) x *= win.x;
+          if (ny) y *= win.y;
+          input.HandleCursorEnterCallback(window, 1);
+          input.HandleCursorCallback(window, x, y);
+        }
+      }
+      input.HandleMouseButtonCallback(window, button, GLFW_PRESS, 0);
+      timed_mouse_releases_.push_back({button, frame + 1});
+    }
   } else if (command == "look" && args.size() == 2) {
     float dx = 0.0f;
     float dy = 0.0f;
     if (ParseFiniteFloat(args[0], &dx) && ParseFiniteFloat(args[1], &dy)) {
       input.AddFrameCursorDelta(glm::vec2(dx, dy));
     }
-  } else if (command == "capture") {
-    if (hooks.capture) hooks.capture(rest);
+  } else if (command == "scroll" && args.size() == 2) {
+    float dx = 0.0f, dy = 0.0f;
+    if (ParseFiniteFloat(args[0], &dx) && ParseFiniteFloat(args[1], &dy)) {
+      input.HandleScrollCallback(window, dx, dy);
+    }
+  } else if (command == "type" && !rest.empty()) {
+    for (char32_t cp : DecodeUtf8(rest)) {
+      input.HandleCharCallback(window, static_cast<unsigned int>(cp));
+    }
+  } else if (command == "pad" && !args.empty()) {
+    if (args[0] == "reset") {
+      timed_pad_releases_.clear();
+      input.ResetVirtualGamepad();
+    } else if (args[0] == "button" && args.size() == 3) {
+      const int btn = InputManager::GamepadButtonFromName(args[1]);
+      if (btn >= 0) {
+        if (args[2] == "down") {
+          input.SetVirtualGamepadButton(btn, true);
+        } else if (args[2] == "up") {
+          input.SetVirtualGamepadButton(btn, false);
+        } else if (args[2] == "tap") {
+          input.SetVirtualGamepadButton(btn, true);
+          timed_pad_releases_.push_back({btn, frame + 1});
+        }
+      }
+    } else if (args[0] == "axis" && args.size() == 3) {
+      const int axis = InputManager::GamepadAxisFromName(args[1]);
+      float val = 0.0f;
+      if (axis >= 0 && ParseFiniteFloat(args[2], &val)) {
+        input.SetVirtualGamepadAxis(axis, val);
+      }
+    }
+  } else if (command == "release_all") {
+    timed_releases_.clear();
+    timed_mouse_releases_.clear();
+    timed_pad_releases_.clear();
+    input.ReleaseAllInputs(window);
+  } else if (command == "pause") {
+    if (hooks.set_paused) hooks.set_paused(true);
+  } else if (command == "resume") {
+    if (hooks.set_paused) hooks.set_paused(false);
+  } else if (command == "step_req" && args.size() == 1) {
+    if (hooks.step_req) hooks.step_req(args[0]);
+  } else if (command == "capture" && !args.empty()) {
+    uint64_t w = 0, h = 0;
+    if (args.size() == 3) {
+      ParsePositiveU64(args[1], &w);
+      ParsePositiveU64(args[2], &h);
+    }
+    if (hooks.capture_sized) {
+      hooks.capture_sized(args[0], static_cast<uint32_t>(w),
+                          static_cast<uint32_t>(h));
+    } else if (hooks.capture) {
+      hooks.capture(args[0]);
+    }
   } else if (command == "record") {
     if (args.empty()) return;
     if (args[0] == "stop") {
@@ -367,6 +627,57 @@ void InputScript::Apply(uint64_t frame, InputManager& input, GLFWwindow* window,
     ApplyCommand(step.command, step.args, step.rest, frame, input, window,
                  hooks);
   }
+}
+
+bool InputScript::ValidateLiveCommand(const std::string& line,
+                                      bool allow_control, std::string* error) {
+  if (line.find('\n') != std::string::npos ||
+      line.find('\r') != std::string::npos ||
+      line.find('\0') != std::string::npos) {
+    if (error) *error = "input lines must be single-line commands";
+    return false;
+  }
+  const auto first = line.find_first_not_of(" \t");
+  if (first == std::string::npos) {
+    if (error) *error = "input lines must not be empty";
+    return false;
+  }
+  std::istringstream words(line);
+  std::string command;
+  words >> command;
+  if (!allow_control) {
+    static constexpr const char* kInputOnly[] = {
+        "press", "release", "tap",    "hold",        "mouse", "move",
+        "click", "look",    "scroll", "type",        "pad",   "release_all",
+        "wait"};
+    if (std::find(std::begin(kInputOnly), std::end(kInputOnly), command) ==
+        std::end(kInputOnly)) {
+      if (error) {
+        *error = "input command \"" + command +
+                 "\" is not allowed; use press, release, tap, hold, mouse, "
+                 "move, click, look, scroll, type, pad, release_all or wait";
+      }
+      return false;
+    }
+  }
+  std::string rest;
+  std::vector<std::string> args;
+  return ParseAndValidateCommand(words, true, command, args, rest, error);
+}
+
+bool InputScript::ParseLookCommand(const std::string& line, float* dx,
+                                   float* dy) {
+  std::istringstream words(line);
+  std::string command;
+  words >> command;
+  if (command != "look") return false;
+  std::string sx, sy, extra;
+  if (!(words >> sx >> sy) || (words >> extra)) return false;
+  float x = 0.0f, y = 0.0f;
+  if (!ParseFiniteFloat(sx, &x) || !ParseFiniteFloat(sy, &y)) return false;
+  if (dx) *dx = x;
+  if (dy) *dy = y;
+  return true;
 }
 
 bool InputScript::ApplyLiveLine(const std::string& line, uint64_t frame,

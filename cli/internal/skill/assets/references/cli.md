@@ -86,12 +86,15 @@ Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI 
 | Command | Purpose |
 |---|---|
 | `mercury editor capture -o shot.png [--detail low\|medium\|high\|max]` | Capture editor viewport (default `low` = 672×378; use higher detail only for small text) |
-| `mercury editor play start [--save]` | Start Play in a separate process |
-| `mercury editor play status` | Check `frames`, `fps`, `map_loading` (use this to distinguish idle from hung) |
+| `mercury editor play start [--save] [--paused]` | Start Play in a separate process (pass `--paused` to freeze after frame 1 for step-by-step control) |
+| `mercury editor play status` | Check `frames`, `sim_frames`, `sim_time`, `fps`, `paused`, `held_keys`, `cursor`, `map_loading` |
 | `mercury editor play logs [--follow]` | Read game stdout/stderr (silent while a healthy game is idle) |
-| `mercury editor play input "<cmd>"` | Send input command (`press`, `release`, `tap`, `hold`, `mouse`, `look`, `wait map`) |
+| `mercury editor play pause` / `resume` | Freeze or unfreeze the running simulation clock without stopping rendering/captures |
+| `mercury editor play step [--duration S \| --frames N] [--input "..."] [--node Path] [-o frame.png]` | Atomic live agent turn: apply inputs, step deterministically at `--fixed-fps 60`, auto-pause, and return screenshot + telemetry + optional state dump |
+| `mercury editor play control` | Persistent JSON-lines live control loop over stdin/stdout (single warm gRPC connection) |
+| `mercury editor play input "<cmd>"` | Send live input (`press`, `release`, `tap`, `hold`, `mouse`, `move`, `click`, `look`, `scroll`, `type`, `pad`, `release_all`, `wait map`) |
 | `mercury editor play dump` | Dump live world transforms, rigidbodies, reflected script fields, and UI text |
-| `mercury editor play capture -o frame.png` | Capture next Play frame as PNG |
+| `mercury editor play capture [--width W --height H] -o frame.png` | Capture next Play frame as PNG (optional GPU resize) |
 | `mercury editor play record ...` | Record a 30 fps H.264 MP4 gameplay clip via `ffmpeg` |
 | `mercury editor play stop` | Stop the running Play session |
 | `mercury editor play inspect --frames N` | Run headlessly for 1–3600 frames with optional input script & dumps |

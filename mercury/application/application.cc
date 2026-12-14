@@ -31,6 +31,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <nlohmann/json.hpp>
+#include <thread>
 
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
@@ -213,9 +215,8 @@ void Application::StepFrame() {
         average > 0.0 ? static_cast<int>(std::round(1000.0 / average)) : 0;
   }
 
-  const int tick_rate = std::max(1, game_scene_->GetTicksPerSecond());
-  const double kTickMs = 1000.0 / tick_rate;
-  time_since_last_tick_ += delta_time_;
+  const double frametime_for_tick = frametime;
+  (void)frametime_for_tick;
 
   // Each frame consumes its own just-pressed state, even in headless mode
   // where BeginFrame() (and glfwPollEvents()) is skipped.
@@ -246,6 +247,10 @@ void Application::StepFrame() {
   }
   InputScript::Hooks hooks;
   hooks.capture = [this](const std::string& file) { RequestCapture(file); };
+  hooks.capture_sized = [this](const std::string& file, uint32_t w,
+                               uint32_t h) {
+    RequestCaptureSized(file, w, h);
+  };
   hooks.record_start = [this](const std::string& file, uint64_t max_frames,
                               uint32_t width, uint32_t height, uint32_t fps) {
     StartRecording(file, max_frames, width, height, fps);
@@ -257,18 +262,18 @@ void Application::StepFrame() {
   };
   hooks.quit = [this] { quit_after_frame_ = true; };
   hooks.map_loading = [this] { return IsMapLoading(); };
+  hooks.set_paused = [this](bool p) { SetPaused(p); };
+  hooks.step_req = [this](const std::string& req_file) {
+    StartStepRequest(req_file);
+  };
+  hooks.window_size = [this]() {
+    return glm::vec2(static_cast<float>(std::max(1, width_)),
+                     static_cast<float>(std::max(1, height_)));
+  };
+
   const bool map_loading = IsMapLoading();
-  const uint64_t current_script_frame = script_frame_;
-  if (!input_script_.IsEmpty()) {
-    // Script frames count from "map ready": a background model import must
-    // not consume the --frames budget or the script's timeline.
-    if (!map_loading) {
-      input_script_.Apply(current_script_frame, input_manager_, window_, hooks);
-      script_frame_++;
-    }
-  }
   const uint64_t live_frame =
-      input_script_.IsEmpty() ? frame_index_ : current_script_frame;
+      input_script_.IsEmpty() ? sim_frames_ : script_frame_;
   PollLiveInput();
   for (const std::string& line : stdin_lines_) {
     std::string error;
@@ -278,41 +283,135 @@ void Application::StepFrame() {
     }
   }
   stdin_lines_.clear();
-  input_script_.ApplyLiveFrame(live_frame, input_manager_, window_, hooks);
 
-  {
-    MERCURY_PROFILE_SCOPE("update");
-    UserStorage::Tick();
-    game_scene_->OnFrame(delta_time_);
-  }
-  // Run every tick that is due (Unity runs several FixedUpdates when a frame
-  // takes long), but never more than a few so a stall cannot snowball.
-  int ticks_run = 0;
-  while (time_since_last_tick_ >= kTickMs && ticks_run < 5) {
-    {
-      MERCURY_PROFILE_SCOPE_CAT("on_tick", "script");
-      game_scene_->OnTickBegin();
-      game_scene_->OnTick(kTickMs);
-    }
-    {
-      MERCURY_PROFILE_SCOPE_CAT("physics_step", "physics");
-      game_scene_->SimulatePhysics(1);
-    }
-    input_manager_.ResetFreshPresses();
-    time_since_last_tick_ -= kTickMs;
-    ticks_run++;
-  }
-  Profiler::SetCounter("entities",
-                       static_cast<double>(game_scene_->GetRegistry().alive()));
-  if (time_since_last_tick_ > kTickMs)
-    time_since_last_tick_ = std::fmod(time_since_last_tick_, kTickMs);
+  // Determine whether simulation advances this frame:
+  //  - If an ActiveStep is running with remaining_frames > 0, advance with
+  //    deterministic fixed_fps timestep (pausing step countdown during async
+  //    map loads when wait_map is true).
+  //  - If an ActiveStep has total_frames == 0, apply its inputs and observe
+  //    without advancing simulation.
+  //  - If paused_ is true (and no active step, and map finished loading),
+  //    freeze simulation while keeping window events, captures, and dumps live!
+  const bool step_zero_observe =
+      active_step_.has_value() && active_step_->total_frames == 0;
+  const bool step_waiting_map =
+      active_step_.has_value() && active_step_->wait_map && map_loading;
+  const bool sim_frozen =
+      step_zero_observe ||
+      (paused_ && !active_step_.has_value() && !map_loading && sim_frames_ > 0);
 
-  float alpha = static_cast<float>(time_since_last_tick_ / kTickMs);
-  alpha = std::clamp(alpha, 0.0f, 1.0f);
-  {
-    MERCURY_PROFILE_SCOPE("process_on_frame");
-    game_scene_->ProcessOnFrame(alpha);
+  if (active_step_.has_value() && !step_waiting_map) {
+    if (!active_step_->inputs_applied) {
+      for (const std::string& line : active_step_->initial_inputs) {
+        std::string err;
+        if (!input_script_.ApplyLiveLine(line, sim_frames_, input_manager_,
+                                         window_, hooks, &err)) {
+          active_step_->input_errors.push_back(err);
+        }
+      }
+      active_step_->inputs_applied = true;
+    }
+    if (!step_zero_observe) {
+      delta_time_ = 1000.0 / static_cast<double>(active_step_->fixed_fps);
+      if (active_step_->has_spread_look) {
+        input_manager_.AddFrameCursorDelta(glm::vec2(
+            active_step_->per_frame_look_dx, active_step_->per_frame_look_dy));
+      }
+    }
   }
+
+  std::string step_dump_json;
+  std::string step_dump_error;
+  bool finish_step_after_render = false;
+
+  if (!sim_frozen) {
+    const uint64_t current_script_frame = script_frame_;
+    if (!input_script_.IsEmpty()) {
+      // Script frames count from "map ready": a background model import must
+      // not consume the --frames budget or the script's timeline.
+      if (!map_loading) {
+        input_script_.Apply(current_script_frame, input_manager_, window_,
+                            hooks);
+        script_frame_++;
+      }
+    }
+    const uint64_t active_live_frame =
+        input_script_.IsEmpty() ? sim_frames_ : current_script_frame;
+    input_script_.ApplyLiveFrame(active_live_frame, input_manager_, window_,
+                                 hooks);
+
+    const int tick_rate = std::max(1, game_scene_->GetTicksPerSecond());
+    const double kTickMs = 1000.0 / tick_rate;
+    time_since_last_tick_ += delta_time_;
+
+    {
+      MERCURY_PROFILE_SCOPE("update");
+      UserStorage::Tick();
+      game_scene_->OnFrame(delta_time_);
+    }
+    // Run every tick that is due (Unity runs several FixedUpdates when a frame
+    // takes long), but never more than a few so a stall cannot snowball.
+    int ticks_run = 0;
+    while (time_since_last_tick_ >= kTickMs && ticks_run < 5) {
+      {
+        MERCURY_PROFILE_SCOPE_CAT("on_tick", "script");
+        game_scene_->OnTickBegin();
+        game_scene_->OnTick(kTickMs);
+      }
+      {
+        MERCURY_PROFILE_SCOPE_CAT("physics_step", "physics");
+        game_scene_->SimulatePhysics(1);
+      }
+      input_manager_.ResetFreshPresses();
+      time_since_last_tick_ -= kTickMs;
+      ticks_run++;
+    }
+    Profiler::SetCounter(
+        "entities", static_cast<double>(game_scene_->GetRegistry().alive()));
+    if (time_since_last_tick_ > kTickMs)
+      time_since_last_tick_ = std::fmod(time_since_last_tick_, kTickMs);
+
+    float alpha = static_cast<float>(time_since_last_tick_ / kTickMs);
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    {
+      MERCURY_PROFILE_SCOPE("process_on_frame");
+      game_scene_->ProcessOnFrame(alpha);
+    }
+
+    if (!map_loading) {
+      sim_frames_++;
+      sim_time_sec_ += delta_time_ / 1000.0;
+    }
+
+    if (active_step_.has_value() && !step_waiting_map) {
+      if (active_step_->remaining_frames > 0) {
+        active_step_->remaining_frames--;
+      }
+      if (active_step_->remaining_frames == 0) {
+        finish_step_after_render = true;
+      }
+    }
+  } else if (step_zero_observe) {
+    finish_step_after_render = true;
+  }
+
+  if (finish_step_after_render && active_step_.has_value()) {
+    if (active_step_->want_dump) {
+      if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+        step_dump_json = introspection::DumpSceneJson(
+            *map_scene, active_step_->dump_nodes, &step_dump_error);
+      } else {
+        step_dump_error = "the active scene is not a map scene";
+      }
+    }
+    if (!active_step_->capture_path.empty()) {
+      RequestCaptureSized(active_step_->capture_path,
+                          active_step_->capture_width,
+                          active_step_->capture_height);
+    }
+    paused_ = active_step_->pause_after;
+  }
+
   // After all scene work for this frame (including ticks and physics). A
   // `quit` on the same script frame only takes effect at the end of
   // StepFrame, so it cannot suppress the dump.
@@ -348,6 +447,9 @@ void Application::StepFrame() {
     MERCURY_PROFILE_SCOPE("render");
     Render();
   }
+  if (finish_step_after_render && active_step_.has_value()) {
+    FinishActiveStep(step_dump_json, step_dump_error);
+  }
   Profiler::EndFrame();
 #if defined(__EMSCRIPTEN__)
   input_manager_.BeginFrameFreshPresses();
@@ -360,7 +462,12 @@ void Application::StepFrame() {
   }
 #endif
   frame_index_++;
-  if (frame_index_ % 5 == 0) WriteStatusFile();
+  if (frame_index_ % 5 == 0 || finish_step_after_render) WriteStatusFile();
+  if (sim_frozen && !finish_step_after_render && !HasPendingCapture() &&
+      !quit_after_frame_) {
+    // Avoid busy-spinning the GPU/CPU at thousands of FPS while paused.
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+  }
   if (quit_after_frame_) {
     WriteStatusFile();
     // Give a pending capture a few frames to finish writing, then quit
@@ -375,6 +482,175 @@ void Application::StepFrame() {
 
 void Application::RequestCapture(const std::string& file) {
   PDebug::warn("This renderer cannot save captures ({})", file);
+}
+
+void Application::RequestCaptureSized(const std::string& file,
+                                      uint32_t /*width*/, uint32_t /*height*/) {
+  RequestCapture(file);
+}
+
+void Application::SetPaused(bool paused) {
+  if (paused_ == paused) return;
+  paused_ = paused;
+  PDebug::info("Simulation {}", paused_ ? "paused" : "resumed");
+  WriteStatusFile();
+}
+
+void Application::StartStepRequest(const std::string& req_file) {
+  auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
+  const auto project = map_scene ? map_scene->GetProject() : nullptr;
+  fs::path resolved(req_file);
+  if (project) {
+    resolved = project->Resolve(req_file);
+    if (resolved.empty()) {
+      PDebug::error("step_req skipped: path {} escapes the project root",
+                    req_file);
+      return;
+    }
+  }
+  const auto text = os::ReadText(resolved);
+  if (!text) {
+    PDebug::error("step_req: could not read {}", resolved.string());
+    return;
+  }
+  const nlohmann::json doc = nlohmann::json::parse(*text, nullptr, false);
+  if (doc.is_discarded() || !doc.is_object()) {
+    PDebug::error("step_req: invalid JSON in {}", resolved.string());
+    return;
+  }
+
+  ActiveStep step;
+  step.total_frames = std::min<uint32_t>(doc.value("frames", 1u), 1800u);
+  step.remaining_frames = step.total_frames;
+  step.fixed_fps = std::clamp<uint32_t>(doc.value("fixed_fps", 60u), 10u, 240u);
+  step.spread_look = doc.value("spread_look", true);
+  step.wait_map = doc.value("wait_map", true);
+  step.pause_after = doc.value("pause_after", true);
+  step.capture_path = doc.value("capture_path", std::string{});
+  step.capture_width = doc.value("capture_width", 0u);
+  step.capture_height = doc.value("capture_height", 0u);
+  step.want_dump = doc.value("want_dump", false);
+  step.response_path = doc.value("response_path", std::string{});
+
+  if (doc.contains("dump_nodes") && doc.at("dump_nodes").is_array()) {
+    for (const auto& item : doc.at("dump_nodes")) {
+      if (item.is_string()) {
+        const std::string path = item.get<std::string>();
+        if (path == "*") {
+          step.dump_nodes.clear();
+          break;
+        }
+        step.dump_nodes.push_back(path);
+      }
+    }
+  }
+
+  float total_look_dx = 0.0f;
+  float total_look_dy = 0.0f;
+  if (doc.contains("inputs") && doc.at("inputs").is_array()) {
+    for (const auto& item : doc.at("inputs")) {
+      if (!item.is_string()) continue;
+      const std::string line = item.get<std::string>();
+      float dx = 0.0f, dy = 0.0f;
+      if (step.spread_look && step.total_frames > 1 &&
+          InputScript::ParseLookCommand(line, &dx, &dy)) {
+        total_look_dx += dx;
+        total_look_dy += dy;
+        step.has_spread_look = true;
+      } else {
+        step.initial_inputs.push_back(line);
+      }
+    }
+  }
+  if (step.has_spread_look && step.total_frames > 0) {
+    step.per_frame_look_dx =
+        total_look_dx / static_cast<float>(step.total_frames);
+    step.per_frame_look_dy =
+        total_look_dy / static_cast<float>(step.total_frames);
+  }
+  active_step_ = std::move(step);
+}
+
+void Application::FinishActiveStep(const std::string& dump_json,
+                                   const std::string& dump_error) {
+  if (!active_step_.has_value()) return;
+  const ActiveStep step = std::move(*active_step_);
+  active_step_.reset();
+
+  if (step.response_path.empty()) return;
+  auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
+  const auto project = map_scene ? map_scene->GetProject() : nullptr;
+  fs::path resp_path(step.response_path);
+  if (project) {
+    resp_path = project->Resolve(step.response_path);
+    if (resp_path.empty()) {
+      PDebug::error("step_req: response_path {} escapes project root",
+                    step.response_path);
+      return;
+    }
+  }
+
+  const glm::vec2 cursor = input_manager_.GetCursorPos();
+  nlohmann::json res = {
+      {"ok", true},
+      {"frames_stepped", step.total_frames},
+      {"frame", frame_index_ + 1},
+      {"sim_frames", sim_frames_},
+      {"sim_time", sim_time_sec_},
+      {"paused", paused_},
+      {"map_loading", IsMapLoading()},
+      {"window_width", width_},
+      {"window_height", height_},
+      {"held_keys", input_manager_.GetHeldKeyNames()},
+      {"held_mouse", input_manager_.GetHeldMouseButtons()},
+      {"cursor", {cursor.x, cursor.y}},
+  };
+  if (input_manager_.HasVirtualGamepad()) {
+    const GamepadState& gp = input_manager_.GetGamepad();
+    res["gamepad"] = {
+        {"connected", gp.connected},
+        {"axes",
+         {gp.axes[0], gp.axes[1], gp.axes[2], gp.axes[3], gp.axes[4],
+          gp.axes[5]}},
+    };
+  }
+  if (!step.input_errors.empty()) {
+    res["input_errors"] = step.input_errors;
+  }
+  if (!step.capture_path.empty()) {
+    fs::path cap_abs(step.capture_path);
+    if (project) cap_abs = project->Resolve(step.capture_path);
+    std::error_code ec;
+    const uintmax_t bytes =
+        (!cap_abs.empty() && fs::exists(cap_abs, ec) && !ec)
+            ? fs::file_size(cap_abs, ec)
+            : 0;
+    const uint32_t out_w =
+        step.capture_width > 0 ? step.capture_width
+                               : static_cast<uint32_t>(std::max(0, width_));
+    const uint32_t out_h =
+        step.capture_height > 0 ? step.capture_height
+                                : static_cast<uint32_t>(std::max(0, height_));
+    res["capture"] = {
+        {"path", step.capture_path},
+        {"absolute_path", cap_abs.string()},
+        {"bytes", bytes},
+        {"width", out_w},
+        {"height", out_h},
+    };
+  }
+  if (step.want_dump) {
+    if (!dump_error.empty()) {
+      res["dump_error"] = dump_error;
+    } else if (!dump_json.empty()) {
+      const nlohmann::json doc = nlohmann::json::parse(dump_json, nullptr, false);
+      if (!doc.is_discarded()) {
+        res["nodes"] = doc.value("nodes", nlohmann::json::array());
+        res["errors"] = doc.value("errors", nlohmann::json::array());
+      }
+    }
+  }
+  os::WriteFileAtomic(resp_path, res.dump() + "\n");
 }
 
 void Application::StartRecording(const std::string& file,
@@ -467,12 +743,23 @@ void Application::WritePendingDumps() {
 
 void Application::WriteStatusFile() {
   if (status_path_.empty()) return;
-  const std::string json = std::format(
-      "{{\"frames\":{},\"fps\":{},\"map_loading\":{},"
-      "\"script_frame\":{},\"headless\":{}}}\n",
-      frame_index_, average_fps_, IsMapLoading() ? "true" : "false",
-      script_frame_, IsHeadless() ? "true" : "false");
-  os::WriteFileAtomic(status_path_, json);
+  const glm::vec2 cursor = input_manager_.GetCursorPos();
+  nlohmann::json status = {
+      {"frames", frame_index_},
+      {"sim_frames", sim_frames_},
+      {"sim_time", sim_time_sec_},
+      {"fps", average_fps_},
+      {"map_loading", IsMapLoading()},
+      {"paused", paused_},
+      {"script_frame", script_frame_},
+      {"headless", IsHeadless()},
+      {"window_width", width_},
+      {"window_height", height_},
+      {"held_keys", input_manager_.GetHeldKeyNames()},
+      {"held_mouse", input_manager_.GetHeldMouseButtons()},
+      {"cursor", {cursor.x, cursor.y}},
+  };
+  os::WriteFileAtomic(status_path_, status.dump() + "\n");
 }
 
 bool Application::StartHosted() {
@@ -535,6 +822,12 @@ bool Application::StartHosted() {
     }
     if (const char* live = std::getenv("MERCURY_INPUT_STDIN")) {
       stdin_input_ = std::string_view(live) == "1";
+    }
+    if (const char* start_paused = std::getenv("MERCURY_START_PAUSED")) {
+      if (std::string_view(start_paused) == "1") {
+        paused_ = true;
+        PDebug::info("Starting Play session paused (MERCURY_START_PAUSED=1)");
+      }
     }
   }
   if (stdin_input_) {

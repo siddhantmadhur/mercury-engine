@@ -117,6 +117,8 @@ class FilamentApplication : public Application {
   bool Initialize() override;
   void OnResize(int32_t width, int32_t height) override;
   void RequestCapture(const std::string& file) override;
+  void RequestCaptureSized(const std::string& file, uint32_t width,
+                           uint32_t height) override;
   void StartRecording(const std::string& file, uint64_t max_frames,
                       uint32_t width, uint32_t height, uint32_t fps) override;
   void StopRecording() override;
