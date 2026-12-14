@@ -169,6 +169,8 @@ class EditorScene : public MapScene {
   // frame timer therefore does not call OnFrame).
   void UpdateBackgroundTasks();
   void OnTick(double delta_t) override;
+  void SimulatePhysics(int /*steps*/) override {}
+  RenderSettings GetRenderSettings() const override;
   void OnDestroy() override;
   bool OnCloseRequested() override;
 
@@ -512,6 +514,11 @@ class EditorScene : public MapScene {
   uint64_t schema_revision_ = 1;
   std::filesystem::file_time_type script_schema_mtime_{};
   std::chrono::steady_clock::time_point last_external_sync_{};
+  uint64_t last_external_sync_view_rev_ = 0;
+  mutable RenderSettings cached_render_settings_{};
+  mutable uint64_t cached_render_settings_map_rev_ = UINT64_MAX;
+  mutable const Project* cached_render_settings_project_ = nullptr;
+  mutable std::chrono::steady_clock::time_point cached_render_settings_time_{};
   uint64_t hierarchy_revision_ = 1;
   uint64_t view_revision_ = 1;
   // The editor camera transform only needs syncing into the scene after the

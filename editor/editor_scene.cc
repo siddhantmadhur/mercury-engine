@@ -129,6 +129,21 @@ void EditorScene::OnDestroy() {
 
 void EditorScene::OnTick(double delta_t) {}
 
+RenderSettings EditorScene::GetRenderSettings() const {
+  const Project* proj = GetProject().get();
+  const auto now = std::chrono::steady_clock::now();
+  if (cached_render_settings_project_ == proj &&
+      cached_render_settings_map_rev_ == map_revision_ &&
+      now - cached_render_settings_time_ < std::chrono::seconds(2)) {
+    return cached_render_settings_;
+  }
+  cached_render_settings_ = MapScene::GetRenderSettings();
+  cached_render_settings_project_ = proj;
+  cached_render_settings_map_rev_ = map_revision_;
+  cached_render_settings_time_ = now;
+  return cached_render_settings_;
+}
+
 bool EditorScene::OnCloseRequested() { return !HasUnsavedChanges(); }
 
 // ------------------------------------------------------------------ Frame ---
@@ -150,8 +165,14 @@ void EditorScene::OnFrame(double /*delta_t*/) {
   }
   if (play_.TakeSchemaUpdated()) LoadScriptSchema();
   {
+    // Avoid synchronous filesystem stat() polling while the user is actively
+    // moving the camera; run external trust/schema checks when idle or at a
+    // relaxed 2s cadence.
+    const bool camera_moving = view_revision_ != last_external_sync_view_rev_;
+    last_external_sync_view_rev_ = view_revision_;
     const auto now = std::chrono::steady_clock::now();
-    if (now - last_external_sync_ >= std::chrono::milliseconds(500)) {
+    if (!camera_moving &&
+        now - last_external_sync_ >= std::chrono::seconds(2)) {
       last_external_sync_ = now;
       settings_.ReloadTrustIfChanged();
       RefreshScriptSchemaIfChanged();

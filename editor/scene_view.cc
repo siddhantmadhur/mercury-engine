@@ -394,7 +394,7 @@ void EditorScene::DrawGrid(OverlayCanvas& draw) {
   const float height = std::max(std::abs(eye.y), camera_distance_ * 0.25f);
   const float spacing =
       std::pow(10.0f, std::floor(std::log10(std::max(height, 1e-3f) / 2.0f)));
-  constexpr int kLines = 50;
+  constexpr int kLines = 30;
   const float extent = spacing * kLines;
   const float major_step = spacing * 10.0f;
   const glm::vec2 center(

@@ -13,9 +13,9 @@ use crate::ffi::{
     ME_TICK_FLAG_CAN_UNDO, ME_TICK_FLAG_DIRTY, ME_TICK_FLAG_FOCUS_ANIM, ME_TICK_FLAG_FOCUS_INPUT,
     ME_TICK_FLAG_FOCUS_UI, ME_TICK_FLAG_HAS_PROJECT, ME_TICK_FLAG_HAS_UNSAVED,
     ME_TICK_FLAG_IS_PLAYING, ME_TICK_FLAG_MODEL_PRELOADING, ME_TICK_FLAG_RELEASE_BUSY,
-    ME_TICK_FLAG_RENDER_ACTIVE, ME_TICK_FLAG_SHOW_METAL_HUD, ME_TICK_FLAG_VIEW_2D,
-    MeFastTickState, MercuryEngine, OverlayBatch, ProfilerState, ProjectDirEntry, UiBuilderState,
-    VcsState,
+    ME_TICK_FLAG_GPU_BUSY, ME_TICK_FLAG_RENDER_ACTIVE, ME_TICK_FLAG_SHOW_METAL_HUD,
+    ME_TICK_FLAG_VIEW_2D, MeFastTickState, MercuryEngine, OverlayBatch, ProfilerState,
+    ProjectDirEntry, UiBuilderState, VcsState,
 };
 use gpui::{App, Context, Entity, WindowHandle};
 use std::time::{Duration, Instant};
@@ -82,8 +82,10 @@ pub struct EditorStore {
     pub ui_frame_id: u64,
     pub project_entries_rev: u64,
     pub chrome_rev: u64,
+    pub fps_rev: u64,
     pub profiler_rev: u64,
     pub render_active: bool,
+    pub gpu_busy: bool,
 
     // Pending window open/focus requests emitted by C++ (`Consume*FocusRequest`).
     pub pending_open_ui_builder: bool,
@@ -174,8 +176,10 @@ impl EditorStore {
             ui_frame_id: 0,
             project_entries_rev: 1,
             chrome_rev: 1,
+            fps_rev: 1,
             profiler_rev: 1,
             render_active: has_proj,
+            gpu_busy: false,
             pending_open_ui_builder: state.focus_ui_builder,
             pending_open_input_actions: state.focus_input_actions,
             pending_open_animator: state.focus_animator,
@@ -211,22 +215,30 @@ impl EditorStore {
             migration_window: None,
         };
 
-        // Adaptive deadline-paced frame loop: ~120Hz while rendering/interacting,
-        // relaxing to ~30Hz when idle or on the Launcher so CPU/GPU stay quiet.
+        // Adaptive deadline-paced frame loop: high-rate (~400Hz ceiling,
+        // naturally paced by Filament's GPU queue) while rendering/interacting,
+        // relaxing to ~60Hz lightweight idle ticks when static so CPU/GPU stay quiet.
         cx.spawn(async move |this, cx| {
             let mut next_tick = Instant::now();
             loop {
-                let active = this
+                let (active, gpu_busy) = this
                     .update(cx, |store, cx| {
                         store.tick(cx);
-                        store.render_active || store.state.is_playing
+                        (
+                            store.render_active || store.state.is_playing,
+                            store.gpu_busy,
+                        )
                     })
-                    .unwrap_or(false);
+                    .unwrap_or((false, false));
                 if this.upgrade().is_none() {
                     break;
                 }
                 let period = if active {
-                    Duration::from_micros(8_333)
+                    if gpu_busy {
+                        Duration::from_micros(1_500)
+                    } else {
+                        Duration::from_micros(2_500)
+                    }
                 } else {
                     Duration::from_millis(16)
                 };
@@ -236,7 +248,7 @@ impl EditorStore {
                     if now.duration_since(next_tick) > period * 4 {
                         next_tick = now + period;
                     } else {
-                        next_tick = now + Duration::from_millis(1);
+                        next_tick = now + Duration::from_micros(500);
                     }
                 }
                 cx.background_executor()
@@ -297,6 +309,7 @@ impl EditorStore {
         let focus_anim = (fast.flags & ME_TICK_FLAG_FOCUS_ANIM) != 0;
         let show_metal_hud = (fast.flags & ME_TICK_FLAG_SHOW_METAL_HUD) != 0;
         self.render_active = (fast.flags & ME_TICK_FLAG_RENDER_ACTIVE) != 0;
+        self.gpu_busy = (fast.flags & ME_TICK_FLAG_GPU_BUSY) != 0;
 
         let tool_str = match fast.tool {
             1 => "rotate",
@@ -369,9 +382,12 @@ impl EditorStore {
                 || self.state.play_state != play_str
                 || self.state.release_busy != release_busy
                 || self.state.show_metal_hud != show_metal_hud
-                || (self.state.fps as i32) != (fast.fps as i32)
             {
                 chrome_changed = true;
+                any_changed = true;
+            }
+            if (self.state.fps as i32) != (fast.fps as i32) {
+                self.fps_rev = self.fps_rev.wrapping_add(1);
                 any_changed = true;
             }
             if self.state.view_revision != fast.view_revision
@@ -444,9 +460,13 @@ impl EditorStore {
             }
         }
 
-        // Poll current project folder every ~2s (and only bump rev if entries changed).
+        // Poll current project folder every ~2s while the viewport is idle (never
+        // run synchronous directory scans on the UI thread mid-camera navigation).
         let now = Instant::now();
-        if has_project && now.duration_since(self.last_dir_poll) >= Duration::from_secs(2) {
+        if has_project
+            && !self.render_active
+            && now.duration_since(self.last_dir_poll) >= Duration::from_secs(2)
+        {
             self.last_dir_poll = now;
             let next_entries = self.engine.list_project_dir(&self.project_dir);
             if next_entries != self.project_entries {
@@ -1008,6 +1028,14 @@ impl EditorStore {
 
     pub fn viewport_copy_bgra(&mut self, last_frame_id: u64) -> Option<FramePixels> {
         self.engine.viewport_copy_bgra(last_frame_id)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn viewport_acquire_macos_surface(
+        &mut self,
+        last_frame_id: u64,
+    ) -> Option<ffi::MacosSurfaceFrame> {
+        self.engine.viewport_acquire_macos_surface(last_frame_id)
     }
 
     pub fn preview_copy_bgra(

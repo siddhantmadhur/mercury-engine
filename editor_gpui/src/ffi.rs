@@ -69,6 +69,7 @@ pub const ME_TICK_FLAG_FOCUS_INPUT: u32 = 1 << 10;
 pub const ME_TICK_FLAG_FOCUS_ANIM: u32 = 1 << 11;
 pub const ME_TICK_FLAG_SHOW_METAL_HUD: u32 = 1 << 12;
 pub const ME_TICK_FLAG_RENDER_ACTIVE: u32 = 1 << 13;
+pub const ME_TICK_FLAG_GPU_BUSY: u32 = 1 << 14;
 
 #[repr(C)]
 struct MercuryEditorContext {
@@ -224,6 +225,13 @@ unsafe extern "C" {
         dst: *mut u8,
         dst_cap: usize,
     ) -> usize;
+    fn me_viewport_acquire_macos_surface(
+        ctx: *mut MercuryEditorContext,
+        last_frame_id: u64,
+        out_w: *mut c_int,
+        out_h: *mut c_int,
+        out_frame_id: *mut u64,
+    ) -> *mut c_void;
     fn me_preview_copy_pixels(
         ctx: *mut MercuryEditorContext,
         req_w: c_int,
@@ -1535,6 +1543,14 @@ pub struct FramePixels {
     pub label: String,
 }
 
+#[cfg(target_os = "macos")]
+pub struct MacosSurfaceFrame {
+    pub width: u32,
+    pub height: u32,
+    pub frame_id: u64,
+    pub pixel_buffer: core_video::pixel_buffer::CVPixelBuffer,
+}
+
 fn take_c_string(ptr: *mut c_char) -> String {
     if ptr.is_null() {
         return String::new();
@@ -2081,6 +2097,44 @@ impl MercuryEngine {
 
     pub fn viewport_set_size(&mut self, width: i32, height: i32) {
         unsafe { me_viewport_set_size(self.raw, width, height) };
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn viewport_acquire_macos_surface(
+        &mut self,
+        last_frame_id: u64,
+    ) -> Option<MacosSurfaceFrame> {
+        use core_foundation::base::TCFType;
+        use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef};
+
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let mut fid: u64 = 0;
+        let raw = unsafe {
+            me_viewport_acquire_macos_surface(
+                self.raw,
+                last_frame_id,
+                &mut w,
+                &mut h,
+                &mut fid,
+            )
+        };
+        if raw.is_null() || w <= 0 || h <= 0 || fid == 0 || fid == last_frame_id {
+            if !raw.is_null() {
+                unsafe {
+                    let _ = CVPixelBuffer::wrap_under_create_rule(raw as CVPixelBufferRef);
+                }
+            }
+            return None;
+        }
+        let pixel_buffer =
+            unsafe { CVPixelBuffer::wrap_under_create_rule(raw as CVPixelBufferRef) };
+        Some(MacosSurfaceFrame {
+            width: w as u32,
+            height: h as u32,
+            frame_id: fid,
+            pixel_buffer,
+        })
     }
 
     pub fn viewport_copy_bgra(&mut self, last_frame_id: u64) -> Option<FramePixels> {

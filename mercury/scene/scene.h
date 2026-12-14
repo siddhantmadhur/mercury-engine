@@ -46,6 +46,20 @@ class RenderHost {
 
   // Render the scene into an offscreen target instead of the window.
   virtual void EnableSceneTexture(bool enabled) {}
+  // Opt-in editor performance mode: disables expensive interactive viewport
+  // passes (TAA, GTAO, SSR, bloom, dynamic shadows, live probe recapture) and
+  // uses zero-copy GPU surface presentation on macOS while keeping full-quality
+  // RenderScenePixelsNow() and Play-mode rendering intact.
+  virtual void SetEditorFastMode(bool enabled) {}
+  // Returns a CFRetain'd CVPixelBufferRef for the latest zero-copy macOS scene
+  // viewport frame (caller owns the retain), or nullptr when unavailable.
+  virtual void* AcquireSceneSurfaceMacOS(int& width, int& height,
+                                         uint64_t* frame_id) {
+    return nullptr;
+  }
+  // True when the most recent Render() skipped GPU submission because the
+  // backend frame queue was already full.
+  virtual bool LastRenderSkipped() const { return false; }
   // Size of the offscreen target; takes effect on the rendered frame.
   virtual void SetSceneViewportSize(int width, int height) {}
   // Copy the latest rendered offscreen scene as RGBA8 pixels (width * height *

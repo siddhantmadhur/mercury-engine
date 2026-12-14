@@ -28,6 +28,7 @@
 #include "application.h"
 #include "filament/filament_renderer.h"
 #include "filament/filament_ui.h"
+#include "filament/metal_surface.h"
 #include "filament/vulkan_platform_glfw.h"
 #include "video_recorder.h"
 
@@ -50,6 +51,10 @@ class FilamentApplication : public Application {
 
   // RenderHost (the editor's offscreen viewports).
   void EnableSceneTexture(bool enabled) override;
+  void SetEditorFastMode(bool enabled) override;
+  void* AcquireSceneSurfaceMacOS(int& width, int& height,
+                                 uint64_t* frame_id) override;
+  bool LastRenderSkipped() const override { return last_render_skipped_; }
   void SetSceneViewportSize(int width, int height) override;
   bool CopyScenePixels(int& width, int& height, std::vector<uint8_t>& rgba_out,
                        uint64_t* frame_id = nullptr) override;
@@ -123,13 +128,16 @@ class FilamentApplication : public Application {
   // View rendering into it, and the last frame's read-back pixels.
   struct Offscreen {
     filament::RenderTarget* target = nullptr;
+    filament::RenderTarget* alt_target = nullptr;
     filament::Texture* color = nullptr;
+    filament::Texture* alt_color = nullptr;
     filament::Texture* depth = nullptr;
     filament::View* view = nullptr;
     filament::Camera* camera = nullptr;
     utils::Entity camera_entity;
     uint32_t width = 0;
     uint32_t height = 0;
+    bool uses_imported_surface = false;
     mutable std::mutex mutex;
     std::vector<uint8_t> pixels;          // RGBA, top row first
     std::vector<uint8_t> staging_pixels;  // Reusable async readback target
@@ -141,7 +149,8 @@ class FilamentApplication : public Application {
 
   // (Re)creates the offscreen target at `width` x `height` when it changed.
   void EnsureOffscreen(Offscreen& target, uint32_t width, uint32_t height,
-                       filament::Scene* scene, bool is_ui);
+                       filament::Scene* scene, bool is_ui,
+                       bool use_macos_surface = false);
   void DestroyOffscreen(Offscreen& target);
   // Copies the latest frame out of `target` (top-down RGBA) if there is one.
   bool CopyOffscreen(Offscreen& target, int& width, int& height,
@@ -158,6 +167,12 @@ class FilamentApplication : public Application {
   // resolution and uses FXAA in place of TAA.
   void ApplyPostProcess(filament::View* view, const RenderSettings& settings,
                         const RenderCamera& camera, bool main_view = false);
+  // Lightweight post-process for the interactive editor viewport: keeps
+  // accurate tonemapping and fog while disabling TAA, GTAO, SSCT, SSR, bloom,
+  // vignette, dynamic resolution, and shadow passes.
+  void ApplyEditorFastPostProcess(filament::View* view,
+                                  const RenderSettings& settings,
+                                  const RenderCamera& camera);
   // The cameras this frame, like the Vulkan backend's FrameCameras.
   std::vector<RenderCamera> FrameCameras(float width, float height);
   // Reads `target`'s pixels into its CPU buffer (top-down RGBA).
@@ -194,6 +209,13 @@ class FilamentApplication : public Application {
 
   // The editor's offscreen outputs.
   bool scene_texture_enabled_ = false;
+  bool editor_fast_mode_ = false;
+  bool last_render_skipped_ = false;
+  int scene_color_slot_ = 0;
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  std::shared_ptr<fil::MetalViewportSurface> scene_surface_;
+  bool surface_callback_installed_ = false;
+#endif
   Offscreen scene_target_;
   Offscreen preview_target_;
   Offscreen ui_preview_target_;

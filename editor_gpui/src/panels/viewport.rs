@@ -18,13 +18,14 @@ use gpui::{
     Focusable, Font, FontFeatures, FontStyle, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     ParentElement, PathBuilder, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollWheelEvent,
-    SharedString, StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, point, px,
-    size,
+    ShapedLine, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, canvas, div,
+    point, px, size,
 };
 use gpui_component::dock::{Panel, PanelEvent};
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,6 +61,8 @@ fn nav_bit_for_key(key: &str) -> i32 {
 pub struct SceneViewportPanel {
     store: Entity<EditorStore>,
     focus_handle: FocusHandle,
+    #[cfg(target_os = "macos")]
+    surface: Option<core_video::pixel_buffer::CVPixelBuffer>,
     image: Option<Arc<RenderImage>>,
     retired_images: Vec<Arc<RenderImage>>,
     last_frame_id: u64,
@@ -122,6 +125,8 @@ impl SceneViewportPanel {
         Self {
             store,
             focus_handle: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            surface: None,
             image: None,
             retired_images: Vec::new(),
             last_frame_id: 0,
@@ -195,6 +200,30 @@ impl SceneViewportPanel {
         }
         self.last_view_key = view_key;
 
+        #[cfg(target_os = "macos")]
+        let (next_surface, next_frame) = if size_changed || nav_mask != 0 || need_copy {
+            self.store.update(cx, |store, _| {
+                if size_changed {
+                    store.viewport_set_size(w, h);
+                }
+                // Apply continuous keyboard fly / arrow navigation on every frame tick.
+                if nav_mask != 0 {
+                    store.viewport_navigate(0.0, 0.0, left, right, middle, nav_mask, shift, dt);
+                }
+                if need_copy {
+                    if let Some(surf) = store.viewport_acquire_macos_surface(last_fid) {
+                        (Some(surf), None)
+                    } else {
+                        (None, store.viewport_copy_bgra(last_fid))
+                    }
+                } else {
+                    (None, None)
+                }
+            })
+        } else {
+            (None, None)
+        };
+        #[cfg(not(target_os = "macos"))]
         let next_frame = if size_changed || nav_mask != 0 || need_copy {
             self.store.update(cx, |store, _| {
                 if size_changed {
@@ -217,11 +246,23 @@ impl SceneViewportPanel {
             self.last_size = (w, h);
         }
 
+        #[cfg(target_os = "macos")]
+        if let Some(surf) = next_surface {
+            self.surface = Some(surf.pixel_buffer);
+            if let Some(old) = self.image.take() {
+                self.retired_images.push(old);
+            }
+            self.last_frame_id = surf.frame_id;
+        }
         if let Some(frame) = next_frame {
             if let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
                 let render_img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
                 if let Some(old) = self.image.replace(render_img) {
                     self.retired_images.push(old);
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    self.surface = None;
                 }
                 self.last_frame_id = frame.frame_id;
             }
@@ -346,7 +387,10 @@ impl SceneViewportPanel {
             _ => {}
         }
 
-        // Apply mouse camera navigation immediately for zero-lag orbit/look/pan.
+        // Apply mouse camera navigation immediately in C++ so the next frame
+        // renders the latest camera pose; let the frame tick's sync_frame drive
+        // cx.notify() so GPUI overlays stay locked in phase with the 3D frame
+        // instead of flooding 1000Hz redundant path tessellations.
         if (self.right_down || self.middle_down || (self.left_down && self.alt_down))
             && (dx.abs() > 0.0 || dy.abs() > 0.0)
         {
@@ -358,7 +402,6 @@ impl SceneViewportPanel {
                 s.viewport_navigate(dx, dy, left, right, middle, 0, shift, 0.0);
             });
             self.cached_overlay_key.0 = u64::MAX;
-            cx.notify();
         } else if self.left_down && !self.right_down && !self.middle_down {
             let ctrl = self.ctrl_down;
             self.store.update(cx, |s, cx| {
@@ -391,7 +434,6 @@ impl SceneViewportPanel {
                 s.viewport_wheel(steps, x, y);
             });
             self.cached_overlay_key.0 = u64::MAX;
-            cx.notify();
         }
     }
 
@@ -483,7 +525,7 @@ pub fn paint_overlays(bounds: Bounds<Pixels>, batch: &OverlayBatch, window: &mut
                 let cx_pt = ox + cmd.p[0];
                 let cy_pt = oy + cmd.p[1];
                 let r = cmd.p[2].max(0.5);
-                let segments = 24usize;
+                let segments = if r > 18.0 { 24usize } else { 16usize };
                 let mut pb = if cmd.kind == ME_OVERLAY_CIRCLE_FILLED {
                     PathBuilder::fill()
                 } else {
@@ -559,25 +601,37 @@ pub fn paint_overlays(bounds: Bounds<Pixels>, batch: &OverlayBatch, window: &mut
             ME_OVERLAY_TEXT => {
                 let txt = batch.text_for(cmd);
                 if !txt.is_empty() {
-                    let text_shared: SharedString = txt.to_string().into();
-                    let run = TextRun {
-                        len: text_shared.len(),
-                        font: font.clone(),
-                        color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped =
-                        window
-                            .text_system()
-                            .shape_line(text_shared, px(11.0), &[run], None);
-                    let _ = shaped.paint(
-                        point(px(ox + cmd.p[0]), px(oy + cmd.p[1])),
-                        px(14.0),
-                        window,
-                        cx,
-                    );
+                    thread_local! {
+                        static SHAPED_CACHE: RefCell<HashMap<(String, u32), ShapedLine>> =
+                            RefCell::new(HashMap::new());
+                    }
+                    SHAPED_CACHE.with(|cache| {
+                        let mut map = cache.borrow_mut();
+                        if map.len() > 128 {
+                            map.clear();
+                        }
+                        let key = (txt.to_string(), cmd.rgba);
+                        let shaped = map.entry(key).or_insert_with(|| {
+                            let text_shared: SharedString = txt.to_string().into();
+                            let run = TextRun {
+                                len: text_shared.len(),
+                                font: font.clone(),
+                                color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            window
+                                .text_system()
+                                .shape_line(text_shared, px(11.0), &[run], None)
+                        });
+                        let _ = shaped.paint(
+                            point(px(ox + cmd.p[0]), px(oy + cmd.p[1])),
+                            px(14.0),
+                            window,
+                            cx,
+                        );
+                    });
                 }
             }
             _ => {}
@@ -624,6 +678,8 @@ impl Render for SceneViewportPanel {
         }
         let overlays = self.cached_overlays.clone();
 
+        #[cfg(target_os = "macos")]
+        let surface_opt = self.surface.clone();
         let image_arc = self.image.clone();
         let bounds_cell = self.canvas_bounds.clone();
         let store_for_popout = self.store.clone();
@@ -788,14 +844,25 @@ impl Render for SceneViewportPanel {
                                 bounds
                             },
                             move |bounds, _, window, cx| {
-                                if let Some(img) = image_arc.as_ref() {
-                                    let _ = window.paint_image(
-                                        bounds,
-                                        Corners::all(px(0.0)),
-                                        img.clone(),
-                                        0,
-                                        false,
-                                    );
+                                #[cfg(target_os = "macos")]
+                                let painted_surface = if let Some(buf) = surface_opt {
+                                    window.paint_surface(bounds, buf);
+                                    true
+                                } else {
+                                    false
+                                };
+                                #[cfg(not(target_os = "macos"))]
+                                let painted_surface = false;
+                                if !painted_surface {
+                                    if let Some(img) = image_arc.as_ref() {
+                                        let _ = window.paint_image(
+                                            bounds,
+                                            Corners::all(px(0.0)),
+                                            img.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    }
                                 }
                                 paint_overlays(bounds, &overlays, window, cx);
                             },

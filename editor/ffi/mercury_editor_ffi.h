@@ -89,6 +89,7 @@ typedef struct MeFastTickState {
 #define ME_TICK_FLAG_FOCUS_ANIM (1u << 11)
 #define ME_TICK_FLAG_SHOW_METAL_HUD (1u << 12)
 #define ME_TICK_FLAG_RENDER_ACTIVE (1u << 13)
+#define ME_TICK_FLAG_GPU_BUSY (1u << 14)
 
 // --- Lifecycle & Main Loop --------------------------------------------------
 
@@ -299,6 +300,12 @@ MERCURY_FFI_EXPORT size_t me_viewport_copy_pixels(MercuryEditorContext* ctx,
 MERCURY_FFI_EXPORT size_t me_viewport_copy_pixels_direct(
     MercuryEditorContext* ctx, uint64_t last_frame_id, int swap_rb, int* out_w,
     int* out_h, uint64_t* out_frame_id, uint8_t* dst, size_t dst_cap);
+// macOS zero-copy viewport surface: returns a CFRetain'd CVPixelBufferRef
+// (4:2:0 full-range NV12) for GPUI Window::paint_surface, or NULL if no newer
+// frame is ready or zero-copy surfaces are unavailable.
+MERCURY_FFI_EXPORT void* me_viewport_acquire_macos_surface(
+    MercuryEditorContext* ctx, uint64_t last_frame_id, int* out_w, int* out_h,
+    uint64_t* out_frame_id);
 MERCURY_FFI_EXPORT size_t me_preview_copy_pixels(
     MercuryEditorContext* ctx, int req_w, int req_h, int swap_rb, int* out_w,
     int* out_h, uint64_t* out_frame_id, char* label_buf, size_t label_cap,

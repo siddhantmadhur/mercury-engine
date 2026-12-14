@@ -1690,11 +1690,12 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
   const glm::vec3 color = glm::max(lighting.color, glm::vec3(0.0f));
   const float shadow_distance = std::max(lighting.shadow_distance, 1.0f);
   const RenderSettings& render_settings = game.GetRenderSettings();
-  const bool soft_shadows = render_settings.soft_shadows;
+  const bool soft_shadows = !editor_fast_mode_ && render_settings.soft_shadows;
 #if defined(__EMSCRIPTEN__)
   const bool contact_shadows = false;
 #else
-  const bool contact_shadows = render_settings.contact_shadows;
+  const bool contact_shadows =
+      !editor_fast_mode_ && render_settings.contact_shadows;
 #endif
   const bool sun_changed = direction != sun_direction_ || color != sun_color_ ||
                            lighting.cast_shadows != sun_shadows_ ||
@@ -1714,11 +1715,13 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     }
     const float intensity = std::max({color.r, color.g, color.b, 1e-6f});
     filament::LightManager::ShadowOptions shadow;
-    shadow.mapSize = 2048;
-    shadow.shadowCascades = 4;
-    filament::LightManager::ShadowCascades::computePracticalSplits(
-        shadow.cascadeSplitPositions, shadow.shadowCascades, 0.1f,
-        shadow_distance, 0.5f);
+    shadow.mapSize = editor_fast_mode_ ? 1024 : 2048;
+    shadow.shadowCascades = editor_fast_mode_ ? 1 : 4;
+    if (shadow.shadowCascades > 1) {
+      filament::LightManager::ShadowCascades::computePracticalSplits(
+          shadow.cascadeSplitPositions, shadow.shadowCascades, 0.1f,
+          shadow_distance, 0.5f);
+    }
     shadow.shadowFar = shadow_distance;
     shadow.shadowNearHint = 0.5f;
     shadow.shadowFarHint = shadow_distance;
@@ -1781,7 +1784,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
           .color(ToFilament(light.color / intensity))
           .intensity(intensity * kPointLumensPerIntensity)
           .falloff(std::max(light.range, 0.1f))
-          .castShadows(light.shadows != 0)
+          .castShadows(!editor_fast_mode_ && light.shadows != 0)
           .shadowOptions(MakeShadowOptions(
               light.shadow_bias, light.radius,
               light.shadows == static_cast<int>(LightShadows::kSoft), 512))
@@ -1854,8 +1857,10 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
         scene_->addEntity(entity);
         areas_.push_back(entity);
       };
-      add_spot(dir, light.shadows != 0);
-      if (light.two_sided) add_spot(-dir, light.shadows != 0);
+      add_spot(dir, !editor_fast_mode_ && light.shadows != 0);
+      if (light.two_sided) {
+        add_spot(-dir, !editor_fast_mode_ && light.shadows != 0);
+      }
     }
   }
 
@@ -2422,6 +2427,7 @@ bool FilamentRenderer::BakeSceneGINow(filament::Engine* engine, GameScene& game,
 }
 
 void FilamentRenderer::SyncProbe(filament::Engine* engine, GameScene& game) {
+  if (editor_fast_mode_) return;
   const ProbeVolumeData& probe = game.GetLighting().probes;
   const bool wanted = probe.placed && probe.enabled;
   if (!wanted) {

@@ -59,6 +59,9 @@ class FilamentRenderer {
   // Registers offscreen RenderTexture color attachments keyed by res:// path.
   void SetRenderTextures(
       const std::unordered_map<std::string, filament::Texture*>& textures);
+  // Enables editor fast viewport mode (disables heavy shadow cascades,
+  // point/area light shadows, contact shadows, and automatic probe recaptures).
+  void SetEditorFastMode(bool enabled) { editor_fast_mode_ = enabled; }
 
   // Brings the Filament world in step with the game's registry and lighting:
   // creates/removes renderables, updates transforms, bones and visibility,
@@ -285,6 +288,7 @@ class FilamentRenderer {
   uint64_t gi_baked_hash_ = 0;
 
   uint64_t frame_ = 0;
+  bool editor_fast_mode_ = false;
 };
 
 }  // namespace Mercury::fil

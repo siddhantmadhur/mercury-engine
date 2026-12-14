@@ -3386,6 +3386,8 @@ dependencies = [
 name = "mercury_editor"
 version = "1.0.0"
 dependencies = [
+ "core-foundation 0.10.0",
+ "core-video",
  "gpui",
  "gpui-component",
  "image",

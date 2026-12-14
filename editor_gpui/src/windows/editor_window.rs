@@ -75,6 +75,39 @@ fn build_left_dock(
     }
 }
 
+struct FpsIndicator {
+    store: Entity<EditorStore>,
+    last_fps_rev: u64,
+}
+
+impl FpsIndicator {
+    fn new(store: Entity<EditorStore>, cx: &mut Context<Self>) -> Self {
+        let last_fps_rev = store.read(cx).fps_rev;
+        cx.observe(&store, |this, store, cx| {
+            let rev = store.read(cx).fps_rev;
+            if rev != this.last_fps_rev {
+                this.last_fps_rev = rev;
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            store,
+            last_fps_rev,
+        }
+    }
+}
+
+impl Render for FpsIndicator {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fps = self.store.read(cx).state.fps;
+        div()
+            .font_family(theme::font_mono())
+            .text_color(theme::text_secondary())
+            .child(format!("{fps:.0} fps"))
+    }
+}
+
 pub struct EditorWindowView {
     store: Entity<EditorStore>,
     dock_area: Entity<DockArea>,
@@ -83,6 +116,7 @@ pub struct EditorWindowView {
     inspector: Entity<InspectorPanel>,
     project: Entity<ProjectBrowserPanel>,
     console: Entity<ConsolePanel>,
+    fps_indicator: Entity<FpsIndicator>,
     applied_panels: PanelVisibility,
     last_layout_rev: u64,
     last_chrome_key: (u64, u8),
@@ -136,6 +170,7 @@ impl EditorWindowView {
         let inspector = cx.new(|cx| InspectorPanel::new(store.clone(), window, cx));
         let project = cx.new(|cx| ProjectBrowserPanel::new(store.clone(), window, cx));
         let console = cx.new(|cx| ConsolePanel::new(store.clone(), window, cx));
+        let fps_indicator = cx.new(|cx| FpsIndicator::new(store.clone(), cx));
 
         let (applied_panels, last_layout_rev) = {
             let s = store.read(cx);
@@ -179,6 +214,7 @@ impl EditorWindowView {
             inspector,
             project,
             console,
+            fps_indicator,
             applied_panels,
             last_layout_rev,
             last_chrome_key: (0, 0),
@@ -305,7 +341,6 @@ impl Render for EditorWindowView {
         } else {
             ("Editing", theme::text_muted())
         };
-        let fps_text = format!("{:.0} fps", state.fps);
         let backend_badge = if cfg!(target_os = "macos") {
             "Metal"
         } else {
@@ -609,12 +644,7 @@ impl Render for EditorWindowView {
                             .items_center()
                             .gap(px(12.0))
                             .child(format!("Filament · {backend_badge}"))
-                            .child(
-                                div()
-                                    .font_family(theme::font_mono())
-                                    .text_color(theme::text_secondary())
-                                    .child(fps_text),
-                            ),
+                            .child(self.fps_indicator.clone()),
                     ),
             )
     }

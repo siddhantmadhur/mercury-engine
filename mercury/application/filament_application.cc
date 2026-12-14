@@ -4,6 +4,7 @@
 
 #include "filament_application.h"
 
+#include <backend/CallbackHandler.h>
 #include <backend/PixelBufferDescriptor.h>
 #include <filament/Color.h>
 #include <filament/Options.h>
@@ -57,6 +58,22 @@ filament::math::mat4 ToFilament(const glm::mat4& m) {
       m[2][0], m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3]);
 }
 
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+// Invokes Filament's SwapChain frame-completed callback immediately on Metal's
+// completion thread so GPU RGBA->NV12 conversion starts with zero frame delay.
+class ImmediateCallbackHandler final
+    : public filament::backend::CallbackHandler {
+ public:
+  static ImmediateCallbackHandler& Instance() {
+    static ImmediateCallbackHandler instance;
+    return instance;
+  }
+  void post(void* user, Callback callback) override {
+    if (callback) callback(user);
+  }
+};
+#endif
+
 }  // namespace
 
 FilamentApplication::FilamentApplication(const std::string& window_title,
@@ -72,6 +89,12 @@ FilamentApplication::~FilamentApplication() {
     game_scene_->SetRenderHost(nullptr);
   }
   if (engine_) {
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+    if (scene_surface_) {
+      scene_surface_->Reset();
+      scene_surface_.reset();
+    }
+#endif
     engine_->flushAndWait();
     DestroyOffscreen(scene_target_);
     DestroyOffscreen(preview_target_);
@@ -488,11 +511,123 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   view->setVignetteOptions(vignette);
 }
 
+void FilamentApplication::ApplyEditorFastPostProcess(
+    filament::View* view, const RenderSettings& settings,
+    const RenderCamera& camera) {
+  if (!view) return;
+  view->setShadowingEnabled(false);
+  view->setAntiAliasing(filament::View::AntiAliasing::NONE);
+  view->setDithering(filament::View::Dithering::NONE);
+
+  filament::TemporalAntiAliasingOptions taa_options;
+  taa_options.enabled = false;
+  view->setTemporalAntiAliasingOptions(taa_options);
+
+  filament::MotionVectorsOptions motion_vectors;
+  motion_vectors.enabled = false;
+  view->setMotionVectorsOptions(motion_vectors);
+
+  filament::DynamicResolutionOptions resolution;
+  resolution.enabled = false;
+  view->setDynamicResolutionOptions(resolution);
+
+  filament::AmbientOcclusionOptions ao;
+  ao.enabled = false;
+  ao.ssct.enabled = false;
+  view->setAmbientOcclusionOptions(ao);
+
+  filament::ScreenSpaceReflectionsOptions reflections;
+  reflections.enabled = false;
+  view->setScreenSpaceReflectionsOptions(reflections);
+
+  filament::BloomOptions bloom;
+  bloom.enabled = false;
+  view->setBloomOptions(bloom);
+
+  filament::VignetteOptions vignette;
+  vignette.enabled = false;
+  view->setVignetteOptions(vignette);
+
+  filament::FogOptions fog;
+  fog.enabled = settings.fog_enabled;
+  if (fog.enabled) {
+    fog.distance = std::max(0.0f, settings.fog_distance);
+    fog.density = std::max(0.0f, settings.fog_density);
+    fog.height = settings.fog_height;
+    fog.heightFalloff = std::max(0.0f, settings.fog_height_falloff);
+    fog.color = {settings.fog_color.r, settings.fog_color.g,
+                 settings.fog_color.b};
+    fog.fogColorFromIbl = settings.fog_color_from_ibl;
+    if (settings.fog_in_scattering_size > 0.0f) {
+      fog.inScatteringStart = std::max(0.0f, settings.fog_in_scattering_start);
+      fog.inScatteringSize = settings.fog_in_scattering_size;
+    }
+    fog.cutOffDistance = 1e6f;
+  }
+  view->setFogOptions(fog);
+
+  const bool pp_active = settings.post_processing && camera.post_processing;
+  if (!pp_active) {
+    view->setColorGrading(nullptr);
+    return;
+  }
+  const float contrast = std::clamp(settings.color_contrast, 0.5f, 2.0f);
+  const float saturation = std::clamp(settings.color_saturation, 0.0f, 2.0f);
+  const float temperature = std::clamp(settings.color_temperature, -1.0f, 1.0f);
+  if (!color_grading_ || settings.tonemap != cached_tonemap_ ||
+      settings.exposure != cached_exposure_ || contrast != cached_contrast_ ||
+      saturation != cached_saturation_ || temperature != cached_temperature_) {
+    std::unique_ptr<filament::ToneMapper> tone_mapper;
+    if (settings.tonemap == 0) {
+      tone_mapper = std::make_unique<filament::LinearToneMapper>();
+    } else if (settings.tonemap == 2) {
+      tone_mapper = std::make_unique<filament::ACESToneMapper>();
+    } else if (settings.tonemap == 3) {
+      tone_mapper = std::make_unique<filament::AgxToneMapper>();
+    } else if (settings.tonemap == 4) {
+      tone_mapper = std::make_unique<filament::AgxToneMapper>(
+          filament::AgxToneMapper::AgxLook::PUNCHY);
+    } else {
+      tone_mapper = std::make_unique<filament::PBRNeutralToneMapper>();
+    }
+    const float ev = std::log2(std::max(settings.exposure, 1e-4f));
+    filament::ColorGrading* next = filament::ColorGrading::Builder()
+                                       .toneMapper(tone_mapper.get())
+                                       .exposure(ev)
+                                       .contrast(contrast)
+                                       .saturation(saturation)
+                                       .whiteBalance(temperature, 0.0f)
+                                       .build(*engine_);
+    if (color_grading_) {
+      garbage_color_gradings_.emplace_back(frame_counter_, color_grading_);
+    }
+    color_grading_ = next;
+    cached_tonemap_ = settings.tonemap;
+    cached_exposure_ = settings.exposure;
+    cached_contrast_ = contrast;
+    cached_saturation_ = saturation;
+    cached_temperature_ = temperature;
+  }
+  view->setColorGrading(color_grading_);
+}
+
 void FilamentApplication::EnsureOffscreen(Offscreen& target, uint32_t width,
                                           uint32_t height,
-                                          filament::Scene* scene, bool is_ui) {
+                                          filament::Scene* scene, bool is_ui,
+                                          bool use_macos_surface) {
+#if !defined(__APPLE__) || defined(__EMSCRIPTEN__)
+  use_macos_surface = false;
+#else
+  use_macos_surface =
+      use_macos_surface && (&target == &scene_target_) && scene_surface_;
+  if (use_macos_surface) {
+    width = std::max(2u, (width + 1u) & ~1u);
+    height = std::max(2u, (height + 1u) & ~1u);
+  }
+#endif
   if (target.target && target.width == width && target.height == height &&
-      target.view->getScene() == scene) {
+      target.view->getScene() == scene &&
+      target.uses_imported_surface == use_macos_surface) {
     return;
   }
   if (target.target) {
@@ -501,17 +636,8 @@ void FilamentApplication::EnsureOffscreen(Offscreen& target, uint32_t width,
   }
   target.width = width;
   target.height = height;
+  target.uses_imported_surface = false;
 
-  target.color = filament::Texture::Builder()
-                     .width(width)
-                     .height(height)
-                     .levels(1)
-                     .usage(filament::Texture::Usage::COLOR_ATTACHMENT |
-                            filament::Texture::Usage::SAMPLEABLE |
-                            filament::Texture::Usage::BLIT_SRC)
-                     .sampler(filament::Texture::Sampler::SAMPLER_2D)
-                     .format(filament::Texture::InternalFormat::RGBA8)
-                     .build(*engine_);
   const auto depth_format =
       filament::Texture::isTextureFormatSupported(
           *engine_, filament::Texture::InternalFormat::DEPTH32F)
@@ -525,12 +651,72 @@ void FilamentApplication::EnsureOffscreen(Offscreen& target, uint32_t width,
                      .sampler(filament::Texture::Sampler::SAMPLER_2D)
                      .format(depth_format)
                      .build(*engine_);
-  target.target =
-      filament::RenderTarget::Builder()
-          .texture(filament::RenderTarget::AttachmentPoint::COLOR0,
-                   target.color)
-          .texture(filament::RenderTarget::AttachmentPoint::DEPTH, target.depth)
-          .build(*engine_);
+
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (use_macos_surface && scene_surface_->Resize(width, height)) {
+    const intptr_t h0 = scene_surface_->RetainImportedColorTexture(0);
+    const intptr_t h1 = scene_surface_->RetainImportedColorTexture(1);
+    if (h0 != 0 && h1 != 0) {
+      target.color = filament::Texture::Builder()
+                         .width(width)
+                         .height(height)
+                         .levels(1)
+                         .usage(filament::Texture::Usage::COLOR_ATTACHMENT |
+                                filament::Texture::Usage::SAMPLEABLE |
+                                filament::Texture::Usage::BLIT_SRC)
+                         .sampler(filament::Texture::Sampler::SAMPLER_2D)
+                         .format(filament::Texture::InternalFormat::RGBA8)
+                         .import(h0)
+                         .build(*engine_);
+      target.alt_color = filament::Texture::Builder()
+                             .width(width)
+                             .height(height)
+                             .levels(1)
+                             .usage(filament::Texture::Usage::COLOR_ATTACHMENT |
+                                    filament::Texture::Usage::SAMPLEABLE |
+                                    filament::Texture::Usage::BLIT_SRC)
+                             .sampler(filament::Texture::Sampler::SAMPLER_2D)
+                             .format(filament::Texture::InternalFormat::RGBA8)
+                             .import(h1)
+                             .build(*engine_);
+      target.target =
+          filament::RenderTarget::Builder()
+              .texture(filament::RenderTarget::AttachmentPoint::COLOR0,
+                       target.color)
+              .texture(filament::RenderTarget::AttachmentPoint::DEPTH,
+                       target.depth)
+              .build(*engine_);
+      target.alt_target =
+          filament::RenderTarget::Builder()
+              .texture(filament::RenderTarget::AttachmentPoint::COLOR0,
+                       target.alt_color)
+              .texture(filament::RenderTarget::AttachmentPoint::DEPTH,
+                       target.depth)
+              .build(*engine_);
+      target.uses_imported_surface = true;
+    }
+  }
+#endif
+
+  if (!target.target) {
+    target.color = filament::Texture::Builder()
+                       .width(width)
+                       .height(height)
+                       .levels(1)
+                       .usage(filament::Texture::Usage::COLOR_ATTACHMENT |
+                              filament::Texture::Usage::SAMPLEABLE |
+                              filament::Texture::Usage::BLIT_SRC)
+                       .sampler(filament::Texture::Sampler::SAMPLER_2D)
+                       .format(filament::Texture::InternalFormat::RGBA8)
+                       .build(*engine_);
+    target.target =
+        filament::RenderTarget::Builder()
+            .texture(filament::RenderTarget::AttachmentPoint::COLOR0,
+                     target.color)
+            .texture(filament::RenderTarget::AttachmentPoint::DEPTH,
+                     target.depth)
+            .build(*engine_);
+  }
   target.camera_entity = utils::EntityManager::get().create();
   target.camera = engine_->createCamera(target.camera_entity);
   target.view = engine_->createView();
@@ -547,6 +733,12 @@ void FilamentApplication::EnsureOffscreen(Offscreen& target, uint32_t width,
 
 void FilamentApplication::DestroyOffscreen(Offscreen& target) {
   if (!target.target) return;
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (&target == &scene_target_ && target.uses_imported_surface) {
+    if (scene_surface_) scene_surface_->Reset();
+    if (engine_) engine_->flushAndWait();
+  }
+#endif
   bool pending = false;
   {
     std::lock_guard<std::mutex> lock(target.mutex);
@@ -559,11 +751,14 @@ void FilamentApplication::DestroyOffscreen(Offscreen& target) {
   engine_->destroy(target.view);
   engine_->destroyCameraComponent(target.camera_entity);
   utils::EntityManager::get().destroy(target.camera_entity);
+  if (target.alt_target) engine_->destroy(target.alt_target);
   engine_->destroy(target.target);
+  if (target.alt_color) engine_->destroy(target.alt_color);
   engine_->destroy(target.color);
   engine_->destroy(target.depth);
-  target.target = nullptr;
-  target.color = target.depth = nullptr;
+  target.target = target.alt_target = nullptr;
+  target.color = target.alt_color = target.depth = nullptr;
+  target.uses_imported_surface = false;
   target.view = nullptr;
   target.camera = nullptr;
   target.camera_entity = {};
@@ -666,6 +861,7 @@ void FilamentApplication::Render() {
     }
   } preview_reset{preview_camera_, ui_preview_data_};
 
+  last_render_skipped_ = false;
   if (!engine_ || !renderer_ || !game_scene_) return;
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   // Wayland surfaces report an undefined currentExtent, so Filament's
@@ -688,7 +884,10 @@ void FilamentApplication::Render() {
       (IsHeadless() && !HasInputScript()) ? (1000.0 / 60.0) : GetLastDeltaMs();
   const bool recording_due = video_recorder_.IsRecording() &&
                              video_recorder_.ShouldCaptureFrame(record_dt);
-  if (!renderer_->shouldRenderFrame()) {
+  // Use hasGpuFallenBehind() (GPU fence check) for pre-SyncScene skipping so
+  // Filament's BufferStuffingDetector is always serviced by beginFrame() rather
+  // than wedging skipFrame() in a permanent skip loop after a slow frame.
+  if (renderer_->hasGpuFallenBehind()) {
     // Never skip a frame that has a capture or recording frame due. In headless
     // runs with a pending capture (e.g. MERCURY_CAPTURE_FRAME), also wait for
     // in-flight GPU work instead of spinning skipped frames past quit /
@@ -704,7 +903,7 @@ void FilamentApplication::Render() {
       // thread and distort FPS/benchmark metrics.
       MERCURY_PROFILE_SCOPE_CAT("wait_for_gpu", "sync");
       const auto wait_start = std::chrono::steady_clock::now();
-      while (!renderer_->shouldRenderFrame()) {
+      while (renderer_->hasGpuFallenBehind()) {
         if (std::chrono::steady_clock::now() - wait_start >
             std::chrono::seconds(2)) {
           break;
@@ -712,7 +911,8 @@ void FilamentApplication::Render() {
         std::this_thread::sleep_for(std::chrono::microseconds(100));
       }
     }
-    if (!renderer_->shouldRenderFrame()) {
+    if (renderer_->hasGpuFallenBehind()) {
+      last_render_skipped_ = true;
       renderer_->skipFrame();
       return;
     }
@@ -788,7 +988,10 @@ void FilamentApplication::Render() {
 
   {
     MERCURY_PROFILE_SCOPE_CAT("begin_frame", "render");
-    if (!renderer_->beginFrame(frame_swap)) return;
+    if (!renderer_->beginFrame(frame_swap)) {
+      last_render_skipped_ = true;
+      return;
+    }
   }
 
   // The view the frame's render hooks see: the window's scene view, or the
@@ -923,7 +1126,12 @@ void FilamentApplication::Render() {
       scene_sky_->setColor(
           ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
       SetupCamera(scene_target_.camera, *main);
-      ApplyPostProcess(scene_target_.view, render_settings, *main, true);
+      if (editor_fast_mode_) {
+        ApplyEditorFastPostProcess(scene_target_.view, render_settings, *main);
+      } else {
+        scene_target_.view->setShadowingEnabled(true);
+        ApplyPostProcess(scene_target_.view, render_settings, *main, true);
+      }
       scene_renderer_.SetSkyboxForClear(main->clear ==
                                         static_cast<int>(CameraClear::kSkybox));
       scene_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
@@ -931,8 +1139,34 @@ void FilamentApplication::Render() {
         RenderHooks::Instance().InvokePreRender(*engine_, *scene_target_.view);
         hook_view = scene_target_.view;
       }
-      renderer_->render(scene_target_.view);
-      ReadOffscreen(scene_target_);
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+      if (scene_target_.uses_imported_surface && scene_surface_ &&
+          headless_swap_) {
+        if (!surface_callback_installed_) {
+          std::weak_ptr<fil::MetalViewportSurface> weak_surf = scene_surface_;
+          headless_swap_->setFrameCompletedCallback(
+              &ImmediateCallbackHandler::Instance(),
+              [weak_surf](filament::SwapChain*) {
+                if (auto surf = weak_surf.lock()) {
+                  surf->ConvertNextPendingAsync();
+                }
+              });
+          surface_callback_installed_ = true;
+        }
+        scene_color_slot_ = (scene_color_slot_ + 1) & 1;
+        filament::RenderTarget* active_rt = scene_color_slot_ == 0
+                                                ? scene_target_.target
+                                                : scene_target_.alt_target;
+        scene_target_.view->setRenderTarget(active_rt);
+        renderer_->render(scene_target_.view);
+        scene_surface_->EnqueuePendingFrame(scene_color_slot_, frame_counter_,
+                                            scene_surface_->Generation());
+      } else
+#endif
+      {
+        renderer_->render(scene_target_.view);
+        ReadOffscreen(scene_target_);
+      }
     }
   }
 
@@ -1069,13 +1303,49 @@ void FilamentApplication::EnableSceneTexture(bool enabled) {
   }
 }
 
+void FilamentApplication::SetEditorFastMode(bool enabled) {
+  if (editor_fast_mode_ == enabled) return;
+  editor_fast_mode_ = enabled;
+  scene_renderer_.SetEditorFastMode(enabled);
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (enabled && !scene_surface_) {
+    scene_surface_ = fil::MetalViewportSurface::Create();
+  }
+  if (scene_target_.target) {
+    const uint32_t w = scene_target_.width;
+    const uint32_t h = scene_target_.height;
+    EnsureOffscreen(scene_target_, w, h, scene_renderer_.scene(), false,
+                    enabled && scene_surface_ != nullptr);
+  }
+#endif
+}
+
+void* FilamentApplication::AcquireSceneSurfaceMacOS(int& width, int& height,
+                                                    uint64_t* frame_id) {
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (scene_target_.uses_imported_surface && scene_surface_) {
+    return scene_surface_->AcquireLatest(width, height, frame_id);
+  }
+#endif
+  width = 0;
+  height = 0;
+  if (frame_id) *frame_id = 0;
+  return nullptr;
+}
+
 void FilamentApplication::SetSceneViewportSize(int width, int height) {
   const uint32_t w = static_cast<uint32_t>(std::max(1, width));
   const uint32_t h = static_cast<uint32_t>(std::max(1, height));
-  EnsureOffscreen(scene_target_, w, h, scene_renderer_.scene(), false);
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  const bool use_surface = editor_fast_mode_ && scene_surface_ != nullptr;
+#else
+  const bool use_surface = false;
+#endif
+  EnsureOffscreen(scene_target_, w, h, scene_renderer_.scene(), false,
+                  use_surface);
   if (scene_texture_enabled_ && game_scene_) {
-    game_scene_->SetWidth(static_cast<float>(w));
-    game_scene_->SetHeight(static_cast<float>(h));
+    game_scene_->SetWidth(static_cast<float>(scene_target_.width));
+    game_scene_->SetHeight(static_cast<float>(scene_target_.height));
   }
 }
 
@@ -1099,6 +1369,11 @@ size_t FilamentApplication::CopyScenePixelsDirect(
 }
 
 uint64_t FilamentApplication::SceneFrameId() const {
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (scene_target_.uses_imported_surface && scene_surface_) {
+    return scene_surface_->LatestFrameId();
+  }
+#endif
   return OffscreenFrameId(scene_target_);
 }
 
@@ -1158,6 +1433,7 @@ bool FilamentApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
   scene_renderer_.SetSkyboxForClear(main->clear ==
                                     static_cast<int>(CameraClear::kSkybox));
   SetupCamera(scene_target_.camera, *main);
+  scene_target_.view->setShadowingEnabled(true);
   ApplyPostProcess(scene_target_.view, settings, *main, true);
   scene_target_.view->setViewport(filament::Viewport(0, 0, w, h));
   scene_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
@@ -1167,14 +1443,14 @@ bool FilamentApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
   // temporary assignment so other views keep their state.
   filament::RenderTarget* previous_target =
       scene_target_.view->getRenderTarget();
-  if (!previous_target) {
-    scene_target_.view->setRenderTarget(scene_target_.target);
-  }
+  scene_target_.view->setRenderTarget(scene_target_.target);
   frame_counter_++;
   RenderHooks::Instance().InvokePreRender(*engine_, *scene_target_.view);
   renderer_->renderStandaloneView(scene_target_.view);
   RenderHooks::Instance().InvokePostRender(*engine_, *scene_target_.view);
-  if (!previous_target) scene_target_.view->setRenderTarget(nullptr);
+  if (previous_target != scene_target_.target) {
+    scene_target_.view->setRenderTarget(previous_target);
+  }
 
   // readPixels completes asynchronously; flushAndWait both submits the
   // standalone render's readback and runs its callback, so the pixels are
@@ -1252,7 +1528,15 @@ bool FilamentApplication::HasPendingReadback() const {
     return require_first_frame && target.target != nullptr &&
            !target.has_pixels;
   };
-  if (target_pending(scene_target_, scene_texture_enabled_)) return true;
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (scene_target_.uses_imported_surface && scene_surface_) {
+    if (scene_texture_enabled_ && scene_surface_->HasPendingConversion()) {
+      return true;
+    }
+  } else
+#endif
+      if (target_pending(scene_target_, scene_texture_enabled_))
+    return true;
   if (target_pending(preview_target_, preview_camera_ != entt::null)) {
     return true;
   }

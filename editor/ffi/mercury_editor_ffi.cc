@@ -451,15 +451,17 @@ struct MercuryEditorContext {
   float measured_fps = 0.0f;
 
   // On-demand render tracking: keeps GPU idle on the Launcher and static
-  // scenes while still settling async Filament readbacks and TAA cleanly.
+  // scenes while still settling async GPU surface/readback completions cleanly.
+  static constexpr int kIdleSettleFrames = 1;
   uint64_t last_rendered_view_rev = UINT64_MAX;
   uint64_t last_rendered_map_rev = UINT64_MAX;
   uint64_t last_rendered_ui_rev = UINT64_MAX;
   uint64_t settle_min_frame_id = 0;
-  int idle_settle_frames = 3;
+  int idle_settle_frames = kIdleSettleFrames;
   int settle_attempts = 0;
   bool preview_requested = false;
   bool last_step_rendered = false;
+  bool last_step_gpu_busy = false;
 
   void DrainDispatchQueue() {
     std::deque<std::function<void()>> pending;
@@ -541,6 +543,7 @@ MercuryEditorContext* me_create(const char* initial_project,
   }
 
   ctx->application->EnableSceneTexture(true);
+  ctx->application->SetEditorFastMode(true);
   Mercury::Profiler::SetRecording(true);
   return ctx.release();
 }
@@ -568,6 +571,7 @@ void me_step_frame(MercuryEditorContext* ctx) {
   if (!has_project) {
     if (ctx->scene) ctx->scene->UpdateBackgroundTasks();
     ctx->last_step_rendered = false;
+    ctx->last_step_gpu_busy = false;
     return;
   }
 
@@ -581,7 +585,7 @@ void me_step_frame(MercuryEditorContext* ctx) {
                            (map_rev != ctx->last_rendered_map_rev) ||
                            (ui_rev != ctx->last_rendered_ui_rev);
   if (rev_changed) {
-    ctx->idle_settle_frames = 3;
+    ctx->idle_settle_frames = MercuryEditorContext::kIdleSettleFrames;
     ctx->settle_min_frame_id = host ? host->SceneFrameId() : 0;
     ctx->settle_attempts = 0;
   }
@@ -592,20 +596,28 @@ void me_step_frame(MercuryEditorContext* ctx) {
 
   if (!rev_changed && !continuous && ctx->idle_settle_frames <= 0) {
     // Scene is static: still pump lightweight background tasks / VCS / schema
-    // sync without burning a full Filament 3D render + GPU readback pass.
+    // sync without burning a full Filament 3D render pass.
     scene.OnFrame(0.0);
     if (scene.ViewRevision() != ctx->last_rendered_view_rev ||
         scene.MapRevision() != ctx->last_rendered_map_rev ||
         scene.NeedsContinuousRedraw() || scene.IsModelPreloading()) {
-      ctx->idle_settle_frames = 3;
+      ctx->idle_settle_frames = MercuryEditorContext::kIdleSettleFrames;
       ctx->settle_min_frame_id = host ? host->SceneFrameId() : 0;
       ctx->settle_attempts = 0;
     }
     ctx->last_step_rendered = false;
+    ctx->last_step_gpu_busy = false;
     return;
   }
 
+  const bool was_idle = !ctx->last_step_rendered;
   ctx->last_step_rendered = true;
+  if (was_idle) {
+    // Reset the FPS measurement window when waking from idle so static pauses
+    // never dilute active FPS into bogus drops.
+    ctx->frame_counter = 0;
+    ctx->last_fps_time = std::chrono::steady_clock::now();
+  }
   Mercury::Profiler::BeginFrame();
   {
     MERCURY_PROFILE_SCOPE_CAT("EditorStep", "editor");
@@ -616,13 +628,16 @@ void me_step_frame(MercuryEditorContext* ctx) {
   }
   Mercury::Profiler::EndFrame();
 
+  const bool gpu_busy = host && host->LastRenderSkipped();
+  ctx->last_step_gpu_busy = gpu_busy;
+
   const uint64_t post_view = scene.ViewRevision();
   const uint64_t post_map = scene.MapRevision();
   const uint64_t post_ui = scene.UIBuilderRef().DocRevision() +
                            scene.UIBuilderRef().SelectionRevision();
   const uint64_t cur_fid = host ? host->SceneFrameId() : 0;
   if (post_view != view_rev || post_map != map_rev || post_ui != ui_rev) {
-    ctx->idle_settle_frames = 3;
+    ctx->idle_settle_frames = MercuryEditorContext::kIdleSettleFrames;
     ctx->settle_min_frame_id = cur_fid;
     ctx->settle_attempts = 0;
   } else if (ctx->idle_settle_frames > 0) {
@@ -632,9 +647,9 @@ void me_step_frame(MercuryEditorContext* ctx) {
       --ctx->idle_settle_frames;
       ctx->settle_attempts = 0;
     } else if (!host ||
-               (!host->HasPendingReadback() && ctx->settle_attempts >= 6)) {
-      // Viewport has not been sized yet (no offscreen target) or no readback
-      // is in flight.
+               (!host->HasPendingReadback() && ctx->settle_attempts >= 4)) {
+      // Viewport has not been sized yet (no offscreen target) or no GPU
+      // transfer is in flight.
       ctx->idle_settle_frames = 0;
     }
   }
@@ -642,12 +657,18 @@ void me_step_frame(MercuryEditorContext* ctx) {
   ctx->last_rendered_map_rev = post_map;
   ctx->last_rendered_ui_rev = post_ui;
 
-  ++ctx->frame_counter;
+  if (!gpu_busy) {
+    ++ctx->frame_counter;
+  }
   const auto now = std::chrono::steady_clock::now();
   const double elapsed =
       std::chrono::duration<double>(now - ctx->last_fps_time).count();
-  if (elapsed >= 0.5) {
-    ctx->measured_fps = static_cast<float>(ctx->frame_counter / elapsed);
+  if (elapsed >= 0.25) {
+    const float instant =
+        static_cast<float>(ctx->frame_counter / std::max(elapsed, 1e-4));
+    ctx->measured_fps = ctx->measured_fps > 0.0f
+                            ? (ctx->measured_fps * 0.65f + instant * 0.35f)
+                            : instant;
     ctx->frame_counter = 0;
     ctx->last_fps_time = now;
   }
@@ -721,6 +742,9 @@ int me_poll_tick_state(MercuryEditorContext* ctx, MeFastTickState* out) {
 #endif
   if (ctx->last_step_rendered || ctx->idle_settle_frames > 0) {
     flags |= ME_TICK_FLAG_RENDER_ACTIVE;
+  }
+  if (ctx->last_step_gpu_busy) {
+    flags |= ME_TICK_FLAG_GPU_BUSY;
   }
   out->flags = flags;
   return 1;
@@ -2119,6 +2143,30 @@ size_t me_viewport_copy_pixels_direct(MercuryEditorContext* ctx,
   if (out_h) *out_h = h;
   if (out_frame_id) *out_frame_id = fid;
   return n;
+}
+
+void* me_viewport_acquire_macos_surface(MercuryEditorContext* ctx,
+                                        uint64_t last_frame_id, int* out_w,
+                                        int* out_h, uint64_t* out_frame_id) {
+  if (out_w) *out_w = 0;
+  if (out_h) *out_h = 0;
+  if (out_frame_id) *out_frame_id = 0;
+  if (!ctx || !ctx->scene) return nullptr;
+  auto* host = ctx->scene->GetRenderHost();
+  if (!host) return nullptr;
+  const uint64_t latest = host->SceneFrameId();
+  if (latest == 0 || (last_frame_id != 0 && latest == last_frame_id)) {
+    return nullptr;
+  }
+  int w = 0;
+  int h = 0;
+  uint64_t fid = 0;
+  void* surface = host->AcquireSceneSurfaceMacOS(w, h, &fid);
+  if (!surface) return nullptr;
+  if (out_w) *out_w = w;
+  if (out_h) *out_h = h;
+  if (out_frame_id) *out_frame_id = fid;
+  return surface;
 }
 
 size_t me_preview_copy_pixels(MercuryEditorContext* ctx, int req_w, int req_h,

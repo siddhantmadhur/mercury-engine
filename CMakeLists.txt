@@ -196,6 +196,11 @@ elseif (MSVC)
             "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
             PROPERTIES COMPILE_OPTIONS "/GR-" SKIP_PRECOMPILE_HEADERS ON)
 endif ()
+if (APPLE AND NOT EMSCRIPTEN)
+    set_source_files_properties(
+            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/metal_surface_darwin.cc"
+            PROPERTIES COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+endif ()
 
 target_compile_features(mercury PUBLIC cxx_std_20)
 target_include_directories(mercury PUBLIC
