@@ -53,6 +53,9 @@ struct RenderMaterial {
   bool unlit = false;
   // The texture is a signed-distance font atlas (TextMesh).
   bool sdf_text = false;
+  // Texture wrap modes: 0 = repeat, 1 = clamp to edge, 2 = mirrored repeat.
+  int wrap_s = 0;
+  int wrap_t = 0;
 };
 
 struct RenderDraw {

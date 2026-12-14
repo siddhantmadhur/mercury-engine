@@ -1328,6 +1328,21 @@ void Model::Finish() {
   }
 }
 
+std::shared_ptr<Model> Model::CreateRuntime(
+    std::string path, std::vector<ModelNode> nodes,
+    std::vector<ModelMesh> meshes, std::vector<ModelMaterial> materials,
+    std::vector<AnimationClip> clips) {
+  auto model = std::make_shared<Model>();
+  model->path_ = std::move(path);
+  model->nodes_ = std::move(nodes);
+  model->meshes_ = std::move(meshes);
+  model->materials_ = std::move(materials);
+  model->clips_ = std::move(clips);
+  model->embedded_textures_ = true;
+  model->Finish();
+  return model;
+}
+
 void Model::ComputeGlobals(const std::vector<glm::mat4>& locals,
                            std::vector<glm::mat4>& globals) const {
   globals.resize(nodes_.size());

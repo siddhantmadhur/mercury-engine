@@ -134,6 +134,10 @@ struct ModelMaterial {
   // Filament's dielectric specular strength: F0 = 0.16 * reflectance^2, so
   // 0.5 (the default) is the usual 4%.
   float reflectance = 0.5f;
+  // Texture wrap modes: 0 = repeat, 1 = clamp to edge, 2 = mirrored repeat.
+  int wrap_s = 0;
+  int wrap_t = 0;
+  bool unlit = false;
 };
 
 struct ModelBone {
@@ -239,6 +243,13 @@ class Model {
                                      std::string* error = nullptr,
                                      std::atomic<float>* progress = nullptr,
                                      std::atomic<bool>* cancel = nullptr);
+
+  // Constructs a Model directly from in-memory geometry, skeleton and
+  // materials (e.g. native ROM/format loaders) without file import.
+  static std::shared_ptr<Model> CreateRuntime(
+      std::string path, std::vector<ModelNode> nodes,
+      std::vector<ModelMesh> meshes, std::vector<ModelMaterial> materials,
+      std::vector<AnimationClip> clips = {});
 
   const std::vector<ModelNode>& Nodes() const { return nodes_; }
   const std::vector<ModelMesh>& Meshes() const { return meshes_; }

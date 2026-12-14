@@ -119,11 +119,13 @@ class FilamentRenderer {
     glm::vec3 emission = glm::vec3(0.0f);
     bool in_scene = false;
     std::string render_texture;
+    uint64_t texture_id = 0;
   };
   struct SharedMaterial {
     int slot = 0;
     filament::MaterialInstance* instance = nullptr;
     bool lit = false;
+    uint64_t texture_id = 0;
   };
   struct ProxyRecord {
     std::vector<DrawRecord> draws;

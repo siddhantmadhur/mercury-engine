@@ -373,6 +373,22 @@ class MapScene : public GameScene {
                            std::vector<glm::mat4>& out_globals) const;
   // Toggles visibility of a single RenderDraw submesh on `object`.
   bool SetRenderDrawVisible(GameObject object, int draw_index, bool visible);
+  // Attaches an in-memory Model directly to `object` as a RenderMesh (bypassing
+  // .glb/.mmap file import so native ROM/format loaders work with zero loss).
+  bool AttachRuntimeModel(GameObject object, std::shared_ptr<const Model> model,
+                          bool cast_shadows = true, bool visible = true);
+  // Attaches a static/trigger triangle mesh collider directly from raw vertices
+  // and triangle indices (e.g. native ROM collision headers).
+  bool AttachRuntimeMeshCollider(GameObject object,
+                                 std::vector<glm::vec3> vertices,
+                                 std::vector<uint32_t> indices,
+                                 bool is_trigger = false);
+  // Live material updates (bumping RenderMesh::revision) for CMAB/runtime anim.
+  bool SetMaterialTexture(GameObject object, int material_index,
+                          std::shared_ptr<ImageData> texture);
+  bool SetMaterialUV(GameObject object, int material_index, glm::vec2 tiling,
+                     glm::vec2 offset);
+  bool SetMaterialColor(GameObject object, int material_index, glm::vec4 color);
   // Loads (once) an image for the model renderer; null if unreadable.
   std::shared_ptr<ImageData> GetImage(std::string_view res_path,
                                       bool srgb = true);

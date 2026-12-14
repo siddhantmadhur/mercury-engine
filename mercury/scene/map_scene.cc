@@ -1860,6 +1860,141 @@ bool MapScene::SetRenderDrawVisible(GameObject object, int draw_index,
   return true;
 }
 
+bool MapScene::AttachRuntimeModel(GameObject object,
+                                  std::shared_ptr<const Model> model,
+                                  bool cast_shadows, bool visible) {
+  if (!object.IsValid() || object.GetScene() != this || !model) return false;
+  const kEntityId entity = object.GetEntity();
+
+  RenderMesh mesh;
+  if (auto* existing = object_manager_->GetProperty<RenderMesh>(entity)) {
+    mesh.revision = existing->revision + 1;
+    mesh.structure_revision = existing->structure_revision + 1;
+  }
+  mesh.model = model;
+  mesh.visible = visible;
+  mesh.cast_shadows = cast_shadows;
+  mesh.base_node = -1;
+
+  mesh.materials.reserve(model->Materials().size());
+  for (const ModelMaterial& src : model->Materials()) {
+    RenderMaterial dst;
+    dst.color = src.color;
+    dst.texture = src.texture;
+    dst.metallic = src.metallic;
+    dst.smoothness = src.smoothness;
+    dst.emission = src.emission;
+    dst.emission_texture = src.emission_texture;
+    dst.normal_texture = src.normal_texture;
+    dst.normal_scale = src.normal_scale;
+    dst.orm_texture = src.orm_texture;
+    dst.ao_strength = src.ao_strength;
+    dst.transparent = src.transparent;
+    dst.alpha_masked = src.alpha_masked;
+    dst.transmission = src.transmission;
+    dst.ior = src.ior;
+    dst.transmission_color = src.transmission_color;
+    dst.thickness = src.thickness;
+    dst.reflectance = src.reflectance;
+    dst.double_sided = src.double_sided;
+    dst.unlit = src.unlit;
+    dst.wrap_s = src.wrap_s;
+    dst.wrap_t = src.wrap_t;
+    mesh.materials.push_back(std::move(dst));
+  }
+  if (mesh.materials.empty()) mesh.materials.emplace_back();
+
+  mesh.draws.reserve(model->Meshes().size());
+  for (const ModelMesh& src : model->Meshes()) {
+    RenderDraw draw;
+    draw.geometry = src.geometry;
+    draw.node = src.node;
+    draw.material = std::clamp(src.material, 0,
+                               static_cast<int>(mesh.materials.size()) - 1);
+    if (!src.bones.empty()) {
+      draw.skin = static_cast<int>(mesh.skins.size());
+      mesh.skins.push_back(RenderSkin{src.bones});
+    }
+    mesh.draws.push_back(std::move(draw));
+  }
+  mesh.ComputeBounds();
+  object_manager_->AddProperty(entity, std::move(mesh));
+  return true;
+}
+
+bool MapScene::AttachRuntimeMeshCollider(GameObject object,
+                                         std::vector<glm::vec3> vertices,
+                                         std::vector<uint32_t> indices,
+                                         bool is_trigger) {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  if (vertices.size() < 3 || indices.size() < 3) return false;
+  const kEntityId entity = object.GetEntity();
+
+  ColliderShape shape;
+  shape.kind = ColliderShape::Kind::kMesh;
+  shape.is_trigger = is_trigger;
+  shape.vertices = std::move(vertices);
+  shape.indices = std::move(indices);
+
+  auto* set = object_manager_->GetProperty<ColliderSet>(entity);
+  if (!set) {
+    ColliderSet created;
+    created.shapes.push_back(std::move(shape));
+    object_manager_->AddProperty(entity, std::move(created));
+  } else {
+    set->shapes.push_back(std::move(shape));
+  }
+  CreatePhysicsBody(entity);
+  return true;
+}
+
+bool MapScene::SetMaterialTexture(GameObject object, int material_index,
+                                  std::shared_ptr<ImageData> texture) {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  auto* mesh = object_manager_->GetProperty<RenderMesh>(object.GetEntity());
+  if (!mesh || material_index < 0 ||
+      static_cast<size_t>(material_index) >= mesh->materials.size()) {
+    return false;
+  }
+  if (mesh->materials[material_index].texture != texture) {
+    mesh->materials[material_index].texture = std::move(texture);
+    mesh->revision++;
+  }
+  return true;
+}
+
+bool MapScene::SetMaterialUV(GameObject object, int material_index,
+                             glm::vec2 tiling, glm::vec2 offset) {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  auto* mesh = object_manager_->GetProperty<RenderMesh>(object.GetEntity());
+  if (!mesh || material_index < 0 ||
+      static_cast<size_t>(material_index) >= mesh->materials.size()) {
+    return false;
+  }
+  auto& mat = mesh->materials[material_index];
+  if (mat.tiling != tiling || mat.offset != offset) {
+    mat.tiling = tiling;
+    mat.offset = offset;
+    mesh->revision++;
+  }
+  return true;
+}
+
+bool MapScene::SetMaterialColor(GameObject object, int material_index,
+                                glm::vec4 color) {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  auto* mesh = object_manager_->GetProperty<RenderMesh>(object.GetEntity());
+  if (!mesh || material_index < 0 ||
+      static_cast<size_t>(material_index) >= mesh->materials.size()) {
+    return false;
+  }
+  if (mesh->materials[material_index].color != color) {
+    mesh->materials[material_index].color = color;
+    mesh->revision++;
+  }
+  return true;
+}
+
 void MapScene::RemoveComponent(GameObject object, std::string_view type) {
   if (!object.IsValid()) return;
   const kEntityId entity = object.GetEntity();
