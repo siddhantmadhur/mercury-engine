@@ -1018,7 +1018,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
     bool has_duplicate_mat = false;
     for (size_t di = 0; di < mesh.draws.size(); di++) {
       const RenderDraw& d = mesh.draws[di];
-      if (d.skin >= 0) {
+      if (d.skin >= 0 || !d.visible) {
         can_batch = false;
         break;
       }
@@ -1399,7 +1399,9 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
       renderables.setBones(renderables.getInstance(renderable), bones.data(),
                            bones.size());
     }
-    scene_->addEntity(renderable);
+    if (draw.visible) {
+      scene_->addEntity(renderable);
+    }
 
     DrawRecord record_draw;
     record_draw.renderable = renderable;
@@ -1415,7 +1417,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
           material.emission * kLuminancePerIntensity;  // nits, as set above
     record_draw.draw_index = static_cast<uint32_t>(draw_index);
     record_draw.revision = mesh.revision;
-    record_draw.in_scene = true;
+    record_draw.in_scene = draw.visible;
     record_draw.render_texture = material.render_texture;
     record.draws.push_back(record_draw);
   }
@@ -1486,10 +1488,13 @@ void FilamentRenderer::SyncScene(GameScene& game) {
       if (visible != record.visible) {
         scene_revision_++;
         for (DrawRecord& draw : record.draws) {
-          if (visible && !draw.in_scene) {
+          const bool draw_visible =
+              visible && (draw.batched || draw.draw_index >= mesh.draws.size() ||
+                          mesh.draws[draw.draw_index].visible);
+          if (draw_visible && !draw.in_scene) {
             scene_->addEntity(draw.renderable);
             draw.in_scene = true;
-          } else if (!visible && draw.in_scene) {
+          } else if (!draw_visible && draw.in_scene) {
             scene_->remove(draw.renderable);
             draw.in_scene = false;
           }
@@ -1497,9 +1502,10 @@ void FilamentRenderer::SyncScene(GameScene& game) {
         record.visible = visible;
       }
 
-      // A script can recolor a renderer or change its draw order without
-      // replacing its RenderMesh. Refresh the existing draws instead of
-      // rebuilding the renderables, which would also reset bones/transforms.
+      // A script can recolor a renderer, scroll UVs, toggle submesh draws, or
+      // change its draw order without replacing its RenderMesh. Refresh the
+      // existing draws instead of rebuilding the renderables, which would also
+      // reset bones/transforms.
       if (!record.draws.empty() &&
           record.draws.front().revision != mesh.revision) {
         scene_revision_++;
@@ -1508,13 +1514,29 @@ void FilamentRenderer::SyncScene(GameScene& game) {
             const size_t idx =
                 std::min<size_t>(static_cast<size_t>(std::max(0, sm.slot)),
                                  mesh.materials.size() - 1);
-            SetBaseColor(sm.instance, mesh.materials[idx]);
+            const RenderMaterial& mat = mesh.materials[idx];
+            SetBaseColor(sm.instance, mat);
+            sm.instance->setParameter("tiling", ToFilament(mat.tiling));
+            sm.instance->setParameter("offset", ToFilament(mat.offset));
           }
         }
         for (DrawRecord& draw : record.draws) {
           if (draw.owns_material && draw.draw_index < mesh.draws.size()) {
-            SetBaseColor(draw.material,
-                         DrawMaterial(mesh, mesh.draws[draw.draw_index]));
+            const RenderMaterial& mat =
+                DrawMaterial(mesh, mesh.draws[draw.draw_index]);
+            SetBaseColor(draw.material, mat);
+            draw.material->setParameter("tiling", ToFilament(mat.tiling));
+            draw.material->setParameter("offset", ToFilament(mat.offset));
+          }
+          const bool draw_visible =
+              visible && (draw.batched || draw.draw_index >= mesh.draws.size() ||
+                          mesh.draws[draw.draw_index].visible);
+          if (draw_visible && !draw.in_scene) {
+            scene_->addEntity(draw.renderable);
+            draw.in_scene = true;
+          } else if (!draw_visible && draw.in_scene) {
+            scene_->remove(draw.renderable);
+            draw.in_scene = false;
           }
           const auto instance = renderables.getInstance(draw.renderable);
           renderables.setBlendOrderAt(instance, 0, mesh.blend_order);

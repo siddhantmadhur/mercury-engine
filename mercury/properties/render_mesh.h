@@ -62,6 +62,7 @@ struct RenderDraw {
   int node = -1;
   glm::mat4 local = glm::mat4(1.0f);  // relative to the entity
   int skin = -1;                      // index into RenderMesh::skins
+  bool visible = true;
 };
 
 struct RenderSkin {

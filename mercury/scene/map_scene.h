@@ -361,6 +361,18 @@ class MapScene : public GameScene {
 
   // Loads (once) a model with its hierarchy, materials and clips.
   std::shared_ptr<const Model> GetModelAsset(std::string_view res_path);
+  // Returns the RenderMesh's loaded Model for `object`, or nullptr.
+  const Model* GetRenderModel(GameObject object) const;
+  // Applies custom local node transforms to `object`'s RenderMesh ModelPose
+  // (computing model-space globals so skinned/hierarchical draws animate
+  // directly from native/external animation runtimes).
+  bool SetModelLocalPose(GameObject object,
+                         const std::vector<glm::mat4>& locals);
+  // Copies the current model-space bone globals for `object` (or bind pose).
+  bool GetModelPoseGlobals(GameObject object,
+                           std::vector<glm::mat4>& out_globals) const;
+  // Toggles visibility of a single RenderDraw submesh on `object`.
+  bool SetRenderDrawVisible(GameObject object, int draw_index, bool visible);
   // Loads (once) an image for the model renderer; null if unreadable.
   std::shared_ptr<ImageData> GetImage(std::string_view res_path,
                                       bool srgb = true);

@@ -1334,9 +1334,17 @@ void MapScene::UpdateFrameSystems(float dt) {
     }
     if (animator_entity == entt::null) continue;
     const auto* pose = GetRegistry().try_get<ModelPose>(animator_entity);
-    const auto* animator = GetRegistry().try_get<Animator>(animator_entity);
-    if (!pose || !pose->valid || !animator || !animator->runtime_) continue;
-    const Model& model = animator->runtime_->GetModel();
+    const Model* model_ptr = nullptr;
+    if (const auto* animator = GetRegistry().try_get<Animator>(animator_entity);
+        animator && animator->runtime_) {
+      model_ptr = &animator->runtime_->GetModel();
+    } else if (const auto* mesh =
+                   GetRegistry().try_get<RenderMesh>(animator_entity);
+               mesh && mesh->model) {
+      model_ptr = mesh->model.get();
+    }
+    if (!pose || !pose->valid || !model_ptr) continue;
+    const Model& model = *model_ptr;
     const int bone = model.FindNode(attachment.bone);
     if (bone < 0 || static_cast<size_t>(bone) >= pose->globals.size()) {
       continue;
@@ -1784,7 +1792,71 @@ bool MapScene::AddComponent(GameObject object, std::string_view type,
       "CapsuleCollider", "CylinderCollider",   "PlaneCollider",
       "MeshCollider",    "CharacterController"};
   if (kPhysicsTypes.contains(type)) CreatePhysicsBody(entity);
+  if (type == "Animator" && mode_ == Mode::kPlay) SetupAnimator(entity);
   if (info->is_script) AwakeBehaviours();
+  return true;
+}
+
+const Model* MapScene::GetRenderModel(GameObject object) const {
+  if (!object.IsValid() || object.GetScene() != this) return nullptr;
+  const auto* mesh =
+      object_manager_->GetProperty<RenderMesh>(object.GetEntity());
+  return (mesh && mesh->model) ? mesh->model.get() : nullptr;
+}
+
+bool MapScene::SetModelLocalPose(GameObject object,
+                                 const std::vector<glm::mat4>& locals) {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  const kEntityId entity = object.GetEntity();
+  auto* mesh = object_manager_->GetProperty<RenderMesh>(entity);
+  if (!mesh || !mesh->model) return false;
+  if (locals.size() != mesh->model->Nodes().size()) return false;
+  auto* pose = object_manager_->GetProperty<ModelPose>(entity);
+  if (!pose) {
+    ModelPose created;
+    object_manager_->AddProperty(entity, std::move(created));
+    pose = object_manager_->GetProperty<ModelPose>(entity);
+  }
+  if (!pose) return false;
+  mesh->pose_entity = entity;
+  pose->locals = locals;
+  mesh->model->ComputeGlobals(pose->locals, pose->globals);
+  pose->valid = true;
+  return true;
+}
+
+bool MapScene::GetModelPoseGlobals(GameObject object,
+                                   std::vector<glm::mat4>& out_globals) const {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  const kEntityId entity = object.GetEntity();
+  const auto* mesh = object_manager_->GetProperty<RenderMesh>(entity);
+  if (!mesh || !mesh->model) return false;
+  const ModelPose* pose = nullptr;
+  if (mesh->pose_entity != entt::null &&
+      GetRegistry().valid(mesh->pose_entity)) {
+    pose = GetRegistry().try_get<ModelPose>(mesh->pose_entity);
+  }
+  if (pose && pose->valid &&
+      pose->globals.size() == mesh->model->Nodes().size()) {
+    out_globals = pose->globals;
+  } else {
+    out_globals = mesh->model->BindGlobals();
+  }
+  return true;
+}
+
+bool MapScene::SetRenderDrawVisible(GameObject object, int draw_index,
+                                    bool visible) {
+  if (!object.IsValid() || object.GetScene() != this) return false;
+  auto* mesh = object_manager_->GetProperty<RenderMesh>(object.GetEntity());
+  if (!mesh || draw_index < 0 ||
+      static_cast<size_t>(draw_index) >= mesh->draws.size()) {
+    return false;
+  }
+  if (mesh->draws[draw_index].visible != visible) {
+    mesh->draws[draw_index].visible = visible;
+    mesh->revision++;
+  }
   return true;
 }
 
