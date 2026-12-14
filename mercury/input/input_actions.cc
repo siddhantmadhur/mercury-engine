@@ -137,10 +137,14 @@ glm::vec2 ReadGamepad(const GamepadState& pad, std::string_view control) {
     if (EqualsIgnoreCase(button, name))
       return glm::vec2(pad.buttons[index] ? 1.0f : 0.0f, 0.0f);
   }
-  if (name == "lefttrigger")
-    return {pad.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER], 0.0f};
-  if (name == "righttrigger")
-    return {pad.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER], 0.0f};
+  if (name == "lefttrigger") {
+    const float v = pad.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER];
+    return {v > 0.15f ? (v - 0.15f) / 0.85f : 0.0f, 0.0f};
+  }
+  if (name == "righttrigger") {
+    const float v = pad.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER];
+    return {v > 0.15f ? (v - 0.15f) / 0.85f : 0.0f, 0.0f};
+  }
   if (name == "leftstick")
     return Stick(pad, GLFW_GAMEPAD_AXIS_LEFT_X, GLFW_GAMEPAD_AXIS_LEFT_Y);
   if (name == "rightstick") {

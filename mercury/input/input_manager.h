@@ -28,6 +28,7 @@ enum class MouseButton { kLeft, kRight, kMiddle };
  */
 struct GamepadState {
   bool connected = false;
+  std::string name;
   bool buttons[15] = {};  // GLFW_GAMEPAD_BUTTON_*
   float axes[6] = {};     // GLFW_GAMEPAD_AXIS_*: sticks -1..1, triggers 0..1
 };
@@ -191,6 +192,7 @@ class InputManager {
   bool was_pointer_locked_ = false;
   bool cursor_visible_ = true;
   GamepadState gamepad_;
+  bool trigger_calibrated_[16][2] = {};
 };
 
 }  // namespace Mercury

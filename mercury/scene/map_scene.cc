@@ -676,6 +676,7 @@ void MapScene::ClearMap() {
   by_path_.clear();
   by_uid_.clear();
   root_entity_ = entt::null;
+  has_render_settings_override_ = false;
   SetActiveCamera(default_camera_);
   ui_.Clear();
 
@@ -1546,7 +1547,25 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.reflection_thickness = profile.reflection_thickness;
     settings.soft_shadows = profile.soft_shadows;
   }
+  if (has_render_settings_override_) {
+    RenderSettings out = render_settings_override_;
+    out.anti_aliasing = settings.anti_aliasing;
+    out.fsr = settings.fsr;
+    out.fsr_quality = settings.fsr_quality;
+    out.render_scale = settings.render_scale;
+    out.fsr_sharpness = settings.fsr_sharpness;
+    return out;
+  }
   return settings;
+}
+
+void MapScene::SetRenderSettingsOverride(const RenderSettings& settings) {
+  render_settings_override_ = settings;
+  has_render_settings_override_ = true;
+}
+
+void MapScene::ClearRenderSettingsOverride() {
+  has_render_settings_override_ = false;
 }
 
 void MapScene::GetRenderTextureSize(std::string_view res_path, int& width,

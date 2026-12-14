@@ -394,6 +394,9 @@ class MapScene : public GameScene {
   // The project's [render] settings with the first active
   // PostProcessVolume's profile.
   RenderSettings GetRenderSettings() const override;
+  void SetRenderSettingsOverride(const RenderSettings& settings);
+  void ClearRenderSettingsOverride();
+  bool HasRenderSettingsOverride() const { return has_render_settings_override_; }
   // Picks the current camera (the enabled one with the highest depth) and
   // lists it with RenderTexture and overlay cameras.
   std::vector<RenderCamera> GetRenderCameras(float width,
@@ -527,6 +530,8 @@ class MapScene : public GameScene {
   void SetupAnimator(kEntityId entity);
   std::map<std::string, std::shared_ptr<const AnimatorController>, std::less<>>
       controllers_;
+  bool has_render_settings_override_ = false;
+  RenderSettings render_settings_override_;
 };
 
 template <typename T>
