@@ -264,6 +264,8 @@ class MapScene : public GameScene {
   void UpdateInterpolatedHierarchy();
   void OnWorldTransformChanged(kEntityId entity);
   void OnLocalTransformChanged(kEntityId entity);
+  // Re-sync DirectionalLight and PointLights with the renderer at runtime.
+  void RefreshEnvironment() { ApplyEnvironment(); }
   bool HasParent(kEntityId entity) const;
   void SetEntityParent(kEntityId entity, kEntityId new_parent,
                        bool keep_world_transform = true);

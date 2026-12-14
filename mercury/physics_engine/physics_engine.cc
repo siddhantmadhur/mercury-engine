@@ -1451,7 +1451,9 @@ bool PhysicsEngine::CreateCharacter(kEntityId self, const CharacterDesc& desc,
   settings->mCharacterPadding = std::clamp(desc.skin_width, 0.001f, 0.1f);
   settings->mPenetrationRecoverySpeed = 1.0f;
   settings->mPredictiveContactDistance = 0.1f;
-  settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -desc.radius);
+  settings->mEnhancedInternalEdgeRemoval = true;
+  const float support_y = (desc.center.y - desc.height * 0.5f) + desc.radius;
+  settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -support_y);
   const glm::vec3 position = transform->GetPosition();
   CharacterData data;
   data.desc = desc;
@@ -1511,7 +1513,12 @@ uint32_t PhysicsEngine::MoveCharacter(kEntityId self, glm::vec3 displacement) {
   const float dt = 1.0f / static_cast<float>(tick_rate_);
   character.SetLinearVelocity(ToJoltVec(displacement / dt));
   JPH::CharacterVirtual::ExtendedUpdateSettings update_settings;
-  update_settings.mStickToFloorStepDown = JPH::Vec3::sZero();
+  if (displacement.y <= 0.01f && data.desc.step_offset > 0.0f) {
+    update_settings.mStickToFloorStepDown =
+        JPH::Vec3(0.0f, -data.desc.step_offset, 0.0f);
+  } else {
+    update_settings.mStickToFloorStepDown = JPH::Vec3::sZero();
+  }
   update_settings.mWalkStairsStepUp =
       JPH::Vec3(0.0f, data.desc.step_offset, 0.0f);
   CharacterBodyFilter body_filter(character.GetInnerBodyID());

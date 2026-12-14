@@ -794,6 +794,8 @@ bool IsOnPath(const std::string& program) {
     if (!dir.empty() && fs::is_regular_file(candidate, ec)) {
 #if defined(_WIN32)
       return true;
+#elif defined(__EMSCRIPTEN__)
+      return false;
 #else
       if (::access(candidate.c_str(), X_OK) == 0) return true;
 #endif
