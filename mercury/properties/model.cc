@@ -1165,6 +1165,10 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         vertex.uv = glm::vec2(source->mTextureCoords[0][v].x,
                               source->mTextureCoords[0][v].y);
       }
+      if (source->HasVertexColors(0)) {
+        const aiColor4D& c = source->mColors[0][v];
+        vertex.color = glm::vec4(c.r, c.g, c.b, c.a);
+      }
       if (unity) {
         vertex.position = FlipPosition(vertex.position);
         vertex.normal = FlipPosition(vertex.normal);
