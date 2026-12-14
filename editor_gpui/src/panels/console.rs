@@ -9,8 +9,8 @@ use crate::store::EditorStore;
 use crate::theme::{self, ghost_btn, icon, icon_btn, icons, panel_title, panel_toolbar, vdivider};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, Render, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::dock::{Panel, PanelEvent};
@@ -20,6 +20,8 @@ pub struct ConsolePanel {
     store: Entity<EditorStore>,
     focus_handle: FocusHandle,
     search_input: Entity<InputState>,
+    scroll_handle: ScrollHandle,
+    auto_scroll: bool,
     show_info: bool,
     show_warn: bool,
     show_error: bool,
@@ -58,7 +60,11 @@ impl ConsolePanel {
             let s = store.read(cx);
             let key = (s.state.console_version, s.state.console_text_scale);
             if key != this.last_key {
+                let version_changed = key.0 != this.last_key.0;
                 this.last_key = key;
+                if version_changed && this.auto_scroll {
+                    this.scroll_handle.scroll_to_bottom();
+                }
                 cx.notify();
             }
         })
@@ -70,10 +76,14 @@ impl ConsolePanel {
             }
         })
         .detach();
+        let scroll_handle = ScrollHandle::new();
+        scroll_handle.scroll_to_bottom();
         Self {
             store,
             focus_handle: cx.focus_handle(),
             search_input,
+            scroll_handle,
+            auto_scroll: true,
             show_info: true,
             show_warn: true,
             show_error: true,
@@ -215,6 +225,21 @@ impl Render for ConsolePanel {
                                     .child(Input::new(&self.search_input).small().h(px(28.0))),
                             )
                             .child(
+                                ghost_btn(
+                                    "log-autoscroll",
+                                    Some(icons::ARROW_DOWN),
+                                    "Follow",
+                                    self.auto_scroll,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auto_scroll = !this.auto_scroll;
+                                    if this.auto_scroll {
+                                        this.scroll_handle.scroll_to_bottom();
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
                                 icon_btn("log-clear", icons::TRASH, "Clear console").on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.store.update(cx, |s, cx| s.console_clear(cx));
@@ -235,6 +260,22 @@ impl Render for ConsolePanel {
                     .id("console-scroll")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                        let dy = ev.delta.pixel_delta(px(20.0)).y;
+                        let max_y = this.scroll_handle.max_offset().height;
+                        let next_y = (this.scroll_handle.offset().y + dy).clamp(-max_y, px(0.0));
+                        let at_bottom = max_y <= px(1.0) || next_y <= -(max_y - px(24.0));
+                        if dy > px(0.0) && !at_bottom {
+                            if this.auto_scroll {
+                                this.auto_scroll = false;
+                                cx.notify();
+                            }
+                        } else if dy < px(0.0) && at_bottom && !this.auto_scroll {
+                            this.auto_scroll = true;
+                            cx.notify();
+                        }
+                    }))
                     .py(px(4.0))
                     .flex()
                     .flex_col()
