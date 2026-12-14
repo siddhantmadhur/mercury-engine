@@ -49,6 +49,7 @@ func newPlayStartCmd(app *App) *cobra.Command {
 	var save bool
 	var paused bool
 	var ignoreUserInput bool
+	var envVars []string
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a Play session in the editor",
@@ -63,6 +64,9 @@ func newPlayStartCmd(app *App) *cobra.Command {
 			}
 			if cmd.Flags().Changed("ignore-user-input") {
 				req["ignore_user_input"] = ignoreUserInput
+			}
+			if len(envVars) > 0 {
+				req["env"] = envVars
 			}
 			var res struct {
 				State            string `json:"state"`
@@ -89,6 +93,7 @@ func newPlayStartCmd(app *App) *cobra.Command {
 	cmd.Flags().BoolVar(&save, "save", false, "Save dirty open map before playing")
 	cmd.Flags().BoolVar(&paused, "paused", false, "Pause simulation after first frame for live step-by-step control (also ignores user input)")
 	cmd.Flags().BoolVar(&ignoreUserInput, "ignore-user-input", false, "Ignore physical user keyboard, mouse, and gamepad input")
+	cmd.Flags().StringArrayVar(&envVars, "env", nil, "Extra KEY=VALUE environment variable for the game process (repeatable)")
 	return cmd
 }
 

@@ -200,6 +200,13 @@ void EditorScene::OnFrame(double /*delta_t*/) {
       SyncFromMap(map_);
       scene_dirty_ = false;
       editor_camera_dirty_ = true;
+      if (!scene_synced_callbacks_.empty()) {
+        // Snapshot in case a callback adds/removes hooks.
+        auto callbacks = scene_synced_callbacks_;
+        for (auto& [id, cb] : callbacks) {
+          if (cb) cb(*this);
+        }
+      }
       RequestViewRedraw();
     }
   }

@@ -354,6 +354,19 @@ class EditorScene : public MapScene {
     panel_list_fn_ = std::move(list_fn);
     panel_capture_fn_ = std::move(capture_fn);
   }
+  // Optional callbacks fired after EditorScene finishes SyncFromMap(map_) so
+  // editor extensions (such as native ROM map loaders) can attach runtime
+  // models, colliders, and environment lights to the live edit viewport.
+  using SceneSyncedCallback = std::function<void(EditorScene&)>;
+  uint64_t AddSceneSyncedCallback(SceneSyncedCallback cb) {
+    const uint64_t id = next_scene_synced_id_++;
+    scene_synced_callbacks_.push_back({id, std::move(cb)});
+    return id;
+  }
+  void RemoveSceneSyncedCallback(uint64_t id) {
+    std::erase_if(scene_synced_callbacks_,
+                  [id](const auto& entry) { return entry.first == id; });
+  }
   bool HasPanelCaptureHooks() const {
     return static_cast<bool>(panel_capture_fn_);
   }
@@ -563,6 +576,8 @@ class EditorScene : public MapScene {
   float game_aspect_ = 16.0f / 9.0f;
   PanelListFn panel_list_fn_;
   PanelCaptureFn panel_capture_fn_;
+  uint64_t next_scene_synced_id_ = 1;
+  std::vector<std::pair<uint64_t, SceneSyncedCallback>> scene_synced_callbacks_;
 };
 
 }  // namespace Mercury

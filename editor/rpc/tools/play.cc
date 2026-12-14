@@ -160,6 +160,23 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
                     &ignore_user_input, &error)) {
     return Fail(error);
   }
+  std::vector<std::string> extra_env;
+  if (auto it = args.find("env"); it != args.end() && !it->is_null()) {
+    if (!it->is_array()) {
+      return Fail("env must be an array of KEY=VALUE strings");
+    }
+    for (const auto& item : *it) {
+      if (!item.is_string()) {
+        return Fail("env entries must be KEY=VALUE strings");
+      }
+      const std::string kv = item.get<std::string>();
+      const size_t eq = kv.find('=');
+      if (eq == std::string::npos || eq == 0) {
+        return Fail("env entries must have KEY=VALUE format");
+      }
+      extra_env.push_back(kv);
+    }
+  }
 
   const std::string map = map_arg ? *map_arg : DefaultMap(scene, *project);
   if (map.empty()) {
@@ -206,7 +223,8 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   }
 
   const uint64_t console_cursor = scene.ConsoleRef().LatestCursor();
-  play.Play(*project, map, start_paused, ignore_user_input);
+  play.Play(*project, map, start_paused, ignore_user_input,
+            std::move(extra_env));
   if (!play.IsBusy()) {
     ToolResult result =
         Fail("play could not start; see the console for the reason");

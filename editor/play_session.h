@@ -42,7 +42,8 @@ class PlaySession {
   ~PlaySession() { Stop(); }
 
   void Play(const Project& project, const std::string& map_res_path,
-            bool start_paused = false, bool ignore_user_input = false);
+            bool start_paused = false, bool ignore_user_input = false,
+            std::vector<std::string> extra_env = {});
   void Build(const Project& project);
   void Stop();
 
@@ -109,6 +110,7 @@ class PlaySession {
   bool native_ = false;
   bool start_paused_ = false;
   bool ignore_user_input_ = false;
+  std::vector<std::string> extra_env_;
   // Set when this session's configure+build succeeded, so a pre-existing
   // bin/<target> is never executed.
   bool built_this_session_ = false;

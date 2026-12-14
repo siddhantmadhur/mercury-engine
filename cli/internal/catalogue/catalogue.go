@@ -750,6 +750,11 @@ func buildAll() []ToolSpec {
 					"type":        "boolean",
 					"description": "Ignore physical keyboard, mouse, and gamepad input from the human user while running (defaults to true when paused is true).",
 				},
+				"env": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optional KEY=VALUE environment variables passed to the launched game process (e.g. MM3DS_START_SCENE=z2_miturin).",
+				},
 			}, nil, nil),
 		),
 		spec(
