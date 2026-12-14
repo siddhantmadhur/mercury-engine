@@ -111,6 +111,10 @@ static ICONS: &[(&str, &[u8])] = embed_icons![
     "undo",
     "upload",
     "video",
+    "window-close",
+    "window-maximize",
+    "window-minimize",
+    "window-restore",
     "workflow",
     "x",
 ];
@@ -145,6 +149,10 @@ mod tests {
             "icons/mercury-logo.svg",
             "icons/ellipsis.svg",
             "icons/close.svg",
+            "icons/window-close.svg",
+            "icons/window-maximize.svg",
+            "icons/window-minimize.svg",
+            "icons/window-restore.svg",
             "icons/panel-left.svg",
         ] {
             assert!(Assets.load(path).unwrap().is_some(), "missing {path}");

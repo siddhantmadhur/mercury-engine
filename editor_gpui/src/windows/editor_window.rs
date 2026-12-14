@@ -22,17 +22,20 @@ use crate::store::{
 use crate::theme::{self, icon, icon_btn, icon_toggle, icons, play_btn, vdivider};
 use crate::windows::animator_window::{open_or_focus_animator, toggle_animator};
 use crate::windows::camera_preview_window::toggle_camera_preview;
+use crate::windows::command_palette::{CommandPalette, PaletteMode};
 use crate::windows::dialogs_window::{
     open_build_window, open_crash_reports_window, open_migration_window, open_preferences_window,
 };
 use crate::windows::input_actions_window::{open_or_focus_input_actions, toggle_input_actions};
 use crate::windows::launcher::{LauncherTab, open_launcher_window_on};
+use crate::windows::menu_bar::{AppMenuButton, AppMenuMode};
 use crate::windows::profiler_window::toggle_profiler;
 use crate::windows::ui_builder_window::{open_or_focus_ui_builder, toggle_ui_builder};
+use crate::OpenCommandPalette;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontWeight, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowOptions, div,
-    prelude::FluentBuilder as _, px, size,
+    App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
+    WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::dock::{DockArea, DockItem, PanelView};
 use gpui_component::{Root, TitleBar};
@@ -110,6 +113,8 @@ impl Render for FpsIndicator {
 
 pub struct EditorWindowView {
     store: Entity<EditorStore>,
+    app_menu: Entity<AppMenuButton>,
+    palette: Entity<CommandPalette>,
     dock_area: Entity<DockArea>,
     hierarchy: Entity<HierarchyPanel>,
     vcs: Entity<VcsPanel>,
@@ -206,8 +211,13 @@ impl EditorWindowView {
             area.set_bottom_dock(bottom, Some(px(220.0)), bottom_open, window, cx);
         });
 
+        let app_menu = AppMenuButton::new(AppMenuMode::Editor, store.clone(), cx);
+        let palette = cx.new(|cx| CommandPalette::new(PaletteMode::Editor, store.clone(), window, cx));
+
         Self {
             store,
+            app_menu,
+            palette,
             dock_area,
             hierarchy,
             vcs,
@@ -306,6 +316,10 @@ fn titlebar_action(
 impl Render for EditorWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_docks_if_needed(window, cx);
+        if self.store.read(cx).pending_toggle_palette {
+            self.store.update(cx, |s, _| s.pending_toggle_palette = false);
+            self.palette.update(cx, |p, cx| p.toggle(window, cx));
+        }
         let (state, ui_open, inp_open, anim_open, prof_open, cam_open) = {
             let s = self.store.read(cx);
             (
@@ -366,7 +380,6 @@ impl Render for EditorWindowView {
             .gap(px(6.0))
             .min_w_0()
             .overflow_hidden()
-            .child(theme::mercury_logo_badge(20.0))
             .child(
                 div()
                     .text_size(px(theme::TEXT_MD))
@@ -395,201 +408,279 @@ impl Render for EditorWindowView {
                 )
             });
 
-        let title_bar = TitleBar::new().child(
-            div()
-                .size_full()
-                .pr(px(8.0))
-                .flex()
-                .items_center()
-                // Left: project › map + Save / Undo / Redo
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .child(breadcrumb)
-                        .child(div().w(px(10.0)))
-                        .child(
-                            titlebar_action("tb-save", icons::SAVE, "Save map  ⌘S", state.dirty)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.save_map(cx));
-                                })),
-                        )
-                        .child(
-                            titlebar_action("tb-undo", icons::UNDO, "Undo  ⌘Z", state.can_undo)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.undo(cx));
-                                })),
-                        )
-                        .child(
-                            titlebar_action("tb-redo", icons::REDO, "Redo  ⇧⌘Z", state.can_redo)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.redo(cx));
-                                })),
-                        ),
+        let command_pill = div()
+            .id("tb-cmd-palette")
+            .h(px(22.0))
+            .px(px(7.0))
+            .mr(px(4.0))
+            .gap(px(5.0))
+            .rounded(px(theme::RADIUS_SM))
+            .bg(theme::bg_input())
+            .border_1()
+            .border_color(theme::border_subtle())
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_size(px(theme::TEXT_XS))
+            .text_color(theme::text_muted())
+            .hover(|h| {
+                h.bg(theme::bg_hover())
+                    .border_color(theme::border())
+                    .text_color(theme::text_primary())
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.palette.update(cx, |p, cx| p.toggle(window, cx));
+            }))
+            .child(icon(icons::SEARCH, 11.0, theme::text_muted()))
+            .child(
+                div()
+                    .font_family(theme::font_mono())
+                    .child(theme::shortcut_label("⌘K", "Ctrl+K")),
+            );
+
+        let left_actions = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                titlebar_action(
+                    "tb-save",
+                    icons::SAVE,
+                    theme::shortcut_label("Save map  ⌘S", "Save map  Ctrl+S"),
+                    state.dirty,
                 )
-                // Center: Play / Build Scripts / Open IDE / Build Game
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            play_btn("tb-play", play_label, state.is_playing, busy).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.toggle_play(cx));
-                                }),
-                            ),
-                        )
-                        .child(
-                            icon_btn("tb-build", icons::HAMMER, "Build scripts").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.build_scripts(cx));
-                                }),
-                            ),
-                        )
-                        .child(
-                            icon_btn("tb-ide", icons::CODE, "Open project in IDE  ⇧⌘I").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.open_project_in_ide(cx));
-                                }),
-                            ),
-                        )
-                        .child(
-                            icon_btn("tb-pkg", icons::PACKAGE, "Build & Package…  ⌘B")
-                                .when(state.release_busy, |s| s.opacity(0.4))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.store.read(cx).state.release_busy {
-                                        open_build_window(this.store.clone(), None, cx);
-                                    }
-                                })),
-                        )
-                        .when(cfg!(target_os = "macos"), |el| {
-                            el.child(
-                                icon_toggle(
-                                    "tb-metal-hud",
-                                    icons::ACTIVITY,
-                                    "Metal Performance HUD on Play",
-                                    state.show_metal_hud,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.toggle_metal_hud(cx));
-                                })),
-                            )
-                        }),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.save_map(cx));
+                })),
+            )
+            .child(
+                titlebar_action(
+                    "tb-undo",
+                    icons::UNDO,
+                    theme::shortcut_label("Undo  ⌘Z", "Undo  Ctrl+Z"),
+                    state.can_undo,
                 )
-                // Right: Separate OS editor windows + Close project
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(2.0))
-                        .child(
-                            icon_toggle(
-                                "tb-ui-win",
-                                icons::LAYOUT_TEMPLATE,
-                                "Toggle UI Builder window",
-                                ui_open,
-                            )
-                            .on_click(move |_, _, cx| {
-                                toggle_ui_builder(store_ui.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            icon_toggle(
-                                "tb-inp-win",
-                                icons::GAMEPAD,
-                                "Toggle Input Actions window",
-                                inp_open,
-                            )
-                            .on_click(move |_, _, cx| {
-                                toggle_input_actions(store_inp.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            icon_toggle(
-                                "tb-anim-win",
-                                icons::WORKFLOW,
-                                "Toggle Animator window",
-                                anim_open,
-                            )
-                            .on_click(move |_, _, cx| {
-                                toggle_animator(store_anim.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            icon_toggle(
-                                "tb-prof-win",
-                                icons::FLAME,
-                                "Toggle Flamegraph Profiler window",
-                                prof_open,
-                            )
-                            .on_click(move |_, _, cx| {
-                                toggle_profiler(store_prof.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            icon_toggle(
-                                "tb-cam-win",
-                                icons::VIDEO,
-                                "Toggle Camera Preview  ⇧⌘C",
-                                cam_open,
-                            )
-                            .on_click(move |_, _, cx| {
-                                toggle_camera_preview(store_cam.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            icon_btn("tb-prefs", icons::SLIDERS, "Preferences  ⌘,").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    open_preferences_window(this.store.clone(), cx);
-                                }),
-                            ),
-                        )
-                        .when(state.has_unread_crashes, |el| {
-                            el.child(
-                                icon_btn("tb-crashes", icons::CIRCLE_X, "Unread Crash Reports").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        open_crash_reports_window(this.store.clone(), cx);
-                                    }),
-                                ),
-                            )
-                        })
-                        .when(state.needs_layout_migration, |el| {
-                            el.child(
-                                icon_btn(
-                                    "tb-migrate",
-                                    icons::TRIANGLE_ALERT,
-                                    "Project layout upgrade available",
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    open_migration_window(this.store.clone(), cx);
-                                })),
-                            )
-                        })
-                        .child(vdivider())
-                        .child(
-                            icon_btn("tb-launcher", icons::LAYOUT_GRID, "Close project").on_click(
-                                move |_, _, cx| {
-                                    close_project_to_launcher(store_launcher.clone(), cx);
-                                },
-                            ),
-                        ),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.undo(cx));
+                })),
+            )
+            .child(
+                titlebar_action(
+                    "tb-redo",
+                    icons::REDO,
+                    theme::shortcut_label("Redo  ⇧⌘Z", "Redo  Ctrl+Shift+Z"),
+                    state.can_redo,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.redo(cx));
+                })),
+            );
+
+        let center_actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                play_btn("tb-play", play_label, state.is_playing, busy).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.toggle_play(cx));
+                    }),
                 ),
-        );
+            )
+            .child(
+                icon_btn("tb-build", icons::HAMMER, "Build scripts  F7").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.build_scripts(cx));
+                    }),
+                ),
+            )
+            .child(
+                icon_btn(
+                    "tb-ide",
+                    icons::CODE,
+                    theme::shortcut_label("Open project in IDE  ⇧⌘I", "Open project in IDE  Ctrl+Shift+I"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.open_project_in_ide(cx));
+                })),
+            )
+            .child(
+                icon_btn(
+                    "tb-pkg",
+                    icons::PACKAGE,
+                    theme::shortcut_label("Build & Package…  ⌘B", "Build & Package…  Ctrl+B"),
+                )
+                .when(state.release_busy, |s| s.opacity(0.4))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.store.read(cx).state.release_busy {
+                        open_build_window(this.store.clone(), None, cx);
+                    }
+                })),
+            )
+            .when(cfg!(target_os = "macos"), |el| {
+                el.child(
+                    icon_toggle(
+                        "tb-metal-hud",
+                        icons::ACTIVITY,
+                        "Metal Performance HUD on Play",
+                        state.show_metal_hud,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.toggle_metal_hud(cx));
+                    })),
+                )
+            });
+
+        let right_actions = div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(2.0))
+            .child(command_pill)
+            .child(
+                icon_toggle(
+                    "tb-ui-win",
+                    icons::LAYOUT_TEMPLATE,
+                    "Toggle UI Builder window",
+                    ui_open,
+                )
+                .on_click(move |_, _, cx| {
+                    toggle_ui_builder(store_ui.clone(), cx);
+                }),
+            )
+            .child(
+                icon_toggle(
+                    "tb-inp-win",
+                    icons::GAMEPAD,
+                    "Toggle Input Actions window",
+                    inp_open,
+                )
+                .on_click(move |_, _, cx| {
+                    toggle_input_actions(store_inp.clone(), cx);
+                }),
+            )
+            .child(
+                icon_toggle(
+                    "tb-anim-win",
+                    icons::WORKFLOW,
+                    "Toggle Animator window",
+                    anim_open,
+                )
+                .on_click(move |_, _, cx| {
+                    toggle_animator(store_anim.clone(), cx);
+                }),
+            )
+            .child(
+                icon_toggle(
+                    "tb-prof-win",
+                    icons::FLAME,
+                    "Toggle Flamegraph Profiler window",
+                    prof_open,
+                )
+                .on_click(move |_, _, cx| {
+                    toggle_profiler(store_prof.clone(), cx);
+                }),
+            )
+            .child(
+                icon_toggle(
+                    "tb-cam-win",
+                    icons::VIDEO,
+                    theme::shortcut_label(
+                        "Toggle Camera Preview  ⇧⌘C",
+                        "Toggle Camera Preview  Ctrl+Shift+C",
+                    ),
+                    cam_open,
+                )
+                .on_click(move |_, _, cx| {
+                    toggle_camera_preview(store_cam.clone(), cx);
+                }),
+            )
+            .child(
+                icon_btn(
+                    "tb-prefs",
+                    icons::SLIDERS,
+                    theme::shortcut_label("Preferences  ⌘,", "Preferences  Ctrl+,"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    open_preferences_window(this.store.clone(), cx);
+                })),
+            )
+            .when(state.has_unread_crashes, |el| {
+                el.child(
+                    icon_btn("tb-crashes", icons::CIRCLE_X, "Unread Crash Reports").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            open_crash_reports_window(this.store.clone(), cx);
+                        }),
+                    ),
+                )
+            })
+            .when(state.needs_layout_migration, |el| {
+                el.child(
+                    icon_btn(
+                        "tb-migrate",
+                        icons::TRIANGLE_ALERT,
+                        "Project layout upgrade available",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        open_migration_window(this.store.clone(), cx);
+                    })),
+                )
+            })
+            .child(vdivider())
+            .child(
+                icon_btn("tb-launcher", icons::LAYOUT_GRID, "Close project").on_click(
+                    move |_, _, cx| {
+                        close_project_to_launcher(store_launcher.clone(), cx);
+                    },
+                ),
+            );
+
+        // Unified single-row title bar across macOS, Linux, and Windows:
+        // [Hg ▾] menu + breadcrumb + Save/Undo/Redo | Play/Build/IDE/Package | Ctrl+K + tool toggles.
+        let title_bar = TitleBar::new()
+            .on_close_window(|_, window, cx| {
+                window.remove_window();
+                cx.quit();
+            })
+            .child(
+                div()
+                    .size_full()
+                    .pr(px(8.0))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(self.app_menu.clone())
+                            .child(breadcrumb)
+                            .child(div().w(px(6.0)))
+                            .child(left_actions),
+                    )
+                    .child(center_actions)
+                    .child(right_actions),
+            );
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::bg_chrome())
             .text_color(theme::text_primary())
             .font_family(theme::font_sans())
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.palette.update(cx, |p, cx| p.toggle(window, cx));
+            }))
             .child(title_bar)
             // DockArea workspace
             .child(
@@ -647,6 +738,7 @@ impl Render for EditorWindowView {
                             .child(self.fps_indicator.clone()),
                     ),
             )
+            .child(self.palette.clone())
     }
 }
 
@@ -660,6 +752,8 @@ pub fn open_editor_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some(title.into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         window_min_size: Some(size(px(960.0), px(600.0))),
         ..Default::default()
     };

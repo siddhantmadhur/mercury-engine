@@ -343,6 +343,7 @@ func TestChannelFilteringETagAndEditorGuard(t *testing.T) {
 
 	// Running-editor guard blocks overwrite when an alive editor PID is listed.
 	instDir := t.TempDir()
+	xdgDataHome := t.TempDir()
 	instJSON := fmt.Sprintf(`{"pid":%d,"endpoint":"http://127.0.0.1:12345"}`, os.Getpid())
 	if err := os.WriteFile(filepath.Join(instDir, fmt.Sprintf("%d.json", os.Getpid())), []byte(instJSON), 0o644); err != nil {
 		t.Fatal(err)
@@ -354,6 +355,7 @@ func TestChannelFilteringETagAndEditorGuard(t *testing.T) {
 		AppDir:       appDir,
 		StatePath:    statePath,
 		InstancesDir: instDir,
+		XDGDataHome:  xdgDataHome,
 		OS:           "linux",
 		Arch:         "amd64",
 	}); err == nil || !strings.Contains(err.Error(), "currently running") {
@@ -368,12 +370,21 @@ func TestChannelFilteringETagAndEditorGuard(t *testing.T) {
 		AppDir:       appDir,
 		StatePath:    statePath,
 		InstancesDir: instDir,
+		XDGDataHome:  xdgDataHome,
 		Force:        true,
 		OS:           "linux",
 		Arch:         "amd64",
 	})
 	if err != nil || !resApply.Components[0].Updated {
 		t.Fatalf("forced editor update failed: %+v err=%v", resApply, err)
+	}
+	desktopPath := filepath.Join(xdgDataHome, "applications", LinuxDesktopFileName)
+	desktopRaw, err := os.ReadFile(desktopPath)
+	if err != nil {
+		t.Fatalf("expected Linux desktop entry at %s: %v", desktopPath, err)
+	}
+	if !strings.Contains(string(desktopRaw), "Exec="+filepath.Join(appDir, "mercury_editor")+" %f") {
+		t.Fatalf("desktop entry missing expected Exec line:\n%s", string(desktopRaw))
 	}
 	newVer, _ := DetectInstalledEditorVersion("linux", appDir)
 	if newVer != "2.0.0-rc1" {

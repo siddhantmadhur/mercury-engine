@@ -750,7 +750,7 @@ void Project::SetRenderGiEnabled(bool enabled) {
 
 bool Project::GetRenderProceduralSky() const {
   auto section = document_.Find("render");
-  return !section || section->properties.GetBool("procedural_sky", true);
+  return section && section->properties.GetBool("procedural_sky", false);
 }
 
 void Project::SetRenderProceduralSky(bool enabled) {

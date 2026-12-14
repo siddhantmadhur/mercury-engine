@@ -196,6 +196,8 @@ pub fn open_or_focus_camera_preview(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Camera Preview".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         ..Default::default()
     };
 

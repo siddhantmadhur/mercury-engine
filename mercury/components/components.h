@@ -1071,8 +1071,9 @@ struct PostProcessProfile {
   bool gi_enabled = true;
   float gi_intensity = 1.25f;
   float gi_sky_occlusion = 0.62f;
-  // Procedural physical sky & skybox IBL yaw alignment (degrees around Y).
-  bool procedural_sky = true;
+  // Procedural physical sky (opt-in) & skybox IBL yaw alignment (degrees around
+  // Y).
+  bool procedural_sky = false;
   float skybox_rotation = 0.0f;
   // Mirror and glossy surfaces reflect the rendered scene. Filament marches
   // the depth buffer; whatever is off screen comes from the IBL.

@@ -905,6 +905,8 @@ pub fn open_preferences_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Preferences".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         window_min_size: Some(size(px(620.0), px(440.0))),
         ..Default::default()
     };
@@ -1344,6 +1346,8 @@ pub fn open_build_window(
             title: Some("Build & Package Game".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         window_min_size: Some(size(px(560.0), px(480.0))),
         ..Default::default()
     };
@@ -1547,6 +1551,8 @@ pub fn open_about_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("About Mercury Editor".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         ..Default::default()
     };
     if let Ok(handle) = cx.open_window(options, |window, cx| {
@@ -1750,6 +1756,8 @@ pub fn open_updates_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Check for Updates".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         ..Default::default()
     };
     if let Ok(handle) = cx.open_window(options, |window, cx| {
@@ -1983,6 +1991,8 @@ pub fn open_crash_reports_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Crash Reports".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         ..Default::default()
     };
     if let Ok(handle) = cx.open_window(options, |window, cx| {
@@ -2148,6 +2158,8 @@ pub fn open_project_trust_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Project Trust".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         ..Default::default()
     };
     if let Ok(handle) = cx.open_window(options, |window, cx| {
@@ -2391,6 +2403,8 @@ pub fn open_migration_window(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Migrate Project Structure".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         ..Default::default()
     };
     if let Ok(handle) = cx.open_window(options, |window, cx| {

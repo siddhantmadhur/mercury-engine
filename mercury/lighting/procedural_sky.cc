@@ -43,7 +43,8 @@ float AirMass(float cos_zenith) {
 // direction `dir` (normalized) and direction toward the sun `to_sun`.
 glm::vec3 EvalSkyRadiance(const glm::vec3& dir, const glm::vec3& to_sun,
                           const glm::vec3& sun_tint, float turbidity,
-                          const glm::vec3& ground_albedo) {
+                          const glm::vec3& ground_albedo,
+                          bool include_sun_disk) {
   // Standard sea-level Rayleigh scattering coefficients (scaled for clean
   // normalized optical depth at zenith) and Mie scattering coefficients.
   const glm::vec3 beta_r(0.055f, 0.130f, 0.285f);
@@ -87,16 +88,19 @@ glm::vec3 EvalSkyRadiance(const glm::vec3& dir, const glm::vec3& to_sun,
         (0.35f + 0.65f * sun_vis) * sun_tint;
     sky += multi_scatter * 0.45f;
 
-    // Physical solar disk + tight atmospheric aureole (HDR peak for crisp
-    // IBL specular highlights on metallic and wet surfaces).
-    const float cos_disk = std::cos(glm::radians(0.55f));
-    const float cos_halo = std::cos(glm::radians(2.2f));
-    if (cos_theta > cos_halo && sun_vis > 0.0f) {
-      const float disk_t = std::clamp(
-          (cos_theta - cos_halo) / (cos_disk - cos_halo), 0.0f, 1.0f);
-      const float disk = disk_t * disk_t * (3.0f - 2.0f * disk_t);
-      const float core = cos_theta >= cos_disk ? 1.0f : disk * 0.25f;
-      sky += sun_tint * sun_trans * view_trans * (38.0f * core * sun_vis);
+    // Physical solar disk + tight atmospheric aureole for the visible skybox
+    // dome. Omitted when generating the IBL cubemap because the scene's
+    // directional sun light already supplies direct sun specular highlights.
+    if (include_sun_disk && sun_vis > 0.0f) {
+      const float cos_disk = std::cos(glm::radians(0.55f));
+      const float cos_halo = std::cos(glm::radians(2.2f));
+      if (cos_theta > cos_halo) {
+        const float disk_t = std::clamp(
+            (cos_theta - cos_halo) / (cos_disk - cos_halo), 0.0f, 1.0f);
+        const float disk = disk_t * disk_t * (3.0f - 2.0f * disk_t);
+        const float core = cos_theta >= cos_disk ? 1.0f : disk * 0.25f;
+        sky += sun_tint * sun_trans * view_trans * (38.0f * core * sun_vis);
+      }
     }
 
     return glm::max(sky, glm::vec3(0.0f));
@@ -106,7 +110,8 @@ glm::vec3 EvalSkyRadiance(const glm::vec3& dir, const glm::vec3& to_sun,
   const float horizon_blend = std::exp(dir.y * 12.0f);
   const glm::vec3 horizon_dir = glm::normalize(glm::vec3(dir.x, 0.005f, dir.z));
   const glm::vec3 horizon_col =
-      EvalSkyRadiance(horizon_dir, to_sun, sun_tint, turbidity, ground_albedo);
+      EvalSkyRadiance(horizon_dir, to_sun, sun_tint, turbidity, ground_albedo,
+                      include_sun_disk);
   const glm::vec3 ground_lit =
       ground_albedo *
       (sun_irradiance * std::max(to_sun.y, 0.05f) * 0.14f +
@@ -146,8 +151,9 @@ ProceduralSkyImage BuildProceduralSkyEquirect(
       const float phi = (u - 0.5f) * 2.0f * kPi;
       const glm::vec3 dir(sin_theta * std::cos(phi), cos_theta,
                           sin_theta * std::sin(phi));
-      const glm::vec3 col = EvalSkyRadiance(
-          dir, to_sun, norm_tint, params.turbidity, params.ground_albedo);
+      const glm::vec3 col =
+          EvalSkyRadiance(dir, to_sun, norm_tint, params.turbidity,
+                          params.ground_albedo, params.include_sun_disk);
       const size_t idx = (y * img.width + x) * 3;
       img.rgb[idx + 0] = col.r;
       img.rgb[idx + 1] = col.g;

@@ -40,7 +40,8 @@ file(GLOB_RECURSE MERCURY_GPUI_RUST_SOURCES CONFIGURE_DEPENDS
         "${MERCURY_GPUI_SOURCE_DIR}/assets/*.svg")
 set(MERCURY_GPUI_DEPS
         ${MERCURY_GPUI_RUST_SOURCES}
-        "${MERCURY_GPUI_SOURCE_DIR}/Cargo.toml")
+        "${MERCURY_GPUI_SOURCE_DIR}/Cargo.toml"
+        "${MERCURY_GPUI_SOURCE_DIR}/Cargo.lock")
 
 set(MERCURY_GPUI_ENV
         "CARGO_TARGET_DIR=${MERCURY_GPUI_CARGO_TARGET_DIR}"
@@ -50,13 +51,30 @@ if (APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
             "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
 endif ()
 
+set(MERCURY_GPUI_MANIFEST "${MERCURY_GPUI_SOURCE_DIR}/Cargo.toml")
+set(MERCURY_GPUI_PREPARE_CMD "")
+if (UNIX AND NOT APPLE)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(MERCURY_GPUI_PATCH_SCRIPT "${MERCURY_ENGINE_SOURCE_DIR}/scripts/patch_gpui_wayland_ime.py")
+    set(MERCURY_GPUI_PATCH_DIR "${CMAKE_BINARY_DIR}/gpui-build")
+    set(MERCURY_GPUI_MANIFEST "${MERCURY_GPUI_PATCH_DIR}/Cargo.toml")
+    list(APPEND MERCURY_GPUI_DEPS "${MERCURY_GPUI_PATCH_SCRIPT}")
+    set(MERCURY_GPUI_PREPARE_CMD
+            COMMAND "${Python3_EXECUTABLE}" "${MERCURY_GPUI_PATCH_SCRIPT}"
+                    --cargo "${CARGO_EXECUTABLE}"
+                    --editor-dir "${MERCURY_GPUI_SOURCE_DIR}"
+                    --out-dir "${MERCURY_GPUI_PATCH_DIR}")
+endif ()
+
 add_custom_command(
         OUTPUT "${MERCURY_EDITOR_EXECUTABLE}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin"
+        ${MERCURY_GPUI_PREPARE_CMD}
         COMMAND "${CMAKE_COMMAND}" -E env
                 ${MERCURY_GPUI_ENV}
                 "${CARGO_EXECUTABLE}" build ${MERCURY_GPUI_CARGO_PROFILE_ARGS}
-                --manifest-path "${MERCURY_GPUI_SOURCE_DIR}/Cargo.toml"
+                --manifest-path "${MERCURY_GPUI_MANIFEST}"
+                -p mercury_editor
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "${MERCURY_GPUI_CARGO_OUT}"
                 "${MERCURY_EDITOR_EXECUTABLE}"

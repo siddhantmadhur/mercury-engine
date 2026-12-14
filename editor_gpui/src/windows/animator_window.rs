@@ -1252,6 +1252,8 @@ pub fn open_or_focus_animator(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Animator".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         window_min_size: Some(size(px(860.0), px(520.0))),
         ..Default::default()
     };

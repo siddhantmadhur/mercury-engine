@@ -570,6 +570,9 @@ pub fn err_tint() -> Hsla {
 pub fn info_tint() -> Hsla {
     rgb(pal().info_tint).into()
 }
+pub fn overlay() -> Hsla {
+    rgba(pal().overlay).into()
+}
 
 // Gizmo axis colours (shared with the wx editor / SceneView overlays).
 pub fn axis_x() -> Hsla {
@@ -606,6 +609,16 @@ pub const CONTROL_H: f32 = 24.0;
 pub const TEXT_XS: f32 = 10.5;
 pub const TEXT_SM: f32 = 11.5;
 pub const TEXT_MD: f32 = 12.5;
+
+/// Returns a platform-native shortcut label (macOS glyphs vs Ctrl/Shift on Linux/Windows).
+#[inline]
+pub const fn shortcut_label(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
 
 // -------------------------------------------------------------------- Icons
 
@@ -673,6 +686,7 @@ pub mod icons {
     pub const SCALE: &str = "icons/scaling.svg";
     pub const SEARCH: &str = "icons/search.svg";
     pub const SLIDERS: &str = "icons/sliders-horizontal.svg";
+    pub const SQUARE: &str = "icons/square.svg";
     pub const SPHERE: &str = "icons/circle.svg";
     pub const STOP: &str = "icons/square.svg";
     pub const SUN: &str = "icons/sun.svg";
@@ -791,6 +805,7 @@ pub fn apply_theme(preset: ThemePreset, cx: &mut App) {
     c.sidebar_primary_foreground = accent_fg();
     c.title_bar = bg_chrome();
     c.title_bar_border = border_subtle();
+    c.window_border = border();
     c.tab_bar = bg_chrome();
     c.tab_bar_segmented = bg_input();
     c.tab = bg_chrome();

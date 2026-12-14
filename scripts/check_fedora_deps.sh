@@ -109,9 +109,12 @@ check_build() {
   require_rpm libXinerama-devel
   require_rpm libXcursor-devel
   require_rpm libXi-devel
+  require_rpm libxcb-devel
   require_rpm wayland-devel
   require_rpm libxkbcommon-devel
   require_rpm wayland-protocols-devel
+  require_rpm freetype-devel
+  require_rpm fontconfig-devel
   require_cmd cargo cargo
   require_rpm libcurl-devel
 }

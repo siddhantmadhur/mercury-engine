@@ -378,7 +378,8 @@ func (r *runner) installDnf() error {
 		"vulkan-loader-devel", "vulkan-headers", "vulkan-validation-layers",
 		"vulkan-tools", "spirv-tools", "mesa-vulkan-drivers",
 		"libX11-devel", "libXrandr-devel", "libXinerama-devel", "libXcursor-devel", "libXi-devel",
-		"wayland-devel", "libxkbcommon-devel", "wayland-protocols-devel",
+		"libxcb-devel", "wayland-devel", "libxkbcommon-devel", "libxkbcommon-x11-devel",
+		"wayland-protocols-devel", "freetype-devel", "fontconfig-devel",
 		"rust", "cargo", "libcurl-devel",
 	)
 }

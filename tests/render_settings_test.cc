@@ -125,14 +125,14 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   EXPECT_FALSE(reloaded->GetRenderSsct());
   EXPECT_FALSE(reloaded->GetRenderHighQualityAo());
   EXPECT_TRUE(reloaded->GetRenderGiEnabled());
-  EXPECT_TRUE(reloaded->GetRenderProceduralSky());
+  EXPECT_FALSE(reloaded->GetRenderProceduralSky());
 
   reloaded->SetRenderAoBentNormals(true);
   reloaded->SetRenderContactShadows(true);
   reloaded->SetRenderSsct(true);
   reloaded->SetRenderHighQualityAo(true);
   reloaded->SetRenderGiEnabled(false);
-  reloaded->SetRenderProceduralSky(false);
+  reloaded->SetRenderProceduralSky(true);
   ASSERT_TRUE(reloaded->Save());
 
   auto reloaded2 = Project::Load(dir / "test.mproj", &error);
@@ -142,7 +142,7 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   EXPECT_TRUE(reloaded2->GetRenderSsct());
   EXPECT_TRUE(reloaded2->GetRenderHighQualityAo());
   EXPECT_FALSE(reloaded2->GetRenderGiEnabled());
-  EXPECT_FALSE(reloaded2->GetRenderProceduralSky());
+  EXPECT_TRUE(reloaded2->GetRenderProceduralSky());
 }
 
 TEST(RenderSettings, SettingAntiAliasingDropsLegacyFxaaKey) {
@@ -265,8 +265,21 @@ TEST(LightingTest, ProceduralSkyProducesSunAlignedHdrPanorama) {
     ASSERT_GE(v, 0.0f);
     max_val = std::max(max_val, v);
   }
-  // HDR sun disk + aureole must exceed LDR 1.0 so IBL specular highlights pop.
+  // HDR sun disk + aureole must exceed LDR 1.0 in the visible skybox dome.
   EXPECT_GT(max_val, 3.0f);
+
+  // IBL variant omits the HDR solar disk so the directional sun light is not
+  // double-counted as an overly bright specular reflection.
+  params.include_sun_disk = false;
+  const ProceduralSkyImage ibl_img = BuildProceduralSkyEquirect(params);
+  float ibl_max = 0.0f;
+  for (float v : ibl_img.rgb) {
+    ASSERT_TRUE(std::isfinite(v));
+    ASSERT_GE(v, 0.0f);
+    ibl_max = std::max(ibl_max, v);
+  }
+  EXPECT_GT(ibl_max, 0.1f);
+  EXPECT_LT(ibl_max, 3.0f);
 }
 
 }  // namespace

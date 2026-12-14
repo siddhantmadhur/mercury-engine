@@ -9,6 +9,17 @@ mod store;
 mod theme;
 mod windows;
 
+/// Reverse-DNS desktop/Wayland app ID and X11 WM_CLASS matching
+/// `dev.smadhur.mercury.desktop`.
+pub const APP_ID: &str = "dev.smadhur.mercury";
+
+/// Request client-side decorations so Linux uses a single unified custom title
+/// bar (Discord / Figma / Zed style). GPUI treats `window_decorations` as a
+/// no-op on macOS and Windows, avoiding any OS `cfg!` branching.
+pub const fn platform_window_decorations() -> Option<gpui::WindowDecorations> {
+    Some(gpui::WindowDecorations::Client)
+}
+
 use crate::ffi::MercuryEngine;
 use crate::store::{DockPanelId, EditorStore, sync_window_menu_checkmarks};
 use crate::windows::animator_window::toggle_animator;
@@ -84,6 +95,7 @@ actions!(
         ResetWindowLayout,
         OpenUpdates,
         OpenCrashReports,
+        OpenCommandPalette,
         FrameSelected,
     ]
 );
@@ -107,6 +119,8 @@ pub fn install_launcher_menus(cx: &mut App) {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("Command Palette…", OpenCommandPalette),
+                MenuItem::separator(),
                 MenuItem::action("New Project…", NewProject),
                 MenuItem::action("Open Project…", OpenProject),
             ],
@@ -142,6 +156,8 @@ pub fn install_editor_menus(store: &Entity<EditorStore>, cx: &mut App) {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("Command Palette…", OpenCommandPalette),
+                MenuItem::separator(),
                 MenuItem::action("New Project…", NewProject),
                 MenuItem::action("Open Project…", OpenProject),
                 MenuItem::separator(),
@@ -291,27 +307,30 @@ fn main() {
             let saved_theme = theme::ThemePreset::from_id(&store.read(cx).state.theme);
             theme::apply_theme(saved_theme, cx);
 
-            // Global shortcuts matching the original Mercury Editor menu bar
+            // Global shortcuts matching the Mercury Editor menu bar
+            // (`secondary` maps to Cmd on macOS and Ctrl on Linux/Windows).
             cx.bind_keys([
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("cmd-,", OpenPreferences, None),
-                KeyBinding::new("cmd-shift-n", NewProject, None),
-                KeyBinding::new("cmd-shift-o", OpenProject, None),
-                KeyBinding::new("cmd-n", NewMap, None),
-                KeyBinding::new("cmd-o", OpenMap, None),
-                KeyBinding::new("cmd-s", SaveMap, None),
-                KeyBinding::new("cmd-shift-s", SaveMapAs, None),
-                KeyBinding::new("cmd-z", Undo, None),
-                KeyBinding::new("cmd-shift-z", Redo, None),
-                KeyBinding::new("cmd-y", Redo, None),
-                KeyBinding::new("cmd-d", DuplicateSelected, None),
-                KeyBinding::new("cmd-p", TogglePlay, None),
+                KeyBinding::new("secondary-q", Quit, None),
+                KeyBinding::new("secondary-,", OpenPreferences, None),
+                KeyBinding::new("secondary-shift-n", NewProject, None),
+                KeyBinding::new("secondary-shift-o", OpenProject, None),
+                KeyBinding::new("secondary-n", NewMap, None),
+                KeyBinding::new("secondary-o", OpenMap, None),
+                KeyBinding::new("secondary-s", SaveMap, None),
+                KeyBinding::new("secondary-shift-s", SaveMapAs, None),
+                KeyBinding::new("secondary-z", Undo, None),
+                KeyBinding::new("secondary-shift-z", Redo, None),
+                KeyBinding::new("secondary-y", Redo, None),
+                KeyBinding::new("secondary-d", DuplicateSelected, None),
+                KeyBinding::new("secondary-p", TogglePlay, None),
                 KeyBinding::new("f5", TogglePlay, None),
                 KeyBinding::new("f7", BuildScripts, None),
-                KeyBinding::new("cmd-b", BuildGame, None),
-                KeyBinding::new("cmd-shift-i", OpenInIde, None),
-                KeyBinding::new("cmd-shift-c", ToggleCameraPreviewWindow, None),
-                KeyBinding::new("cmd-f", FrameSelected, None),
+                KeyBinding::new("secondary-b", BuildGame, None),
+                KeyBinding::new("secondary-shift-i", OpenInIde, None),
+                KeyBinding::new("secondary-shift-c", ToggleCameraPreviewWindow, None),
+                KeyBinding::new("secondary-k", OpenCommandPalette, None),
+                KeyBinding::new("secondary-shift-p", OpenCommandPalette, None),
+                KeyBinding::new("secondary-f", FrameSelected, None),
             ]);
 
             macro_rules! on_store {
@@ -342,6 +361,12 @@ fn main() {
                 let st = store.clone();
                 cx.on_action(move |_: &OpenCrashReports, cx| {
                     open_crash_reports_window(st.clone(), cx)
+                });
+            }
+            {
+                let st = store.clone();
+                cx.on_action(move |_: &OpenCommandPalette, cx| {
+                    st.update(cx, |s, cx| s.request_toggle_palette(cx));
                 });
             }
             {

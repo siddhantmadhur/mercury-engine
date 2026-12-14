@@ -22,6 +22,10 @@ struct ProceduralSkyParams {
   float turbidity = 2.4f;
   // Ground hemisphere reflectance color (linear).
   glm::vec3 ground_albedo = glm::vec3(0.18f, 0.16f, 0.14f);
+  // Render the HDR solar disk + aureole. Keep enabled for the visible skybox
+  // dome and disable for IBL prefiltering so the directional sun light is not
+  // double-counted as an overly bright specular reflection.
+  bool include_sun_disk = true;
   uint32_t width = 512;
   uint32_t height = 256;
 };

@@ -875,7 +875,7 @@ package, and install Mercury directly from local sources.`,
 	cmd.Flags().BoolVar(&stripSDK, "strip-sdk", true, "Strip debug symbols from bundled/installed SDK archives (--local)")
 	cmd.Flags().BoolVar(&noSign, "no-sign", false, "Do not codesign macOS .app bundle (--local)")
 	cmd.Flags().StringVar(&identity, "identity", "-", "macOS codesign identity for --local (\"-\" signs ad-hoc)")
-	cmd.Flags().StringVar(&iconPath, "icon", "", "Custom .icns or .png icon path for macOS editor bundle (--local)")
+	cmd.Flags().StringVar(&iconPath, "icon", "", "Custom icon path for editor bundle/desktop entry (--local: .icns/.png on macOS, .png/.svg on Linux)")
 	cmd.Flags().BoolVar(&noDefaultIcon, "no-default-icon", false, "Skip fetching default GitLab project icon for macOS bundle (--local)")
 	cmd.Flags().StringVar(&minMacOS, "min-macos", "", "Minimum macOS version for --local builds/bundles (default: 26.0)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show verbose build and packaging output (--local)")

@@ -214,7 +214,6 @@ class FilamentRenderer {
   std::vector<utils::Entity> points_;
   std::vector<utils::Entity> areas_;
   filament::IndirectLight* ambient_ = nullptr;
-  filament::Texture* ambient_reflections_ = nullptr;
   filament::Skybox* fallback_sky_ = nullptr;
   filament::Skybox* panorama_sky_ = nullptr;
   filament::Texture* sky_cube_ = nullptr;

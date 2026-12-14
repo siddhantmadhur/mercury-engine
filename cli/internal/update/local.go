@@ -38,7 +38,7 @@ type LocalOptions struct {
 	StripSDK      bool          // strip debug symbols from bundled/installed SDK archives
 	NoSign        bool          // macOS: skip codesigning the .app bundle
 	Identity      string        // macOS: codesign identity ("-" for ad-hoc)
-	IconPath      string        // macOS: custom .icns or .png icon path
+	IconPath      string        // macOS/Linux: custom icon path (.icns/.png on macOS, .png/.svg on Linux)
 	NoDefaultIcon bool          // macOS: do not fetch default GitLab project icon
 	MinMacOS      string        // macOS: LSMinimumSystemVersion / deployment target
 	Force         bool          // bypass running-editor guard
@@ -46,6 +46,7 @@ type LocalOptions struct {
 	SDKStore      string        // override SDK store dir
 	StatePath     string        // override updater state.json path
 	InstancesDir  string        // override editor instances dir (for tests)
+	XDGDataHome   string        // override XDG_DATA_HOME for Linux .desktop/icon install (for tests)
 	WaitPID       int           // wait for this PID to exit before replacing editor
 	WaitTimeout   time.Duration // timeout for WaitPID (default 30s)
 	RelaunchPath  string        // app bundle or executable to launch after updating
@@ -875,6 +876,15 @@ func installLocalEditor(repoRoot, buildDir string, verInfo LocalVersionInfo, pre
 	if err := replaceDirAtomically(destDir, stageDir); err != nil {
 		return rep, err
 	}
+	if opts.OS == "linux" {
+		desktopPath, err := installLinuxDesktopEntry(destDir, repoRoot, opts.IconPath, opts.XDGDataHome)
+		if err != nil {
+			return rep, err
+		}
+		if opts.LogFn != nil {
+			opts.LogFn(fmt.Sprintf("Installed desktop entry: %s", desktopPath))
+		}
+	}
 	rep.TargetPath = destDir
 	rep.Updated = true
 	return rep, nil
@@ -989,6 +999,15 @@ func stageLocalEditorDir(repoRoot, buildDir, stageDir, prebuiltSDKDir string, ve
 		}
 		if opts.StripSDK {
 			if err := stripLocalArchives(filepath.Join(stageDir, "sdk", "lib")); err != nil {
+				return err
+			}
+		}
+	}
+
+	if opts.OS == "linux" {
+		if iconSrc := findLinuxEditorIcon("", repoRoot, opts.IconPath); iconSrc != "" {
+			iconName := "icon" + strings.ToLower(filepath.Ext(iconSrc))
+			if err := copySingleFile(iconSrc, filepath.Join(stageDir, iconName), 0o644); err != nil {
 				return err
 			}
 		}

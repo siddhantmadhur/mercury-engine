@@ -1516,9 +1516,9 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.vignette_center = profile.vignette_center;
     settings.ssao_intensity = profile.ambient_occlusion;
     settings.ssao_radius = profile.ao_radius;
-    // Project-level opt-in native switches enable features even when an older
-    // PostProcessProfile leaves them at their false defaults; opt-out switches
-    // (GI, procedural sky) act as master gates.
+    // Project-level opt-in switches enable features even when an older
+    // PostProcessProfile leaves them at their false defaults; GI acts as an
+    // opt-out master gate.
     settings.ao_bent_normals =
         settings.ao_bent_normals || profile.ao_bent_normals;
     settings.contact_shadows =
@@ -1530,7 +1530,7 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.gi_enabled = settings.gi_enabled && profile.gi_enabled;
     settings.gi_intensity = profile.gi_intensity;
     settings.gi_sky_occlusion = profile.gi_sky_occlusion;
-    settings.procedural_sky = settings.procedural_sky && profile.procedural_sky;
+    settings.procedural_sky = settings.procedural_sky || profile.procedural_sky;
     settings.skybox_rotation = profile.skybox_rotation;
     settings.fog_enabled = profile.fog_enabled;
     settings.fog_distance = profile.fog_distance;

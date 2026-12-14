@@ -265,7 +265,13 @@ impl Render for HierarchyPanel {
                             .items_center()
                             .gap(px(2.0))
                             .when(!has_selection, |s| s.opacity(0.4))
-                            .child(icon_btn("dup-node", icons::COPY, "Duplicate  ⌘D").on_click(
+                            .child(
+                                icon_btn(
+                                    "dup-node",
+                                    icons::COPY,
+                                    theme::shortcut_label("Duplicate  ⌘D", "Duplicate  Ctrl+D"),
+                                )
+                                .on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.store.update(cx, |s, cx| s.duplicate_selected(cx));
                                 }),

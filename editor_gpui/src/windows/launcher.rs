@@ -9,12 +9,15 @@
 use crate::ffi::ProjectEntry;
 use crate::store::EditorStore;
 use crate::theme::{self, badge, ghost_btn, icon, icon_btn, icons, primary_btn};
+use crate::windows::command_palette::{CommandPalette, PaletteMode};
 use crate::windows::dialogs_window::{open_about_window, open_preferences_window};
 use crate::windows::editor_window::open_editor_window;
+use crate::windows::menu_bar::{AppMenuButton, AppMenuMode};
+use crate::OpenCommandPalette;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled, Window,
-    WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, rgb, size,
+    MouseButton, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled,
+    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, rgb, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
@@ -27,6 +30,8 @@ pub enum LauncherTab {
 
 pub struct LauncherView {
     store: Entity<EditorStore>,
+    app_menu: Entity<AppMenuButton>,
+    palette: Entity<CommandPalette>,
     tab: LauncherTab,
     name_input: Entity<InputState>,
     folder_input: Entity<InputState>,
@@ -105,8 +110,14 @@ impl LauncherView {
             name_input.update(cx, |st, cx| st.focus(window, cx));
         }
 
+        let app_menu = AppMenuButton::new(AppMenuMode::Launcher, store.clone(), cx);
+        let palette =
+            cx.new(|cx| CommandPalette::new(PaletteMode::Launcher, store.clone(), window, cx));
+
         Self {
             store,
+            app_menu,
+            palette,
             tab: initial_tab,
             name_input,
             folder_input,
@@ -649,7 +660,11 @@ impl LauncherView {
 }
 
 impl Render for LauncherView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.store.read(cx).pending_toggle_palette {
+            self.store.update(cx, |s, _| s.pending_toggle_palette = false);
+            self.palette.update(cx, |p, cx| p.toggle(window, cx));
+        }
         let state = self.store.read(cx).state.clone();
         let version_label = {
             let ver = if state.version.is_empty() {
@@ -706,14 +721,83 @@ impl Render for LauncherView {
                 .child(label)
         };
 
+        let command_pill = div()
+            .id("launcher-cmd-palette")
+            .h(px(22.0))
+            .w(px(240.0))
+            .px(px(8.0))
+            .rounded(px(theme::RADIUS_SM))
+            .bg(theme::bg_input())
+            .border_1()
+            .border_color(theme::border_subtle())
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .text_size(px(theme::TEXT_XS))
+            .text_color(theme::text_muted())
+            .hover(|h| {
+                h.bg(theme::bg_hover())
+                    .border_color(theme::border())
+                    .text_color(theme::text_primary())
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.palette.update(cx, |p, cx| p.toggle(window, cx));
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon(icons::SEARCH, 11.0, theme::text_muted()))
+                    .child("Search commands…"),
+            )
+            .child(
+                div()
+                    .font_family(theme::font_mono())
+                    .child(theme::shortcut_label("⌘K", "Ctrl+K")),
+            );
+
+        // Unified single-row title bar across macOS, Linux, and Windows.
+        let title_bar = TitleBar::new()
+            .bg(theme::bg_chrome())
+            .on_close_window(|_, window, cx| {
+                window.remove_window();
+                cx.quit();
+            })
+            .child(
+                div()
+                    .size_full()
+                    .pr(px(8.0))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .child(self.app_menu.clone()),
+                    )
+                    .child(command_pill)
+                    .child(div().flex_1()),
+            );
+
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::bg_panel())
             .text_color(theme::text_primary())
             .font_family(theme::font_sans())
-            .child(TitleBar::new().bg(theme::bg_chrome()).child(div()))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.palette.update(cx, |p, cx| p.toggle(window, cx));
+            }))
+            .child(title_bar)
             .child(
                 div()
                     .flex_1()
@@ -869,7 +953,10 @@ impl Render for LauncherView {
                                                 icon_btn(
                                                     "launch-prefs",
                                                     icons::SLIDERS,
-                                                    "Preferences  ⌘,",
+                                                    theme::shortcut_label(
+                                                        "Preferences  ⌘,",
+                                                        "Preferences  Ctrl+,",
+                                                    ),
                                                 )
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     open_preferences_window(this.store.clone(), cx);
@@ -927,6 +1014,7 @@ impl Render for LauncherView {
                             .into_any_element()
                     }),
             )
+            .child(self.palette.clone())
     }
 }
 
@@ -952,6 +1040,8 @@ pub fn open_launcher_window_on(
             title: Some("Mercury Engine — Project Launcher".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         window_min_size: Some(size(px(740.0), px(480.0))),
         ..Default::default()
     };

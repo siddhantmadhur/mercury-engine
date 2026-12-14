@@ -16,6 +16,7 @@
 #include <filament/VertexBuffer.h>
 #include <filament/Viewport.h>
 #include <geometry/SurfaceOrientation.h>
+#include <math/half.h>
 #include <stb/stb_image.h>
 #include <utils/EntityManager.h>
 
@@ -81,6 +82,11 @@ uint8_t* CopyToHeap(const void* data, size_t bytes) {
   auto* copy = new uint8_t[bytes];
   std::memcpy(copy, data, bytes);
   return copy;
+}
+
+filament::math::half ToHalfClamped(float v) {
+  if (!std::isfinite(v)) return filament::math::half(0.0f);
+  return filament::math::half(std::clamp(v, -65000.0f, 65000.0f));
 }
 
 glm::vec3 SrgbToLinear(const glm::vec3& c) {
@@ -179,91 +185,6 @@ std::vector<filament::math::short4> PackTangents(const MeshGeometry& source) {
     tangents[i] = ToFilament(v.tangent);
   }
   return PackTangentsShort4(normals, tangents);
-}
-
-// Builds a small prefiltered hemisphere reflection cubemap matching the
-// scene's sky/ground ambient colors so metallic and glossy surfaces always
-// have physically grounded reflections without invoking the GPU IBL prefilter.
-filament::Texture* BuildHemisphereCubemap(filament::Engine* engine,
-                                          const glm::vec3& sky,
-                                          const glm::vec3& ground) {
-  constexpr uint32_t kSize = 32;
-  constexpr uint8_t kLevels = 6;  // log2(32) + 1
-  filament::Texture* cube =
-      filament::Texture::Builder()
-          .width(kSize)
-          .height(kSize)
-          .levels(kLevels)
-          .usage(filament::Texture::Usage::SAMPLEABLE |
-                 filament::Texture::Usage::UPLOADABLE)
-          .format(filament::Texture::InternalFormat::RGBA16F)
-          .sampler(filament::Texture::Sampler::SAMPLER_CUBEMAP)
-          .build(*engine);
-  if (!cube) return nullptr;
-
-  // Cubemap face basis (+X, -X, +Y, -Y, +Z, -Z) in standard OpenGL/Vulkan
-  // cubemap conventions.
-  auto face_dir = [](int face, float u, float v) -> glm::vec3 {
-    switch (face) {
-      case 0:
-        return glm::normalize(glm::vec3(1.0f, -v, -u));
-      case 1:
-        return glm::normalize(glm::vec3(-1.0f, -v, u));
-      case 2:
-        return glm::normalize(glm::vec3(u, 1.0f, v));
-      case 3:
-        return glm::normalize(glm::vec3(u, -1.0f, -v));
-      case 4:
-        return glm::normalize(glm::vec3(u, -v, 1.0f));
-      default:
-        return glm::normalize(glm::vec3(-u, -v, -1.0f));
-    }
-  };
-
-  const glm::vec3 horizon = glm::mix(ground, sky, 0.55f);
-  const glm::vec3 zenith = sky * 1.25f;
-  const glm::vec3 avg = (sky + ground) * 0.5f;
-  for (uint8_t level = 0; level < kLevels; level++) {
-    const uint32_t mip_size = kSize >> level;
-    const float roughness =
-        static_cast<float>(level) / static_cast<float>(kLevels - 1);
-    const size_t total_floats = size_t{6} * mip_size * mip_size * 4;
-    auto* buf = new float[total_floats];
-    for (int face = 0; face < 6; face++) {
-      for (uint32_t y = 0; y < mip_size; y++) {
-        const float v =
-            (2.0f * (static_cast<float>(y) + 0.5f) / mip_size) - 1.0f;
-        for (uint32_t x = 0; x < mip_size; x++) {
-          const float u =
-              (2.0f * (static_cast<float>(x) + 0.5f) / mip_size) - 1.0f;
-          const glm::vec3 d = face_dir(face, u, v);
-          glm::vec3 sharp;
-          if (d.y >= 0.0f) {
-            sharp = glm::mix(horizon, zenith, std::pow(d.y, 0.6f));
-          } else {
-            sharp = glm::mix(horizon, ground, std::pow(-d.y, 0.5f));
-          }
-          const glm::vec3 diffuse = avg + (sky - ground) * (0.35f * d.y);
-          const glm::vec3 col = glm::mix(sharp, diffuse, roughness * roughness);
-          const size_t idx =
-              (size_t(face) * mip_size * mip_size + size_t(y) * mip_size + x) *
-              4;
-          buf[idx + 0] = std::max(col.r, 0.0f);
-          buf[idx + 1] = std::max(col.g, 0.0f);
-          buf[idx + 2] = std::max(col.b, 0.0f);
-          buf[idx + 3] = 1.0f;
-        }
-      }
-    }
-    cube->setImage(
-        *engine, level, 0, 0, 0, mip_size, mip_size, 6,
-        filament::Texture::PixelBufferDescriptor(
-            buf, total_floats * sizeof(float),
-            filament::backend::PixelDataFormat::RGBA,
-            filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0,
-            [](void* p, size_t, void*) { delete[] static_cast<float*>(p); }));
-  }
-  return cube;
 }
 
 }  // namespace
@@ -365,13 +286,15 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
                      .sampler(filament::Texture::Sampler::SAMPLER_3D)
                      .build(*engine_);
   if (gi_dummy_3d_) {
-    const float dummy_px[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const filament::math::half dummy_px[4] = {
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(0.0f), filament::math::half(1.0f)};
     gi_dummy_3d_->setImage(
         *engine_, 0, 0, 0, 0, 1, 1, 1,
         filament::Texture::PixelBufferDescriptor(
             CopyToHeap(dummy_px, sizeof(dummy_px)), sizeof(dummy_px),
             filament::backend::PixelDataFormat::RGBA,
-            filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0, DeleteUpload));
+            filament::backend::PixelDataType::HALF, 1, 0, 0, 0, DeleteUpload));
   }
   return scene_ != nullptr && white_ != nullptr && flat_normal_ != nullptr &&
          gi_dummy_3d_ != nullptr;
@@ -1907,19 +1830,14 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     SyncSkybox(engine, "", lighting.environment_intensity);
   }
 
-  // Ambient hemisphere light as band-1 spherical harmonics plus a small
-  // prefiltered hemisphere reflection cubemap so metallic and glossy surfaces
-  // have realistic environment reflections even without a skybox or probe.
+  // Ambient hemisphere light as band-1 spherical harmonics when no skybox
+  // panorama, procedural sky, or reflection probe is active.
   if (!has_panorama_ibl_ && (lighting.ambient != ambient_sky_ ||
                              lighting.ambient_ground != ambient_ground_)) {
     if (ambient_) {
       scene_->setIndirectLight(nullptr);
       garbage_indirect_lights_.emplace_back(frame_, ambient_);
       ambient_ = nullptr;
-    }
-    if (ambient_reflections_) {
-      garbage_textures_.emplace_back(frame_, ambient_reflections_);
-      ambient_reflections_ = nullptr;
     }
     // Light and ambient colors are linear (map-format contract; the old Vulkan
     // renderer uploaded them unchanged).
@@ -1931,14 +1849,10 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
         {0.0f, 0.0f, 0.0f},
         {0.0f, 0.0f, 0.0f},
     };
-    ambient_reflections_ = BuildHemisphereCubemap(engine, sky, ground);
-    filament::IndirectLight::Builder ibl_builder;
-    ibl_builder.irradiance(2, sh).intensity(kSunLuxPerIntensity /
-                                            glm::pi<float>());
-    if (ambient_reflections_) {
-      ibl_builder.reflections(ambient_reflections_);
-    }
-    ambient_ = ibl_builder.build(*engine);
+    ambient_ = filament::IndirectLight::Builder()
+                   .irradiance(2, sh)
+                   .intensity(kSunLuxPerIntensity / glm::pi<float>())
+                   .build(*engine);
     scene_->setIndirectLight(ambient_);
     scene_revision_++;
     ambient_sky_ = lighting.ambient;
@@ -1978,10 +1892,6 @@ void FilamentRenderer::SyncSkybox(filament::Engine* engine,
     }
     garbage_indirect_lights_.emplace_back(frame_, ambient_);
     ambient_ = nullptr;
-  }
-  if (ambient_reflections_) {
-    garbage_textures_.emplace_back(frame_, ambient_reflections_);
-    ambient_reflections_ = nullptr;
   }
   if (sky_cube_) {
     garbage_textures_.emplace_back(frame_, sky_cube_);
@@ -2033,6 +1943,8 @@ void FilamentRenderer::SyncSkybox(filament::Engine* engine,
     image_height = static_cast<uint32_t>(height);
     const uint8_t levels = std::max<uint8_t>(
         1, static_cast<uint8_t>(std::ilogbf(static_cast<float>(width)) + 1));
+    // Upload pre-converted RGBA16F half-floats so host and device formats match
+    // exactly (avoiding Filament Vulkan's linear-tiling blit staging path).
     equirect = filament::Texture::Builder()
                    .width(image_width)
                    .height(image_height)
@@ -2040,21 +1952,31 @@ void FilamentRenderer::SyncSkybox(filament::Engine* engine,
                    .usage(filament::Texture::Usage::SAMPLEABLE |
                           filament::Texture::Usage::UPLOADABLE |
                           filament::Texture::Usage::GEN_MIPMAPPABLE)
-                   .format(filament::Texture::InternalFormat::R11F_G11F_B10F)
+                   .format(filament::Texture::InternalFormat::RGBA16F)
                    .sampler(filament::Texture::Sampler::SAMPLER_2D)
                    .build(*engine);
     if (!equirect) {
       stbi_image_free(pixels);
       return;
     }
-    const size_t bytes_float =
-        size_t{image_width} * image_height * 3 * sizeof(float);
+    const size_t pixel_count = size_t{image_width} * image_height;
+    auto* half_pixels = new filament::math::half[pixel_count * 4];
+    for (size_t i = 0; i < pixel_count; i++) {
+      half_pixels[i * 4 + 0] = ToHalfClamped(pixels[i * 3 + 0]);
+      half_pixels[i * 4 + 1] = ToHalfClamped(pixels[i * 3 + 1]);
+      half_pixels[i * 4 + 2] = ToHalfClamped(pixels[i * 3 + 2]);
+      half_pixels[i * 4 + 3] = filament::math::half(1.0f);
+    }
+    stbi_image_free(pixels);
+    const size_t bytes_half = pixel_count * 4 * sizeof(filament::math::half);
     equirect->setImage(
         *engine, 0,
         filament::Texture::PixelBufferDescriptor(
-            pixels, bytes_float, filament::backend::PixelDataFormat::RGB,
-            filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0,
-            [](void* buffer, size_t, void*) { stbi_image_free(buffer); }));
+            half_pixels, bytes_half, filament::backend::PixelDataFormat::RGBA,
+            filament::backend::PixelDataType::HALF, 1, 0, 0, 0,
+            [](void* buffer, size_t, void*) {
+              delete[] static_cast<filament::math::half*>(buffer);
+            }));
   } else {
     std::shared_ptr<ImageData> image = ImageData::Load(path);
     if (!image || image->pixels.empty() || image->width <= 0 ||
@@ -2133,43 +2055,72 @@ void FilamentRenderer::SyncProceduralSky(filament::Engine* engine,
                                          float intensity) {
   // Retire previous skybox/IBL resources before uploading the procedural dome.
   SyncSkybox(engine, "", intensity);
-  ProceduralSkyParams params;
-  params.sun_direction = sun_dir;
-  params.sun_color = sun_color;
-  const ProceduralSkyImage img = BuildProceduralSkyEquirect(params);
-  if (img.rgb.empty() || img.width == 0 || img.height == 0) return;
-
-  const uint8_t levels = std::max<uint8_t>(
-      1, static_cast<uint8_t>(std::ilogbf(static_cast<float>(img.width)) + 1));
-  filament::Texture* equirect =
-      filament::Texture::Builder()
-          .width(img.width)
-          .height(img.height)
-          .levels(levels)
-          .usage(filament::Texture::Usage::SAMPLEABLE |
-                 filament::Texture::Usage::UPLOADABLE |
-                 filament::Texture::Usage::GEN_MIPMAPPABLE)
-          .format(filament::Texture::InternalFormat::R11F_G11F_B10F)
-          .sampler(filament::Texture::Sampler::SAMPLER_2D)
-          .build(*engine);
-  if (!equirect) return;
-  const size_t bytes_float = img.rgb.size() * sizeof(float);
-  equirect->setImage(
-      *engine, 0,
-      filament::Texture::PixelBufferDescriptor(
-          CopyToHeap(img.rgb.data(), bytes_float), bytes_float,
-          filament::backend::PixelDataFormat::RGB,
-          filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0, DeleteUpload));
-
   Prefilter& filters = EnsurePrefilter(engine);
-  sky_cube_ = filters.to_cube(equirect);
-  garbage_textures_.emplace_back(frame_, equirect);
+  auto upload_equirect_to_cube =
+      [&](const ProceduralSkyImage& img) -> filament::Texture* {
+    if (img.rgb.empty() || img.width == 0 || img.height == 0) return nullptr;
+    const uint8_t levels = std::max<uint8_t>(
+        1,
+        static_cast<uint8_t>(std::ilogbf(static_cast<float>(img.width)) + 1));
+    filament::Texture* equirect =
+        filament::Texture::Builder()
+            .width(img.width)
+            .height(img.height)
+            .levels(levels)
+            .usage(filament::Texture::Usage::SAMPLEABLE |
+                   filament::Texture::Usage::UPLOADABLE |
+                   filament::Texture::Usage::GEN_MIPMAPPABLE)
+            .format(filament::Texture::InternalFormat::RGBA16F)
+            .sampler(filament::Texture::Sampler::SAMPLER_2D)
+            .build(*engine);
+    if (!equirect) return nullptr;
+    const size_t pixel_count = size_t{img.width} * img.height;
+    auto* half_pixels = new filament::math::half[pixel_count * 4];
+    for (size_t i = 0; i < pixel_count; i++) {
+      half_pixels[i * 4 + 0] = ToHalfClamped(img.rgb[i * 3 + 0]);
+      half_pixels[i * 4 + 1] = ToHalfClamped(img.rgb[i * 3 + 1]);
+      half_pixels[i * 4 + 2] = ToHalfClamped(img.rgb[i * 3 + 2]);
+      half_pixels[i * 4 + 3] = filament::math::half(1.0f);
+    }
+    const size_t bytes_half = pixel_count * 4 * sizeof(filament::math::half);
+    equirect->setImage(
+        *engine, 0,
+        filament::Texture::PixelBufferDescriptor(
+            half_pixels, bytes_half, filament::backend::PixelDataFormat::RGBA,
+            filament::backend::PixelDataType::HALF, 1, 0, 0, 0,
+            [](void* buffer, size_t, void*) {
+              delete[] static_cast<filament::math::half*>(buffer);
+            }));
+    filament::Texture* cube = filters.to_cube(equirect);
+    garbage_textures_.emplace_back(frame_, equirect);
+    return cube;
+  };
+
+  ProceduralSkyParams sky_params;
+  sky_params.sun_direction = sun_dir;
+  sky_params.sun_color = sun_color;
+  sky_params.include_sun_disk = true;
+  sky_cube_ = upload_equirect_to_cube(BuildProceduralSkyEquirect(sky_params));
   if (!sky_cube_) return;
 
-  ibl_reflections_ = filters.specular(sky_cube_);
+  // Prefilter IBL without the HDR solar disk so the directional sun light is
+  // not double-counted as an overly bright specular reflection on rough
+  // surfaces.
+  ProceduralSkyParams ibl_params = sky_params;
+  ibl_params.include_sun_disk = false;
+  ibl_params.width = 256;
+  ibl_params.height = 128;
+  filament::Texture* ibl_cube =
+      upload_equirect_to_cube(BuildProceduralSkyEquirect(ibl_params));
+  filament::Texture* ibl_source = ibl_cube ? ibl_cube : sky_cube_;
+
+  ibl_reflections_ = filters.specular(ibl_source);
   IBLPrefilterContext::IrradianceFilter::Options irr_options;
   irr_options.generateMipmap = false;
-  ibl_irradiance_ = filters.irradiance(irr_options, sky_cube_);
+  ibl_irradiance_ = filters.irradiance(irr_options, ibl_source);
+  if (ibl_cube) {
+    garbage_textures_.emplace_back(frame_, ibl_cube);
+  }
 
   panorama_sky_ = filament::Skybox::Builder()
                       .environment(sky_cube_)
@@ -2255,13 +2206,29 @@ bool FilamentRenderer::UploadGIGrid(filament::Engine* engine,
     ClearGIGrid();
     return false;
   }
-  const size_t bytes = grid.probes.size() * sizeof(glm::vec4);
+  // Convert probes to RGBA16F half-floats on the CPU so hostFormat matches
+  // deviceFormat (VK_FORMAT_R16G16B16A16_SFLOAT). Uploading FLOAT into an
+  // RGBA16F 3D texture triggers Filament Vulkan's updateImageWithBlit path
+  // using a VK_IMAGE_TILING_LINEAR 2D staging image whose rowPitch padding is
+  // ignored by adjustedMemcpy, shearing non-aligned 3D grids horizontally.
+  const size_t probe_count = grid.probes.size();
+  auto* half_probes = new filament::math::half[probe_count * 4];
+  for (size_t i = 0; i < probe_count; i++) {
+    const glm::vec4& p = grid.probes[i];
+    half_probes[i * 4 + 0] = ToHalfClamped(p.r);
+    half_probes[i * 4 + 1] = ToHalfClamped(p.g);
+    half_probes[i * 4 + 2] = ToHalfClamped(p.b);
+    half_probes[i * 4 + 3] = ToHalfClamped(p.a);
+  }
+  const size_t bytes = probe_count * 4 * sizeof(filament::math::half);
   tex->setImage(
       *engine, 0, 0, 0, 0, grid.nx, grid.ny, grid.nz,
       filament::Texture::PixelBufferDescriptor(
-          CopyToHeap(grid.probes.data(), bytes), bytes,
-          filament::backend::PixelDataFormat::RGBA,
-          filament::backend::PixelDataType::FLOAT, 1, 0, 0, 0, DeleteUpload));
+          half_probes, bytes, filament::backend::PixelDataFormat::RGBA,
+          filament::backend::PixelDataType::HALF, 1, 0, 0, 0,
+          [](void* buffer, size_t, void*) {
+            delete[] static_cast<filament::math::half*>(buffer);
+          }));
   gi_tex_ = tex;
   gi_bounds_min_ = grid.bounds_min;
   const glm::vec3 ext =
@@ -2813,10 +2780,6 @@ void FilamentRenderer::DestroyLights(filament::Engine* engine) {
   if (ambient_) {
     engine->destroy(ambient_);
     ambient_ = nullptr;
-  }
-  if (ambient_reflections_) {
-    engine->destroy(ambient_reflections_);
-    ambient_reflections_ = nullptr;
   }
   if (sky_cube_) {
     engine->destroy(sky_cube_);

@@ -91,6 +91,7 @@ pub struct EditorStore {
     pub pending_open_ui_builder: bool,
     pub pending_open_input_actions: bool,
     pub pending_open_animator: bool,
+    pub pending_toggle_palette: bool,
 
     // Docked panel visibility (toggled via the OBS-style Window menu).
     pub panels: PanelVisibility,
@@ -183,6 +184,7 @@ impl EditorStore {
             pending_open_ui_builder: state.focus_ui_builder,
             pending_open_input_actions: state.focus_input_actions,
             pending_open_animator: state.focus_animator,
+            pending_toggle_palette: false,
             engine,
             state,
             hierarchy,
@@ -716,6 +718,12 @@ impl EditorStore {
         self.engine.open_in_input_actions(res_path);
         self.pending_open_input_actions = true;
         self.force_refresh(cx);
+    }
+
+    pub fn request_toggle_palette(&mut self, cx: &mut Context<Self>) {
+        self.pending_toggle_palette = true;
+        self.chrome_rev = self.chrome_rev.wrapping_add(1);
+        cx.notify();
     }
 
     pub fn open_in_animator(&mut self, res_path: &str, cx: &mut Context<Self>) {

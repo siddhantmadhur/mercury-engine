@@ -1024,6 +1024,8 @@ pub fn open_or_focus_input_actions(store: Entity<EditorStore>, cx: &mut App) {
             title: Some("Input Actions".into()),
             ..TitleBar::title_bar_options()
         }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
         window_min_size: Some(size(px(780.0), px(480.0))),
         ..Default::default()
     };

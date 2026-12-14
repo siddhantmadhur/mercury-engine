@@ -320,9 +320,9 @@ struct RenderSettings {
   bool gi_auto_bake = true;
   float gi_intensity = 1.25f;
   float gi_sky_occlusion = 0.62f;
-  // Physical Rayleigh+Mie procedural sky when a camera clears with skybox and
-  // no panorama texture is set, plus Y-axis IBL rotation in degrees.
-  bool procedural_sky = true;
+  // Physical Rayleigh+Mie procedural sky (opt-in) when a camera clears with
+  // skybox and no panorama texture is set, plus Y-axis IBL rotation in degrees.
+  bool procedural_sky = false;
   float skybox_rotation = 0.0f;
   // Chosen per project ([render] anti_aliasing); not part of a post-process
   // profile.

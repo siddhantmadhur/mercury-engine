@@ -73,6 +73,7 @@ type Options struct {
 	SDKStore        string        // override SDK store dir
 	StatePath       string        // override updater state.json path (empty = default)
 	InstancesDir    string        // override editor instances dir (for tests)
+	XDGDataHome     string        // override XDG_DATA_HOME for Linux .desktop/icon install (for tests)
 	WaitPID         int           // wait for this PID to exit before replacing editor
 	WaitTimeout     time.Duration // timeout for WaitPID (default 30s)
 	RelaunchPath    string        // app bundle or executable to launch after updating
@@ -1240,6 +1241,11 @@ func handleEditor(rel Release, targetVer string, checksums map[string]string, op
 		}
 		if err := replaceDirAtomically(appDir, srcRoot); err != nil {
 			return rep, err
+		}
+		if opts.OS == "linux" {
+			if _, err := installLinuxDesktopEntry(appDir, "", "", opts.XDGDataHome); err != nil {
+				return rep, err
+			}
 		}
 		rep.TargetPath = appDir
 	}

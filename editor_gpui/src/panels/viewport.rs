@@ -16,10 +16,10 @@ use crate::windows::camera_preview_window::open_or_focus_camera_preview;
 use gpui::{
     App, BorderStyle, Bounds, Context, Corners, Edges, Entity, EventEmitter, FocusHandle,
     Focusable, Font, FontFeatures, FontStyle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement, PathBuilder, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollWheelEvent,
-    ShapedLine, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, canvas, div,
-    point, px, size,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, ParentElement, PathBuilder, Pixels, Point, Render, RenderImage,
+    ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled,
+    TextRun, Window, canvas, div, point, px, size,
 };
 use gpui_component::dock::{Panel, PanelEvent};
 use image::{Frame, RgbaImage};
@@ -37,6 +37,7 @@ const FLY_D: i32 = 1 << 2;
 const FLY_A: i32 = 1 << 3;
 const FLY_E: i32 = 1 << 4;
 const FLY_Q: i32 = 1 << 5;
+const FLY_MASK: i32 = FLY_W | FLY_S | FLY_D | FLY_A | FLY_E | FLY_Q;
 const NAV_UP: i32 = 1 << 6;
 const NAV_DOWN: i32 = 1 << 7;
 const NAV_LEFT: i32 = 1 << 8;
@@ -327,7 +328,10 @@ impl SceneViewportPanel {
                     s.sync_fast(cx);
                 });
             }
-            MouseButton::Right => self.right_down = false,
+            MouseButton::Right => {
+                self.right_down = false;
+                self.nav_mask &= !FLY_MASK;
+            }
             MouseButton::Middle => self.middle_down = false,
             _ => {}
         }
@@ -345,7 +349,10 @@ impl SceneViewportPanel {
                     });
                 }
             }
-            MouseButton::Right => self.right_down = false,
+            MouseButton::Right => {
+                self.right_down = false;
+                self.nav_mask &= !FLY_MASK;
+            }
             MouseButton::Middle => self.middle_down = false,
             _ => {}
         }
@@ -383,6 +390,7 @@ impl SceneViewportPanel {
                 }
                 self.right_down = false;
                 self.middle_down = false;
+                self.nav_mask &= !FLY_MASK;
             }
             _ => {}
         }
@@ -437,7 +445,7 @@ impl SceneViewportPanel {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shift_down = ev.keystroke.modifiers.shift;
         self.alt_down = ev.keystroke.modifiers.alt;
         self.ctrl_down = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
@@ -448,7 +456,13 @@ impl SceneViewportPanel {
         // Arrow keys always pan/fly; WASDQE only fly when RMB is held so W/E/R
         // remain free for Move/Rotate/Scale gizmos (matching the original editor).
         if bit != 0 && (is_arrow || self.right_down) {
-            self.nav_mask |= bit;
+            window.prevent_default();
+            cx.stop_propagation();
+            if (self.nav_mask & bit) == 0 {
+                self.nav_mask |= bit;
+                self.last_nav_time = Instant::now();
+                cx.notify();
+            }
             return;
         }
         if !self.right_down && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.control {
@@ -470,14 +484,28 @@ impl SceneViewportPanel {
         }
     }
 
-    fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_key_up(&mut self, ev: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shift_down = ev.keystroke.modifiers.shift;
         self.alt_down = ev.keystroke.modifiers.alt;
         self.ctrl_down = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         let bit = nav_bit_for_key(ev.keystroke.key.as_str());
         if bit != 0 {
+            window.prevent_default();
+            cx.stop_propagation();
             self.nav_mask &= !bit;
+            cx.notify();
         }
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.shift_down = ev.modifiers.shift;
+        self.alt_down = ev.modifiers.alt;
+        self.ctrl_down = ev.modifiers.control || ev.modifiers.platform;
     }
 }
 
@@ -684,6 +712,11 @@ impl Render for SceneViewportPanel {
         let bounds_cell = self.canvas_bounds.clone();
         let store_for_popout = self.store.clone();
 
+        // Clear stuck navigation keys if the viewport lost keyboard focus.
+        if self.nav_mask != 0 && !self.focus_handle.is_focused(window) {
+            self.nav_mask = 0;
+        }
+
         div()
             .size_full()
             .flex()
@@ -692,6 +725,7 @@ impl Render for SceneViewportPanel {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             // Viewport toolbar: transform tools, handle space, view mode, framing.
             .child(
                 div()

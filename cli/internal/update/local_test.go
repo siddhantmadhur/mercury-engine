@@ -256,6 +256,8 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 
 	appDir := filepath.Join(t.TempDir(), "installed-editor")
 	instancesDir := t.TempDir()
+	xdgDataHome := t.TempDir()
+	mustWrite(filepath.Join(repo, "docs", "favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n", 0o644)
 
 	// Seed a live editor instance matching our own PID to verify the running-editor guard.
 	liveInst := map[string]any{
@@ -276,6 +278,7 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 		AppDir:       appDir,
 		StatePath:    statePath,
 		InstancesDir: instancesDir,
+		XDGDataHome:  xdgDataHome,
 		OS:           "linux",
 	}); err == nil || !strings.Contains(err.Error(), "currently running") {
 		t.Fatalf("expected running-editor guard error, got: %v", err)
@@ -292,6 +295,7 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 		AppDir:       appDir,
 		StatePath:    statePath,
 		InstancesDir: instancesDir,
+		XDGDataHome:  xdgDataHome,
 		OS:           "linux",
 	})
 	if err != nil {
@@ -308,11 +312,28 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 		"materials_web/pbr.filamat",
 		"ui/default.uss",
 		"web/index.html",
+		"icon.svg",
 		"version.json",
 	} {
 		if _, err := os.Stat(filepath.Join(appDir, rel)); err != nil {
 			t.Fatalf("expected staged file %s: %v", rel, err)
 		}
+	}
+
+	desktopPath := filepath.Join(xdgDataHome, "applications", LinuxDesktopFileName)
+	desktopRaw, err := os.ReadFile(desktopPath)
+	if err != nil {
+		t.Fatalf("expected Linux desktop entry at %s: %v", desktopPath, err)
+	}
+	if !strings.Contains(string(desktopRaw), "Exec="+filepath.Join(appDir, "mercury_editor")+" %f") {
+		t.Fatalf("desktop entry missing expected Exec line:\n%s", string(desktopRaw))
+	}
+	if !strings.Contains(string(desktopRaw), "Icon="+LinuxDesktopAppID) {
+		t.Fatalf("desktop entry missing Icon=%s:\n%s", LinuxDesktopAppID, string(desktopRaw))
+	}
+	iconPath := filepath.Join(xdgDataHome, "icons", "hicolor", "scalable", "apps", LinuxDesktopAppID+".svg")
+	if _, err := os.Stat(iconPath); err != nil {
+		t.Fatalf("expected installed hicolor SVG icon at %s: %v", iconPath, err)
 	}
 
 	detectedVer, detectedPath := DetectInstalledEditorVersion("linux", appDir)
