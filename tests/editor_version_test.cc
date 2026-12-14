@@ -4,7 +4,7 @@
 
 #include <gtest/gtest.h>
 
-#include "dialogs.h"
+#include "editor_version.h"
 #include "version.h"
 
 namespace Mercury::EditorUI {
@@ -56,7 +56,7 @@ TEST(EditorVersionTest, IncludesRequiredThirdPartyCredits) {
   EXPECT_TRUE(has_library("EnTT"));
   EXPECT_TRUE(has_library("Jolt Physics"));
   EXPECT_TRUE(has_library("Assimp"));
-  EXPECT_TRUE(has_library("wxWidgets"));
+  EXPECT_TRUE(has_library("GPUI & gpui-component"));
 }
 
 }  // namespace

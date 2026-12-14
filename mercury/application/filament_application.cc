@@ -578,31 +578,33 @@ void FilamentApplication::DestroyOffscreen(Offscreen& target) {
 void FilamentApplication::ReadOffscreen(Offscreen& target) {
   if (!target.target) return;
   const size_t bytes = size_t{target.width} * target.height * 4;
+  uint8_t* dst_buf = nullptr;
   {
     std::lock_guard<std::mutex> lock(target.mutex);
     if (target.readback_pending) return;
     if (target.pixels.size() != bytes) target.pixels.resize(bytes);
+    if (target.staging_pixels.size() != bytes) {
+      target.staging_pixels.resize(bytes);
+    }
     target.readback_pending = true;
     target.pending_frame_id = frame_counter_;
+    dst_buf = target.staging_pixels.data();
   }
-  auto* row = new uint8_t[bytes];
   renderer_->readPixels(
       target.target, 0, 0, target.width, target.height,
       filament::backend::PixelBufferDescriptor(
-          row, bytes, filament::backend::PixelDataFormat::RGBA,
+          dst_buf, bytes, filament::backend::PixelDataFormat::RGBA,
           filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
           [](void* buffer, size_t size, void* user) {
             auto* target = static_cast<Offscreen*>(user);
-            {
-              std::lock_guard<std::mutex> lock(target->mutex);
-              if (target->pixels.size() == size) {
-                std::memcpy(target->pixels.data(), buffer, size);
-                target->has_pixels = true;
-                target->frame_id = target->pending_frame_id;
-              }
-              target->readback_pending = false;
+            std::lock_guard<std::mutex> lock(target->mutex);
+            if (target->staging_pixels.data() == buffer &&
+                target->staging_pixels.size() == size) {
+              target->pixels.swap(target->staging_pixels);
+              target->has_pixels = true;
+              target->frame_id = target->pending_frame_id;
             }
-            delete[] static_cast<uint8_t*>(buffer);
+            target->readback_pending = false;
           },
           &target));
 }
@@ -618,6 +620,40 @@ bool FilamentApplication::CopyOffscreen(Offscreen& target, int& width,
   height = static_cast<int>(target.height);
   if (frame_id) *frame_id = target.frame_id;
   return true;
+}
+
+size_t FilamentApplication::CopyOffscreenDirect(Offscreen& target,
+                                                uint64_t last_frame_id,
+                                                bool swap_rb, int& width,
+                                                int& height, uint64_t* frame_id,
+                                                uint8_t* dst, size_t dst_cap) {
+  std::lock_guard<std::mutex> lock(target.mutex);
+  if (!target.has_pixels || target.width == 0 || target.height == 0) return 0;
+  width = static_cast<int>(target.width);
+  height = static_cast<int>(target.height);
+  if (frame_id) *frame_id = target.frame_id;
+  if (last_frame_id != 0 && target.frame_id == last_frame_id) return 0;
+  const size_t bytes = target.pixels.size();
+  if (!dst || dst_cap < bytes) return bytes;
+  if (!swap_rb) {
+    std::memcpy(dst, target.pixels.data(), bytes);
+  } else {
+    const uint8_t* s = target.pixels.data();
+    const size_t n = bytes / 4;
+    for (size_t i = 0; i < n; ++i) {
+      uint32_t px = 0;
+      std::memcpy(&px, s + i * 4, 4);
+      const uint32_t bgra = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) |
+                            ((px & 0x000000FFu) << 16);
+      std::memcpy(dst + i * 4, &bgra, 4);
+    }
+  }
+  return bytes;
+}
+
+uint64_t FilamentApplication::OffscreenFrameId(const Offscreen& target) const {
+  std::lock_guard<std::mutex> lock(target.mutex);
+  return target.has_pixels ? target.frame_id : 0;
 }
 
 void FilamentApplication::Render() {
@@ -1055,6 +1091,17 @@ bool FilamentApplication::CopyScenePixels(int& width, int& height,
   return CopyOffscreen(scene_target_, width, height, rgba_out, frame_id);
 }
 
+size_t FilamentApplication::CopyScenePixelsDirect(
+    uint64_t last_frame_id, bool swap_rb, int& width, int& height,
+    uint64_t* frame_id, uint8_t* dst, size_t dst_cap) {
+  return CopyOffscreenDirect(scene_target_, last_frame_id, swap_rb, width,
+                             height, frame_id, dst, dst_cap);
+}
+
+uint64_t FilamentApplication::SceneFrameId() const {
+  return OffscreenFrameId(scene_target_);
+}
+
 bool FilamentApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
                                                int* width, int* height,
                                                std::string* why) {
@@ -1159,6 +1206,17 @@ bool FilamentApplication::CopyPreviewPixels(int& width, int& height,
   return CopyOffscreen(preview_target_, width, height, rgba_out, frame_id);
 }
 
+size_t FilamentApplication::CopyPreviewPixelsDirect(
+    uint64_t last_frame_id, bool swap_rb, int& width, int& height,
+    uint64_t* frame_id, uint8_t* dst, size_t dst_cap) {
+  return CopyOffscreenDirect(preview_target_, last_frame_id, swap_rb, width,
+                             height, frame_id, dst, dst_cap);
+}
+
+uint64_t FilamentApplication::PreviewFrameId() const {
+  return OffscreenFrameId(preview_target_);
+}
+
 void FilamentApplication::SetUIPreview(const UI::UIDrawData* draw_data,
                                        int width, int height,
                                        glm::vec4 background) {
@@ -1174,6 +1232,34 @@ bool FilamentApplication::CopyUIPreviewPixels(int& width, int& height,
                                               std::vector<uint8_t>& rgba_out,
                                               uint64_t* frame_id) {
   return CopyOffscreen(ui_preview_target_, width, height, rgba_out, frame_id);
+}
+
+size_t FilamentApplication::CopyUIPreviewPixelsDirect(
+    uint64_t last_frame_id, bool swap_rb, int& width, int& height,
+    uint64_t* frame_id, uint8_t* dst, size_t dst_cap) {
+  return CopyOffscreenDirect(ui_preview_target_, last_frame_id, swap_rb, width,
+                             height, frame_id, dst, dst_cap);
+}
+
+uint64_t FilamentApplication::UIPreviewFrameId() const {
+  return OffscreenFrameId(ui_preview_target_);
+}
+
+bool FilamentApplication::HasPendingReadback() const {
+  auto target_pending = [](const Offscreen& target, bool require_first_frame) {
+    std::lock_guard<std::mutex> lock(target.mutex);
+    if (target.readback_pending) return true;
+    return require_first_frame && target.target != nullptr &&
+           !target.has_pixels;
+  };
+  if (target_pending(scene_target_, scene_texture_enabled_)) return true;
+  if (target_pending(preview_target_, preview_camera_ != entt::null)) {
+    return true;
+  }
+  if (target_pending(ui_preview_target_, ui_preview_data_ != nullptr)) {
+    return true;
+  }
+  return false;
 }
 
 bool FilamentApplication::RenderUIPreviewPixelsNow(

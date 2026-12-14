@@ -352,7 +352,7 @@ TEST(RpcToolsAssetsBuildTest, ValidateReportsABrokenFile) {
 
 namespace {
 
-// Pumps the tool the way the editor's wxTimer does, and skips the test when
+// Pumps the tool the way the editor's frame loop does, and skips the test when
 // this run has no mercury_player to build with.
 #define SKIP_WITHOUT_PLAYER()                                                \
   do {                                                                       \

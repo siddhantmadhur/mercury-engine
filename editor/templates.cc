@@ -464,8 +464,8 @@ MERCURY_EDITOR_EXTENSION({0});
 
 void {0}::OnLoad(Mercury::EditorUI::EditorContext& context) {{
   auto* console = &context.GetConsole();
-  // Register UI through the context, never by binding wx handlers directly:
-  // the context removes this menu item while the module is still mapped.
+  // Register UI through the context: the editor removes this menu item while
+  // the module is still mapped.
   context.AddMenuItem({{.menu = "Extensions",
                         .label = "{0}",
                         .callback = [console]() {{

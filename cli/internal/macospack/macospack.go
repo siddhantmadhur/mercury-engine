@@ -1741,6 +1741,22 @@ func (p *packager) copyDependency(source string) (string, error) {
 	return dest, nil
 }
 
+func (p *packager) deleteAbsoluteRpaths(file string) error {
+	rpaths, err := p.otoolRpaths(file)
+	if err != nil {
+		return err
+	}
+	for _, rp := range rpaths {
+		if strings.HasPrefix(rp, "@") {
+			continue
+		}
+		if err := p.runCmd("install_name_tool", "-delete_rpath", rp, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p *packager) resolveDependency(dep, parent string) string {
 	if strings.HasPrefix(dep, "@rpath/") {
 		name := strings.TrimPrefix(dep, "@rpath/")
@@ -1748,7 +1764,11 @@ func (p *packager) resolveDependency(dep, parent string) string {
 			return bundled
 		}
 		parentDir := filepath.Dir(parent)
-		dirs := []string{parentDir, "/opt/homebrew/lib", "/usr/local/lib"}
+		dirs := []string{parentDir}
+		if p.buildDir != "" {
+			dirs = append(dirs, filepath.Join(p.buildDir, "lib"))
+		}
+		dirs = append(dirs, "/opt/homebrew/lib", "/usr/local/lib")
 		rpaths, _ := p.otoolRpaths(parent)
 		for _, rp := range rpaths {
 			expanded := rp
@@ -1812,6 +1832,9 @@ func (p *packager) bundleDependencies() error {
 			found++
 		}
 		if err := p.addRpath(binary, "@executable_path/../Frameworks"); err != nil {
+			return err
+		}
+		if err := p.deleteAbsoluteRpaths(binary); err != nil {
 			return err
 		}
 		if p.playerPath != "" && binary == p.playerPath {

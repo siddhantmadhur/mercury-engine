@@ -910,6 +910,24 @@ func stageLocalEditorDir(repoRoot, buildDir, stageDir, prebuiltSDKDir string, ve
 		return err
 	}
 
+	// Copy the editor's C++ FFI shared library next to mercury_editor (and under lib/
+	// on Linux) so $ORIGIN / $ORIGIN/../lib rpaths resolve cleanly.
+	if opts.OS == "windows" {
+		ffiSrc := filepath.Join(buildDir, "bin", "mercury_editor_ffi.dll")
+		if fileExists(ffiSrc) {
+			if err := copySingleFile(ffiSrc, filepath.Join(stageDir, "mercury_editor_ffi.dll"), 0o755); err != nil {
+				return err
+			}
+		}
+	} else {
+		ffiSrc := filepath.Join(buildDir, "lib", "libmercury_editor_ffi.so")
+		if fileExists(ffiSrc) {
+			if err := copySingleFile(ffiSrc, filepath.Join(stageDir, "libmercury_editor_ffi.so"), 0o755); err != nil {
+				return err
+			}
+		}
+	}
+
 	materialsSrc := filepath.Join(buildDir, "materials")
 	if !dirExists(materialsSrc) {
 		return fmt.Errorf("compiled materials directory missing at %s", materialsSrc)

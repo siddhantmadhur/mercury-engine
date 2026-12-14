@@ -4,9 +4,6 @@
 
 #include "rpc/tools/package.h"
 
-#include <wx/app.h>
-#include <wx/timer.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -136,11 +133,6 @@ bool ResolveOutputInsideProject(const Project& project,
   return true;
 }
 
-class PackagePollTimer : public wxTimer {
- public:
-  void Notify() override { TickPackageProject(); }
-};
-
 struct PackageJob {
   EditorScene* scene = nullptr;
   std::weak_ptr<const void> lifetime;
@@ -149,7 +141,6 @@ struct PackageJob {
   std::string target_slug;
   fs::path output_dir;
   std::chrono::steady_clock::time_point deadline;
-  std::unique_ptr<PackagePollTimer> timer;
 };
 
 std::unique_ptr<PackageJob>& ActiveJob() {
@@ -171,14 +162,7 @@ std::vector<std::string> BuildLogSince(Console& console, uint64_t cursor) {
   return lines;
 }
 
-void StopPolling(PackageJob& job) {
-  if (!job.timer) return;
-  job.timer->Stop();
-  if (wxTheApp) {
-    wxTheApp->CallAfter(
-        [timer = std::shared_ptr<PackagePollTimer>(std::move(job.timer))] {});
-  }
-}
+void StopPolling(PackageJob&) {}
 
 void FinishJob(std::unique_ptr<PackageJob> job,
                const std::string& forced_error) {
@@ -336,10 +320,6 @@ void PackageProjectTool(EditorScene& scene, const json& args, ToolDone done) {
     return;
   }
 
-  if (wxTheApp) {
-    job->timer = std::make_unique<PackagePollTimer>();
-    job->timer->Start(static_cast<int>(kPollInterval.count()));
-  }
   ActiveJob() = std::move(job);
 }
 

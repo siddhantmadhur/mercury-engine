@@ -92,7 +92,7 @@ class Application : public RenderHost {
 
   /**
    * Runs without creating a GLFW window or swapchain; Vulkan renders solely to
-   * offscreen targets that the host (e.g. wxWidgets editor) copies out.
+   * offscreen targets that the host (e.g. the Mercury Editor) copies out.
    */
   void EnableHeadlessMode(bool headless = true) { headless_ = headless; }
   bool IsHeadless() const { return headless_; }

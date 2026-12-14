@@ -142,7 +142,7 @@ set(MERCURY_PROJECT_DIR "{3}")
 mercury_add_game({1} PROJECT "${{MERCURY_PROJECT_DIR}}")
 
 # Editor extensions in {5}/ are built as a module the editor loads. A
-# release/packaging configure can turn them off to skip the wxWidgets check.
+# release/packaging configure can turn them off when building standalone games.
 option(MERCURY_BUILD_EDITOR_SYSTEMS "Build the project's editor extensions" ON)
 if (MERCURY_BUILD_EDITOR_SYSTEMS)
     mercury_add_editor_system({2} PROJECT "${{MERCURY_PROJECT_DIR}}")

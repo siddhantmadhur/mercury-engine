@@ -4,8 +4,6 @@
 
 #include "rpc/rpc_host.h"
 
-#include <wx/app.h>
-
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -50,14 +48,25 @@ RpcHost::Dispatcher& DispatcherSlot() {
   return dispatcher;
 }
 
+RpcHost::Dispatcher& DefaultDispatcherSlot() {
+  static RpcHost::Dispatcher dispatcher;
+  return dispatcher;
+}
+
 RpcHost::Dispatcher GetDispatcher() {
   std::lock_guard<std::mutex> lock(DispatcherMutex());
-  return DispatcherSlot();
+  if (DispatcherSlot()) return DispatcherSlot();
+  return DefaultDispatcherSlot();
 }
 
 void SetDispatcher(RpcHost::Dispatcher dispatcher) {
   std::lock_guard<std::mutex> lock(DispatcherMutex());
   DispatcherSlot() = std::move(dispatcher);
+}
+
+void SetDefaultDispatcher(RpcHost::Dispatcher dispatcher) {
+  std::lock_guard<std::mutex> lock(DispatcherMutex());
+  DefaultDispatcherSlot() = std::move(dispatcher);
 }
 
 std::uint32_t CurrentPid() {
@@ -189,10 +198,6 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
 
       if (RpcHost::Dispatcher dispatcher = GetDispatcher()) {
         dispatcher(run);
-        return;
-      }
-      if (wxTheApp) {
-        wxTheApp->CallAfter([run]() { run(); });
         return;
       }
       finish_error("the editor is not available");
@@ -445,6 +450,10 @@ std::string RpcHost::LastError() const { return impl_->last_error; }
 
 std::filesystem::path RpcHost::InstanceFilePath() const {
   return impl_->instance_file;
+}
+
+void RpcHost::SetDefaultDispatcher(Dispatcher dispatcher) {
+  rpc::SetDefaultDispatcher(std::move(dispatcher));
 }
 
 void RpcHost::SetDispatcherForTest(Dispatcher dispatcher) {

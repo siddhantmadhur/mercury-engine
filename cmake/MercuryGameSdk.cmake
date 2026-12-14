@@ -166,9 +166,9 @@ endfunction()
 
 # mercury_add_editor_system(<target> PROJECT <dir> [EXTENSIONS_DIR <rel>] [SOURCES <extra.cc>...])
 #
-# Builds <dir>/Extensions (v2+) or <dir>/system (legacy v1) into a MODULE the
-# editor loads. Engine, editor and wx symbols resolve against the running
-# editor, so the module links no Mercury or wx libraries.
+# Builds <dir>/Extensions (v2+) or <dir>/system (legacy v1) into a MODULE
+# library. Engine and editor symbols resolve at load time, so the module links
+# no Mercury libraries.
 function(mercury_add_editor_system TARGET)
     if (EMSCRIPTEN OR (DEFINED MERCURY_BUILD_EDITOR_SYSTEMS AND NOT MERCURY_BUILD_EDITOR_SYSTEMS))
         return()
@@ -196,7 +196,6 @@ function(mercury_add_editor_system TARGET)
         endif ()
     endif ()
 
-    # wxWidgets headers ship in the SDK, so a development install is optional.
     _mercury_escape_glob("${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}" _SYS_EXT_GLOB)
     file(GLOB_RECURSE SYSTEM_GLOB_SOURCES CONFIGURE_DEPENDS
             "${_SYS_EXT_GLOB}/*.cc"
@@ -205,8 +204,6 @@ function(mercury_add_editor_system TARGET)
         # A project without editor extensions still uses the same CMakeLists.
         return()
     endif ()
-
-    find_package(wxWidgets QUIET COMPONENTS core base aui propgrid adv richtext)
 
     add_library(${TARGET} MODULE ${SYSTEM_GLOB_SOURCES} ${SYSTEM_SOURCES})
     target_compile_features(${TARGET} PRIVATE cxx_std_20)
@@ -223,15 +220,6 @@ function(mercury_add_editor_system TARGET)
                 MERCURY_GRAPHICS_VULKAN=1
                 GLFW_INCLUDE_VULKAN=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
-    endif ()
-    # Definitions come from a local wx install when there is one; otherwise the
-    # headers shipped in the SDK plus the macOS defaults.
-    if (wxWidgets_FOUND)
-        target_compile_definitions(${TARGET} PRIVATE ${wxWidgets_DEFINITIONS})
-    elseif (APPLE)
-        target_compile_definitions(${TARGET} PRIVATE
-                WXUSINGDLL __WXMAC__ __WXOSX_COCOA__ __WXOSX__
-                wxDEBUG_LEVEL=0)
     endif ()
     if (APPLE)
         target_link_options(${TARGET} PRIVATE "-Wl,-undefined,dynamic_lookup")

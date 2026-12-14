@@ -128,6 +128,9 @@ void EditorSettings::Load() {
     console_text_scale = static_cast<int>(std::clamp<int64_t>(
         editor->properties.GetInt("console_text_scale", 100),
         kMinConsoleTextScale, kMaxConsoleTextScale));
+    const std::string saved_theme =
+        editor->properties.GetString("theme", "dark");
+    theme = saved_theme.empty() ? "dark" : saved_theme;
 #if defined(__APPLE__)
     show_metal_hud = editor->properties.GetBool("show_metal_hud", false);
 #endif
@@ -336,6 +339,7 @@ bool EditorSettings::Save() const {
   editor.Set("open_script_after_create", open_script_after_create);
   editor.Set("new_script_kind", Templates::ScriptKindName(new_script_kind));
   editor.Set("console_text_scale", static_cast<int64_t>(console_text_scale));
+  editor.Set("theme", theme.empty() ? std::string("dark") : theme);
 #if defined(__APPLE__)
   editor.Set("show_metal_hud", show_metal_hud);
 #endif

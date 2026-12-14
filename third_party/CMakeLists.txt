@@ -383,10 +383,17 @@ if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
         int main() { return 0; }
     " MERCURY_USING_LIBCXX)
 
+    # Filament adds -fPIC to CMAKE_CXX_FLAGS on Linux, but not CMAKE_C_FLAGS,
+    # causing C targets like libzstd.a to fail when linked into shared library
+    # targets such as libmercury_editor_ffi.so on x86_64.
+    list(APPEND FILAMENT_LINUX_ARGS "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
+    string(STRIP "${CMAKE_C_FLAGS} -fPIC" FILAMENT_C_FLAGS)
+    list(APPEND FILAMENT_LINUX_ARGS "-DCMAKE_C_FLAGS=${FILAMENT_C_FLAGS}")
+
     if (NOT MERCURY_USING_LIBCXX)
         # Filament defaults to -stdlib=libc++ and static libc++.a on Linux,
         # which breaks when libc++ is not installed or when Mercury and system
-        # libraries (such as wxWidgets) link against libstdc++.
+        # libraries link against libstdc++.
         list(APPEND FILAMENT_LINUX_ARGS "-DUSE_STATIC_LIBCXX=OFF")
 
         # libstdc++ 13+ no longer pulls <cstdint> transitively in Filament's

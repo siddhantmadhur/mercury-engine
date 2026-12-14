@@ -329,7 +329,7 @@ class EditorScene : public MapScene {
   std::weak_ptr<const void> LifetimeToken() const { return lifetime_; }
 
   // Optional UI-frame panel capture hooks installed by EditorFrame (or tests)
-  // so RPC tools can list/capture wxWidgets panels without coupling EditorScene
+  // so RPC tools can list/capture editor panels without coupling EditorScene
   // to wx headers.
   struct PanelInfo {
     std::string id;

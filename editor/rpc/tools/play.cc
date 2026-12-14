@@ -27,9 +27,6 @@
 #include <string>
 #include <vector>
 
-#include <wx/app.h>
-#include <wx/timer.h>
-
 #include "cmake_build.h"
 #include "console.h"
 #include "editor_scene.h"
@@ -376,11 +373,6 @@ constexpr auto kInspectDeadline = std::chrono::seconds(120);
 constexpr auto kInspectBuildDeadline = std::chrono::seconds(540);
 constexpr size_t kInspectLogTail = 50;
 
-class InspectPollTimer : public wxTimer {
- public:
-  void Notify() override { rpc::TickRuntimeInspect(); }
-};
-
 struct InputLine {
   uint32_t frame = 0;
   std::string command;
@@ -398,7 +390,6 @@ struct InspectJob {
   std::unique_ptr<os::Process> process;
   std::vector<std::string> output;
   std::chrono::steady_clock::time_point deadline;
-  std::unique_ptr<InspectPollTimer> timer;
   // Native (C++) projects: build the game target first, then run that
   // executable instead of the stock mercury_player.
   fs::path executable;
@@ -413,16 +404,7 @@ std::unique_ptr<InspectJob>& ActiveInspect() {
   return job;
 }
 
-// A wxTimer must not be deleted from its own Notify (build_scripts does the
-// same).
-void StopInspectPolling(InspectJob& job) {
-  if (!job.timer) return;
-  job.timer->Stop();
-  if (wxTheApp) {
-    wxTheApp->CallAfter(
-        [timer = std::shared_ptr<InspectPollTimer>(std::move(job.timer))] {});
-  }
-}
+void StopInspectPolling(InspectJob&) {}
 
 void RemoveInspectFiles(InspectJob& job) {
   std::error_code ec;
@@ -880,10 +862,6 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
       return;
     }
   }
-  if (wxTheApp) {
-    job->timer = std::make_unique<InspectPollTimer>();
-    job->timer->Start(static_cast<int>(kInspectPollInterval.count()));
-  }
   ActiveInspect() = std::move(job);
 }
 
@@ -958,12 +936,6 @@ struct PlayArtifactJob {
   uint32_t record_fps = 0;
   uint32_t record_width = 0;
   uint32_t record_height = 0;
-  std::unique_ptr<wxTimer> timer;
-};
-
-class PlayArtifactTimer : public wxTimer {
- public:
-  void Notify() override { rpc::TickPlayArtifacts(); }
 };
 
 std::unique_ptr<PlayArtifactJob>& ActiveArtifact() {
@@ -971,14 +943,7 @@ std::unique_ptr<PlayArtifactJob>& ActiveArtifact() {
   return job;
 }
 
-void StopArtifactTimer(PlayArtifactJob& job) {
-  if (!job.timer) return;
-  job.timer->Stop();
-  if (wxTheApp) {
-    wxTheApp->CallAfter(
-        [timer = std::shared_ptr<wxTimer>(std::move(job.timer))] {});
-  }
-}
+void StopArtifactTimer(PlayArtifactJob&) {}
 
 void FinishPlayArtifact(std::unique_ptr<PlayArtifactJob> job,
                         const std::string& forced_error) {
@@ -1040,10 +1005,6 @@ bool StartPlayArtifact(
   job->relative = relative;
   job->file = project->GetRoot() / relative;
   job->deadline = std::chrono::steady_clock::now() + timeout;
-  if (wxTheApp) {
-    job->timer = std::make_unique<PlayArtifactTimer>();
-    job->timer->Start(50);
-  }
   ActiveArtifact() = std::move(job);
   return true;
 }

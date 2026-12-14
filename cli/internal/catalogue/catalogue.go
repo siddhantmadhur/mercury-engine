@@ -946,7 +946,7 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"capture_editor_panel",
-			"Captures a specific wxWidgets editor panel (or \"editor\" for the full window, or \"list\" to list panels) to PNG.",
+			"Captures a specific editor panel (or \"editor\" for the full window, or \"list\" to list panels) to PNG.",
 			ModeRead,
 			DefaultTimeoutSecs,
 			objSchema(map[string]any{

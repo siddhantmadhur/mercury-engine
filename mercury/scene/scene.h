@@ -55,6 +55,17 @@ class RenderHost {
                                uint64_t* frame_id = nullptr) {
     return false;
   }
+  // Single-pass copy directly into a caller-provided buffer (optionally
+  // swapping R/B for BGRA8 upload). Returns 0 when no pixels are ready or when
+  // `last_frame_id` already matches the latest frame; returns required byte
+  // count if `dst` is null or smaller than needed.
+  virtual size_t CopyScenePixelsDirect(uint64_t last_frame_id, bool swap_rb,
+                                       int& width, int& height,
+                                       uint64_t* frame_id, uint8_t* dst,
+                                       size_t dst_cap) {
+    return 0;
+  }
+  virtual uint64_t SceneFrameId() const { return 0; }
   // Render the current scene view into the offscreen target right now and copy
   // its top-down RGBA8 pixels, without waiting for a presented frame (e.g.
   // while the editor window is minimized). Hosts that cannot do this leave
@@ -74,6 +85,13 @@ class RenderHost {
                                  uint64_t* frame_id = nullptr) {
     return false;
   }
+  virtual size_t CopyPreviewPixelsDirect(uint64_t last_frame_id, bool swap_rb,
+                                         int& width, int& height,
+                                         uint64_t* frame_id, uint8_t* dst,
+                                         size_t dst_cap) {
+    return 0;
+  }
+  virtual uint64_t PreviewFrameId() const { return 0; }
   // Also render a UI draw list into a separate width x height target over
   // `background` (the editor's UI Builder canvas). Call every frame it is
   // shown; the draw data must stay alive until the frame is rendered.
@@ -85,6 +103,16 @@ class RenderHost {
                                    uint64_t* frame_id = nullptr) {
     return false;
   }
+  virtual size_t CopyUIPreviewPixelsDirect(uint64_t last_frame_id, bool swap_rb,
+                                           int& width, int& height,
+                                           uint64_t* frame_id, uint8_t* dst,
+                                           size_t dst_cap) {
+    return 0;
+  }
+  virtual uint64_t UIPreviewFrameId() const { return 0; }
+  // True while an offscreen render target has an in-flight async readPixels
+  // callback or has not yet produced its first frame.
+  virtual bool HasPendingReadback() const { return false; }
   // Synchronously render a UI draw list into an offscreen target and copy its
   // top-down RGBA8 pixels without waiting for a presented frame.
   virtual bool RenderUIPreviewPixelsNow(const UI::UIDrawData& draw_data,

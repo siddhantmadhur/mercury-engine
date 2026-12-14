@@ -63,10 +63,11 @@ class RpcHost {
   // Stops the server and removes the instance descriptor file.
   void Stop();
 
-  // Test hook: replaces the queue-onto-UI-thread step, which is
-  // wxTheApp->CallAfter in the editor. Passing an empty function restores the
-  // default.
+  // UI-thread dispatcher hooks. The editor frontend registers its main-thread
+  // registers its main-thread queue via SetDefaultDispatcher; tests can
+  // override it temporarily with SetDispatcherForTest.
   using Dispatcher = std::function<void(std::function<void()>)>;
+  static void SetDefaultDispatcher(Dispatcher dispatcher);
   static void SetDispatcherForTest(Dispatcher dispatcher);
 
  private:

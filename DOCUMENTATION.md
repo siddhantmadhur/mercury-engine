@@ -408,7 +408,7 @@ project: its `src/hello_system.cc` uses the EventBus, `hello_app_hook.cc` reads
 
 ## UI Toolkit
 
-In-game UI (HUDs, menus, inventories) uses Mercury's UI Toolkit, a copy of Unity's: layouts in **UXML**, styles in **USS**, a tree of `VisualElement`s laid out with flexbox (Yoga) and drawn by the engine's renderer with SDF text. The editor itself and its tool windows are wxWidgets, not UI Toolkit and not Dear ImGui; UI Toolkit is what players see.
+In-game UI (HUDs, menus, inventories) uses Mercury's UI Toolkit, a copy of Unity's: layouts in **UXML**, styles in **USS**, a tree of `VisualElement`s laid out with flexbox (Yoga) and drawn by the engine's renderer with SDF text. The editor itself and its tool windows use GPUI (Rust), not UI Toolkit and not Dear ImGui; UI Toolkit is what players see.
 
 ```xml
 <!-- ui/hud.uxml -->

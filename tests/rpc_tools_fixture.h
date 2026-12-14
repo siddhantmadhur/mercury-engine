@@ -37,11 +37,9 @@
  *     runs the pump until the tool calls `done`, and fails the test clearly
  *     (a gtest failure plus an {"error": ...} result) when it has not within
  *     PumpTimeout (10 s by default).
- *   - The pump: wxTheApp->ProcessPendingEvents() when a wxApp exists (so
- *     CallAfter work runs), then the hook set with SetPump (step a frame,
- *     advance a fake clock, run a child process's reader, ...), then a 1 ms
- *     sleep. Tests of tools that need the editor's frame loop install the
- *     hook that steps it.
+ *   - The pump: runs the hook set with SetPump (step a frame, advance a fake
+ *     clock, run a child process's reader, ...), then a 1 ms sleep. Tests of
+ *     tools that need the editor's frame loop install the hook that steps it.
  *
  * Not on offer: a real UI thread or a rendering device. The fixture is the
  * UI thread: handlers and `done` run on the test's thread.
@@ -50,8 +48,6 @@
 #define MERCURY_TESTS_RPC_TOOLS_FIXTURE_H
 
 #include <gtest/gtest.h>
-
-#include <wx/app.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -169,7 +165,6 @@ class RpcToolFixture {
         ADD_FAILURE() << message;
         return ToolResult{false, nlohmann::json{{"error", message}}, {}};
       }
-      if (wxTheApp) wxTheApp->ProcessPendingEvents();
       if (pump_) pump_();
       if (completion->result) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));

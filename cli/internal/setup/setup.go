@@ -346,7 +346,7 @@ func (r *runner) setupMacOS() error {
 	if !r.opts.SkipSystemPackages {
 		if err := r.execStep("homebrew-packages",
 			"brew", "install", "cmake", "ninja", "ccache", "pkg-config",
-			"molten-vk", "vulkan-loader", "vulkan-headers", "wxwidgets", "go",
+			"molten-vk", "vulkan-loader", "vulkan-headers", "rust", "go",
 		); err != nil {
 			return err
 		}
@@ -379,7 +379,7 @@ func (r *runner) installDnf() error {
 		"vulkan-tools", "spirv-tools", "mesa-vulkan-drivers",
 		"libX11-devel", "libXrandr-devel", "libXinerama-devel", "libXcursor-devel", "libXi-devel",
 		"wayland-devel", "libxkbcommon-devel", "wayland-protocols-devel",
-		"wxGTK-devel", "libcurl-devel",
+		"rust", "cargo", "libcurl-devel",
 	)
 }
 

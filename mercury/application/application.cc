@@ -354,8 +354,8 @@ void Application::StepFrame() {
   input_manager_.BeginFrame();
 #else
   if (headless_) {
-    // Hosted UI (e.g. wxWidgets) injects input between StepFrame() calls; clear
-    // per-frame deltas only after this frame has finished consuming them.
+    // Hosted UI (e.g. the editor) injects input between StepFrame() calls;
+    // clear per-frame deltas only after this frame has finished consuming them.
     input_manager_.BeginFrame();
   }
 #endif

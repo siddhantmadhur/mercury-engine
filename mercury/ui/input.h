@@ -84,7 +84,7 @@ struct UIInputFrame {
   std::vector<UIInputEvent> events;
 };
 
-// Clipboard access, provided by the host (GLFW in games, wxWidgets in the
+// Clipboard access, provided by the host (GLFW in games, GPUI in the
 // editor).
 struct UIClipboard {
   std::function<std::string()> get;

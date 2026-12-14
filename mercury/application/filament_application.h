@@ -53,17 +53,30 @@ class FilamentApplication : public Application {
   void SetSceneViewportSize(int width, int height) override;
   bool CopyScenePixels(int& width, int& height, std::vector<uint8_t>& rgba_out,
                        uint64_t* frame_id = nullptr) override;
+  size_t CopyScenePixelsDirect(uint64_t last_frame_id, bool swap_rb, int& width,
+                               int& height, uint64_t* frame_id, uint8_t* dst,
+                               size_t dst_cap) override;
+  uint64_t SceneFrameId() const override;
   bool RenderScenePixelsNow(std::vector<uint8_t>* rgba, int* width, int* height,
                             std::string* why) override;
   void SetPreviewCamera(kEntityId camera, int width, int height) override;
   bool CopyPreviewPixels(int& width, int& height,
                          std::vector<uint8_t>& rgba_out,
                          uint64_t* frame_id = nullptr) override;
+  size_t CopyPreviewPixelsDirect(uint64_t last_frame_id, bool swap_rb,
+                                 int& width, int& height, uint64_t* frame_id,
+                                 uint8_t* dst, size_t dst_cap) override;
+  uint64_t PreviewFrameId() const override;
   void SetUIPreview(const UI::UIDrawData* draw_data, int width, int height,
                     glm::vec4 background) override;
   bool CopyUIPreviewPixels(int& width, int& height,
                            std::vector<uint8_t>& rgba_out,
                            uint64_t* frame_id = nullptr) override;
+  size_t CopyUIPreviewPixelsDirect(uint64_t last_frame_id, bool swap_rb,
+                                   int& width, int& height, uint64_t* frame_id,
+                                   uint8_t* dst, size_t dst_cap) override;
+  uint64_t UIPreviewFrameId() const override;
+  bool HasPendingReadback() const override;
   bool RenderUIPreviewPixelsNow(const UI::UIDrawData& draw_data, int width,
                                 int height, glm::vec4 background,
                                 std::vector<uint8_t>* rgba,
@@ -118,7 +131,8 @@ class FilamentApplication : public Application {
     uint32_t width = 0;
     uint32_t height = 0;
     mutable std::mutex mutex;
-    std::vector<uint8_t> pixels;  // RGBA, top row first
+    std::vector<uint8_t> pixels;          // RGBA, top row first
+    std::vector<uint8_t> staging_pixels;  // Reusable async readback target
     bool has_pixels = false;
     uint64_t frame_id = 0;
     bool readback_pending = false;
@@ -132,6 +146,10 @@ class FilamentApplication : public Application {
   // Copies the latest frame out of `target` (top-down RGBA) if there is one.
   bool CopyOffscreen(Offscreen& target, int& width, int& height,
                      std::vector<uint8_t>& rgba_out, uint64_t* frame_id);
+  size_t CopyOffscreenDirect(Offscreen& target, uint64_t last_frame_id,
+                             bool swap_rb, int& width, int& height,
+                             uint64_t* frame_id, uint8_t* dst, size_t dst_cap);
+  uint64_t OffscreenFrameId(const Offscreen& target) const;
   // Points `camera` at what `render` sees, with its sky color.
   void SetupCamera(filament::Camera* camera, const RenderCamera& render);
   // Applies RenderSettings (tonemap, exposure, bloom, vignette, GTAO, FXAA or

@@ -162,7 +162,7 @@ func TestSetupDryRunFedoraDnf(t *testing.T) {
 		if s.Name == "dnf-install" && s.Status == "planned" {
 			foundDnf = true
 			joined := strings.Join(s.Command, " ")
-			for _, pkg := range []string{"clang", "wxGTK-devel", "libcurl-devel", "mesa-vulkan-drivers"} {
+			for _, pkg := range []string{"clang", "cargo", "libcurl-devel", "mesa-vulkan-drivers"} {
 				if !strings.Contains(joined, pkg) {
 					t.Fatalf("expected Fedora package %q in dnf-install command %q", pkg, joined)
 				}

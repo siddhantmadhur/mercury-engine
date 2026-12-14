@@ -103,6 +103,10 @@ struct EditorSettings {
   static constexpr int kMinConsoleTextScale = 50;
   static constexpr int kMaxConsoleTextScale = 300;
   int console_text_scale = 100;
+  // Editor UI color theme id (e.g. "dark", "light", "dracula",
+  // "catppuccin_mocha", "nord", "tokyo_night", "gruvbox_dark",
+  // "solarized_light").
+  std::string theme = "dark";
 #if defined(__APPLE__)
   // macOS: set MTL_HUD_ENABLED=1 when Play launches the game, so Metal's FPS,
   // GPU, and memory statistics overlay is visible over the game window only.

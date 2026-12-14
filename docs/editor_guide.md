@@ -2,7 +2,7 @@
 
 [TOC]
 
-The %Mercury Editor is a wxWidgets application for editing maps, materials, UI documents, input
+The %Mercury Editor is a GPU-accelerated GPUI application for editing maps, materials, UI documents, input
 actions, and C++ gameplay. Project files (`.mproj`, `.mmap`, `.masset`, `.mprefab`, `.manim`,
 `.uxml`, `.minput`) are plain text so they can be diffed and merged in version control.
 

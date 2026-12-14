@@ -112,7 +112,7 @@ check_build() {
   require_rpm wayland-devel
   require_rpm libxkbcommon-devel
   require_rpm wayland-protocols-devel
-  require_rpm wxGTK-devel
+  require_cmd cargo cargo
   require_rpm libcurl-devel
 }
 

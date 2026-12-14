@@ -28,7 +28,7 @@ COVERAGE_BINARIES = (
     "project_trust_test",
     "rpc_host_test",
     "rpc_tools_test",
-    "editor_extension_test",
+    "editor_ffi_test",
     "example_projects_test",
     "filament_smoke_test",
     "mercury_player",

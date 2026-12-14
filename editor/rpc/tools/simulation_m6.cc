@@ -13,8 +13,6 @@
 #include "rpc/tools/simulation_m6.h"
 
 #include <stb/stb_image_write.h>
-#include <wx/app.h>
-#include <wx/timer.h>
 
 #include <algorithm>
 #include <atomic>
@@ -166,36 +164,8 @@ std::unique_ptr<SimJob>& ActiveSimJob() {
   return job;
 }
 
-class SimJobPollTimer : public wxTimer {
- public:
-  void Notify() override { TickSimulationJobs(); }
-};
-
-SimJobPollTimer*& PollTimerPtr() {
-  static SimJobPollTimer* timer = nullptr;
-  return timer;
-}
-
-void StartPollTimer() {
-  if (!wxTheApp) return;
-  auto*& timer = PollTimerPtr();
-  if (!timer) timer = new SimJobPollTimer();
-  if (!timer->IsRunning()) timer->Start(kPollIntervalMs);
-}
-
-void StopPollTimerDeferred() {
-  auto*& timer = PollTimerPtr();
-  if (!timer) return;
-  timer->Stop();
-  if (wxTheApp) {
-    SimJobPollTimer* doomed = timer;
-    timer = nullptr;
-    wxTheApp->CallAfter([doomed]() { delete doomed; });
-  } else {
-    delete timer;
-    timer = nullptr;
-  }
-}
+void StartPollTimer() {}
+void StopPollTimerDeferred() {}
 
 void CleanupSimFiles(const SimJob& job) {
   std::error_code ec;

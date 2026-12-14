@@ -21,11 +21,11 @@
  * (implicitly after a short poll, or immediately with `offscreen: true`).
  */
 
-#include <wx/app.h>
-#include <wx/timer.h>
+#include "rpc/tools/async_tick.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -104,29 +104,14 @@ json OffscreenError(const std::string& why) {
       (why.empty() ? std::string("unknown reason") : why));
 }
 
-class CapturePollTimer : public wxTimer {
- public:
-  std::function<void()> tick;
-  void Notify() override {
-    if (tick) tick();
-  }
-};
+std::atomic<bool>& FrameLoopActiveFlag() {
+  static std::atomic<bool> active{false};
+  return active;
+}
 
-// Called from `complete`, which runs inside this timer's own Notify. Neither
-// clearing `tick` nor dropping the last reference to the timer is safe there:
-// `tick` owns the poll closure that owns the executing `complete` (and its
-// `pending` state), so clearing it would destroy the callable out from under
-// its own stack frame, and a wxTimer must not be deleted from its own Notify.
-// Hand the timer to the next event-loop turn: the queued event keeps it alive
-// until Notify has returned, then clearing tick breaks the
-// timer -> tick -> poll -> pending ownership cycle.
-void FinishCaptureTimer(std::shared_ptr<CapturePollTimer> timer) {
-  if (!timer) return;
-  timer->Stop();
-  if (wxTheApp) {
-    wxTheApp->CallAfter(
-        [timer = std::move(timer)]() mutable { timer->tick = nullptr; });
-  }
+std::function<void()>& ActiveCaptureTick() {
+  static std::function<void()> tick;
+  return tick;
 }
 
 json Vec3Json(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
@@ -1065,16 +1050,15 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
     };
   };
 
-  if (plan->offscreen_only || !host || !wxTheApp) {
-    // Explicit offscreen captures, headless tests and tools called without a
-    // wx event loop capture now; there is no frame loop to wait on.
+  if (plan->offscreen_only || !host || !FrameLoopActiveFlag().load()) {
+    // Explicit offscreen captures and headless tests capture immediately;
+    // there is no live frame loop to wait on.
     finish(std::move(done))();
     return;
   }
 
-  // In the editor, poll on a short one-shot wxTimer so a visible window gets
-  // time to present the new view. The plan (and its RAII guard) lives in the
-  // poll closure until the call completes.
+  // In the live editor, poll via TickSpatialCapture() driven by the frame loop
+  // so a visible viewport gets time to present the new view.
   struct Pending {
     std::shared_ptr<CapturePlan> plan;
     ToolDone done;
@@ -1084,7 +1068,6 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
     int tries = 0;
     std::chrono::steady_clock::time_point started =
         std::chrono::steady_clock::now();
-    std::shared_ptr<CapturePollTimer> timer;
     std::shared_ptr<std::function<void()>> poll;
   };
   static std::shared_ptr<Pending>& active_pending =
@@ -1098,21 +1081,15 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
   auto poll = std::make_shared<std::function<void()>>();
   pending->poll = poll;
   auto complete = [pending](ToolResult result) {
-    // Keep our own reference for the whole call. Releasing the timer (and, on
-    // the deferred tick clear, the poll closure that owns this closure) may
-    // drop every other reference to `pending` before we return.
     auto self = pending;
     active_pending.reset();
+    ActiveCaptureTick() = nullptr;
     self->poll.reset();
     self->plan.reset();
-    auto timer = std::move(self->timer);
-    FinishCaptureTimer(std::move(timer));
     self->done(std::move(result));
   };
   *poll = [pending, complete]() {
     if (pending->lifetime.expired()) {
-      // The editor is shutting down: answer the call and let the plan die
-      // without touching the scene (its own guard sees the same token).
       complete(ToolResult{false, Error("editor shutting down")});
       return;
     }
@@ -1129,9 +1106,6 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
     }
     if (std::chrono::steady_clock::now() - pending->started >=
         kOffscreenFallbackDelay) {
-      // Hidden or iconized editors skip StepFrame, so no new frame will ever
-      // arrive. Render this same view directly; Capture() then only encodes
-      // the pixels and the plan's guard restores the camera.
       std::string why;
       if (!pending->plan->RenderOffscreen(&why)) {
         complete(ToolResult{false, OffscreenError(why)});
@@ -1140,21 +1114,31 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
       complete(pending->plan->Capture());
       return;
     }
-    pending->timer->Start(kPollIntervalMs, true);
   };
-  if (wxTheApp) {
-    active_pending = pending;
-    pending->timer = std::make_shared<CapturePollTimer>();
-    pending->timer->tick = [weak = std::weak_ptr<Pending>(pending)] {
-      if (auto p = weak.lock()) {
-        if (auto fn = p->poll) (*fn)();
-      }
-    };
-    pending->timer->Start(kPollIntervalMs, true);
-  }
+  active_pending = pending;
+  ActiveCaptureTick() = [weak = std::weak_ptr<Pending>(pending)] {
+    if (auto p = weak.lock()) {
+      if (auto fn = p->poll) (*fn)();
+    }
+  };
 }
 
 }  // namespace
+
+namespace rpc {
+
+void SetSpatialCaptureFrameLoopActive(bool active) {
+  FrameLoopActiveFlag().store(active);
+}
+
+void TickSpatialCapture() {
+  // Move/copy tick locally so clearing ActiveCaptureTick() inside complete()
+  // never destroys the executing std::function on its own stack frame.
+  auto fn = ActiveCaptureTick();
+  if (fn) fn();
+}
+
+}  // namespace rpc
 
 MERCURY_RPC_TOOL("query_scene_spatial", kRead, &QuerySceneSpatial);
 MERCURY_RPC_TOOL_ASYNC("capture_viewport", kRead, &CaptureViewport);

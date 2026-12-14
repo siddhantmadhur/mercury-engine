@@ -24,7 +24,7 @@ variables:
 .fedora-shell:
   tags: ['us-east-2b']
   before_script:
-    - export PATH="/usr/local/go/bin:/usr/local/bin:$PATH"
+    - export PATH="$HOME/.cargo/bin:/usr/local/go/bin:/usr/local/bin:$PATH"
 
 clangformat-job:
   extends: .fedora-shell
@@ -84,10 +84,12 @@ ctest-build-job:
     # Allow nested CMake builds in temporary test directories to reuse ccache.
     CCACHE_NOHASHDIR: "true"
     CCACHE_BASEDIR: "/tmp"
-    # Persist Go build/module caches directly on the runner via
-    # GIT_CLEAN_FLAGS (no 40s GitLab cache zip/extract overhead).
+    # Persist Go & Rust caches directly on the runner via GIT_CLEAN_FLAGS
+    # (no 40s GitLab cache zip/extract overhead).
     GOCACHE: "$CI_PROJECT_DIR/.ci-cache/go-build"
     GOMODCACHE: "$CI_PROJECT_DIR/.ci-cache/go-mod"
+    RUSTUP_HOME: "$CI_PROJECT_DIR/.ci-cache/rustup"
+    CARGO_HOME: "$CI_PROJECT_DIR/.ci-cache/cargo"
     GOTOOLCHAIN: "auto"
     # Keep parallel CTest runs from spawning 40+ nested clang++ or 64+ Mesa
     # lavapipe JIT threads simultaneously on an 8-core runner. Scoped to CTest
@@ -114,6 +116,7 @@ ctest-build-job:
         - "**/*.inl"
         - "**/*.m"
         - "**/*.mm"
+        - "**/*.rs"
         - "CMakeLists.txt"
         - "**/CMakeLists.txt"
         - "CMakePresets.json"
@@ -123,6 +126,7 @@ ctest-build-job:
         - "cli/**/*"
         - "mercury/**/*"
         - "editor/**/*"
+        - "editor_gpui/**/*"
         - "examples/**/*"
         - "tests/**/*"
         - "scripts/**/*"
@@ -130,6 +134,13 @@ ctest-build-job:
         - "third_party/**/*"
         - ".gitmodules"
   script:
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - |
+      if ! command -v cargo >/dev/null 2>&1; then
+        mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+          | sh -s -- -y --no-modify-path --default-toolchain stable --profile minimal
+      fi
     - bash scripts/check_fedora_deps.sh build
     - |
       if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
@@ -199,7 +210,7 @@ package-macos-job:
   rules:
     - if: $CI_COMMIT_TAG
   script:
-    - export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"
+    - export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"
     - export COPYFILE_DISABLE=1
     - VERSION="${CI_COMMIT_TAG#release/}"
     - VERSION="${VERSION#v}"

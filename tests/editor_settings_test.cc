@@ -372,5 +372,19 @@ TEST(EditorSettingsTest, MigratesLegacyV1TelemetryConfigAndPausesUntilV2) {
   EXPECT_FALSE(loaded.EffectiveTelemetryPreferences().AnyEnabled());
 }
 
+TEST(EditorSettingsTest, PersistsSelectedTheme) {
+  ConfigEnvGuard env;
+  EditorSettings defaults;
+  EXPECT_EQ(defaults.theme, "dark");
+
+  EditorSettings saved;
+  saved.theme = "dracula";
+  ASSERT_TRUE(saved.Save());
+
+  EditorSettings loaded;
+  loaded.Load();
+  EXPECT_EQ(loaded.theme, "dracula");
+}
+
 }  // namespace
 }  // namespace Mercury

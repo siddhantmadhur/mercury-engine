@@ -112,11 +112,8 @@ endfunction()
 # mercury_add_editor_system(<target> PROJECT <dir> [EXTENSIONS_DIR <rel>] [SOURCES <extra.cc>...])
 #
 # Builds the project's editor extensions from <dir>/Extensions (v2+) or
-# <dir>/system (legacy v1) into a MODULE library the editor loads when the
-# project opens. The module is not linked
-# against the engine or the editor: its symbols (engine, editor and wxWidgets)
-# resolve against the running editor at load time. Because of that the editor
-# executable must be built in the same tree, and the target is added only when
+# <dir>/system (legacy v1) into a MODULE library. Engine and editor symbols
+# resolve at load time. Because of that the target is added only when
 # MERCURY_BUILD_EDITOR is on.
 #
 # The library is written to <dir>/.mercury/systems, where
@@ -132,7 +129,7 @@ function(mercury_add_editor_system TARGET)
         message(FATAL_ERROR
                 "mercury_add_editor_system(${TARGET}) needs PROJECT <dir>")
     endif ()
-    if (NOT TARGET mercury_wx_headers)
+    if (NOT MERCURY_BUILD_EDITOR)
         message(FATAL_ERROR
                 "mercury_add_editor_system(${TARGET}) needs an editor build "
                 "(configure the engine with MERCURY_BUILD_EDITOR=ON)")
@@ -173,9 +170,8 @@ function(mercury_add_editor_system TARGET)
             "${MERCURY_ENGINE_SOURCE_DIR}/editor")
     target_compile_definitions(${TARGET} PRIVATE
             $<TARGET_PROPERTY:mercury,INTERFACE_COMPILE_DEFINITIONS>)
-    target_link_libraries(${TARGET} PRIVATE mercury_wx_headers)
     if (APPLE)
-        # Resolve engine/editor/wx symbols from the executable that loads us.
+        # Resolve engine/editor symbols from the executable that loads us.
         target_link_options(${TARGET} PRIVATE "-Wl,-undefined,dynamic_lookup")
     endif ()
     set_target_properties(${TARGET} PROPERTIES

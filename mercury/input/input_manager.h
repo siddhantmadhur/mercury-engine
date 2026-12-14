@@ -128,7 +128,7 @@ class InputManager {
   bool ExternalUIWantsMouse() const { return external_ui_wants_mouse_; }
   bool ExternalUIWantsKeyboard() const { return external_ui_wants_keyboard_; }
 
-  // Direct host event injection (for non-GLFW hosts such as wxWidgets).
+  // Direct host event injection (for non-GLFW hosts such as the GPUI editor).
   void InjectKeyEvent(int glfw_key, int action, int mods = 0);
   void InjectCharEvent(char32_t codepoint);
   void InjectMouseButtonEvent(int button, int action, int mods = 0);

@@ -30,9 +30,6 @@
 #include <tuple>
 #include <vector>
 
-#include <wx/app.h>
-#include <wx/timer.h>
-
 #include <nlohmann/json.hpp>
 
 #include "console.h"
@@ -531,19 +528,12 @@ std::vector<BuildDiagnostic> ParseBuildDiagnostics(
 
 namespace {
 
-// The wxTimer that drives the poll in the editor. Notify only advances the
-// build: the work is in TickScriptBuild.
-class BuildPollTimer : public wxTimer {
- public:
-  void Notify() override { TickScriptBuild(); }
-};
-
 // The one build_scripts call that may run at a time (PlaySession itself runs
 // one build at a time, and the project build lock covers C++ projects).
 struct BuildJob {
   EditorScene* scene = nullptr;
   // Expires at the start of EditorScene::OnDestroy / on destruction. Held so
-  // the timer and the frame-loop pump never touch a scene that is going away.
+  // the frame-loop pump never touches a scene that is going away.
   std::weak_ptr<const void> lifetime;
   ToolDone done;
   // Console cursor taken at build start; ReadFrom() then returns every line
@@ -554,7 +544,6 @@ struct BuildJob {
   std::optional<fs::file_time_type> schema_before;
   fs::file_time_type started;
   std::chrono::steady_clock::time_point deadline;
-  std::unique_ptr<BuildPollTimer> timer;
 };
 
 std::unique_ptr<BuildJob>& ActiveJob() {
@@ -590,16 +579,7 @@ bool SchemaRefreshed(const BuildJob& job) {
          written >= job.started;
 }
 
-// Stops the poll and releases the timer after this callback (a wxTimer must
-// not be deleted from its own Notify).
-void StopPolling(BuildJob& job) {
-  if (!job.timer) return;
-  job.timer->Stop();
-  if (wxTheApp) {
-    wxTheApp->CallAfter(
-        [timer = std::shared_ptr<BuildPollTimer>(std::move(job.timer))] {});
-  }
-}
+void StopPolling(BuildJob&) {}
 
 // Answers a call whose editor went away mid-build. The lifetime token expired
 // at the start of OnDestroy (or with the destructor), so the job's raw scene
@@ -771,10 +751,6 @@ std::optional<ToolResult> TryStartScriptBuild(EditorScene& scene,
     return std::nullopt;
   }
 
-  if (wxTheApp) {
-    job->timer = std::make_unique<BuildPollTimer>();
-    job->timer->Start(static_cast<int>(kPollInterval.count()));
-  }
   ActiveJob() = std::move(job);
   return std::nullopt;
 }

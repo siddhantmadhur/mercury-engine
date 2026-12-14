@@ -99,7 +99,7 @@ a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 | Assets | [Assimp](https://github.com/assimp/assimp), [stb](https://github.com/nothings/stb), [nanosvg](https://github.com/memononen/nanosvg), [meshoptimizer](https://github.com/zeux/meshoptimizer) | Models, images, SVG, mesh simplification |
 | UI | [Yoga](https://github.com/facebook/yoga), [tinyxml2](https://github.com/leethomason/tinyxml2) | Flexbox layout, UXML parsing |
 | Audio | [miniaudio](https://miniaudio.io) | Playback with 3D attenuation |
-| Editor | [wxWidgets](https://www.wxwidgets.org) (wxAUI), [Dear ImGui](https://github.com/ocornut/imgui) | Editor panels; Dear ImGui for debug overlays |
+| Editor | [GPUI](https://www.gpui.rs) (`gpui-component`) | GPU-accelerated Rust editor UI over C++ core FFI |
 | Build | [CMake](https://cmake.org) + [Ninja](https://ninja-build.org) | Builds everything, runs the tests; ccache caches compiles |
 
 ## Installing the CLI
@@ -181,7 +181,7 @@ mercury editor package --target editor --name "Mercury" --zip
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects Fedora; dnf: Clang, Vulkan, GLFW deps, wxGTK, DXC, CMake, Ninja, ccache, Go
+mercury setup                           # detects Fedora; dnf: Clang, Vulkan, GLFW deps, Rust/Cargo, DXC, CMake, Ninja, ccache, Go
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
