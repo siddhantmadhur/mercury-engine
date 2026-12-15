@@ -1,0 +1,73 @@
+name: Package macOS
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag or version to package (e.g. 1.0.6 or 1.0.6-nightly.20261215)"
+        required: true
+        type: string
+      artifact_name:
+        description: "Name of the uploaded dist artifact"
+        required: false
+        default: "macos-dist"
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag or version for manual dry-run packaging"
+        required: true
+        default: "1.0.6-dryrun"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  XCODE_APP: /Applications/Xcode_26.6.app
+
+jobs:
+  package-macos:
+    name: package-macos
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Pin Xcode version
+        run: |
+          if [ -d "${XCODE_APP}/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="${XCODE_APP}/Contents/Developer"
+          else
+            echo "::warning::Pinned Xcode ${XCODE_APP} not found; using runner default"
+          fi
+          xcodebuild -version
+
+      - name: Checkout (shallow submodules)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
+      - name: Install Homebrew dependencies (embree)
+        run: brew install embree
+
+      - name: Build and package macOS artifacts (clean, no cache)
+        env:
+          MERCURY_RELEASE_TAG: ${{ inputs.tag }}
+        run: bash scripts/package_macos.sh --no-cache "${MERCURY_RELEASE_TAG}" dist
+
+      - name: Upload macOS dist artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact_name || 'macos-dist' }}
+          path: |
+            dist/mercury-*.tar.gz
+            dist/mercury-*.zip
+          retention-days: 7
+          if-no-files-found: error
