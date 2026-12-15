@@ -368,7 +368,7 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   auto info = RunCliPumpingUi({"editor", "info", "--json"}, config.Path(), ui);
   ASSERT_EQ(info.exit_code, 0) << info.output;
   auto info_json = nlohmann::json::parse(info.output);
-  EXPECT_EQ(info_json["tool_count"], 53);
+  EXPECT_EQ(info_json["tool_count"], 54);
   EXPECT_EQ(info_json["read_only"], false);
   EXPECT_EQ(info_json["project_name"], "CliE2eGame");
 

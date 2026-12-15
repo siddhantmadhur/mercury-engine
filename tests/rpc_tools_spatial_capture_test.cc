@@ -859,3 +859,59 @@ TEST(RpcToolsSpatialCaptureTest, OffscreenPathHonoursDetail) {
   EXPECT_EQ(host.offscreen_calls, 1);
   fixture.Scene().SetRenderHost(nullptr);
 }
+
+TEST(RpcToolsSpatialCaptureTest, TopOrthoPresetAndAnnotationsSmokeTest) {
+  RpcToolFixture fixture;
+  FakeRenderHost host;
+  fixture.Scene().SetRenderHost(&host);
+
+  const ToolResult plain = fixture.CallTool(
+      "capture_viewport", {{"preset", "top"}, {"detail", "low"}});
+  ASSERT_TRUE(plain.ok) << plain.result.dump();
+  EXPECT_EQ(plain.result["preset"], "top");
+  EXPECT_EQ(plain.result["camera"]["orthographic"], true);
+  EXPECT_EQ(plain.result["width"], 672);
+  EXPECT_EQ(plain.result["height"], 378);
+  ASSERT_EQ(plain.images.size(), 1u);
+
+  const ToolResult annotated = fixture.CallTool(
+      "capture_viewport",
+      {{"preset", "top"},
+       {"detail", "low"},
+       {"annotations",
+        {{"labels", true}, {"bounds", true}, {"grid", true}, {"axes", true}}}});
+  ASSERT_TRUE(annotated.ok) << annotated.result.dump();
+  EXPECT_EQ(annotated.result["annotations"]["labels"], true);
+  EXPECT_EQ(annotated.result["annotations"]["bounds"], true);
+  EXPECT_EQ(annotated.result["annotations"]["grid"], true);
+  EXPECT_EQ(annotated.result["annotations"]["axes"], true);
+  EXPECT_GT(annotated.result["annotations"]["label_count"].get<int>(), 0);
+  ASSERT_EQ(annotated.images.size(), 1u);
+
+  // Decode both and verify annotations actually drew pixels onto the buffer.
+  int w1 = 0, h1 = 0, c1 = 0;
+  int w2 = 0, h2 = 0, c2 = 0;
+  stbi_uc* p1 = stbi_load_from_memory(
+      plain.images[0].data.data(),
+      static_cast<int>(plain.images[0].data.size()), &w1, &h1, &c1, 4);
+  stbi_uc* p2 = stbi_load_from_memory(
+      annotated.images[0].data.data(),
+      static_cast<int>(annotated.images[0].data.size()), &w2, &h2, &c2, 4);
+  ASSERT_NE(p1, nullptr);
+  ASSERT_NE(p2, nullptr);
+  ASSERT_EQ(w1, w2);
+  ASSERT_EQ(h1, h2);
+  int diff_pixels = 0;
+  for (size_t i = 0; i < static_cast<size_t>(w1) * h1 * 4; i += 4) {
+    if (p1[i] != p2[i] || p1[i + 1] != p2[i + 1] || p1[i + 2] != p2[i + 2]) {
+      diff_pixels++;
+    }
+  }
+  stbi_image_free(p1);
+  stbi_image_free(p2);
+  EXPECT_GT(diff_pixels, 200)
+      << "annotations should visibly paint grid/axes/bounds/labels";
+  // Camera orthographic flag must be restored after capture.
+  EXPECT_FALSE(fixture.Scene().GetViewState().orthographic);
+  fixture.Scene().SetRenderHost(nullptr);
+}

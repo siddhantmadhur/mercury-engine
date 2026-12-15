@@ -39,6 +39,7 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include "components/components.h"
@@ -46,6 +47,7 @@
 #include "introspection/introspection.h"
 #include "rpc/tool_registry.h"
 #include "rpc/tools/scene_json.h"
+#include "rpc/tools/spatial_math.h"
 #include "os/filesystem.h"
 #include "project/map.h"
 #include "project/prefab_cache.h"
@@ -121,6 +123,7 @@ enum class OpKind {
   kSetProperty,
   kAddComponent,
   kRemoveComponent,
+  kPlace,
 };
 
 struct KindName {
@@ -136,6 +139,7 @@ constexpr KindName kKinds[] = {
     {"set_property", OpKind::kSetProperty},
     {"add_component", OpKind::kAddComponent},
     {"remove_component", OpKind::kRemoveComponent},
+    {"place", OpKind::kPlace},
 };
 
 // The keys each kind accepts (besides "op"); anything else is an error with a
@@ -162,6 +166,9 @@ std::vector<std::string> AllowedKeys(OpKind kind) {
       return {"node", "type", "props"};
     case OpKind::kRemoveComponent:
       return {"node", "type"};
+    case OpKind::kPlace:
+      return {"node",         "on", "offset", "face", "align_to_surface",
+              "avoid_overlap"};
   }
   return {};
 }
@@ -199,6 +206,15 @@ struct Operation {
   std::string type;    // component type for the component ops
   PropValue property;  // set_property
   bool keep_world_transform = true;
+  // place op fields
+  bool place_on_ground = false;
+  json place_on_node;
+  glm::vec3 place_offset{0.0f};
+  bool has_face_point = false;
+  glm::vec3 face_point{0.0f};
+  json face_node;
+  bool align_to_surface = false;
+  bool avoid_overlap = false;
 };
 
 // ------------------------------------------------------------ Op parsing ----
@@ -701,6 +717,58 @@ bool ParseOperation(EditorScene& scene, const json& json_op, size_t index,
       // be removed).
       return require_ref("node", &op->node) &&
              GetString(json_op, "type", true, &op->type, failure);
+    case OpKind::kPlace: {
+      if (!require_ref("node", &op->node)) return false;
+      if (!IsAbsent(json_op, "on")) {
+        const json& on_val = json_op.at("on");
+        if (on_val.is_string() &&
+            on_val.get_ref<const std::string&>() == "ground") {
+          op->place_on_ground = true;
+        } else if (on_val.is_object()) {
+          if (!CheckRef(on_val, "on", *aliases, failure)) return false;
+          op->place_on_node = on_val;
+        } else {
+          return Fail(failure,
+                      "\"on\" must be \"ground\" or a node reference "
+                      "({\"uid\"}, {\"path\"}, or {\"alias\"})");
+        }
+      }
+      if (!IsAbsent(json_op, "offset")) {
+        if (!ParseVec3(json_op.at("offset"), "offset", &op->place_offset,
+                       failure)) {
+          return false;
+        }
+      }
+      if (!IsAbsent(json_op, "face")) {
+        const json& face_val = json_op.at("face");
+        if (face_val.is_array()) {
+          if (!ParseVec3(face_val, "face", &op->face_point, failure)) {
+            return false;
+          }
+          op->has_face_point = true;
+        } else if (face_val.is_object()) {
+          if (!CheckRef(face_val, "face", *aliases, failure)) return false;
+          op->face_node = face_val;
+        } else {
+          return Fail(failure,
+                      "\"face\" must be [x, y, z] or a node reference "
+                      "({\"uid\"}, {\"path\"}, or {\"alias\"})");
+        }
+      }
+      if (!IsAbsent(json_op, "align_to_surface")) {
+        if (!json_op.at("align_to_surface").is_boolean()) {
+          return Fail(failure, "\"align_to_surface\" must be true or false");
+        }
+        op->align_to_surface = json_op.at("align_to_surface").get<bool>();
+      }
+      if (!IsAbsent(json_op, "avoid_overlap")) {
+        if (!json_op.at("avoid_overlap").is_boolean()) {
+          return Fail(failure, "\"avoid_overlap\" must be true or false");
+        }
+        op->avoid_overlap = json_op.at("avoid_overlap").get<bool>();
+      }
+      return true;
+    }
   }
   return true;
 }
@@ -863,6 +931,8 @@ class Batch {
         return AddComponent(op, failure);
       case OpKind::kRemoveComponent:
         return RemoveComponent(op, failure);
+      case OpKind::kPlace:
+        return Place(op, failure);
     }
     return true;
   }
@@ -1107,6 +1177,375 @@ class Batch {
     return true;
   }
 
+  static bool IsDescendantOrSelf(const MapNode* candidate,
+                                 const MapNode* ancestor) {
+    for (const MapNode* cur = candidate; cur; cur = cur->parent) {
+      if (cur == ancestor) return true;
+    }
+    return false;
+  }
+
+  static glm::quat QuatFromTo(glm::vec3 from, glm::vec3 to) {
+    from = glm::normalize(from);
+    to = glm::normalize(to);
+    const float cos_theta = glm::clamp(glm::dot(from, to), -1.0f, 1.0f);
+    if (cos_theta > 1.0f - 1e-6f) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    if (cos_theta < -1.0f + 1e-6f) {
+      glm::vec3 axis = glm::cross(glm::vec3(1.0f, 0.0f, 0.0f), from);
+      if (glm::dot(axis, axis) < 1e-6f) {
+        axis = glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), from);
+      }
+      return glm::angleAxis(glm::pi<float>(), glm::normalize(axis));
+    }
+    const glm::vec3 axis = glm::cross(from, to);
+    const float s = std::sqrt((1.0f + cos_theta) * 2.0f);
+    return glm::normalize(
+        glm::quat(s * 0.5f, axis.x / s, axis.y / s, axis.z / s));
+  }
+
+  static glm::quat LookRotationNegZ(glm::vec3 forward, glm::vec3 up) {
+    up = glm::normalize(up);
+    glm::vec3 f = forward - up * glm::dot(forward, up);
+    if (glm::dot(f, f) < 1e-8f) {
+      return QuatFromTo(glm::vec3(0.0f, 1.0f, 0.0f), up);
+    }
+    f = glm::normalize(f);
+    // Mercury cameras/nodes look down -Z, so local +Z is -f.
+    const glm::vec3 z_axis = -f;
+    const glm::vec3 x_axis = glm::normalize(glm::cross(up, z_axis));
+    const glm::vec3 y_axis = glm::cross(z_axis, x_axis);
+    glm::mat3 basis(x_axis, y_axis, z_axis);
+    return glm::normalize(glm::quat_cast(basis));
+  }
+
+  // Computes oriented and world AABB bounds for a node directly from the live
+  // Map tree (so nodes created or moved earlier in this same batch are seen).
+  bool ComputeLiveBounds(const MapNode& node,
+                         EditorScene::NodeWorldBounds& out) const {
+    const Trs world = WorldTrs(node);
+    const glm::vec3 abs_scale =
+        glm::max(glm::abs(world.scale), glm::vec3(1e-4f));
+    glm::vec3 local_min(0.0f);
+    glm::vec3 local_max(0.0f);
+    bool with_scale = false;
+    bool found = false;
+
+    if (const ComponentData* box = node.FindComponent("BoxCollider")) {
+      BoxCollider c;
+      Reflector r = Reflector::Read(box->properties);
+      c.Reflect(r);
+      const glm::vec3 half = glm::abs(c.size * abs_scale) * 0.5f;
+      local_min = -half;
+      local_max = half;
+      found = true;
+    } else if (const ComponentData* sph =
+                   node.FindComponent("SphereCollider")) {
+      SphereCollider c;
+      Reflector r = Reflector::Read(sph->properties);
+      c.Reflect(r);
+      const float rad =
+          c.radius * std::max({abs_scale.x, abs_scale.y, abs_scale.z});
+      local_min = glm::vec3(-rad);
+      local_max = glm::vec3(rad);
+      found = true;
+    } else if (const ComponentData* cap =
+                   node.FindComponent("CapsuleCollider")) {
+      CapsuleCollider c;
+      Reflector r = Reflector::Read(cap->properties);
+      c.Reflect(r);
+      const float rad = c.radius * std::max(abs_scale.x, abs_scale.z);
+      const float half_y = std::max(c.height * abs_scale.y * 0.5f, rad);
+      local_min = glm::vec3(-rad, -half_y, -rad);
+      local_max = glm::vec3(rad, half_y, rad);
+      found = true;
+    } else if (const ComponentData* cyl =
+                   node.FindComponent("CylinderCollider")) {
+      CylinderCollider c;
+      Reflector r = Reflector::Read(cyl->properties);
+      c.Reflect(r);
+      const float rad = c.radius * std::max(abs_scale.x, abs_scale.z);
+      const float half_y = c.height * abs_scale.y * 0.5f;
+      local_min = glm::vec3(-rad, -half_y, -rad);
+      local_max = glm::vec3(rad, half_y, rad);
+      found = true;
+    } else if (node.FindComponent("MeshRenderer") ||
+               node.FindComponent("SpriteRenderer")) {
+      EditorScene::NodeWorldBounds existing;
+      if (scene_.GetNodeWorldBounds(node, existing)) {
+        local_min = existing.local_min;
+        local_max = existing.local_max;
+        with_scale = true;
+        found = true;
+      } else {
+        local_min = glm::vec3(-0.5f);
+        local_max = glm::vec3(0.5f);
+        with_scale = true;
+        found = true;
+      }
+    } else {
+      EditorScene::NodeWorldBounds existing;
+      if (scene_.GetNodeWorldBounds(node, existing)) {
+        local_min = existing.local_min;
+        local_max = existing.local_max;
+        with_scale = true;
+        found = true;
+      }
+    }
+    if (!found) return false;
+
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), world.position) *
+                      glm::mat4_cast(world.rotation);
+    if (with_scale) {
+      glm::vec3 safe_scale = world.scale;
+      for (int i = 0; i < 3; i++) {
+        if (std::abs(safe_scale[i]) < 1e-4f) {
+          safe_scale[i] = safe_scale[i] < 0.0f ? -1e-4f : 1e-4f;
+        }
+      }
+      model = glm::scale(model, safe_scale);
+    }
+
+    out.model = model;
+    out.local_min = local_min;
+    out.local_max = local_max;
+    out.world_min = glm::vec3(std::numeric_limits<float>::max());
+    out.world_max = glm::vec3(std::numeric_limits<float>::lowest());
+    for (int i = 0; i < 8; i++) {
+      const glm::vec3 corner(i & 1 ? local_max.x : local_min.x,
+                             i & 2 ? local_max.y : local_min.y,
+                             i & 4 ? local_max.z : local_min.z);
+      const glm::vec3 wp(model * glm::vec4(corner, 1.0f));
+      out.world_min = glm::min(out.world_min, wp);
+      out.world_max = glm::max(out.world_max, wp);
+    }
+    return true;
+  }
+
+  struct SurfaceHit {
+    glm::vec3 point{0.0f};
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    const MapNode* hit_node = nullptr;
+    float distance = std::numeric_limits<float>::max();
+  };
+
+  std::optional<SurfaceHit> RaycastDownExcluding(glm::vec3 origin,
+                                                 const MapNode* exclude_root) {
+    const glm::vec3 direction(0.0f, -1.0f, 0.0f);
+    std::optional<SurfaceHit> best;
+    map_.Visit([&](MapNode& other) {
+      if (other.IsRoot() || IsDescendantOrSelf(&other, exclude_root)) return;
+      EditorScene::NodeWorldBounds bounds;
+      if (!ComputeLiveBounds(other, bounds)) return;
+      glm::vec3 min = bounds.local_min;
+      glm::vec3 max = bounds.local_max;
+      for (int i = 0; i < 3; i++) {
+        if (max[i] - min[i] < 1e-4f) {
+          min[i] -= 1e-3f;
+          max[i] += 1e-3f;
+        }
+      }
+      const glm::mat4 inv = glm::inverse(bounds.model);
+      const glm::vec3 local_origin(inv * glm::vec4(origin, 1.0f));
+      const glm::vec3 local_dir(inv * glm::vec4(direction, 0.0f));
+      const auto hit = rpc::RayBox(local_origin, local_dir, min, max);
+      if (!hit || hit->t < 0.0f) return;
+      if (best && hit->t >= best->distance) return;
+      const glm::mat3 normal_mat =
+          glm::transpose(glm::inverse(glm::mat3(bounds.model)));
+      glm::vec3 world_normal = normal_mat * hit->normal;
+      if (glm::length(world_normal) > 1e-6f) {
+        world_normal = glm::normalize(world_normal);
+      } else {
+        world_normal = glm::vec3(0.0f, 1.0f, 0.0f);
+      }
+      SurfaceHit s;
+      s.point = origin + direction * hit->t;
+      s.normal = world_normal;
+      s.hit_node = &other;
+      s.distance = hit->t;
+      best = s;
+    });
+    return best;
+  }
+
+  bool Place(const Operation& op, Failure* failure) {
+    MapNode* target = Resolve(op.node, failure);
+    if (!target) return false;
+    if (target->IsRoot()) {
+      return Fail(failure, "cannot place the map root node");
+    }
+
+    const Trs start_world = WorldTrs(*target);
+    glm::vec3 world_pos = start_world.position;
+    glm::quat world_rot = start_world.rotation;
+    glm::vec3 surface_normal(0.0f, 1.0f, 0.0f);
+
+    EditorScene::NodeWorldBounds target_bounds;
+    const bool has_target_bounds = ComputeLiveBounds(*target, target_bounds);
+    const float bottom_offset =
+        has_target_bounds
+            ? std::max(0.0f, world_pos.y - target_bounds.world_min.y)
+            : 0.0f;
+    const glm::vec3 target_half =
+        has_target_bounds
+            ? glm::max(
+                  (target_bounds.world_max - target_bounds.world_min) * 0.5f,
+                  glm::vec3(0.05f))
+            : glm::vec3(0.5f);
+    const glm::vec3 bounds_center_offset =
+        has_target_bounds
+            ? ((target_bounds.world_min + target_bounds.world_max) * 0.5f -
+               world_pos)
+            : glm::vec3(0.0f);
+
+    const MapNode* support_node = nullptr;
+    if (op.place_on_ground) {
+      const float local_top = has_target_bounds
+                                  ? target_bounds.world_max.y + 0.05f
+                                  : world_pos.y + 0.05f;
+      auto hit = RaycastDownExcluding(
+          glm::vec3(world_pos.x, local_top, world_pos.z), target);
+      if (!hit) {
+        hit = RaycastDownExcluding(
+            glm::vec3(world_pos.x, std::max(local_top, 1000.0f), world_pos.z),
+            target);
+      }
+      if (!hit) {
+        return Fail(failure,
+                    std::format("place on \"ground\": no surface found below "
+                                "node \"{}\"",
+                                rpc::FullNodePath(*target)));
+      }
+      surface_normal = hit->normal;
+      support_node = hit->hit_node;
+      world_pos = hit->point +
+                  (op.align_to_surface ? surface_normal : glm::vec3(0, 1, 0)) *
+                      bottom_offset;
+    } else if (!op.place_on_node.is_null()) {
+      MapNode* support = Resolve(op.place_on_node, failure);
+      if (!support) return false;
+      if (IsDescendantOrSelf(support, target)) {
+        return Fail(failure, "cannot place a node on itself or its descendant");
+      }
+      support_node = support;
+      EditorScene::NodeWorldBounds support_bounds;
+      if (ComputeLiveBounds(*support, support_bounds)) {
+        world_pos = glm::vec3(
+            (support_bounds.world_min.x + support_bounds.world_max.x) * 0.5f,
+            support_bounds.world_max.y + bottom_offset,
+            (support_bounds.world_min.z + support_bounds.world_max.z) * 0.5f);
+      } else {
+        world_pos =
+            WorldTrs(*support).position + glm::vec3(0.0f, bottom_offset, 0.0f);
+      }
+    }
+
+    world_pos += op.place_offset;
+
+    bool update_rotation = false;
+    if (op.align_to_surface) {
+      world_rot = QuatFromTo(glm::vec3(0.0f, 1.0f, 0.0f), surface_normal);
+      update_rotation = true;
+    }
+    if (op.has_face_point || !op.face_node.is_null()) {
+      glm::vec3 look_target = op.face_point;
+      if (!op.face_node.is_null()) {
+        MapNode* face = Resolve(op.face_node, failure);
+        if (!face) return false;
+        look_target = WorldTrs(*face).position;
+      }
+      const glm::vec3 up =
+          op.align_to_surface ? surface_normal : glm::vec3(0.0f, 1.0f, 0.0f);
+      world_rot = LookRotationNegZ(look_target - world_pos, up);
+      update_rotation = true;
+    }
+
+    if (op.avoid_overlap) {
+      struct Obstacle {
+        glm::vec3 min;
+        glm::vec3 max;
+      };
+      std::vector<Obstacle> obstacles;
+      map_.Visit([&](MapNode& other) {
+        if (other.IsRoot() || &other == support_node ||
+            IsDescendantOrSelf(&other, target) ||
+            IsDescendantOrSelf(target, &other)) {
+          return;
+        }
+        EditorScene::NodeWorldBounds ob;
+        if (!ComputeLiveBounds(other, ob)) return;
+        obstacles.push_back({ob.world_min, ob.world_max});
+      });
+
+      auto overlaps_any = [&](glm::vec3 pos) -> const Obstacle* {
+        const glm::vec3 c = pos + bounds_center_offset;
+        const glm::vec3 mn = c - target_half;
+        const glm::vec3 mx = c + target_half;
+        constexpr float kEps = 1e-3f;
+        for (const Obstacle& ob : obstacles) {
+          // Ignore resting contact on a surface beneath the node.
+          if (ob.max.y <= mn.y + kEps) continue;
+          if (mn.x < ob.max.x - kEps && mx.x > ob.min.x + kEps &&
+              mn.y < ob.max.y - kEps && mx.y > ob.min.y + kEps &&
+              mn.z < ob.max.z - kEps && mx.z > ob.min.z + kEps) {
+            return &ob;
+          }
+        }
+        return nullptr;
+      };
+
+      if (overlaps_any(world_pos) != nullptr) {
+        const float step =
+            std::max({target_half.x * 2.0f, target_half.z * 2.0f, 0.5f}) +
+            0.05f;
+        constexpr float kDirs[8][2] = {
+            {1, 0}, {-1, 0}, {0, 1},  {0, -1},
+            {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+        };
+        bool resolved = false;
+        for (int ring = 1; ring <= 8 && !resolved; ring++) {
+          for (const auto& d : kDirs) {
+            const glm::vec2 dir = glm::normalize(glm::vec2(d[0], d[1]));
+            glm::vec3 cand = world_pos + glm::vec3(dir.x * step * ring, 0.0f,
+                                                   dir.y * step * ring);
+            if (op.place_on_ground) {
+              if (auto hit = RaycastDownExcluding(
+                      glm::vec3(cand.x, std::max(cand.y + 10.0f, 1000.0f),
+                                cand.z),
+                      target)) {
+                cand.y = hit->point.y + bottom_offset + op.place_offset.y;
+              }
+            }
+            if (overlaps_any(cand) == nullptr) {
+              world_pos = cand;
+              resolved = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    const Trs parent_world = target->parent ? WorldTrs(*target->parent) : Trs{};
+    glm::vec3 safe_parent_scale = parent_world.scale;
+    for (int i = 0; i < 3; i++) {
+      if (std::abs(safe_parent_scale[i]) < 1e-6f) safe_parent_scale[i] = 1.0f;
+    }
+    const glm::quat inv_parent_rot = glm::inverse(parent_world.rotation);
+    const glm::vec3 local_pos =
+        Round((inv_parent_rot * (world_pos - parent_world.position)) /
+              safe_parent_scale);
+
+    ComponentData& transform = EnsureTransform(*target);
+    StoreVec3(transform, "position", local_pos, glm::vec3(0.0f));
+    if (update_rotation) {
+      const glm::quat local_rot = glm::normalize(inv_parent_rot * world_rot);
+      StoreVec3(transform, "rotation", Round(Transform::QuatToEuler(local_rot)),
+                glm::vec3(0.0f));
+    }
+    return true;
+  }
+
   EditorScene& scene_;
   Map& map_;
   std::map<std::string, uint64_t> aliases_;
@@ -1184,7 +1623,9 @@ ToolResult ApplySceneOperations(EditorScene& scene, const json& args) {
       ok = CheckRefExists(scene, operations[i].node, "node", &failure) &&
            CheckRefExists(scene, operations[i].parent, "parent", &failure) &&
            CheckRefExists(scene, operations[i].new_parent, "new_parent",
-                          &failure);
+                          &failure) &&
+           CheckRefExists(scene, operations[i].place_on_node, "on", &failure) &&
+           CheckRefExists(scene, operations[i].face_node, "face", &failure);
     }
     if (!ok) {
       // A failed operation may still have declared a usable id. Keep its alias

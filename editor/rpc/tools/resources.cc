@@ -23,9 +23,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -95,6 +99,7 @@ nlohmann::json Content(std::string_view uri, std::string_view mime,
 }
 
 constexpr std::string_view kApiPrefix = "mercury://api/";
+constexpr std::string_view kExamplePrefix = "mercury://examples/";
 
 std::string Lower(std::string_view text) {
   std::string out(text);
@@ -383,6 +388,280 @@ ToolResult SearchApiTool(EditorScene&, const nlohmann::json& args) {
                     {}};
 }
 
+// ------------------------------------------------------------ Examples index
+
+struct ExampleSnippet {
+  std::string id;
+  std::string example;
+  std::string file;
+  std::string kind;
+  std::string title;
+  std::vector<std::string> tags;
+  int start_line = 1;
+  int end_line = 1;
+  std::string content;
+};
+
+struct ExampleIndex {
+  std::vector<ExampleSnippet> snippets;
+  std::string source_path;
+};
+
+std::vector<std::string> TokenizeQuery(std::string_view text) {
+  std::vector<std::string> out;
+  std::set<std::string> seen;
+  auto push = [&](std::string_view tok) {
+    std::string low = Lower(tok);
+    if (low.size() < 2 || !seen.insert(low).second) return;
+    out.push_back(std::move(low));
+  };
+  auto split_camel = [&](std::string_view word) {
+    size_t seg = 0;
+    for (size_t i = 1; i < word.size(); ++i) {
+      const unsigned char prev = static_cast<unsigned char>(word[i - 1]);
+      const unsigned char cur = static_cast<unsigned char>(word[i]);
+      const unsigned char next =
+          (i + 1 < word.size()) ? static_cast<unsigned char>(word[i + 1]) : 0;
+      const bool boundary =
+          (std::islower(prev) && std::isupper(cur)) ||
+          (std::isupper(prev) && std::isupper(cur) && std::islower(next));
+      if (boundary) {
+        push(word.substr(seg, i - seg));
+        seg = i;
+      }
+    }
+    push(word.substr(seg));
+  };
+
+  size_t start = std::string_view::npos;
+  for (size_t i = 0; i <= text.size(); ++i) {
+    const bool alnum =
+        i < text.size() && std::isalnum(static_cast<unsigned char>(text[i]));
+    if (!alnum) {
+      if (start != std::string_view::npos) {
+        split_camel(text.substr(start, i - start));
+        start = std::string_view::npos;
+      }
+      continue;
+    }
+    if (start == std::string_view::npos) start = i;
+  }
+  return out;
+}
+
+ExampleIndex BuildExampleIndex() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+  if (const char* env = std::getenv("MERCURY_EXAMPLES_INDEX");
+      env && *env != '\0') {
+    candidates.emplace_back(env);
+  }
+  const fs::path exe_dir = os::ExecutableDir();
+  if (!exe_dir.empty()) {
+    candidates.push_back(exe_dir / ".." / "share" / "examples-index.json");
+    candidates.push_back(exe_dir / ".." / "sdk" / "share" /
+                         "examples-index.json");
+    candidates.push_back(exe_dir / "share" / "examples-index.json");
+  }
+#ifdef MERCURY_EXAMPLES_INDEX_PATH
+  candidates.emplace_back(MERCURY_EXAMPLES_INDEX_PATH);
+#endif
+#ifdef MERCURY_BUILD_DIR
+  candidates.push_back(fs::path(MERCURY_BUILD_DIR) / "share" /
+                       "examples-index.json");
+#endif
+
+  ExampleIndex idx;
+  std::error_code ec;
+  for (const fs::path& cand : candidates) {
+    if (!fs::is_regular_file(cand, ec) || ec) continue;
+    std::ifstream in(cand);
+    if (!in) continue;
+    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object() || !doc.contains("snippets") ||
+        !doc["snippets"].is_array()) {
+      continue;
+    }
+    idx.source_path = cand.string();
+    for (const auto& item : doc["snippets"]) {
+      if (!item.is_object()) continue;
+      ExampleSnippet s;
+      s.id = item.value("id", std::string());
+      s.example = item.value("example", std::string());
+      s.file = item.value("file", std::string());
+      s.kind = item.value("kind", std::string());
+      s.title = item.value("title", std::string());
+      s.start_line = item.value("start_line", 1);
+      s.end_line = item.value("end_line", 1);
+      s.content = item.value("content", std::string());
+      if (item.contains("tags") && item["tags"].is_array()) {
+        for (const auto& t : item["tags"]) {
+          if (t.is_string()) s.tags.push_back(t.get<std::string>());
+        }
+      }
+      if (!s.id.empty()) idx.snippets.push_back(std::move(s));
+    }
+    break;
+  }
+  return idx;
+}
+
+const ExampleIndex& Examples() {
+  static std::mutex mutex;
+  static std::optional<ExampleIndex> index;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!index) index = BuildExampleIndex();
+  return *index;
+}
+
+const ExampleSnippet* FindExampleById(std::string_view id) {
+  const std::string want = Trim(id);
+  const std::string want_lower = Lower(want);
+  const auto& snippets = Examples().snippets;
+  for (const auto& s : snippets) {
+    if (s.id == want) return &s;
+  }
+  for (const auto& s : snippets) {
+    if (Lower(s.id) == want_lower) return &s;
+  }
+  return nullptr;
+}
+
+struct RankedExample {
+  const ExampleSnippet* snippet = nullptr;
+  int score = 0;
+};
+
+std::vector<RankedExample> SearchExamplesIndex(const std::string& query,
+                                               size_t limit) {
+  const auto& snippets = Examples().snippets;
+  const std::vector<std::string> q_tokens = TokenizeQuery(query);
+  if (q_tokens.empty() || snippets.empty()) return {};
+  const std::string q_lower = Lower(Trim(query));
+
+  std::map<std::string, int> doc_freq;
+  for (const auto& s : snippets) {
+    std::string blob = Lower(s.title + " " + s.file + " " + s.example + " ");
+    for (const auto& tg : s.tags) blob += Lower(tg) + " ";
+    blob += Lower(s.content);
+    for (const auto& tok : q_tokens) {
+      if (blob.find(tok) != std::string::npos) doc_freq[tok]++;
+    }
+  }
+  const double n_docs = static_cast<double>(snippets.size() + 1);
+  std::map<std::string, double> idf;
+  for (const auto& tok : q_tokens) {
+    idf[tok] = 1.0 + std::log(n_docs / static_cast<double>(doc_freq[tok] + 1));
+  }
+
+  std::vector<RankedExample> hits;
+  for (const auto& s : snippets) {
+    const std::string title_lower = Lower(s.title);
+    const std::string id_lower = Lower(s.id);
+    const std::string ex_lower = Lower(s.example);
+    const std::string file_lower = Lower(s.file);
+    const std::string body_lower = Lower(s.content);
+    std::set<std::string> tag_set;
+    for (const auto& tg : s.tags) {
+      tag_set.insert(Lower(tg));
+      for (const auto& sub : TokenizeQuery(tg)) tag_set.insert(sub);
+    }
+    std::set<std::string> title_tokens;
+    for (const auto& tok :
+         TokenizeQuery(s.title + " " + s.example + " " + s.file)) {
+      title_tokens.insert(tok);
+    }
+
+    double score = 0.0;
+    if (!q_lower.empty()) {
+      if (title_lower == q_lower || id_lower == q_lower)
+        score += 120.0;
+      else if (title_lower.find(q_lower) != std::string::npos)
+        score += 50.0;
+      if (body_lower.find(q_lower) != std::string::npos) score += 20.0;
+    }
+
+    int matched = 0;
+    for (const auto& tok : q_tokens) {
+      double tok_score = 0.0;
+      if (title_tokens.contains(tok))
+        tok_score += 30.0;
+      else if (title_lower.find(tok) != std::string::npos ||
+               id_lower.find(tok) != std::string::npos)
+        tok_score += 18.0;
+      if (tag_set.contains(tok)) tok_score += 25.0;
+      if (ex_lower.find(tok) != std::string::npos ||
+          file_lower.find(tok) != std::string::npos)
+        tok_score += 12.0;
+      int count = 0;
+      size_t pos = 0;
+      while (count < 5 &&
+             (pos = body_lower.find(tok, pos)) != std::string::npos) {
+        count++;
+        pos += tok.size();
+      }
+      if (count > 0) tok_score += 10.0 + count * 3.0;
+      if (tok_score > 0.0) {
+        matched++;
+        score += tok_score * idf[tok];
+      }
+    }
+    if (matched == 0) continue;
+    if (matched > 1) score += static_cast<double>(matched * 30);
+    if (s.kind.starts_with("cpp_")) score += 5.0;
+    hits.push_back({&s, static_cast<int>(std::lround(score))});
+  }
+
+  std::sort(hits.begin(), hits.end(),
+            [](const RankedExample& a, const RankedExample& b) {
+              if (a.score != b.score) return a.score > b.score;
+              return a.snippet->id < b.snippet->id;
+            });
+  if (hits.size() > limit) hits.resize(limit);
+  return hits;
+}
+
+ToolResult SearchExamplesTool(EditorScene&, const nlohmann::json& args) {
+  if (!args.is_object() || !args.contains("query") ||
+      !args["query"].is_string()) {
+    return Error("query is required: keywords, class, or API to search for");
+  }
+  const std::string query = Trim(args["query"].get<std::string>());
+  if (query.empty()) return Error("query must not be empty");
+  size_t limit = 10;
+  if (args.contains("limit")) {
+    if (!args["limit"].is_number_integer() || args["limit"].get<int>() < 1) {
+      return Error("limit must be a positive integer");
+    }
+    limit = static_cast<size_t>(std::min(args["limit"].get<int>(), 30));
+  }
+  const bool include_content = args.value("include_content", false);
+
+  nlohmann::json results = nlohmann::json::array();
+  for (const RankedExample& hit : SearchExamplesIndex(query, limit)) {
+    const ExampleSnippet& s = *hit.snippet;
+    nlohmann::json entry{
+        {"id", s.id},
+        {"uri", std::string(kExamplePrefix) + s.id},
+        {"example", s.example},
+        {"file", s.file},
+        {"kind", s.kind},
+        {"title", s.title},
+        {"tags", s.tags},
+        {"start_line", s.start_line},
+        {"end_line", s.end_line},
+        {"score", hit.score},
+    };
+    if (include_content) entry["content"] = s.content;
+    results.push_back(std::move(entry));
+  }
+  return ToolResult{true,
+                    nlohmann::json{{"query", query},
+                                   {"results", std::move(results)},
+                                   {"indexed", Examples().snippets.size()}},
+                    {}};
+}
+
 std::vector<std::string> FixedUris() {
   std::vector<std::string> uris;
   for (const std::string& name : GuideNames()) {
@@ -429,6 +708,9 @@ ToolResult ListResourcesTool(EditorScene&, const nlohmann::json&) {
   templates.push_back({{"uriTemplate", std::string(kApiPrefix) + "{symbol}"},
                        {"name", "api"},
                        {"mimeType", "application/json"}});
+  templates.push_back({{"uriTemplate", std::string(kExamplePrefix) + "{id}"},
+                       {"name", "example-snippet"},
+                       {"mimeType", "text/plain"}});
   return ToolResult{true,
                     nlohmann::json{{"resources", std::move(resources)},
                                    {"templates", std::move(templates)}},
@@ -509,6 +791,27 @@ ToolResult ReadResourceTool(EditorScene& scene, const nlohmann::json& args) {
         true,
         Content(uri, "application/json", ApiEntryJson(*results.front()).dump()),
         {}};
+  } else if (uri.starts_with(kExamplePrefix)) {
+    const auto decoded =
+        PercentDecode(std::string_view(uri).substr(kExamplePrefix.size()));
+    if (!decoded || decoded->empty()) {
+      return Error("bad example URI " + uri +
+                   ": expected mercury://examples/<id>");
+    }
+    const ExampleSnippet* sn = FindExampleById(*decoded);
+    if (!sn) {
+      std::vector<std::string> ids;
+      for (const auto& s : Examples().snippets) ids.push_back(s.id);
+      const auto sug = introspection::Suggest(*decoded, ids, 1);
+      return Error("example snippet not found: " + *decoded,
+                   sug.empty()
+                       ? std::string("use search_examples to find snippet IDs")
+                       : std::string(kExamplePrefix) + sug[0]);
+    }
+    const std::string body = "// " + sn->id + " (" + sn->file + ":" +
+                             std::to_string(sn->start_line) + "-" +
+                             std::to_string(sn->end_line) + ")\n" + sn->content;
+    return ToolResult{true, Content(uri, "text/plain", body), {}};
   }
 
   const auto suggestions = introspection::Suggest(uri, FixedUris(), 1);
@@ -521,5 +824,6 @@ ToolResult ReadResourceTool(EditorScene& scene, const nlohmann::json& args) {
 MERCURY_RPC_TOOL("__resources/list", kRead, &ListResourcesTool);
 MERCURY_RPC_TOOL("__resources/read", kRead, &ReadResourceTool);
 MERCURY_RPC_TOOL("search_api", kRead, &SearchApiTool);
+MERCURY_RPC_TOOL("search_examples", kRead, &SearchExamplesTool);
 
 }  // namespace Mercury::rpc

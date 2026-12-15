@@ -1,0 +1,29 @@
+[mtest]
+format = 2
+name = "breakout_play"
+map = "res://Content/Maps/main.mmap"
+frames = 300
+input_script = """
+10 press d
+90 release d
+120 press a
+200 release a
+"""
+
+[[assertion]]
+at_frame = 300
+node = "Paddle"
+op = "exists"
+
+[[assertion]]
+at_frame = 300
+node = "Ball"
+op = "exists"
+
+[[assertion]]
+at_frame = 300
+node = "Ball"
+component = "Transform"
+field = "position.y"
+op = "ne"
+value = 0.0

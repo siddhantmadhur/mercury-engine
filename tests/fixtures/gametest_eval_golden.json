@@ -1,0 +1,101 @@
+{
+  "dumps": {
+    "60": {
+      "frame": 60,
+      "nodes": [
+        {
+          "name": "Player",
+          "path": "Root/Player",
+          "transform": {
+            "position": [2.5, 1.0004, -3.0],
+            "rotation": [0, 90, 0]
+          },
+          "components": [
+            {
+              "type": "Rigidbody",
+              "fields": {
+                "velocity": [5.0, 0.0, -1.0],
+                "mass": 2.0
+              }
+            },
+            {
+              "type": "PlayerScript",
+              "props": {
+                "score": 15,
+                "status": "playing_level_1",
+                "tags": ["hero", "grounded"]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "node_exists",
+      "spec": {"at_frame": 60, "node": "Player", "op": "exists"},
+      "want_passed": true
+    },
+    {
+      "name": "node_not_exists",
+      "spec": {"at_frame": 60, "node": "Ghost", "op": "not_exists"},
+      "want_passed": true
+    },
+    {
+      "name": "transform_position_x_gt",
+      "spec": {"at_frame": 60, "node": "Root/Player", "component": "Transform", "field": "position.x", "op": "gt", "value": 2.0},
+      "want_passed": true
+    },
+    {
+      "name": "transform_position_y_approx",
+      "spec": {"at_frame": 60, "node": "Player", "component": "Transform", "field": "position.y", "op": "approx", "value": 1.0, "tolerance": 0.01},
+      "want_passed": true
+    },
+    {
+      "name": "transform_position_index_lt",
+      "spec": {"at_frame": 60, "node": "Player", "component": "Transform", "field": "position[2]", "op": "lt", "value": 0.0},
+      "want_passed": true
+    },
+    {
+      "name": "component_fields_gte",
+      "spec": {"at_frame": 60, "node": "Player", "component": "Rigidbody", "field": "velocity.x", "op": "gte", "value": 5.0},
+      "want_passed": true
+    },
+    {
+      "name": "component_props_eq",
+      "spec": {"at_frame": 60, "node": "Player", "component": "PlayerScript", "field": "score", "op": "eq", "value": 15},
+      "want_passed": true
+    },
+    {
+      "name": "component_props_ne_fail",
+      "spec": {"at_frame": 60, "node": "Player", "component": "PlayerScript", "field": "score", "op": "ne", "value": 15},
+      "want_passed": false
+    },
+    {
+      "name": "string_contains",
+      "spec": {"at_frame": 60, "node": "Player", "component": "PlayerScript", "field": "status", "op": "contains", "value": "level_1"},
+      "want_passed": true
+    },
+    {
+      "name": "array_contains",
+      "spec": {"at_frame": 60, "node": "Player", "component": "PlayerScript", "field": "tags", "op": "contains", "value": "grounded"},
+      "want_passed": true
+    },
+    {
+      "name": "missing_frame_fails",
+      "spec": {"at_frame": 120, "node": "Player", "op": "exists"},
+      "want_passed": false
+    },
+    {
+      "name": "component_exists",
+      "spec": {"at_frame": 60, "node": "Player", "component": "Rigidbody", "op": "exists"},
+      "want_passed": true
+    },
+    {
+      "name": "field_lte_fail",
+      "spec": {"at_frame": 60, "node": "Player", "component": "Rigidbody", "field": "mass", "op": "lte", "value": 1.0},
+      "want_passed": false
+    }
+  ]
+}

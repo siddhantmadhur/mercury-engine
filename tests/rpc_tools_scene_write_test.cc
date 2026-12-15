@@ -1437,3 +1437,84 @@ TEST(RpcToolsSceneWriteTest, SceneOpsRefreshesUpdatedScriptSchema) {
   EXPECT_TRUE(HasComponent(node, "ExternalScript"));
   TypeRegistry::Instance().ClearSchemaScripts();
 }
+
+TEST(RpcToolsSceneWriteTest, PlaceOpGroundSnapOnNodeFacingAndAvoidOverlap) {
+  RpcToolFixture fixture;
+  // Create a floor, a crate snapped onto the ground, a second crate placed
+  // with avoid_overlap at the same spot, and a third placed on top of the
+  // first facing a target point.
+  const ToolResult res = Apply(
+      fixture,
+      json::array({
+          json{{"op", "create"},
+               {"id", "floor"},
+               {"name", "TestFloor"},
+               {"transform", json{{"position", {0.0, -1.0, 0.0}}}},
+               {"components",
+                json::array(
+                    {json{{"type", "BoxCollider"},
+                          {"props", json{{"size", {20.0, 2.0, 20.0}}}}}})}},
+          json{{"op", "create"},
+               {"id", "crateA"},
+               {"name", "CrateA"},
+               {"transform", json{{"position", {2.0, 5.0, 2.0}}}},
+               {"components",
+                json::array(
+                    {json{{"type", "BoxCollider"},
+                          {"props", json{{"size", {1.0, 1.0, 1.0}}}}}})}},
+          json{{"op", "place"},
+               {"node", json{{"alias", "crateA"}}},
+               {"on", "ground"}},
+          json{{"op", "create"},
+               {"id", "crateB"},
+               {"name", "CrateB"},
+               {"transform", json{{"position", {2.6, 5.0, 2.0}}}},
+               {"components",
+                json::array(
+                    {json{{"type", "BoxCollider"},
+                          {"props", json{{"size", {1.0, 1.0, 1.0}}}}}})}},
+          json{{"op", "place"},
+               {"node", json{{"alias", "crateB"}}},
+               {"on", "ground"},
+               {"avoid_overlap", true}},
+          json{{"op", "create"},
+               {"id", "topBox"},
+               {"name", "TopBox"},
+               {"components",
+                json::array(
+                    {json{{"type", "BoxCollider"},
+                          {"props", json{{"size", {0.5, 1.0, 0.5}}}}}})}},
+          json{{"op", "place"},
+               {"node", json{{"alias", "topBox"}}},
+               {"on", json{{"alias", "crateA"}}},
+               {"offset", {0.0, 0.25, 0.0}},
+               {"face", {9.0, 1.75, 2.0}}},
+      }));
+  ASSERT_TRUE(res.ok) << res.result.dump();
+
+  const json crate_a_pos =
+      PropsOf(NodeAt(fixture, "RollABall/CrateA"), "Transform")["position"];
+  // Floor top is y = 0.0 (-1 + 2/2); CrateA half height is 0.5 -> y = 0.5.
+  EXPECT_NEAR(crate_a_pos[0].get<float>(), 2.0f, 1e-3f);
+  EXPECT_NEAR(crate_a_pos[1].get<float>(), 0.5f, 1e-3f);
+  EXPECT_NEAR(crate_a_pos[2].get<float>(), 2.0f, 1e-3f);
+
+  const json crate_b_pos =
+      PropsOf(NodeAt(fixture, "RollABall/CrateB"), "Transform")["position"];
+  // CrateB snaps to floor (y = 0.5) at x=2.6 (which would overlap CrateA's
+  // [1.5, 2.5]), so avoid_overlap nudges it horizontally clear of CrateA.
+  EXPECT_NEAR(crate_b_pos[1].get<float>(), 0.5f, 1e-3f);
+  const float dx = crate_b_pos[0].get<float>() - crate_a_pos[0].get<float>();
+  const float dz = crate_b_pos[2].get<float>() - crate_a_pos[2].get<float>();
+  EXPECT_GE(std::hypot(dx, dz), 0.99f) << "CrateB should not overlap CrateA";
+
+  const json top_tr = PropsOf(NodeAt(fixture, "RollABall/TopBox"), "Transform");
+  // CrateA top is y = 1.0; TopBox half height is 0.5; offset y is 0.25 -> y
+  // = 1.75.
+  EXPECT_NEAR(top_tr["position"][0].get<float>(), 2.0f, 1e-3f);
+  EXPECT_NEAR(top_tr["position"][1].get<float>(), 1.75f, 1e-3f);
+  EXPECT_NEAR(top_tr["position"][2].get<float>(), 2.0f, 1e-3f);
+  // Facing +X from (2, 1.75, 2) rotates -Z forward by -90 deg around Y.
+  ASSERT_TRUE(top_tr.contains("rotation")) << top_tr.dump();
+  EXPECT_NEAR(top_tr["rotation"][1].get<float>(), -90.0f, 1.0f);
+}

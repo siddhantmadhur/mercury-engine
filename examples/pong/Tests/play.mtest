@@ -1,0 +1,34 @@
+[mtest]
+format = 2
+name = "pong_play"
+map = "res://Content/Maps/main.mmap"
+frames = 240
+input_script = """
+30 press w
+90 release w
+90 press s
+200 release s
+"""
+
+[[assertion]]
+at_frame = 240
+node = "Ball"
+op = "exists"
+
+[[assertion]]
+at_frame = 240
+node = "Player"
+op = "exists"
+
+[[assertion]]
+at_frame = 240
+node = "Enemy"
+op = "exists"
+
+[[assertion]]
+at_frame = 240
+node = "Ball"
+component = "Transform"
+field = "position.x"
+op = "ne"
+value = 0.0

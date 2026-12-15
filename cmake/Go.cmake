@@ -82,3 +82,26 @@ add_custom_command(
         VERBATIM)
 
 add_custom_target(mercury_cli ALL DEPENDS "${MERCURY_CLI_EXECUTABLE}")
+
+# 3. Examples snippet index (`share/examples-index.json`), installed into sdk/share/.
+set(MERCURY_EXAMPLES_INDEX_FILE "${CMAKE_BINARY_DIR}/share/examples-index.json")
+file(GLOB_RECURSE MERCURY_EXAMPLE_INDEX_INPUTS CONFIGURE_DEPENDS
+        "${MERCURY_ENGINE_SOURCE_DIR}/examples/*/Source/*.h"
+        "${MERCURY_ENGINE_SOURCE_DIR}/examples/*/Source/*.cc"
+        "${MERCURY_ENGINE_SOURCE_DIR}/examples/*/*.mproj"
+        "${MERCURY_ENGINE_SOURCE_DIR}/examples/*/Content/Input/*.minput"
+        "${MERCURY_ENGINE_SOURCE_DIR}/examples/*/Content/Materials/*.masset"
+        "${MERCURY_ENGINE_SOURCE_DIR}/examples/*/Tests/*.mtest")
+
+add_custom_command(
+        OUTPUT "${MERCURY_EXAMPLES_INDEX_FILE}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/share"
+        COMMAND "${GO_EXECUTABLE}" run ./cmd/gen-examples-index
+                --examples "${MERCURY_ENGINE_SOURCE_DIR}/examples"
+                --out "${MERCURY_EXAMPLES_INDEX_FILE}"
+        WORKING_DIRECTORY "${MERCURY_CLI_SOURCE_DIR}"
+        DEPENDS ${MERCURY_GO_DEPS} ${MERCURY_EXAMPLE_INDEX_INPUTS}
+        COMMENT "Generating Mercury examples snippet index"
+        VERBATIM)
+
+add_custom_target(mercury_examples_index ALL DEPENDS "${MERCURY_EXAMPLES_INDEX_FILE}")

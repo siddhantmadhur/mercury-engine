@@ -324,7 +324,37 @@ func sceneOperationDef() map[string]any {
 				"node": opRef("The node that holds the component."),
 				"type": map[string]any{"type": "string", "minLength": 1, "description": "Component type name."},
 			}, []string{"node", "type"}, nil),
+			branch("place", "Places a node relative to the ground or another node, with optional offset, facing, surface alignment, and overlap avoidance.", map[string]any{
+				"node": opRef("The node to place."),
+				"on": map[string]any{
+					"oneOf": []any{
+						map[string]any{"const": "ground", "description": "Snap downward onto the nearest collider/mesh surface beneath the node."},
+						map[string]any{"$ref": "#/$defs/OpNodeSelector"},
+					},
+					"description": "Support surface: \"ground\" or a node reference to place on top of.",
+				},
+				"offset": vec3Schema("Optional world-space [x, y, z] offset applied after surface placement."),
+				"face": map[string]any{
+					"oneOf": []any{
+						vec3Schema("World-space [x, y, z] point to face (-Z forward)."),
+						map[string]any{"$ref": "#/$defs/OpNodeSelector"},
+					},
+					"description": "Optional target node or [x, y, z] world point to orient toward (-Z forward).",
+				},
+				"align_to_surface": map[string]any{"type": "boolean", "default": false, "description": "Align the node's +Y axis to the hit surface normal."},
+				"avoid_overlap":    map[string]any{"type": "boolean", "default": false, "description": "Nudge horizontally on XZ if the placed bounds overlap another node."},
+			}, []string{"node"}, nil),
 		},
+	}
+}
+
+func vec3Schema(desc string) map[string]any {
+	return map[string]any{
+		"type":        "array",
+		"items":       map[string]any{"type": "number"},
+		"minItems":    3,
+		"maxItems":    3,
+		"description": desc,
 	}
 }
 
@@ -679,9 +709,9 @@ func buildAll() []ToolSpec {
 			objSchema(map[string]any{
 				"preset": map[string]any{
 					"type":        "string",
-					"enum":        []string{"current", "top_down", "isometric", "front", "player_pov"},
+					"enum":        []string{"current", "top", "top_down", "isometric", "front", "player_pov"},
 					"default":     "current",
-					"description": "Where to look. Default current.",
+					"description": "Where to look. \"top\" is an orthographic top-down plan view. Default current.",
 				},
 				"frame": map[string]any{
 					"$ref":        "#/$defs/NodeSelector",
@@ -714,6 +744,17 @@ func buildAll() []ToolSpec {
 					"type":        "array",
 					"items":       map[string]any{"$ref": "#/$defs/NodeSelector"},
 					"description": "Overlay a box around each of these nodes.",
+				},
+				"annotations": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"labels": map[string]any{"type": "boolean", "default": false, "description": "Draw projected node name badges."},
+						"bounds": map[string]any{"type": "boolean", "default": false, "description": "Draw wireframe bounding boxes around bounded nodes."},
+						"grid":   map[string]any{"type": "boolean", "default": false, "description": "Draw an XZ reference grid on y=0."},
+						"axes":   map[string]any{"type": "boolean", "default": false, "description": "Draw world X/Y/Z axis vectors at the origin."},
+					},
+					"additionalProperties": false,
+					"description":          "Optional 2D/3D spatial overlay annotations drawn onto the captured PNG.",
 				},
 				"offscreen": map[string]any{
 					"type":        "boolean",
@@ -1322,6 +1363,7 @@ func buildAll() []ToolSpec {
 				"assertions":   map[string]any{"type": "array", "description": "Assertions [{at_frame?, node, component?, field?, op, value?, tolerance?}]."},
 				"validate":     map[string]any{"type": "boolean", "default": true},
 				"save":         map[string]any{"type": "boolean", "default": false},
+				"save_as":      map[string]any{"type": "string", "description": "Optional res://tests/<name>.mtest path to save this test as a reusable format-2 .mtest file runnable via 'mercury test'."},
 			}, nil, nil),
 		),
 		spec(
@@ -1413,6 +1455,30 @@ func buildAll() []ToolSpec {
 					"maximum":     100,
 					"default":     10,
 					"description": "Maximum results (1 to 100, default 10).",
+				},
+			}, []string{"query"}, nil),
+		),
+		spec(
+			"search_examples",
+			"Searches indexed C++ scripts, input maps, assets, and project configs from Mercury's official example projects. Read full snippets via mercury://examples/{id} or pass include_content: true.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Keywords, class name, or Mercury API to search for, e.g. \"CharacterController jump\".",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     30,
+					"default":     10,
+					"description": "Maximum snippets to return (1 to 30, default 10).",
+				},
+				"include_content": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Include snippet source text directly in the search response.",
 				},
 			}, []string{"query"}, nil),
 		),

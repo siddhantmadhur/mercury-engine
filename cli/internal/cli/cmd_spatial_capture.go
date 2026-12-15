@@ -208,6 +208,7 @@ func newCaptureCmd(app *App) *cobra.Command {
 	var outputPath, preset, framePath, detail string
 	var frameUID, width, height uint64
 	var colliders, offscreen, includeBase64 bool
+	var annLabels, annBounds, annGrid, annAxes bool
 	var highlights []string
 
 	cmd := &cobra.Command{
@@ -222,7 +223,8 @@ func newCaptureCmd(app *App) *cobra.Command {
 				if !cmd.Flags().Changed("preset") {
 					opt, err := p.Select("Camera preset", []prompt.Option{
 						{Value: "current", Label: "current", Description: "Current editor camera"},
-						{Value: "top_down", Label: "top_down", Description: "Overhead view"},
+						{Value: "top", Label: "top", Description: "Orthographic top-down plan view"},
+						{Value: "top_down", Label: "top_down", Description: "Perspective overhead view"},
 						{Value: "isometric", Label: "isometric", Description: "Isometric 3/4 view"},
 						{Value: "front", Label: "front", Description: "Front view"},
 						{Value: "player_pov", Label: "player_pov", Description: "Main camera / player POV"},
@@ -296,6 +298,14 @@ func newCaptureCmd(app *App) *cobra.Command {
 				}
 				req["highlight"] = hl
 			}
+			if annLabels || annBounds || annGrid || annAxes {
+				req["annotations"] = map[string]any{
+					"labels": annLabels,
+					"bounds": annBounds,
+					"grid":   annGrid,
+					"axes":   annAxes,
+				}
+			}
 
 			resp, err := app.invokeTool(cmd.Context(), "capture_viewport", req)
 			if err != nil {
@@ -362,7 +372,7 @@ func newCaptureCmd(app *App) *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Output PNG file path (defaults to a temp file)")
-	cmd.Flags().StringVar(&preset, "preset", "current", "Camera preset: current, top_down, isometric, front, player_pov")
+	cmd.Flags().StringVar(&preset, "preset", "current", "Camera preset: current, top, top_down, isometric, front, player_pov")
 	cmd.Flags().StringVar(&framePath, "frame", "", "Frame this node path")
 	cmd.Flags().Uint64Var(&frameUID, "frame-uid", 0, "Frame this node UID")
 	cmd.Flags().StringVar(&detail, "detail", "low", "Resolution detail: low, medium, high, max")
@@ -370,6 +380,10 @@ func newCaptureCmd(app *App) *cobra.Command {
 	cmd.Flags().Uint64Var(&height, "height", 0, "Explicit PNG height (64..2576)")
 	cmd.Flags().BoolVar(&colliders, "colliders", false, "Overlay collider boxes")
 	cmd.Flags().StringArrayVar(&highlights, "highlight", nil, "Highlight node path(s)")
+	cmd.Flags().BoolVar(&annLabels, "labels", false, "Draw projected node name badges")
+	cmd.Flags().BoolVar(&annBounds, "bounds", false, "Draw wireframe bounding boxes around nodes")
+	cmd.Flags().BoolVar(&annGrid, "grid", false, "Draw an XZ reference grid on y=0")
+	cmd.Flags().BoolVar(&annAxes, "axes", false, "Draw world X/Y/Z origin axes")
 	cmd.Flags().BoolVar(&offscreen, "offscreen", false, "Render offscreen immediately")
 	cmd.Flags().BoolVar(&includeBase64, "base64", false, "Include png_base64 in --json output")
 	return cmd

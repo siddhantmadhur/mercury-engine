@@ -273,5 +273,21 @@ TEST(RpcToolsM6Test,
   EXPECT_TRUE(reloaded.show_flamegraph);
 }
 
+TEST(RpcToolsM6Test, AssertionEvaluatorMatchesSharedGoldenFixture) {
+  const fs::path fixture_path = fs::path(MERCURY_SOURCE_DIR) / "tests" /
+                                "fixtures" / "gametest_eval_golden.json";
+  std::ifstream in(fixture_path);
+  ASSERT_TRUE(in.good()) << "missing " << fixture_path;
+  const nlohmann::json fixture = nlohmann::json::parse(in);
+  const std::string dumps_str = fixture["dumps"].dump();
+  for (const auto& tc : fixture["cases"]) {
+    const std::string raw = Mercury::rpc::EvaluateGameplayAssertionJsonForTest(
+        tc["spec"].dump(), dumps_str);
+    const nlohmann::json got = nlohmann::json::parse(raw);
+    EXPECT_EQ(got["passed"].get<bool>(), tc["want_passed"].get<bool>())
+        << "case " << tc["name"].get<std::string>() << ": " << got.dump();
+  }
+}
+
 }  // namespace
 }  // namespace Mercury::rpc::testing

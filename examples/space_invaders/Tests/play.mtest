@@ -1,0 +1,20 @@
+[mtest]
+format = 2
+name = "space_invaders_play"
+map = "res://Content/Maps/main.mmap"
+frames = 120
+input_script = """
+20 tap space
+40 tap space
+60 tap space
+"""
+
+[[assertion]]
+at_frame = 120
+node = "Player"
+op = "exists"
+
+[[assertion]]
+at_frame = 120
+node = "Enemies"
+op = "exists"

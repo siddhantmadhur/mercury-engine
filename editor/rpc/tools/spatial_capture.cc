@@ -45,8 +45,10 @@
 
 #include "components/components.h"
 #include "editor_scene.h"
+#include "overlay_canvas.h"
 #include "rpc/tool_registry.h"
 #include "rpc/tools/scene_json.h"
+#include "rpc/tools/spatial_math.h"
 #include "properties/render_mesh.h"
 #include "properties/transform.h"
 
@@ -336,43 +338,8 @@ json BoundsJson(const EditorScene::NodeWorldBounds& bounds) {
   return out;
 }
 
-struct RayBoxHit {
-  float t = 0.0f;
-  // Local outward face normal at the entry point: one axis set to +/-1.
-  glm::vec3 normal = glm::vec3(0.0f);
-};
-
-std::optional<RayBoxHit> RayBox(glm::vec3 origin, glm::vec3 direction,
-                                glm::vec3 min, glm::vec3 max) {
-  float t_min = -std::numeric_limits<float>::max();
-  float t_max = std::numeric_limits<float>::max();
-  glm::vec3 normal(0.0f);
-  for (int i = 0; i < 3; i++) {
-    if (std::abs(direction[i]) < 1e-9f) {
-      if (origin[i] < min[i] || origin[i] > max[i]) return std::nullopt;
-      continue;
-    }
-    float t_near = (min[i] - origin[i]) / direction[i];
-    float t_far = (max[i] - origin[i]) / direction[i];
-    // A positive direction enters through min (outward normal -axis); a
-    // negative one enters through max (+axis).
-    float face = -1.0f;
-    if (t_near > t_far) {
-      std::swap(t_near, t_far);
-      face = 1.0f;
-    }
-    if (t_near > t_min) {
-      t_min = t_near;
-      normal = glm::vec3(0.0f);
-      normal[i] = face;
-    }
-    t_max = std::min(t_max, t_far);
-    if (t_min > t_max) return std::nullopt;
-  }
-  // An origin inside the box enters at t = 0; report the last crossed face
-  // as the normal rather than a zero vector.
-  return RayBoxHit{std::max(t_min, 0.0f), normal};
-}
+using rpc::RayBox;
+using rpc::RayBoxHit;
 
 // ------------------------------------------------------- query_scene_spatial -
 
@@ -627,37 +594,340 @@ constexpr int kBoxEdges[12][2] = {
     {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7},
 };
 
-void DrawBox(std::vector<uint8_t>& rgba, int width, int height,
-             const glm::mat4& view_projection,
-             const EditorScene::NodeWorldBounds& bounds,
-             const std::array<uint8_t, 4>& color) {
+void BlendPixel(std::vector<uint8_t>& rgba, int width, int height, int x, int y,
+                OverlayColor color) {
+  if (x < 0 || y < 0 || x >= width || y >= height || color.a == 0) return;
+  const size_t index = (static_cast<size_t>(y) * width + x) * 4;
+  if (color.a == 255) {
+    rgba[index + 0] = color.r;
+    rgba[index + 1] = color.g;
+    rgba[index + 2] = color.b;
+    rgba[index + 3] = 255;
+    return;
+  }
+  const float a = static_cast<float>(color.a) / 255.0f;
+  const float inv = 1.0f - a;
+  rgba[index + 0] = static_cast<uint8_t>(color.r * a + rgba[index + 0] * inv);
+  rgba[index + 1] = static_cast<uint8_t>(color.g * a + rgba[index + 1] * inv);
+  rgba[index + 2] = static_cast<uint8_t>(color.b * a + rgba[index + 2] * inv);
+  rgba[index + 3] = 255;
+}
+
+// Compact 5x7 uppercase/ASCII bitmap glyphs (7 rows, 5 bits wide MSB-left).
+std::array<uint8_t, 7> Glyph5x7(char c) {
+  if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+  switch (c) {
+    case 'A':
+      return {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+    case 'B':
+      return {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E};
+    case 'C':
+      return {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E};
+    case 'D':
+      return {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C};
+    case 'E':
+      return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F};
+    case 'F':
+      return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10};
+    case 'G':
+      return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F};
+    case 'H':
+      return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+    case 'I':
+      return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
+    case 'J':
+      return {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C};
+    case 'K':
+      return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
+    case 'L':
+      return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
+    case 'M':
+      return {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11};
+    case 'N':
+      return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
+    case 'O':
+      return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+    case 'P':
+      return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
+    case 'Q':
+      return {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D};
+    case 'R':
+      return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
+    case 'S':
+      return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
+    case 'T':
+      return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+    case 'U':
+      return {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+    case 'V':
+      return {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
+    case 'W':
+      return {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11};
+    case 'X':
+      return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
+    case 'Y':
+      return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
+    case 'Z':
+      return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+    case '0':
+      return {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
+    case '1':
+      return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
+    case '2':
+      return {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F};
+    case '3':
+      return {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E};
+    case '4':
+      return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
+    case '5':
+      return {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E};
+    case '6':
+      return {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E};
+    case '7':
+      return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08};
+    case '8':
+      return {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
+    case '9':
+      return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C};
+    case '-':
+      return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+    case '_':
+      return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F};
+    case '.':
+      return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+    case ',':
+      return {0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x08};
+    case ':':
+      return {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
+    case '/':
+      return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
+    case '(':
+      return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
+    case ')':
+      return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
+    case '+':
+      return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+    case ' ':
+      return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    default:
+      return {0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04};
+  }
+}
+
+// Software OverlayCanvas implementation drawing directly onto an RGBA8 buffer.
+class RgbaOverlayCanvas final : public OverlayCanvas {
+ public:
+  RgbaOverlayCanvas(std::vector<uint8_t>& rgba, int width, int height)
+      : rgba_(rgba), width_(width), height_(height) {}
+
+  void AddLine(glm::vec2 a, glm::vec2 b, OverlayColor color,
+               float thickness = 1.0f) override {
+    if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) ||
+        !std::isfinite(b.y)) {
+      return;
+    }
+    if (!ClipLine(a, b, width_, height_)) return;
+    const glm::vec2 delta = b - a;
+    const float max_span = std::max(std::abs(delta.x), std::abs(delta.y));
+    if (!std::isfinite(max_span)) return;
+    const int max_dim = std::max(width_, height_) * 2 + 4;
+    const int steps = std::clamp(static_cast<int>(std::ceil(max_span)), 1,
+                                 std::max(1, max_dim));
+    const int pen = std::clamp(static_cast<int>(std::lround(thickness)), 1, 4);
+    for (int i = 0; i <= steps; i++) {
+      const float t = static_cast<float>(i) / steps;
+      const int x = static_cast<int>(std::lround(a.x + delta.x * t));
+      const int y = static_cast<int>(std::lround(a.y + delta.y * t));
+      for (int dy = 0; dy < pen; dy++) {
+        for (int dx = 0; dx < pen; dx++) {
+          BlendPixel(rgba_, width_, height_, x + dx, y + dy, color);
+        }
+      }
+    }
+  }
+
+  void AddCircle(glm::vec2 center, float radius, OverlayColor color,
+                 float thickness = 1.0f) override {
+    constexpr int kSegs = 24;
+    for (int i = 0; i < kSegs; i++) {
+      const float a0 = static_cast<float>(i) / kSegs * 6.2831853f;
+      const float a1 = static_cast<float>(i + 1) / kSegs * 6.2831853f;
+      AddLine(center + glm::vec2(std::cos(a0), std::sin(a0)) * radius,
+              center + glm::vec2(std::cos(a1), std::sin(a1)) * radius, color,
+              thickness);
+    }
+  }
+
+  void AddCircleFilled(glm::vec2 center, float radius,
+                       OverlayColor color) override {
+    const int r = static_cast<int>(std::ceil(radius));
+    const int cx = static_cast<int>(std::lround(center.x));
+    const int cy = static_cast<int>(std::lround(center.y));
+    for (int dy = -r; dy <= r; dy++) {
+      for (int dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy <= r * r) {
+          BlendPixel(rgba_, width_, height_, cx + dx, cy + dy, color);
+        }
+      }
+    }
+  }
+
+  void AddRect(glm::vec2 min, glm::vec2 max, OverlayColor color,
+               float /*rounding*/ = 0.0f, float thickness = 1.0f) override {
+    AddLine({min.x, min.y}, {max.x, min.y}, color, thickness);
+    AddLine({max.x, min.y}, {max.x, max.y}, color, thickness);
+    AddLine({max.x, max.y}, {min.x, max.y}, color, thickness);
+    AddLine({min.x, max.y}, {min.x, min.y}, color, thickness);
+  }
+
+  void AddRectFilled(glm::vec2 min, glm::vec2 max, OverlayColor color,
+                     float /*rounding*/ = 0.0f) override {
+    const int x0 = std::clamp(static_cast<int>(std::floor(min.x)), 0, width_);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(max.x)), 0, width_);
+    const int y0 = std::clamp(static_cast<int>(std::floor(min.y)), 0, height_);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(max.y)), 0, height_);
+    for (int y = y0; y < y1; y++) {
+      for (int x = x0; x < x1; x++) {
+        BlendPixel(rgba_, width_, height_, x, y, color);
+      }
+    }
+  }
+
+  void AddQuad(glm::vec2 p0, glm::vec2 p1, glm::vec2 p2, glm::vec2 p3,
+               OverlayColor color, float thickness = 1.0f) override {
+    AddLine(p0, p1, color, thickness);
+    AddLine(p1, p2, color, thickness);
+    AddLine(p2, p3, color, thickness);
+    AddLine(p3, p0, color, thickness);
+  }
+
+  void AddQuadFilled(glm::vec2 p0, glm::vec2 p1, glm::vec2 p2, glm::vec2 p3,
+                     OverlayColor color) override {
+    AddTriangleFilled(p0, p1, p2, color);
+    AddTriangleFilled(p0, p2, p3, color);
+  }
+
+  void AddTriangleFilled(glm::vec2 p0, glm::vec2 p1, glm::vec2 p2,
+                         OverlayColor color) override {
+    const int x0 = std::clamp(
+        static_cast<int>(std::floor(std::min({p0.x, p1.x, p2.x}))), 0, width_);
+    const int x1 = std::clamp(
+        static_cast<int>(std::ceil(std::max({p0.x, p1.x, p2.x}))), 0, width_);
+    const int y0 = std::clamp(
+        static_cast<int>(std::floor(std::min({p0.y, p1.y, p2.y}))), 0, height_);
+    const int y1 = std::clamp(
+        static_cast<int>(std::ceil(std::max({p0.y, p1.y, p2.y}))), 0, height_);
+    auto edge = [](glm::vec2 a, glm::vec2 b, glm::vec2 c) {
+      return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+    };
+    for (int y = y0; y < y1; y++) {
+      for (int x = x0; x < x1; x++) {
+        const glm::vec2 p(x + 0.5f, y + 0.5f);
+        const float w0 = edge(p1, p2, p);
+        const float w1 = edge(p2, p0, p);
+        const float w2 = edge(p0, p1, p);
+        if ((w0 >= 0 && w1 >= 0 && w2 >= 0) ||
+            (w0 <= 0 && w1 <= 0 && w2 <= 0)) {
+          BlendPixel(rgba_, width_, height_, x, y, color);
+        }
+      }
+    }
+  }
+
+  void AddText(glm::vec2 pos, OverlayColor color,
+               const std::string& text) override {
+    int cursor_x = static_cast<int>(std::lround(pos.x));
+    const int base_y = static_cast<int>(std::lround(pos.y));
+    for (char ch : text) {
+      const auto rows = Glyph5x7(ch);
+      for (int r = 0; r < 7; r++) {
+        for (int c = 0; c < 5; c++) {
+          if (rows[r] & (1u << (4 - c))) {
+            BlendPixel(rgba_, width_, height_, cursor_x + c, base_y + r, color);
+          }
+        }
+      }
+      cursor_x += 6;
+    }
+  }
+
+  glm::vec2 MeasureText(const std::string& text) const override {
+    if (text.empty()) return {0.0f, 7.0f};
+    return {static_cast<float>(text.size() * 6 - 1), 7.0f};
+  }
+
+ private:
+  std::vector<uint8_t>& rgba_;
+  int width_;
+  int height_;
+};
+
+bool ProjectPoint(const glm::mat4& view_projection, int width, int height,
+                  glm::vec3 world, glm::vec2* out) {
+  const glm::vec4 clip = view_projection * glm::vec4(world, 1.0f);
+  if (clip.w <= 1e-5f) return false;
+  const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+  if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) || !std::isfinite(ndc.z)) {
+    return false;
+  }
+  const glm::vec2 projected((ndc.x + 1.0f) * 0.5f * width,
+                            (1.0f - ndc.y) * 0.5f * height);
+  if (!std::isfinite(projected.x) || !std::isfinite(projected.y)) return false;
+  *out = projected;
+  return true;
+}
+
+void DrawBoxOnCanvas(OverlayCanvas& canvas, int width, int height,
+                     const glm::mat4& view_projection,
+                     const EditorScene::NodeWorldBounds& bounds,
+                     OverlayColor color, float thickness = 2.0f) {
   glm::vec2 pixel[8];
   bool visible[8] = {};
   for (int i = 0; i < 8; i++) {
     const glm::vec3 corner(i & 1 ? bounds.local_max.x : bounds.local_min.x,
                            i & 2 ? bounds.local_max.y : bounds.local_min.y,
                            i & 4 ? bounds.local_max.z : bounds.local_min.z);
-    // The box is in the node's local space; the model matrix places it in
-    // the world before the camera projection (as it is for picking).
-    const glm::vec4 world = bounds.model * glm::vec4(corner, 1.0f);
-    const glm::vec4 clip = view_projection * world;
-    if (clip.w <= 1e-5f) continue;  // behind the camera
-    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
-    if (!std::isfinite(ndc.x) || !std::isfinite(ndc.y) ||
-        !std::isfinite(ndc.z)) {
-      continue;
+    const glm::vec3 world(bounds.model * glm::vec4(corner, 1.0f));
+    if (ProjectPoint(view_projection, width, height, world, &pixel[i])) {
+      visible[i] = true;
     }
-    const glm::vec2 projected((ndc.x + 1.0f) * 0.5f * width,
-                              (1.0f - ndc.y) * 0.5f * height);
-    if (!std::isfinite(projected.x) || !std::isfinite(projected.y)) continue;
-    pixel[i] = projected;
-    visible[i] = true;
   }
   for (const auto& edge : kBoxEdges) {
     if (visible[edge[0]] && visible[edge[1]]) {
-      DrawLine(rgba, width, height, pixel[edge[0]], pixel[edge[1]], color);
+      canvas.AddLine(pixel[edge[0]], pixel[edge[1]], color, thickness);
     }
   }
+}
+
+void DrawLabelBadge(OverlayCanvas& canvas, glm::vec2 anchor,
+                    const std::string& text, OverlayColor fg, OverlayColor bg) {
+  const glm::vec2 sz = canvas.MeasureText(text);
+  const float pad_x = 3.0f;
+  const float pad_y = 2.0f;
+  const glm::vec2 top_left(anchor.x - sz.x * 0.5f - pad_x,
+                           anchor.y - sz.y - pad_y * 2.0f - 2.0f);
+  const glm::vec2 bot_right(anchor.x + sz.x * 0.5f + pad_x, anchor.y - 2.0f);
+  canvas.AddRectFilled(top_left, bot_right, bg);
+  canvas.AddRect(top_left, bot_right, fg, 0.0f, 1.0f);
+  canvas.AddText({top_left.x + pad_x, top_left.y + pad_y}, fg, text);
+}
+
+struct CaptureAnnotations {
+  bool labels = false;
+  bool bounds = false;
+  bool grid = false;
+  bool axes = false;
+
+  bool Any() const { return labels || bounds || grid || axes; }
+};
+
+void DrawBox(std::vector<uint8_t>& rgba, int width, int height,
+             const glm::mat4& view_projection,
+             const EditorScene::NodeWorldBounds& bounds,
+             const std::array<uint8_t, 4>& color) {
+  RgbaOverlayCanvas canvas(rgba, width, height);
+  DrawBoxOnCanvas(canvas, width, height, view_projection, bounds,
+                  {color[0], color[1], color[2], color[3]}, 2.0f);
 }
 
 bool HasCollider(PObjectManager& objects, kEntityId entity) {
@@ -698,6 +968,7 @@ struct CapturePlan {
   std::string preset = "current";
   std::vector<kEntityId> highlights;
   bool colliders = false;
+  CaptureAnnotations annotations;
   bool camera_changed = false;
   bool offscreen_only = false;
   // Output image size, the size the scene is rendered at, and the detail level
@@ -818,6 +1089,85 @@ struct CapturePlan {
     }
     constexpr std::array<uint8_t, 4> kColliderColor = {60, 220, 120, 255};
     constexpr std::array<uint8_t, 4> kHighlightColor = {255, 215, 50, 255};
+    RgbaOverlayCanvas canvas(rgba, width, height);
+
+    if (annotations.grid) {
+      const glm::vec3 center = desired.target;
+      const float span = desired.orthographic
+                             ? std::max(desired.ortho_size * 2.0f, 10.0f)
+                             : std::max(desired.distance * 1.2f, 10.0f);
+      float step = 1.0f;
+      while (span / step > 20.0f) step *= 2.0f;
+      const float base_x = std::floor(center.x / step) * step;
+      const float base_z = std::floor(center.z / step) * step;
+      const int half_lines =
+          std::clamp(static_cast<int>(std::ceil(span / step)), 4, 20);
+      const float extent = half_lines * step;
+      for (int i = -half_lines; i <= half_lines; i++) {
+        const float x = base_x + i * step;
+        const float z = base_z + i * step;
+        const OverlayColor col_x = (std::abs(x) < 1e-4f)
+                                       ? OverlayColor{80, 140, 240, 190}
+                                       : OverlayColor{140, 150, 165, 110};
+        const OverlayColor col_z = (std::abs(z) < 1e-4f)
+                                       ? OverlayColor{240, 90, 90, 190}
+                                       : OverlayColor{140, 150, 165, 110};
+        glm::vec2 a, b;
+        if (ProjectPoint(view_projection, width, height,
+                         {x, 0.0f, base_z - extent}, &a) &&
+            ProjectPoint(view_projection, width, height,
+                         {x, 0.0f, base_z + extent}, &b)) {
+          canvas.AddLine(a, b, col_x, 1.0f);
+        }
+        if (ProjectPoint(view_projection, width, height,
+                         {base_x - extent, 0.0f, z}, &a) &&
+            ProjectPoint(view_projection, width, height,
+                         {base_x + extent, 0.0f, z}, &b)) {
+          canvas.AddLine(a, b, col_z, 1.0f);
+        }
+      }
+    }
+
+    if (annotations.axes) {
+      const float axis_len = desired.orthographic
+                                 ? std::max(desired.ortho_size * 0.25f, 1.0f)
+                                 : std::max(desired.distance * 0.15f, 1.0f);
+      const glm::vec3 origin(0.0f);
+      struct AxisSpec {
+        glm::vec3 tip;
+        OverlayColor color;
+        const char* label;
+      };
+      const AxisSpec axes[3] = {
+          {{axis_len, 0.0f, 0.0f}, {245, 75, 75, 255}, "X"},
+          {{0.0f, axis_len, 0.0f}, {75, 235, 95, 255}, "Y"},
+          {{0.0f, 0.0f, axis_len}, {80, 145, 250, 255}, "Z"},
+      };
+      glm::vec2 p0;
+      if (ProjectPoint(view_projection, width, height, origin, &p0)) {
+        for (const AxisSpec& ax : axes) {
+          glm::vec2 p1;
+          if (ProjectPoint(view_projection, width, height, ax.tip, &p1)) {
+            canvas.AddLine(p0, p1, ax.color, 2.0f);
+            DrawLabelBadge(canvas, p1, ax.label, ax.color, {18, 20, 26, 215});
+          }
+        }
+      }
+    }
+
+    if (annotations.bounds) {
+      const OverlayColor kBoundsColor = {90, 210, 250, 220};
+      scene.GetMap().Visit([&](MapNode& node) {
+        if (node.IsRoot()) return;
+        const kEntityId entity = scene.GetEntityForNode(node.uid);
+        EditorScene::NodeWorldBounds bounds;
+        if (scene.GetNodeWorldBounds(entity, bounds)) {
+          DrawBoxOnCanvas(canvas, width, height, view_projection, bounds,
+                          kBoundsColor, 1.0f);
+        }
+      });
+    }
+
     if (colliders) {
       scene.GetMap().Visit([&](MapNode& node) {
         if (node.IsRoot()) return;
@@ -834,6 +1184,63 @@ struct CapturePlan {
       if (scene.GetNodeWorldBounds(entity, bounds)) {
         DrawBox(rgba, width, height, view_projection, bounds, kHighlightColor);
       }
+    }
+
+    int label_count = 0;
+    if (annotations.labels) {
+      struct PlacedRect {
+        float x0, y0, x1, y1;
+      };
+      std::vector<PlacedRect> placed;
+      scene.GetMap().Visit([&](MapNode& node) {
+        if (node.IsRoot() || label_count >= 48) return;
+        const kEntityId entity = scene.GetEntityForNode(node.uid);
+        glm::vec3 anchor_world(0.0f);
+        EditorScene::NodeWorldBounds bounds;
+        if (scene.GetNodeWorldBounds(entity, bounds)) {
+          anchor_world =
+              glm::vec3((bounds.world_min.x + bounds.world_max.x) * 0.5f,
+                        bounds.world_max.y,
+                        (bounds.world_min.z + bounds.world_max.z) * 0.5f);
+        } else if (auto* tr = scene.Objects().GetProperty<Transform>(entity)) {
+          anchor_world = tr->GetPosition();
+        } else {
+          return;
+        }
+        glm::vec2 px;
+        if (!ProjectPoint(view_projection, width, height, anchor_world, &px)) {
+          return;
+        }
+        if (px.x < 0.0f || px.x > width || px.y < 0.0f || px.y > height) {
+          return;
+        }
+        std::string text = node.name;
+        if (text.size() > 20) text = text.substr(0, 19) + ".";
+        const glm::vec2 sz = canvas.MeasureText(text);
+        const float w = sz.x + 8.0f;
+        const float h = sz.y + 6.0f;
+        // Shift upward if overlapping an earlier badge.
+        for (int tries = 0; tries < 6; tries++) {
+          const PlacedRect r{px.x - w * 0.5f, px.y - h - 2.0f, px.x + w * 0.5f,
+                             px.y - 2.0f};
+          bool hit = false;
+          for (const PlacedRect& prev : placed) {
+            if (r.x0 < prev.x1 && r.x1 > prev.x0 && r.y0 < prev.y1 &&
+                r.y1 > prev.y0) {
+              hit = true;
+              break;
+            }
+          }
+          if (!hit) {
+            placed.push_back(r);
+            break;
+          }
+          px.y -= (h + 2.0f);
+        }
+        DrawLabelBadge(canvas, px, text, {255, 255, 255, 255},
+                       {16, 18, 24, 210});
+        label_count++;
+      });
     }
 
     std::vector<uint8_t> png_bytes;
@@ -859,11 +1266,18 @@ struct CapturePlan {
              {"frame_id", frame_id},
              {"colliders", colliders},
              {"highlight_count", highlights.size()},
+             {"annotations",
+              {{"labels", annotations.labels},
+               {"bounds", annotations.bounds},
+               {"grid", annotations.grid},
+               {"axes", annotations.axes},
+               {"label_count", label_count}}},
              {"format", "png"},
              {"camera",
               {{"position", Vec3Json(scene.GetCameraPosition())},
                {"target", Vec3Json(scene.GetCameraTarget())},
-               {"fov", kFovDegrees}}}};
+               {"fov", kFovDegrees},
+               {"orthographic", desired.orthographic}}}};
     return ToolResult{true, out, {Png{std::move(png_bytes), "viewport.png"}}};
   }
 };
@@ -875,16 +1289,48 @@ bool ParsePreset(const json& args, CapturePlan* plan, std::string* error,
       args.contains("preset") && args["preset"].is_string()
           ? args["preset"].get<std::string>()
           : std::string("current");
-  if (preset != "current" && preset != "top_down" && preset != "isometric" &&
-      preset != "front" && preset != "player_pov") {
-    *error = "unknown capture_viewport preset \"" + preset +
-             "\": expected current, top_down, isometric, front or player_pov";
+  if (preset != "current" && preset != "top" && preset != "top_down" &&
+      preset != "isometric" && preset != "front" && preset != "player_pov") {
+    *error =
+        "unknown capture_viewport preset \"" + preset +
+        "\": expected current, top, top_down, isometric, front or player_pov";
     return false;
   }
   plan->preset = preset;
   EditorScene::ViewState desired = plan->saved;
+  if (preset != "current") {
+    desired.orthographic = false;
+  }
 
-  if (preset == "top_down") {
+  if (preset == "top") {
+    // Orthographic top-down plan view (looking straight down -Y).
+    desired.view_2d = false;
+    desired.orthographic = true;
+    desired.yaw = 0.0f;
+    desired.pitch = -89.9f;
+    glm::vec3 scene_min(std::numeric_limits<float>::max());
+    glm::vec3 scene_max(std::numeric_limits<float>::lowest());
+    bool any_bounds = false;
+    plan->scene.GetMap().Visit([&](MapNode& node) {
+      if (node.IsRoot()) return;
+      EditorScene::NodeWorldBounds b;
+      if (plan->scene.GetNodeWorldBounds(node, b)) {
+        scene_min = glm::min(scene_min, b.world_min);
+        scene_max = glm::max(scene_max, b.world_max);
+        any_bounds = true;
+      }
+    });
+    if (any_bounds) {
+      desired.target = (scene_min + scene_max) * 0.5f;
+      const glm::vec3 ext = (scene_max - scene_min) * 0.5f;
+      const float half_span = std::max({ext.x, ext.z, 1.0f});
+      desired.ortho_size = half_span * 1.25f;
+      desired.distance = std::max(ext.y + half_span * 2.0f, 20.0f);
+    } else {
+      desired.ortho_size = std::max(
+          desired.distance * std::tan(glm::radians(kFovDegrees) * 0.5f), 5.0f);
+    }
+  } else if (preset == "top_down") {
     // view_2d looks along -Z (an XY side view), not down. A near-vertical 3D
     // camera pitch is the real top-down view.
     desired.view_2d = false;
@@ -952,6 +1398,10 @@ bool ParsePreset(const json& args, CapturePlan* plan, std::string* error,
         glm::length(bounds.world_max - bounds.world_min) * 0.5f, 0.05f);
     if (desired.view_2d) {
       desired.target = glm::vec3(center.x, center.y, 0.0f);
+    } else if (desired.orthographic) {
+      desired.target = center;
+      desired.ortho_size = std::max(radius * 1.3f, 0.5f);
+      desired.distance = std::max(radius * 4.0f, 10.0f);
     } else {
       desired.target = center;
       desired.distance =
@@ -977,6 +1427,37 @@ bool ParsePreset(const json& args, CapturePlan* plan, std::string* error,
       return false;
     }
     plan->colliders = args["colliders"].get<bool>();
+  }
+  if (args.contains("annotations") && !args["annotations"].is_null()) {
+    const json& ann = args["annotations"];
+    if (!ann.is_object()) {
+      *error =
+          "\"annotations\" must be an object with boolean keys labels, bounds, "
+          "grid, axes";
+      return false;
+    }
+    auto parse_flag = [&](const char* key, bool* out_flag) -> bool {
+      if (!ann.contains(key) || ann[key].is_null()) return true;
+      if (!ann[key].is_boolean()) {
+        *error = std::string("\"annotations.") + key + "\" must be a boolean";
+        return false;
+      }
+      *out_flag = ann[key].get<bool>();
+      return true;
+    };
+    for (const auto& [k, _] : ann.items()) {
+      if (k != "labels" && k != "bounds" && k != "grid" && k != "axes") {
+        *error = "unknown annotations key \"" + k +
+                 "\": expected labels, bounds, grid or axes";
+        return false;
+      }
+    }
+    if (!parse_flag("labels", &plan->annotations.labels) ||
+        !parse_flag("bounds", &plan->annotations.bounds) ||
+        !parse_flag("grid", &plan->annotations.grid) ||
+        !parse_flag("axes", &plan->annotations.axes)) {
+      return false;
+    }
   }
   if (args.contains("offscreen") && !args["offscreen"].is_null()) {
     if (!args["offscreen"].is_boolean()) {

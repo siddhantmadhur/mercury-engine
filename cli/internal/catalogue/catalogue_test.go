@@ -13,8 +13,8 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 53 {
-		t.Fatalf("expected 53 tools, got %d", len(tools))
+	if len(tools) != 54 {
+		t.Fatalf("expected 54 tools, got %d", len(tools))
 	}
 
 	validGroups := make(map[Group]bool)
@@ -60,7 +60,7 @@ func TestModesAndTimeouts(t *testing.T) {
 		"find_nodes", "get_node", "read_console", "select_node",
 		"query_scene_spatial", "capture_viewport", "list_project_assets",
 		"inspect_asset", "validate_project", "play_status", "play_logs",
-		"get_agent_guides", "search_api", "preview_ui_document",
+		"get_agent_guides", "search_api", "search_examples", "preview_ui_document",
 		"render_asset_preview", "capture_editor_panel", "get_editor_flamegraph",
 		"get_crash_reports",
 	}
@@ -182,6 +182,7 @@ func TestApplySceneOperationsOpBranches(t *testing.T) {
 		"set_property":       {[]string{"node", "component", "field", "value"}, []string{"node", "component", "field", "value"}},
 		"add_component":      {[]string{"node", "type", "props"}, []string{"node", "type"}},
 		"remove_component":   {[]string{"node", "type"}, []string{"node", "type"}},
+		"place":              {[]string{"node", "on", "offset", "face", "align_to_surface", "avoid_overlap"}, []string{"node"}},
 	}
 
 	branches := schema.Defs["Operation"].OneOf

@@ -156,6 +156,8 @@ func NewRootCmd(app *App) *cobra.Command {
 		newNewCmd(app),
 		newEditorCmd(app),
 		newMCPCmd(app),
+		newTestCmd(app),
+		newExamplesCmd(app),
 		newProjectBuildCmd(app),
 		newBenchCmd(app),
 		newFlamegraphCmd(app),

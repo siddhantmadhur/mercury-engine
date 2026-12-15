@@ -12,10 +12,18 @@
 #ifndef MERCURY_EDITOR_RPC_TOOLS_SIMULATION_M6_H
 #define MERCURY_EDITOR_RPC_TOOLS_SIMULATION_M6_H
 
+#include <string>
+
 namespace Mercury::rpc {
 
 // Advances any pending test_gameplay or profile_simulation_frame job.
 void TickSimulationJobs();
+
+// Evaluates a single AssertionSpec JSON against a map of frame -> dump JSON.
+// Exposed so tests can verify parity against the Go evaluator in
+// cli/internal/gametest.
+std::string EvaluateGameplayAssertionJsonForTest(const std::string& spec_json,
+                                                 const std::string& dumps_json);
 
 }  // namespace Mercury::rpc
 

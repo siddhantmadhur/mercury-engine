@@ -29,6 +29,11 @@ glm::mat4 Camera::GetProjection(float width, float height) {
   // height, so fall back to 16:9 instead of dividing by zero.
   float aspect = height > 0.0f ? width / height : 16.0f / 9.0f;
 
+  if (orthographic_) {
+    const float half_h = std::max(ortho_size_, 0.01f);
+    const float half_w = half_h * aspect;
+    return glm::ortho(-half_w, half_w, -half_h, half_h, near_, far_);
+  }
   glm::mat4 proj = glm::perspective(glm::radians(fov_), aspect, near_, far_);
 
 #endif
@@ -66,6 +71,11 @@ glm::vec3 Camera::GetInterpolatedDirection(const Transform& t) const {
 }
 
 void Camera::SetFOV(float fov) { this->fov_ = fov; }
+
+void Camera::SetOrthographic(bool enabled, float half_height) {
+  orthographic_ = enabled;
+  ortho_size_ = std::max(half_height, 0.01f);
+}
 
 void Camera::SetClipPlanes(float near_plane, float far_plane) {
   near_ = std::max(near_plane, 1e-4f);

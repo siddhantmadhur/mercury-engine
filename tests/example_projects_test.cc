@@ -149,4 +149,35 @@ INSTANTIATE_TEST_SUITE_P(Examples, ExampleProjectTest,
                                            "monkey_ball", "breakout",
                                            "space_invaders"));
 
+#if defined(MERCURY_CLI_PATH)
+TEST(ExampleProjectsCliTest, MercuryTestRunsPongMTestAndWritesJUnit) {
+  const fs::path pong_dir = fs::path(MERCURY_SOURCE_DIR) / "examples" / "pong";
+  const fs::path pong_exe = ExampleExecutable("pong");
+  ASSERT_TRUE(fs::exists(pong_exe)) << "missing pong executable: " << pong_exe;
+  ASSERT_TRUE(fs::exists(MERCURY_CLI_PATH))
+      << "missing mercury CLI: " << MERCURY_CLI_PATH;
+
+  const fs::path junit_path =
+      Mercury::test::CacheDir() / "example_projects" / "pong_junit.xml";
+  std::error_code ec;
+  fs::remove(junit_path, ec);
+
+  os::Process proc;
+  std::string start_err;
+  const std::vector<std::string> args = {
+      MERCURY_CLI_PATH,  "test",    pong_dir.string(),   "--executable",
+      pong_exe.string(), "--junit", junit_path.string(),
+  };
+  const std::vector<std::string> env = {"MERCURY_DISABLE_SENTRY=1"};
+  ASSERT_TRUE(proc.Start(args, pong_dir, &start_err, env)) << start_err;
+  while (proc.IsRunning()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  std::string output;
+  for (const auto& line : proc.TakeOutput()) output += line + "\n";
+  EXPECT_EQ(proc.GetExitCode().value_or(-1), 0) << output;
+  EXPECT_TRUE(fs::is_regular_file(junit_path)) << output;
+}
+#endif
+
 }  // namespace

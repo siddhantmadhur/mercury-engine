@@ -154,6 +154,7 @@ struct SimJob {
   std::map<uint32_t, fs::path> capture_paths;
   std::vector<AssertionSpec> assertions;
   json validation_diagnostics = json::array();
+  std::string saved_as;
 
   // profile_simulation_frame fields
   fs::path bench_json_path;
@@ -474,21 +475,21 @@ void FinishSimJob(SimJob job, int exit_code,
         (exit_code == 0) && failed_count == 0 && load_errors.empty();
     CleanupSimFiles(job);
 
-    done(ToolResult{
-        true,
-        {{"passed", all_passed},
-         {"exit_code", exit_code},
-         {"map", job.map},
-         {"frames", job.frames},
-         {"total_assertions", job.assertions.size()},
-         {"failed_assertions", failed_count},
-         {"assertions", std::move(assertion_results)},
-         {"validation_diagnostics", std::move(job.validation_diagnostics)},
-         {"captures", std::move(captures_json)},
-         {"dumps", std::move(dumps_json)},
-         {"errors", std::move(load_errors)},
-         {"logs", TailLines(job.output, 50)}},
-        std::move(images)});
+    json out = {
+        {"passed", all_passed},
+        {"exit_code", exit_code},
+        {"map", job.map},
+        {"frames", job.frames},
+        {"total_assertions", job.assertions.size()},
+        {"failed_assertions", failed_count},
+        {"assertions", std::move(assertion_results)},
+        {"validation_diagnostics", std::move(job.validation_diagnostics)},
+        {"captures", std::move(captures_json)},
+        {"dumps", std::move(dumps_json)},
+        {"errors", std::move(load_errors)},
+        {"logs", TailLines(job.output, 50)}};
+    if (!job.saved_as.empty()) out["saved_as"] = job.saved_as;
+    done(ToolResult{true, std::move(out), std::move(images)});
     return;
   }
 
@@ -514,6 +515,118 @@ void FinishSimJob(SimJob job, int exit_code,
   profile_json["fixed_dt"] = job.fixed_dt;
   profile_json["exit_code"] = exit_code;
   done(ToolResult{true, std::move(profile_json), {}});
+}
+
+std::string EscapeTomlString(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 2);
+  out.push_back('"');
+  for (char c : s) {
+    switch (c) {
+      case '\\':
+        out += "\\\\";
+        break;
+      case '"':
+        out += "\\\"";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        out.push_back(c);
+        break;
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::string JsonToTomlValue(const json& v) {
+  if (v.is_boolean()) return v.get<bool>() ? "true" : "false";
+  if (v.is_number_integer()) return std::to_string(v.get<int64_t>());
+  if (v.is_number_unsigned()) return std::to_string(v.get<uint64_t>());
+  if (v.is_number_float()) return v.dump();
+  if (v.is_string()) return EscapeTomlString(v.get<std::string>());
+  if (v.is_array()) {
+    std::string out = "[";
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (i > 0) out += ", ";
+      out += JsonToTomlValue(v[i]);
+    }
+    out += "]";
+    return out;
+  }
+  return EscapeTomlString(v.dump());
+}
+
+bool WriteMTestFile(const fs::path& dest, const std::string& name,
+                    const std::string& map, uint32_t frames,
+                    const std::string& user_script,
+                    const std::set<uint32_t>& capture_frames,
+                    const std::vector<AssertionSpec>& assertions,
+                    std::string* error) {
+  std::error_code ec;
+  fs::create_directories(dest.parent_path(), ec);
+  if (ec) {
+    *error = std::format("failed to create directory {}: {}",
+                         dest.parent_path().string(), ec.message());
+    return false;
+  }
+  std::ostringstream toml;
+  toml << "[mtest]\n";
+  toml << "format = 2\n";
+  toml << "name = " << EscapeTomlString(name) << "\n";
+  toml << "map = " << EscapeTomlString(map) << "\n";
+  toml << "frames = " << frames << "\n";
+  if (!user_script.empty()) {
+    toml << "input_script = " << EscapeTomlString(user_script) << "\n";
+  }
+  if (!capture_frames.empty()) {
+    toml << "capture_at = [";
+    bool first = true;
+    for (uint32_t cf : capture_frames) {
+      if (!first) toml << ", ";
+      first = false;
+      toml << cf;
+    }
+    toml << "]\n";
+  }
+  for (const AssertionSpec& a : assertions) {
+    toml << "\n[[assertion]]\n";
+    toml << "at_frame = " << a.at_frame << "\n";
+    toml << "node = " << EscapeTomlString(a.node) << "\n";
+    if (!a.component.empty()) {
+      toml << "component = " << EscapeTomlString(a.component) << "\n";
+    }
+    if (!a.field.empty()) {
+      toml << "field = " << EscapeTomlString(a.field) << "\n";
+    }
+    toml << "op = " << EscapeTomlString(a.op) << "\n";
+    if (!a.expected.is_null()) {
+      toml << "value = " << JsonToTomlValue(a.expected) << "\n";
+    }
+    if (std::fabs(a.tolerance - 1e-3) > 1e-9) {
+      toml << "tolerance = " << a.tolerance << "\n";
+    }
+  }
+
+  std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    *error = std::format("failed to write {}", dest.string());
+    return false;
+  }
+  out << toml.str();
+  if (!out.good()) {
+    *error = std::format("failed to flush {}", dest.string());
+    return false;
+  }
+  return true;
 }
 
 // ====================================================== test_gameplay =======
@@ -652,6 +765,37 @@ void TestGameplayTool(EditorScene& scene, const json& args, ToolDone done) {
       script << '\n';
     }
   }
+  const std::string user_input_script = script.str();
+
+  // Optional save_as: write a reusable .mtest file in the project.
+  std::string saved_as;
+  if (args.contains("save_as") && !args["save_as"].is_null()) {
+    if (!args["save_as"].is_string() ||
+        args["save_as"].get<std::string>().empty()) {
+      done(Error("\"save_as\" must be a non-empty res://...mtest path"));
+      return;
+    }
+    saved_as = args["save_as"].get<std::string>();
+    if (!saved_as.starts_with("res://") || !saved_as.ends_with(".mtest")) {
+      done(Error(
+          "\"save_as\" must start with \"res://\" and end with \".mtest\""));
+      return;
+    }
+    const std::string rel_str = saved_as.substr(6);
+    if (rel_str.empty() || rel_str.find("..") != std::string::npos ||
+        rel_str[0] == '/' || rel_str[0] == '\\') {
+      done(Error("\"save_as\" must stay inside the project root"));
+      return;
+    }
+    const fs::path dest = project->GetRoot() / fs::path(rel_str);
+    std::string write_err;
+    if (!WriteMTestFile(dest, dest.stem().string(), map, frames,
+                        user_input_script, capture_frames, assertions,
+                        &write_err)) {
+      done(Error(write_err));
+      return;
+    }
+  }
 
   // Check trust for C++ projects.
   fs::path exe;
@@ -692,6 +836,7 @@ void TestGameplayTool(EditorScene& scene, const json& args, ToolDone done) {
   job->frames = frames;
   job->assertions = std::move(assertions);
   job->validation_diagnostics = std::move(validation_diags);
+  job->saved_as = std::move(saved_as);
   job->started_at = std::chrono::steady_clock::now();
 
   for (uint32_t f : dump_frames) {
@@ -1249,6 +1394,29 @@ void TickSimulationJobs() {
     StopPollTimerDeferred();
     FinishSimJob(std::move(*job), exit_code, {});
   }
+}
+
+std::string EvaluateGameplayAssertionJsonForTest(
+    const std::string& spec_json, const std::string& dumps_json) {
+  const json sj = json::parse(spec_json);
+  const json dj = json::parse(dumps_json);
+  AssertionSpec spec;
+  spec.at_frame = sj.value("at_frame", 0u);
+  spec.node = sj.value("node", std::string());
+  spec.component = sj.value("component", std::string());
+  spec.field = sj.value("field", std::string());
+  spec.op = sj.value("op", std::string());
+  if (sj.contains("value")) spec.expected = sj["value"];
+  if (sj.contains("tolerance") && sj["tolerance"].is_number()) {
+    spec.tolerance = sj["tolerance"].get<double>();
+  }
+  std::map<uint32_t, json> dumps;
+  if (dj.is_object()) {
+    for (const auto& [k, v] : dj.items()) {
+      dumps[static_cast<uint32_t>(std::stoul(k))] = v;
+    }
+  }
+  return EvaluateAssertion(spec, dumps).dump();
 }
 
 MERCURY_RPC_TOOL_ASYNC("test_gameplay", kExec, &TestGameplayTool);

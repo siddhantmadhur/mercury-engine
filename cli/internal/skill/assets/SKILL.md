@@ -20,10 +20,13 @@ mercury doctor --json
 mercury mcp configure claude-code [--dry-run] [--tools=full|search]
 mercury mcp [--tools=full|search] [--tool-groups=scene,assets] [--max-call-secs=50]
 
-# Create, open, build, package, benchmark
+# Create, open, build, test, package, search examples, benchmark
 mercury new MyGame [--2d|--3d] [--dir <path>]
 mercury editor MyGame/my_game.mproj -d
 mercury build ./MyGame [--config debug|release]
+mercury test ./MyGame [--filter ...] [--junit out.xml] [--json]
+mercury examples search "CharacterController jump" [--json]
+mercury examples show <id>
 mercury editor package --target macos --zip
 mercury editor package --target web
 mercury bench ./MyGame
@@ -46,6 +49,7 @@ Always pass `--json` (and `--non-interactive`) when automating. If multiple edit
 | All project files grouped by kind (`maps`, `scripts`, `assets`, ...) | `mercury editor project structure --json` |
 | Every built-in + custom C++ component & asset type | `mercury editor schema --json` / `mercury editor schema <Type> --json` |
 | Search or fetch C++ SDK header signatures & doc comments | `mercury editor api search <query>` / `mercury editor api get <Symbol>` |
+| Search official example C++ & asset snippets (works offline) | `mercury examples search <query> --json` / `mercury examples show <id>` (or `search_examples` / `mercury://examples/{id}`) |
 | List or inspect project assets (`res://...`) | `mercury editor assets list --glob '...' --json` / `mercury editor assets inspect <res>` |
 | Find or inspect scene nodes & components | `mercury editor scene find --name '...' --json` / `mercury editor scene get '<path>' --json` |
 | Query edit-mode spatial bounds / overlaps | `mercury editor spatial --help` |
@@ -65,7 +69,7 @@ Always pass `--json` (and `--non-interactive`) when automating. If multiple edit
 5. **Scaffold & compile C++:** `mercury editor script new <Name> --kind cpp_behaviour|cpp_system|cpp_editor_system --build` and `mercury editor build --json`. Note: no hot reload for game code (Play restarts the game). For calls that may exceed client timeouts (builds, packaging, gameplay tests), pass `--background` and poll with `mercury editor jobs wait <id>`.
 6. **Checkpoints & activity:** on Git-backed projects, snapshot before large edits with `mercury editor checkpoint create` (non-destructive `refs/mercury/checkpoints/<n>`). Calls are logged in `.mercury/agent-activity.jsonl` and the editor's **Agent Activity** panel under `--client` / `MERCURY_CLIENT`.
 7. **Validate every file:** `mercury editor validate --json` — fix all reported errors.
-8. **Test & visually verify:** For interactive LLM exploration and fine gameplay control, use `mercury editor play start --paused` → `mercury editor play step --duration 0.25 --input "press w" --node Player -o frame.png` (or `play pause` / `play resume` / `play control` JSONL loop); or live `play start --save` → `play status` / `play input` / `play dump` / `play capture` / `play record` / `play stop`, or headless `mercury editor play inspect --frames 60 --json`, plus `mercury editor capture -o shot.png` (use `--detail medium|high|max` only when reading small text).
+8. **Test & visually verify:** For interactive LLM exploration and fine gameplay control, use `mercury editor play start --paused` → `mercury editor play step --duration 0.25 --input "press w" --node Player -o frame.png` (or `play pause` / `play resume` / `play control` JSONL loop); or live `play start --save` → `play status` / `play input` / `play dump` / `play capture` / `play record` / `play stop`, or headless `mercury editor play inspect --frames 60 --json`. Persist reusable gameplay tests via `test_gameplay` (`save_as: "res://Tests/x.mtest"`) and run them headlessly in CI with `mercury test [project] --junit out.xml`. Visually verify scenes with `mercury editor capture --preset top --labels --bounds --grid --axes -o shot.png` (use `--detail medium|high|max` only when reading small text), and position nodes cleanly with the `place` scene op (`on: "ground"|<node>`, `face`, `align_to_surface`, `avoid_overlap`).
 9. **Save the map:** `mercury editor scene save` (edits stay unsaved until saved; confirms `verified: true` on disk).
 
 ## Deep References

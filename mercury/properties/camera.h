@@ -30,6 +30,9 @@ class Camera {
 
   void SetFOV(float);
   float GetFOV() const { return fov_; }
+  void SetOrthographic(bool enabled, float half_height = 10.0f);
+  bool IsOrthographic() const { return orthographic_; }
+  float GetOrthoSize() const { return ortho_size_; }
   void SetClipPlanes(float near_plane, float far_plane);
 
   // Off (the default, used by the hand-written examples): pitch and yaw
@@ -50,6 +53,8 @@ class Camera {
   float zoom_ = 1.0f;
   float near_ = 0.1f;
   float far_ = 1000.0f;
+  bool orthographic_ = false;
+  float ortho_size_ = 10.0f;
   bool use_object_rotation_ = false;
 };
 }  // namespace Mercury

@@ -96,13 +96,16 @@ TEST(RpcToolsGuidesTest, ListsEveryResourceAndTheAssetTemplate) {
         << uri;
   }
 
-  ASSERT_EQ(result.result["templates"].size(), 2u);
+  ASSERT_EQ(result.result["templates"].size(), 3u);
   EXPECT_EQ(result.result["templates"][0]["uriTemplate"],
             "mercury://asset/{+path}");
   EXPECT_TRUE(result.result["templates"][0]["name"].is_string());
   EXPECT_EQ(result.result["templates"][0]["mimeType"], "application/json");
   EXPECT_EQ(result.result["templates"][1]["uriTemplate"],
             "mercury://api/{symbol}");
+  EXPECT_EQ(result.result["templates"][2]["uriTemplate"],
+            "mercury://examples/{id}");
+  EXPECT_EQ(result.result["templates"][2]["mimeType"], "text/plain");
 }
 
 TEST(RpcToolsGuidesTest, EveryListedResourceReads) {
@@ -619,4 +622,38 @@ TEST(RpcToolsGuidesTest, WorkflowNamesRegisteredTools) {
     if (token.starts_with("mercury ")) continue;
     EXPECT_NE(rpc::ToolRegistry::Instance().Find(token), nullptr) << token;
   }
+}
+
+TEST(RpcToolsGuidesTest, SearchExamplesToolAndResourceRead) {
+  RpcToolFixture fixture;
+  const ToolResult list = fixture.CallTool("__resources/list");
+  ASSERT_TRUE(list.ok);
+  bool found_template = false;
+  for (const auto& tpl : list.result["templates"]) {
+    if (tpl.value("uriTemplate", "") == "mercury://examples/{id}") {
+      found_template = true;
+    }
+  }
+  EXPECT_TRUE(found_template);
+
+  const ToolResult search = fixture.CallTool(
+      "search_examples",
+      json{{"query", "CharacterController jump"}, {"limit", 5}});
+  ASSERT_TRUE(search.ok) << search.result.dump();
+  EXPECT_GT(search.result["indexed"].get<size_t>(), 20u);
+  ASSERT_GE(search.result["results"].size(), 1u);
+  const std::string top_example =
+      search.result["results"][0]["example"].get<std::string>();
+  EXPECT_TRUE(top_example == "roll_a_ball" || top_example == "monkey_ball")
+      << search.result.dump();
+  const std::string uri = search.result["results"][0]["uri"].get<std::string>();
+  EXPECT_TRUE(uri.starts_with("mercury://examples/"));
+
+  const ToolResult read =
+      fixture.CallTool("__resources/read", json{{"uri", uri}});
+  ASSERT_TRUE(read.ok) << read.result.dump();
+  const std::string text =
+      read.result["contents"][0]["text"].get<std::string>();
+  EXPECT_FALSE(text.empty());
+  EXPECT_NE(text.find("jump"), std::string::npos);
 }

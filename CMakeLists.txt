@@ -479,6 +479,11 @@ if (MERCURY_BUILD_EDITOR)
             "${CMAKE_CURRENT_SOURCE_DIR}/editor")
     target_link_libraries(mercury_rpc_tools PRIVATE
             mercury_editor_core nlohmann_json::nlohmann_json)
+    if (TARGET mercury_examples_index)
+        add_dependencies(mercury_rpc_tools mercury_examples_index)
+        target_compile_definitions(mercury_rpc_tools PRIVATE
+                MERCURY_EXAMPLES_INDEX_PATH="${MERCURY_EXAMPLES_INDEX_FILE}")
+    endif ()
     if (MERCURY_ENABLE_COVERAGE)
         target_compile_options(mercury_rpc_tools PRIVATE
                 -fprofile-instr-generate -fcoverage-mapping)
@@ -667,6 +672,11 @@ if (MERCURY_BUILD_TESTS)
                 breakout
                 space_invaders
                 monkey_ball)
+    endif ()
+    if (TARGET mercury_cli)
+        target_compile_definitions(example_projects_test PRIVATE
+                MERCURY_CLI_PATH="${MERCURY_CLI_EXECUTABLE}")
+        add_dependencies(example_projects_test mercury_cli)
     endif ()
 
     mercury_add_test(filament_smoke_test CUSTOM_DISCOVER
@@ -1024,6 +1034,10 @@ install(FILES
         DESTINATION sdk/cmake COMPONENT sdk)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryGameSdk.cmake"
         DESTINATION sdk/cmake RENAME MercuryGame.cmake COMPONENT sdk)
+if (TARGET mercury_examples_index)
+    install(FILES "${MERCURY_EXAMPLES_INDEX_FILE}"
+            DESTINATION sdk/share COMPONENT sdk)
+endif ()
 
 # A development editor configures and builds each project's own tree the same
 # way a packaged one does. Generate the package that points at this build tree

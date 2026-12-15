@@ -135,6 +135,8 @@ class EditorScene : public MapScene {
    */
   struct ViewState {
     bool view_2d = true;
+    bool orthographic = false;
+    float ortho_size = 10.0f;
     glm::vec3 target = glm::vec3(0.0f);
     float distance = 120.0f;
     float yaw = 35.0f;
@@ -599,6 +601,8 @@ class EditorScene : public MapScene {
   float camera_distance_ = 120.0f;
   float camera_yaw_ = 35.0f;
   float camera_pitch_ = -25.0f;
+  bool camera_orthographic_ = false;
+  float camera_ortho_size_ = 10.0f;
   glm::vec2 scene_size_ = {1.0f, 1.0f};
   Drag drag_ = Drag::kNone;
   int drag_axis_ = 0;

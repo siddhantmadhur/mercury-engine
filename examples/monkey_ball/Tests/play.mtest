@@ -1,0 +1,28 @@
+[mtest]
+format = 2
+name = "monkey_ball_play"
+map = "res://Content/Maps/main.mmap"
+frames = 240
+input_script = """
+20 press w
+180 tap space
+220 release w
+"""
+
+[[assertion]]
+at_frame = 240
+node = "Player"
+op = "exists"
+
+[[assertion]]
+at_frame = 240
+node = "GoalTrigger"
+op = "exists"
+
+[[assertion]]
+at_frame = 240
+node = "Player"
+component = "Transform"
+field = "position.z"
+op = "ne"
+value = 0.0

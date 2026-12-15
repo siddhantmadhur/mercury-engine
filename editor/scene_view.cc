@@ -206,6 +206,8 @@ glm::vec3 EditorScene::CameraPosition() const {
 EditorScene::ViewState EditorScene::GetViewState() const {
   ViewState state;
   state.view_2d = view_2d_;
+  state.orthographic = camera_orthographic_;
+  state.ortho_size = camera_ortho_size_;
   state.target = camera_target_;
   state.distance = camera_distance_;
   state.yaw = camera_yaw_;
@@ -216,6 +218,8 @@ EditorScene::ViewState EditorScene::GetViewState() const {
 
 void EditorScene::SetViewState(const ViewState& state) {
   view_2d_ = state.view_2d;
+  camera_orthographic_ = state.orthographic;
+  camera_ortho_size_ = std::max(state.ortho_size, 0.01f);
   camera_target_ = state.target;
   camera_distance_ = std::max(state.distance, 0.01f);
   camera_yaw_ = state.yaw;
@@ -236,6 +240,7 @@ void EditorScene::UpdateEditorCamera() {
   if (!transform || !camera) return;
   camera->SetUseObjectRotation(true);
   camera->SetFOV(kEditorFov);
+  camera->SetOrthographic(camera_orthographic_, camera_ortho_size_);
   camera->SetClipPlanes(std::clamp(camera_distance_ * 0.002f, 0.01f, 1.0f),
                         std::max(2000.0f, camera_distance_ * 20.0f));
   transform->SetPosition(CameraPosition());

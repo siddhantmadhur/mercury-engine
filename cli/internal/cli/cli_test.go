@@ -1230,6 +1230,30 @@ func TestCLIMCPConfigureCommand(t *testing.T) {
 	}
 }
 
+func TestCLIExamplesSearchAndShow(t *testing.T) {
+	out, _, err := runCLI(t, "", "examples", "search", "CharacterController jump", "--json")
+	if err != nil {
+		t.Fatalf("examples search failed: out=%q err=%v", out, err)
+	}
+	var payload struct {
+		Count int `json:"count"`
+		Hits  []struct {
+			ID      string `json:"id"`
+			Example string `json:"example"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("unmarshal examples search output: %v\n%s", err, out)
+	}
+	if payload.Count == 0 || len(payload.Hits) == 0 {
+		t.Fatalf("expected hits, got %+v", payload)
+	}
+	showOut, _, err := runCLI(t, "", "examples", "show", payload.Hits[0].ID)
+	if err != nil || !strings.Contains(showOut, payload.Hits[0].ID) {
+		t.Fatalf("examples show failed: out=%q err=%v", showOut, err)
+	}
+}
+
 type mockFuncHost struct {
 	fn func(tool, args string, replyCh chan<- rpcserver.Reply)
 }
