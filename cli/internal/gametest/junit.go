@@ -13,11 +13,11 @@ import (
 )
 
 type junitTestSuites struct {
-	XMLName xml.Name         `xml:"testsuites"`
-	Tests   int              `xml:"tests,attr"`
-	Failures int             `xml:"failures,attr"`
-	Time    string           `xml:"time,attr"`
-	Suites  []junitTestSuite `xml:"testsuite"`
+	XMLName  xml.Name         `xml:"testsuites"`
+	Tests    int              `xml:"tests,attr"`
+	Failures int              `xml:"failures,attr"`
+	Time     string           `xml:"time,attr"`
+	Suites   []junitTestSuite `xml:"testsuite"`
 }
 
 type junitTestSuite struct {

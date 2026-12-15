@@ -22,11 +22,11 @@ import (
 )
 
 type fakeRPCHost struct {
-	mu          sync.Mutex
-	lastClient  string
-	lastTool    string
-	lastArgs    string
-	handler     func(ctx context.Context, tool, args string, replyCh chan<- rpcserver.Reply)
+	mu         sync.Mutex
+	lastClient string
+	lastTool   string
+	lastArgs   string
+	handler    func(ctx context.Context, tool, args string, replyCh chan<- rpcserver.Reply)
 }
 
 func (f *fakeRPCHost) Invoke(tool, args string, replyCh chan<- rpcserver.Reply) {

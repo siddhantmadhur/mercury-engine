@@ -29,7 +29,7 @@ func TestBatchPipelineSubstitutionAndImages(t *testing.T) {
 			switch tool {
 			case "apply_scene_operations":
 				replyCh <- Reply{
-					OK: true,
+					OK:         true,
 					ResultJSON: `{"applied":1,"nodes":[{"uid":4242,"name":"Crate","position":[1,2,3]}],"deleted":[]}`,
 				}
 			case "capture_viewport":
