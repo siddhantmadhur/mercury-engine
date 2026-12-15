@@ -94,7 +94,9 @@ func (a *App) pickReleaseVersion(
 	for _, r := range releases {
 		norm := update.NormalizeTag(r.Tag)
 		var meta []string
-		if r.Prerelease {
+		if update.IsNightlyTag(r.Tag) {
+			meta = append(meta, "nightly")
+		} else if r.Prerelease {
 			meta = append(meta, "rc/prerelease")
 		} else {
 			meta = append(meta, "stable")
@@ -157,7 +159,9 @@ func writeReleasesTable(w io.Writer, releases []update.Release, installed map[st
 	}
 	for _, r := range releases {
 		ch := "stable"
-		if r.Prerelease {
+		if update.IsNightlyTag(r.Tag) {
+			ch = "nightly"
+		} else if r.Prerelease {
 			ch = "rc"
 		}
 		date := shortDate(r.PublishedAt)

@@ -256,7 +256,8 @@ void EditorSettings::Load() {
   if (auto updates = document.Find("updates")) {
     auto_check_updates = updates->properties.GetBool("auto_check", true);
     const std::string ch = updates->properties.GetString("channel", "stable");
-    update_channel = (ch == "rc") ? "rc" : "stable";
+    update_channel =
+        (ch == "rc" || ch == "nightly") ? ch : std::string("stable");
     update_check_interval_hours = static_cast<int>(std::clamp<int64_t>(
         updates->properties.GetInt("interval_hours", 4), 1, 168));
   }
@@ -448,8 +449,9 @@ bool EditorSettings::Save() const {
   vcs.Set("backend", vcs_backend);
   auto& updates = document.Add("updates").properties;
   updates.Set("auto_check", auto_check_updates);
-  updates.Set("channel", update_channel == "rc" ? std::string("rc")
-                                                : std::string("stable"));
+  updates.Set("channel", (update_channel == "rc" || update_channel == "nightly")
+                             ? update_channel
+                             : std::string("stable"));
   updates.Set("interval_hours", static_cast<int64_t>(std::clamp(
                                     update_check_interval_hours, 1, 168)));
   for (const auto& grant : rpc_client_grants) {

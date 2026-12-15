@@ -366,7 +366,7 @@ Examples:
 	installCmd.Flags().StringVar(&fromBuild, "from-build", "", "Install SDK from a configured CMake build directory")
 	installCmd.Flags().StringVar(&fromArchive, "from-archive", "", "Install SDK from a local archive or http(s) URL")
 	installCmd.Flags().StringVar(&ver, "version", "", "SDK version label or GitLab release tag to download (use 'latest' for newest)")
-	installCmd.Flags().StringVar(&channel, "channel", "", "Release channel when selecting latest: stable or rc")
+	installCmd.Flags().StringVar(&channel, "channel", "", "Release channel when selecting latest: stable, rc, or nightly")
 	installCmd.Flags().StringVar(&sha256Hex, "sha256", "", "Expected SHA-256 hex digest for --from-archive")
 	installCmd.Flags().StringVar(&prefix, "prefix", "", "Custom destination directory instead of the SDK store")
 	installCmd.Flags().BoolVar(&strip, "strip", false, "Strip debug symbols from static archives (--from-build)")
@@ -403,7 +403,7 @@ Examples:
 			return writeReleasesTable(app.Stdout, releases, installed, activeVer)
 		},
 	}
-	versionsCmd.Flags().StringVar(&listRemoteChannel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, or rc")
+	versionsCmd.Flags().StringVar(&listRemoteChannel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, rc, or nightly")
 	versionsCmd.Flags().StringVar(&listRemoteSource, "source", "gitlab", "Release feed source: gitlab (default, RSS), github, or custom RSS/manifest URL")
 	cmd.AddCommand(versionsCmd)
 
@@ -857,7 +857,7 @@ package, and install Mercury directly from local sources.`,
 	}
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "Check for updates without downloading or installing")
 	cmd.Flags().StringVar(&ver, "version", "", "Specific release tag or local dev version label to install")
-	cmd.Flags().StringVar(&channel, "channel", "", "Release channel: stable (default) or rc")
+	cmd.Flags().StringVar(&channel, "channel", "", "Release channel: stable (default), rc, or nightly")
 	cmd.Flags().StringVar(&component, "component", "all", "Component to update: all, cli, editor, or sdk")
 	cmd.Flags().StringVar(&source, "source", "gitlab", "Release source: gitlab (default), github, or custom manifest URL")
 	cmd.Flags().StringVar(&appDir, "app-dir", "", "Target installation directory (or .app path on macOS) for Mercury Editor")
@@ -961,7 +961,7 @@ func newVersionsSubcmd(app *App, use string, aliases []string) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&channel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, or rc")
+	cmd.Flags().StringVar(&channel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, rc, or nightly")
 	cmd.Flags().StringVar(&source, "source", "gitlab", "Release feed source: gitlab (default, RSS), github, or custom RSS/manifest URL")
 	cmd.Flags().BoolVar(&showNotes, "notes", false, "Print full release notes for each version")
 	return cmd

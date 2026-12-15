@@ -219,6 +219,18 @@ TEST(EditorSettingsTest, PersistsUpdaterSettingsAndReadsCachedState) {
   EXPECT_EQ(loaded.update_channel, "rc");
   EXPECT_EQ(loaded.update_check_interval_hours, 12);
 
+  saved.update_channel = "nightly";
+  ASSERT_TRUE(saved.Save());
+  EditorSettings loaded_nightly;
+  loaded_nightly.Load();
+  EXPECT_EQ(loaded_nightly.update_channel, "nightly");
+
+  saved.update_channel = "unknown";
+  ASSERT_TRUE(saved.Save());
+  EditorSettings loaded_invalid;
+  loaded_invalid.Load();
+  EXPECT_EQ(loaded_invalid.update_channel, "stable");
+
   // Write a mock CLI updater state.json and verify LoadState + ShouldAutoCheck.
   const fs::path state_path = EditorUpdater::DefaultStatePath();
   fs::create_directories(state_path.parent_path());

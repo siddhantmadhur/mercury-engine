@@ -247,10 +247,19 @@ func ListVersions(source, channel string) ([]Release, string, error) {
 	}
 
 	ch := strings.ToLower(strings.TrimSpace(channel))
-	if ch == ChannelStable {
+	switch ch {
+	case ChannelStable:
 		filtered := make([]Release, 0, len(releases))
 		for _, r := range releases {
 			if !r.Prerelease && !isPrereleaseTag(r.Tag) {
+				filtered = append(filtered, r)
+			}
+		}
+		releases = filtered
+	case ChannelRC:
+		filtered := make([]Release, 0, len(releases))
+		for _, r := range releases {
+			if !isNightlyTag(r.Tag) {
 				filtered = append(filtered, r)
 			}
 		}

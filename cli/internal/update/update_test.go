@@ -567,3 +567,81 @@ func TestFirstSummaryLineRuneTruncation(t *testing.T) {
 		t.Fatalf("unexpected non-truncated summary: %q", exact)
 	}
 }
+
+func TestNightlyChannelSelectionAndExclusion(t *testing.T) {
+	if got := NormalizeChannel("nightly"); got != ChannelNightly {
+		t.Fatalf("NormalizeChannel(nightly) = %q, want %q", got, ChannelNightly)
+	}
+	if !IsNightlyTag("1.0.6-nightly.20261215") || !isPrereleaseTag("1.0.6-nightly.20261215") {
+		t.Fatal("expected 1.0.6-nightly.20261215 to be detected as both nightly and prerelease")
+	}
+
+	// Nightly sorts above previous stable, from night to night, and below newer stable patch.
+	if !needsUpdate("1.0.5", "1.0.6-nightly.20261214") {
+		t.Fatal("expected 1.0.5 -> 1.0.6-nightly.20261214 to need update")
+	}
+	if !needsUpdate("1.0.6-nightly.20261214", "1.0.6-nightly.20261215") {
+		t.Fatal("expected 1.0.6-nightly.20261214 -> 1.0.6-nightly.20261215 to need update")
+	}
+	if !needsUpdate("1.0.6-nightly.20261215", "1.0.6") {
+		t.Fatal("expected 1.0.6-nightly.20261215 -> 1.0.6 stable patch to need update")
+	}
+	if needsUpdate("1.0.6", "1.0.6-nightly.20261215") {
+		t.Fatal("expected 1.0.6 stable NOT to downgrade to 1.0.6-nightly.20261215")
+	}
+
+	// Serve a manifest containing stable, rc, and nightly releases (newest nightly first).
+	var releases []Release
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(releases)
+	}))
+	defer srv.Close()
+
+	// Case 1: 1.0.5 stable, 1.0.6-rc.1 rc, 1.0.6-nightly.20261215 & 1.0.7-nightly.20261216.
+	releases = []Release{
+		{Tag: "1.0.7-nightly.20261216", Prerelease: true},
+		{Tag: "1.0.6-nightly.20261215", Prerelease: true},
+		{Tag: "1.0.6-rc.1", Prerelease: true},
+		{Tag: "1.0.5", Prerelease: false},
+	}
+
+	gotStable, _, err := FetchReleaseForChannel(srv.URL, "", ChannelStable)
+	if err != nil || gotStable.Tag != "1.0.5" {
+		t.Fatalf("stable channel got %+v err=%v, want 1.0.5", gotStable, err)
+	}
+	gotRC, _, err := FetchReleaseForChannel(srv.URL, "", ChannelRC)
+	if err != nil || gotRC.Tag != "1.0.6-rc.1" {
+		t.Fatalf("rc channel got %+v err=%v, want 1.0.6-rc.1 (must exclude nightlies)", gotRC, err)
+	}
+	gotNightly, _, err := FetchReleaseForChannel(srv.URL, "", ChannelNightly)
+	if err != nil || gotNightly.Tag != "1.0.7-nightly.20261216" {
+		t.Fatalf("nightly channel got %+v err=%v, want 1.0.7-nightly.20261216", gotNightly, err)
+	}
+
+	// ListVersions excludes nightlies from both stable and rc channels.
+	rcList, _, err := ListVersions(srv.URL, ChannelRC)
+	if err != nil || len(rcList) != 2 {
+		t.Fatalf("ListVersions rc got %+v err=%v, want 2 non-nightly entries", rcList, err)
+	}
+	for _, r := range rcList {
+		if IsNightlyTag(r.Tag) {
+			t.Fatalf("ListVersions rc leaked nightly tag %q", r.Tag)
+		}
+	}
+	stableList, _, err := ListVersions(srv.URL, ChannelStable)
+	if err != nil || len(stableList) != 1 || stableList[0].Tag != "1.0.5" {
+		t.Fatalf("ListVersions stable got %+v err=%v, want [1.0.5]", stableList, err)
+	}
+
+	// Case 2: Newer stable patch 1.0.6 published alongside 1.0.6-nightly.20261215 ->
+	// nightly users get the newer stable patch 1.0.6.
+	releases = []Release{
+		{Tag: "1.0.6-nightly.20261215", Prerelease: true},
+		{Tag: "1.0.6", Prerelease: false},
+		{Tag: "1.0.5", Prerelease: false},
+	}
+	gotNightly, _, err = FetchReleaseForChannel(srv.URL, "", ChannelNightly)
+	if err != nil || gotNightly.Tag != "1.0.6" {
+		t.Fatalf("nightly channel with newer stable got %+v err=%v, want 1.0.6", gotNightly, err)
+	}
+}

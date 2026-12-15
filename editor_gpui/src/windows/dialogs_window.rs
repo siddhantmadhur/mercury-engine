@@ -636,7 +636,8 @@ impl Render for PreferencesView {
                             pill_choice(
                                 "ch-stable",
                                 "Stable",
-                                self.data.update_channel != "rc",
+                                self.data.update_channel != "rc"
+                                    && self.data.update_channel != "nightly",
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.data.update_channel = "stable".into();
@@ -644,11 +645,26 @@ impl Render for PreferencesView {
                             })),
                         )
                         .child(
-                            pill_choice("ch-rc", "Release Candidate (rc)", self.data.update_channel == "rc")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.data.update_channel = "rc".into();
-                                    cx.notify();
-                                })),
+                            pill_choice(
+                                "ch-rc",
+                                "Release Candidate (rc)",
+                                self.data.update_channel == "rc",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.data.update_channel = "rc".into();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            pill_choice(
+                                "ch-nightly",
+                                "Nightly",
+                                self.data.update_channel == "nightly",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.data.update_channel = "nightly".into();
+                                cx.notify();
+                            })),
                         ),
                 ))
                 .child(form_row(

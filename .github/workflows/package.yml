@@ -12,6 +12,11 @@ on:
         required: false
         default: "macos-dist"
         type: string
+      ref:
+        description: "Optional git ref/SHA to check out (defaults to triggering ref)"
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -45,6 +50,7 @@ jobs:
       - name: Checkout (shallow submodules)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           submodules: recursive
           fetch-depth: 1
 
@@ -60,7 +66,7 @@ jobs:
       - name: Build and package macOS artifacts (clean, no cache)
         env:
           MERCURY_RELEASE_TAG: ${{ inputs.tag }}
-        run: bash scripts/package_macos.sh --no-cache "${MERCURY_RELEASE_TAG}" dist
+        run: bash scripts/package_macos.sh --no-cache --output dist "${MERCURY_RELEASE_TAG}"
 
       - name: Upload macOS dist artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
