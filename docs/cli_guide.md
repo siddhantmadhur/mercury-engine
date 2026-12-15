@@ -14,24 +14,24 @@ Install `mercury` on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
-The script fetches the latest release from GitLab, verifies its SHA-256 digest against
+The script fetches the latest release from GitHub Releases, verifies its SHA-256 digest against
 `SHA256SUMS`, and installs `mercury` into `~/.local/bin` without requiring `sudo` (automatically
 updating your shell profile if needed). Pin a version or override the install directory:
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0.6
 curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 ```
 
 Prebuilt binaries are also published on
-[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest). After
+[Latest Releases](https://github.com/siddhantmadhur/mercury-engine/releases/latest). After
 installing the CLI, install the prebuilt Editor and SDK with `mercury update` (you do not need to
 clone or build the engine from source):
 
 ```sh
-mercury update                 # install or update CLI, Editor, and SDK from GitLab Releases
+mercury update                 # install or update CLI, Editor, and SDK from GitHub Releases
 mercury update --check         # check for updates without modifying files
-mercury versions               # list published releases from the GitLab feed
+mercury versions               # list published releases from GitHub
 mercury doctor                 # verify required build tools and SDKs are present
 ```
 
@@ -98,7 +98,7 @@ multiple editor windows are open, select one with `--project <name>`.
 
 Mercury lets you bring your own coding agent (Claude Code, Codex, Cursor, Claude Desktop, Gemini
 CLI, Antigravity, VS Code) via **MCP** (`mercury mcp`), the **CLI** (`mercury editor ...`), and the
-[Agent Handoff Guide](https://git.smadhur.dev/mercury/mercury/-/blob/main/HANDOFF.md).
+[Agent Handoff Guide](https://github.com/siddhantmadhur/mercury-engine/blob/main/HANDOFF.md).
 
 Register Mercury's stdio MCP server in your client, or install the bundled agent skill globally:
 

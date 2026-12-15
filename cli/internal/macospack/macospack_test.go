@@ -10,8 +10,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -284,29 +282,21 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	if err := png.Encode(&pngBuf, img); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v4/projects/mercury/mercury":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"avatar_url":"/uploads/mercury-logo.png"}`))
-		case "/uploads/mercury-logo.png":
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write(pngBuf.Bytes())
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
+	if err := os.MkdirAll(filepath.Join(repoRoot, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "assets", "icon.png"), pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := Package(Options{
-		Target:           "editor",
-		RepoRoot:         repoRoot,
-		BuildDir:         buildDir,
-		OutputDir:        outDir,
-		SkipBuild:        true,
-		NoEngineLibs:     true,
-		NoSign:           true,
-		GitLabProjectAPI: srv.URL + "/api/v4/projects/mercury/mercury",
+		Target:       "editor",
+		RepoRoot:     repoRoot,
+		BuildDir:     buildDir,
+		OutputDir:    outDir,
+		SkipBuild:    true,
+		NoEngineLibs: true,
+		NoSign:       true,
 	})
 	if err != nil {
 		t.Fatalf("Package(editor) failed: %v", err)
@@ -320,7 +310,7 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	}
 	iconPath := filepath.Join(res.AppDir, "Contents", "Resources", "AppIcon.icns")
 	if st, err := os.Stat(iconPath); err != nil || st.Size() == 0 {
-		t.Fatalf("expected non-empty AppIcon.icns fetched from GitLab, err=%v", err)
+		t.Fatalf("expected non-empty AppIcon.icns built from local assets/icon.png, err=%v", err)
 	}
 	macosDir := filepath.Join(res.AppDir, "Contents", "MacOS")
 	if _, err := os.Stat(filepath.Join(macosDir, "mercury_editor")); err != nil {
@@ -569,22 +559,6 @@ func TestBundleSDKReusesPrebuiltDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(resDir, "sdk", "sdk-manifest.json")); !os.IsNotExist(err) {
 		t.Fatal("sdk-manifest.json must be removed from bundled SDK")
-	}
-}
-
-func TestFetchGitLabProjectIconRejectsInsecureHTTP(t *testing.T) {
-	if _, err := FetchGitLabProjectIcon("http://example.com/api/v4/projects/1", t.TempDir()); err == nil {
-		t.Fatal("expected FetchGitLabProjectIcon to reject insecure http:// URL")
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"avatar_url":"http://insecure.example.com/logo.png"}`))
-	}))
-	defer srv.Close()
-
-	if _, err := FetchGitLabProjectIcon(srv.URL+"/api", t.TempDir()); err == nil {
-		t.Fatal("expected FetchGitLabProjectIcon to reject insecure http:// avatar_url")
 	}
 }
 

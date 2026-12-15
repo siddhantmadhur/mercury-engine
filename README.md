@@ -1,6 +1,6 @@
 # Mercury
 
-[![Latest Release](https://git.smadhur.dev/mercury/mercury/-/badges/release.svg)](https://git.smadhur.dev/mercury/mercury/-/releases) [![Pipeline Status](https://git.smadhur.dev/mercury/mercury/badges/main/pipeline.svg)](https://git.smadhur.dev/mercury/mercury/-/pipelines) [![C++ Coverage](https://git.smadhur.dev/mercury/mercury/badges/main/coverage.svg?job=ctest-build-job&key_text=C%2B%2B%20coverage&key_width=90)](https://git.smadhur.dev/mercury/mercury/-/graphs/main/charts) [![Go Coverage](https://git.smadhur.dev/mercury/mercury/badges/main/coverage.svg?job=go-test-job&key_text=Go%20coverage&key_width=82)](https://git.smadhur.dev/mercury/mercury/-/graphs/main/charts)
+[![Latest Release](https://img.shields.io/github/v/release/siddhantmadhur/mercury-engine)](https://github.com/siddhantmadhur/mercury-engine/releases/latest) [![CI](https://github.com/siddhantmadhur/mercury-engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/siddhantmadhur/mercury-engine/actions/workflows/ci.yml)
 
 Mercury is a game-engine built with C++ for performant games
 
@@ -110,7 +110,7 @@ Install the `mercury` CLI on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash
 ```
 
-The installer downloads the latest release archive from GitLab, verifies its
+The installer downloads the latest release archive from GitHub Releases, verifies its
 SHA-256 checksum against `SHA256SUMS`, and installs `mercury` to
 `~/.local/bin` without requiring `sudo` (automatically adding it to your shell
 profile if needed).
@@ -119,14 +119,14 @@ Optional overrides:
 
 ```sh
 # Install a specific release tag
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
+curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0.6
 
 # Install to a custom directory
 curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 ```
 
 You can also download prebuilt CLI, Editor, and SDK archives manually from
-[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest).
+[Latest Releases](https://github.com/siddhantmadhur/mercury-engine/releases/latest).
 Once installed, run `mercury update` to keep the CLI, Editor, and SDK up to date.
 
 ## Building
@@ -190,8 +190,10 @@ cmake --build --preset check            # build and run the tests
 ./build/release/bin/cpp_hello
 ```
 
-Fedora is the only supported Linux distribution. If `dxc` is not already installed on `PATH`,
-`mercury setup` downloads the official release into `bin/dxc/`. If you use the
+Fedora is no longer tested in CI (Linux PR checks run on Ubuntu with Clang and
+Mesa Vulkan lavapipe, while nightly and release builds run on macOS 26). If
+`dxc` is not already installed on `PATH`, `mercury setup` downloads the
+official release into `bin/dxc/`. If you use the
 [LunarG Vulkan SDK](https://vulkan.lunarg.com) instead, set `VULKAN_SDK` and its `dxc` is used.
 
 Debug builds enable `VK_LAYER_KHRONOS_validation` when it is installed.
@@ -216,10 +218,9 @@ and perhaps already fixed it, in which case email [smadhur@reocelot.com](mailto:
 more information or with
 a [git patch](https://git-scm.com/book/en/v2/Distributed-Git-Contributing-to-a-Project#_project_over_email).
 
-Official repositories for the code:
+Official repository for the code:
 
-- https://git.smadhur.dev/mercury/mercury [main]
-- https://github.com/siddhantmadhur/mercury-engine [mirror]
+- https://github.com/siddhantmadhur/mercury-engine
 
 ## Documentation
 

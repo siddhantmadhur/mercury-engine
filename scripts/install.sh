@@ -3,18 +3,19 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Installs the Mercury Engine CLI (`mercury`) from GitLab releases.
+# Installs the Mercury Engine CLI (`mercury`) from GitHub Releases.
 #
 # Usage:
-#   curl -fsSL https://smadhur.dev/mercury/install.sh | bash
-#   curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0-rc.3
-#   curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
+#   curl -fsSL https://reocelot.com/mercury/install.sh | bash
+#   curl -fsSL https://reocelot.com/mercury/install.sh | bash -s -- 1.0.6
+#   curl -fsSL https://reocelot.com/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 
 set -euo pipefail
 
 # Configuration (overridable via environment variables)
-GITLAB_HOST="${GITLAB_HOST:-https://git.smadhur.dev}"
-PROJECT_PATH="${PROJECT_PATH:-mercury/mercury}"
+GITHUB_REPO="${GITHUB_REPO:-siddhantmadhur/mercury-engine}"
+GITHUB_API_HOST="${GITHUB_API_HOST:-https://api.github.com}"
+GITHUB_WEB_HOST="${GITHUB_WEB_HOST:-https://github.com}"
 BINARY_NAME="mercury"
 INSTALL_DIR="${INSTALL_DIR:-${HOME}/.local/bin}"
 
@@ -81,17 +82,19 @@ main() {
     err "Linux builds are currently only available for amd64."
   fi
 
-  # 3. Determine Release Tag (use argument, env var, or fetch latest from GitLab)
+  # 3. Determine Release Tag (use argument, env var, or fetch latest from GitHub)
   local tag="${1:-${VERSION:-}}"
   local explicit_version=0
   if [ -n "$tag" ]; then
     explicit_version=1
   else
     info "Fetching latest release version..."
-    local encoded_project="${PROJECT_PATH//\//%2F}"
-    local api_url="${GITLAB_HOST}/api/v4/projects/${encoded_project}/releases/permalink/latest"
+    local api_url="${GITHUB_API_HOST}/repos/${GITHUB_REPO}/releases/latest"
     local release_json
-    if ! release_json="$(curl --proto '=https' --tlsv1.2 -fsSL "$api_url")"; then
+    if ! release_json="$(curl --proto '=https' --tlsv1.2 -fsSL \
+      -H "Accept: application/vnd.github+json" \
+      -H "User-Agent: mercury-installer" \
+      "$api_url")"; then
       err "Could not fetch latest release metadata from ${api_url}."
     fi
 
@@ -101,7 +104,7 @@ main() {
       | sed -n '1s/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
 
     if [ -z "$tag" ]; then
-      err "Could not determine latest version from GitLab. Pass a version explicitly (e.g., 1.0-rc.3)."
+      err "Could not determine latest version from GitHub. Pass a version explicitly (e.g., 1.0.6)."
     fi
   fi
 
@@ -111,7 +114,7 @@ main() {
   archive_version="${archive_version#v}"
   local archive_name="${BINARY_NAME}-${archive_version}-${os}-${arch}.tar.gz"
   local encoded_tag="${tag//\//%2F}"
-  local base_download_url="${GITLAB_HOST}/${PROJECT_PATH}/-/releases/${encoded_tag}/downloads"
+  local base_download_url="${GITHUB_WEB_HOST}/${GITHUB_REPO}/releases/download/${encoded_tag}"
   local download_url="${base_download_url}/${archive_name}"
 
   # 5. Download and Extract in a Temporary Directory
@@ -119,11 +122,11 @@ main() {
 
   info "Downloading ${BINARY_NAME} ${tag} for ${os}/${arch}..."
   if ! curl --proto '=https' --tlsv1.2 -fsSL "$download_url" -o "${TMP_DIR}/${archive_name}"; then
-    # If the user passed a bare version like "1.0.0-rc.4" for a v-prefixed tag, retry with "v".
+    # If the user passed a bare version like "1.0.6" for a v-prefixed tag, retry with "v".
     if [ "$explicit_version" -eq 1 ] && [ "${tag#v}" = "$tag" ] && [ "${tag#release/}" = "$tag" ]; then
       local v_tag="v${tag}"
       local encoded_v_tag="${v_tag//\//%2F}"
-      local v_base_url="${GITLAB_HOST}/${PROJECT_PATH}/-/releases/${encoded_v_tag}/downloads"
+      local v_base_url="${GITHUB_WEB_HOST}/${GITHUB_REPO}/releases/download/${encoded_v_tag}"
       local v_download_url="${v_base_url}/${archive_name}"
       if curl --proto '=https' --tlsv1.2 -fsSL "$v_download_url" -o "${TMP_DIR}/${archive_name}"; then
         tag="$v_tag"

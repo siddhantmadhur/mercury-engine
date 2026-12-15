@@ -170,16 +170,16 @@ func newSDKCmd(app *App) *cobra.Command {
 	var strip, allowUnverified bool
 	installCmd := &cobra.Command{
 		Use:   "install [version]",
-		Short: "Install Mercury SDK from GitLab releases, a local CMake build, or an archive",
+		Short: "Install Mercury SDK from GitHub releases, a local CMake build, or an archive",
 		Long: `Install a Mercury Engine SDK into the local SDK store (or --prefix).
 
 With no flags in an interactive terminal, lets you pick an installation source
-and select any available version from the GitLab releases RSS feed.
+and select any available version from GitHub Releases.
 
 Examples:
-  mercury sdk install                             # interactive wizard (pick version from GitLab RSS)
-  mercury sdk install 1.0-rc.3                    # install a specific version from GitLab
-  mercury sdk install --version latest            # install the latest release from GitLab
+  mercury sdk install                             # interactive wizard (pick version from GitHub Releases)
+  mercury sdk install 1.0.6                       # install a specific version from GitHub
+  mercury sdk install --version latest            # install the latest release from GitHub
   mercury sdk install --from-build build/release  # install from a local CMake build
   mercury sdk install --from-archive sdk.tar.gz   # install from a local archive or URL`,
 		Args: cobra.MaximumNArgs(1),
@@ -205,7 +205,7 @@ Examples:
 					mode = "release"
 				default:
 					opt, err := p.Select("Installation source", []prompt.Option{
-						{Value: "release", Label: "GitLab Releases", Description: "Browse versions via GitLab RSS and download"},
+						{Value: "release", Label: "GitHub Releases", Description: "Browse versions from GitHub Releases and download"},
 						{Value: "build", Label: "Local CMake build", Description: "Install from a local build directory (e.g. build/release)"},
 						{Value: "archive", Label: "Archive file or URL", Description: "Install from a .tar.gz / .zip file or HTTPS URL"},
 						{Value: "link-editor", Label: "Link installed Editor", Description: "Symlink the SDK bundled inside Mercury Editor"},
@@ -365,12 +365,12 @@ Examples:
 	}
 	installCmd.Flags().StringVar(&fromBuild, "from-build", "", "Install SDK from a configured CMake build directory")
 	installCmd.Flags().StringVar(&fromArchive, "from-archive", "", "Install SDK from a local archive or http(s) URL")
-	installCmd.Flags().StringVar(&ver, "version", "", "SDK version label or GitLab release tag to download (use 'latest' for newest)")
+	installCmd.Flags().StringVar(&ver, "version", "", "SDK version label or GitHub release tag to download (use 'latest' for newest)")
 	installCmd.Flags().StringVar(&channel, "channel", "", "Release channel when selecting latest: stable, rc, or nightly")
 	installCmd.Flags().StringVar(&sha256Hex, "sha256", "", "Expected SHA-256 hex digest for --from-archive")
 	installCmd.Flags().StringVar(&prefix, "prefix", "", "Custom destination directory instead of the SDK store")
 	installCmd.Flags().BoolVar(&strip, "strip", false, "Strip debug symbols from static archives (--from-build)")
-	installCmd.Flags().StringVar(&source, "source", "gitlab", "Release source: gitlab (default), github, or manifest URL")
+	installCmd.Flags().StringVar(&source, "source", "github", "Release source: github (default), gitlab (alias), or manifest URL")
 	installCmd.Flags().BoolVar(&allowUnverified, "allow-unverified", false, "Allow installing a release asset without SHA-256 verification")
 	cmd.AddCommand(installCmd)
 
@@ -404,7 +404,7 @@ Examples:
 		},
 	}
 	versionsCmd.Flags().StringVar(&listRemoteChannel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, rc, or nightly")
-	versionsCmd.Flags().StringVar(&listRemoteSource, "source", "gitlab", "Release feed source: gitlab (default, RSS), github, or custom RSS/manifest URL")
+	versionsCmd.Flags().StringVar(&listRemoteSource, "source", "github", "Release feed source: github (default), gitlab (alias), or custom RSS/manifest URL")
 	cmd.AddCommand(versionsCmd)
 
 	cmd.AddCommand(&cobra.Command{
@@ -859,7 +859,7 @@ package, and install Mercury directly from local sources.`,
 	cmd.Flags().StringVar(&ver, "version", "", "Specific release tag or local dev version label to install")
 	cmd.Flags().StringVar(&channel, "channel", "", "Release channel: stable (default), rc, or nightly")
 	cmd.Flags().StringVar(&component, "component", "all", "Component to update: all, cli, editor, or sdk")
-	cmd.Flags().StringVar(&source, "source", "gitlab", "Release source: gitlab (default), github, or custom manifest URL")
+	cmd.Flags().StringVar(&source, "source", "github", "Release source: github (default), gitlab (alias), or custom manifest URL")
 	cmd.Flags().StringVar(&appDir, "app-dir", "", "Target installation directory (or .app path on macOS) for Mercury Editor")
 	cmd.Flags().IntVar(&waitPID, "wait-pid", 0, "Wait for the given editor PID to exit before applying an editor update")
 	cmd.Flags().StringVar(&relaunch, "relaunch", "", "Path to Mercury Editor app/binary to relaunch after applying an update")
@@ -962,7 +962,7 @@ func newVersionsSubcmd(app *App, use string, aliases []string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&channel, "channel", update.ChannelAll, "Filter by channel: all (default), stable, rc, or nightly")
-	cmd.Flags().StringVar(&source, "source", "gitlab", "Release feed source: gitlab (default, RSS), github, or custom RSS/manifest URL")
+	cmd.Flags().StringVar(&source, "source", "github", "Release feed source: github (default), gitlab (alias), or custom RSS/manifest URL")
 	cmd.Flags().BoolVar(&showNotes, "notes", false, "Print full release notes for each version")
 	return cmd
 }

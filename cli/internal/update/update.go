@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Package update checks for and applies verified updates to the mercury CLI,
-// Mercury SDK, and Mercury Editor from GitLab releases (default), GitHub, or
-// a custom release manifest URL.
+// Mercury SDK, and Mercury Editor from GitHub Releases (default) or a custom
+// release manifest URL.
 //
 // Updates are driven on demand by the CLI (and triggered by Mercury Editor on
 // startup or from Help > Check for Updates) without requiring any constantly
@@ -66,9 +66,9 @@ type Release struct {
 
 // Options controls update checking and installation.
 type Options struct {
-	Source          string // "gitlab" (default), "github", or a manifest URL
+	Source          string // "github" (default; "gitlab" accepted as alias), or a manifest URL
 	Version         string // specific tag; empty picks latest matching Channel
-	Channel         string // "stable" (default) or "rc"
+	Channel         string // "stable" (default), "rc", or "nightly"
 	Component       string // "all", "cli", "editor", "sdk"
 	CheckOnly       bool
 	AllowUnverified bool
@@ -242,7 +242,7 @@ func isPrereleaseTag(tag string) bool {
 // Run checks for and optionally applies updates according to opts.
 func Run(opts Options) (Result, error) {
 	if opts.Source == "" {
-		opts.Source = "gitlab"
+		opts.Source = "github"
 	}
 	if opts.Component == "" {
 		opts.Component = "all"
@@ -472,13 +472,11 @@ func buildCachedCheckResult(prev State, opts Options, components []string) Resul
 
 func resolveSource(source string) (url, kind string, err error) {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "", "gitlab", "gitlab-rss", "rss":
-		return DefaultGitLabAPI, "gitlab", nil
-	case "github":
+	case "", "github", "gitlab", "gitlab-rss", "rss":
 		return DefaultGitHubAPI, "github", nil
 	default:
 		if !strings.HasPrefix(source, "http://") && !strings.HasPrefix(source, "https://") {
-			return "", "", fmt.Errorf("unsupported update source %q (use gitlab, github, or an http(s) URL)", source)
+			return "", "", fmt.Errorf("unsupported update source %q (use github, gitlab, or an http(s) URL)", source)
 		}
 		if err := sdk.ValidateDownloadURL(source); err != nil {
 			return "", "", err
@@ -487,14 +485,14 @@ func resolveSource(source string) (url, kind string, err error) {
 	}
 }
 
-// FetchRelease queries GitLab, GitHub, or a custom manifest URL for the
+// FetchRelease queries GitHub Releases or a custom manifest URL for the
 // latest release or wantedTag (using the stable channel unless wantedTag is set).
 func FetchRelease(source, wantedTag string) (Release, string, error) {
 	rel, url, _, _, err := fetchReleaseConditional(source, wantedTag, ChannelStable, "")
 	return rel, url, err
 }
 
-// FetchReleaseForChannel queries a release source filtered by channel ("stable" or "rc").
+// FetchReleaseForChannel queries a release source filtered by channel ("stable", "rc", or "nightly").
 func FetchReleaseForChannel(source, wantedTag, channel string) (Release, string, error) {
 	rel, url, _, _, err := fetchReleaseConditional(source, wantedTag, NormalizeChannel(channel), "")
 	return rel, url, err
@@ -506,19 +504,19 @@ func fetchReleaseConditional(source, wantedTag, channel, ifNoneMatch string) (Re
 		return Release{}, "", "", false, err
 	}
 
-	// For GitLab releases when a specific tag is requested, try the direct
-	// /releases/<tag> endpoint first so releases past page 1 are always found.
-	if kind == "gitlab" && wantedTag != "" {
-		directURL := strings.TrimRight(apiURL, "/") + "/" + url.PathEscape(wantedTag)
+	// When a specific tag is requested from GitHub, try the direct
+	// /releases/tags/<tag> endpoint first so releases past page 1 are always found.
+	if kind == "github" && wantedTag != "" {
+		directURL := strings.TrimRight(apiURL, "/") + "/tags/" + url.PathEscape(wantedTag)
 		if body, etag, status, err := httpGetBytesConditional(directURL, ""); err == nil && status >= 200 && status < 300 {
-			if rel, perr := parseSingleGitLabRelease(body); perr == nil && rel.Tag != "" {
+			if rel, perr := parseSingleGitHubRelease(body); perr == nil && rel.Tag != "" {
 				return rel, apiURL, etag, false, nil
 			}
 		}
 	}
 
 	reqURL := apiURL
-	if kind == "gitlab" && !strings.Contains(reqURL, "per_page=") {
+	if kind == "github" && !strings.Contains(reqURL, "per_page=") {
 		sep := "?"
 		if strings.Contains(reqURL, "?") {
 			sep = "&"
@@ -650,20 +648,48 @@ func parseGitLabReleases(body []byte) ([]Release, error) {
 	return out, nil
 }
 
-func parseGitHubReleases(body []byte) ([]Release, error) {
-	var raw []struct {
-		TagName     string `json:"tag_name"`
-		Name        string `json:"name"`
-		Body        string `json:"body"`
-		HTMLURL     string `json:"html_url"`
-		PublishedAt string `json:"published_at"`
-		Draft       bool   `json:"draft"`
-		Prerelease  bool   `json:"prerelease"`
-		Assets      []struct {
-			Name               string `json:"name"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-		} `json:"assets"`
+type rawGitHubRelease struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	Assets      []struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+func (r rawGitHubRelease) toRelease() Release {
+	rel := Release{
+		Tag:          r.TagName,
+		Name:         r.Name,
+		PublishedAt:  r.PublishedAt,
+		ReleaseURL:   r.HTMLURL,
+		ReleaseNotes: r.Body,
+		Prerelease:   r.Prerelease || isPrereleaseTag(r.TagName),
 	}
+	for _, a := range r.Assets {
+		rel.Assets = append(rel.Assets, Asset{Name: a.Name, URL: a.BrowserDownloadURL})
+	}
+	return rel
+}
+
+func parseSingleGitHubRelease(body []byte) (Release, error) {
+	var raw rawGitHubRelease
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return Release{}, fmt.Errorf("parse GitHub release JSON: %w", err)
+	}
+	if raw.Draft {
+		return Release{}, nil
+	}
+	return raw.toRelease(), nil
+}
+
+func parseGitHubReleases(body []byte) ([]Release, error) {
+	var raw []rawGitHubRelease
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("parse GitHub releases JSON: %w", err)
 	}
@@ -672,18 +698,7 @@ func parseGitHubReleases(body []byte) ([]Release, error) {
 		if r.Draft {
 			continue
 		}
-		rel := Release{
-			Tag:          r.TagName,
-			Name:         r.Name,
-			PublishedAt:  r.PublishedAt,
-			ReleaseURL:   r.HTMLURL,
-			ReleaseNotes: r.Body,
-			Prerelease:   r.Prerelease || isPrereleaseTag(r.TagName),
-		}
-		for _, a := range r.Assets {
-			rel.Assets = append(rel.Assets, Asset{Name: a.Name, URL: a.BrowserDownloadURL})
-		}
-		out = append(out, rel)
+		out = append(out, r.toRelease())
 	}
 	return out, nil
 }

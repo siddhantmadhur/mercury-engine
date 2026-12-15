@@ -33,7 +33,7 @@ inline constexpr int kCurrentPrivacyPolicyVersion = 3;
 
 // Public URL to Mercury's Privacy Policy document.
 inline constexpr std::string_view kPrivacyPolicyUrl =
-    "https://git.smadhur.dev/mercury/mercury/-/blob/main/PRIVACY.md";
+    "https://github.com/siddhantmadhur/mercury-engine/blob/main/PRIVACY.md";
 
 // Default Sentry DSN for Mercury Editor crash, trace & telemetry reports.
 inline constexpr std::string_view kEditorDefaultDsn =

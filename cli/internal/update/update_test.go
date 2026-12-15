@@ -645,3 +645,25 @@ func TestNightlyChannelSelectionAndExclusion(t *testing.T) {
 		t.Fatalf("nightly channel with newer stable got %+v err=%v, want 1.0.6", gotNightly, err)
 	}
 }
+
+func TestDefaultSourceIsGitHubAndGitLabAliasAccepted(t *testing.T) {
+	for _, src := range []string{"", "github", "gitlab", "gitlab-rss", "rss"} {
+		u, kind, err := resolveSource(src)
+		if err != nil || u != DefaultGitHubAPI || kind != "github" {
+			t.Fatalf("resolveSource(%q) = (%q, %q, %v), want (%q, github, nil)", src, u, kind, err, DefaultGitHubAPI)
+		}
+		fu, fkind, err := resolveVersionFeedSource(src)
+		if err != nil || fu != DefaultGitHubAPI || fkind != "github" {
+			t.Fatalf("resolveVersionFeedSource(%q) = (%q, %q, %v), want (%q, github, nil)", src, fu, fkind, err, DefaultGitHubAPI)
+		}
+	}
+
+	rel, err := parseSingleGitHubRelease([]byte(`{"tag_name":"1.0.6","name":"1.0.6","draft":false,"prerelease":false,"assets":[{"name":"SHA256SUMS","browser_download_url":"https://github.com/example/SHA256SUMS"}]}`))
+	if err != nil || rel.Tag != "1.0.6" || len(rel.Assets) != 1 {
+		t.Fatalf("parseSingleGitHubRelease: %+v err=%v", rel, err)
+	}
+	draft, err := parseSingleGitHubRelease([]byte(`{"tag_name":"1.0.7","draft":true}`))
+	if err != nil || draft.Tag != "" {
+		t.Fatalf("expected draft release to be ignored, got %+v err=%v", draft, err)
+	}
+}

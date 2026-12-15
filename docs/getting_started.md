@@ -24,7 +24,7 @@ mercury update --component all --non-interactive
 ```
 
 You can also download CLI, Editor, and SDK archives directly from
-[Latest Releases](https://git.smadhur.dev/mercury/mercury/-/releases/permalink/latest).
+[Latest Releases](https://github.com/siddhantmadhur/mercury-engine/releases/latest).
 Run `mercury doctor` to check that CMake, Ninja, and Vulkan headers are available for compiling C++
 game scripts.
 

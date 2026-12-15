@@ -209,18 +209,27 @@ func cleanFeedText(raw string) string {
 	return strings.TrimSpace(multiNewlineRe.ReplaceAllString(joined, "\n\n"))
 }
 
-// ListVersions fetches all available Mercury versions from the GitLab RSS/Atom
-// feed (default), GitHub releases API, or a custom RSS/Atom/JSON URL.
+// ListVersions fetches all available Mercury versions from the GitHub Releases
+// API (default) or a custom RSS/Atom/JSON URL.
 //
 // Channel may be "" or "all" (every version), "stable" (non-prereleases only),
-// or "rc" (all versions including prereleases).
+// "rc" (stable + release candidates, excluding nightlies), or "nightly" (all).
 func ListVersions(source, channel string) ([]Release, string, error) {
 	feedURL, kind, err := resolveVersionFeedSource(source)
 	if err != nil {
 		return nil, "", err
 	}
 
-	body, err := httpGetBytes(feedURL)
+	reqURL := feedURL
+	if kind == "github" && !strings.Contains(reqURL, "per_page=") {
+		sep := "?"
+		if strings.Contains(reqURL, "?") {
+			sep = "&"
+		}
+		reqURL += sep + "per_page=100"
+	}
+
+	body, err := httpGetBytes(reqURL)
 	if err != nil {
 		return nil, feedURL, err
 	}
@@ -237,6 +246,9 @@ func ListVersions(source, channel string) ([]Release, string, error) {
 			releases, err = ParseRSSFeed(body)
 		} else {
 			releases, err = parseManifest(body)
+			if err != nil {
+				releases, err = parseGitHubReleases(body)
+			}
 			if err != nil {
 				releases, err = parseGitLabReleases(body)
 			}
@@ -271,13 +283,11 @@ func ListVersions(source, channel string) ([]Release, string, error) {
 
 func resolveVersionFeedSource(source string) (feedURL, kind string, err error) {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "", "gitlab", "gitlab-rss", "rss":
-		return DefaultGitLabRSS, "rss", nil
-	case "github":
+	case "", "github", "gitlab", "gitlab-rss", "rss":
 		return DefaultGitHubAPI, "github", nil
 	default:
 		if !strings.HasPrefix(source, "http://") && !strings.HasPrefix(source, "https://") {
-			return "", "", fmt.Errorf("unsupported release source %q (use gitlab, github, or an http(s) RSS/manifest URL)", source)
+			return "", "", fmt.Errorf("unsupported release source %q (use github, gitlab, or an http(s) RSS/manifest URL)", source)
 		}
 		if err := sdk.ValidateDownloadURL(source); err != nil {
 			return "", "", err
