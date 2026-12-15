@@ -17,9 +17,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  XCODE_APP: /Applications/Xcode_26.6.app
-
 jobs:
   changes:
     name: changes
@@ -127,8 +124,8 @@ jobs:
 
   go:
     name: go
-    runs-on: macos-26
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.go == 'true'
     env:
@@ -151,10 +148,10 @@ jobs:
         with:
           path: |
             ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos26-${{ hashFiles('cli/go.sum') }}
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
           restore-keys: |
-            go-macos26-
+            go-linux-
 
       - name: Vet and test Go CLI
         run: |
@@ -185,35 +182,34 @@ jobs:
         with:
           path: |
             ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos26-${{ hashFiles('cli/go.sum') }}
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
 
   build-test:
     name: build-test
-    runs-on: macos-26
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.cpp == 'true'
     env:
-      MERCURY_AUDIO: none
-      MERCURY_DISABLE_SENTRY: "1"
-      MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
+      CC: clang
+      CXX: clang++
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_MAXSIZE: "2G"
       CCACHE_COMPRESSION: "true"
       CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_ctime,include_file_mtime"
       CCACHE_NOHASHDIR: "true"
       CCACHE_BASEDIR: "/tmp"
+      MERCURY_AUDIO: none
+      MERCURY_DISABLE_SENTRY: "1"
+      MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
+      LP_NUM_THREADS: "1"
+      GODEBUG: "asyncpreemptoff=1"
+      MESA_SHADER_CACHE_DISABLE: "true"
     steps:
-      - name: Pin Xcode version and ccache dir
-        run: |
-          echo "CCACHE_DIR=${HOME}/.ccache" >> "$GITHUB_ENV"
-          if [ -d "${XCODE_APP}/Contents/Developer" ]; then
-            echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
-            export DEVELOPER_DIR="${XCODE_APP}/Contents/Developer"
-          else
-            echo "::warning::Pinned Xcode ${XCODE_APP} not found; using runner default"
-          fi
-          xcodebuild -version
+      - name: Configure ccache directory
+        run: echo "CCACHE_DIR=${HOME}/.ccache" >> "$GITHUB_ENV"
 
       - name: Checkout (shallow submodules)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,18 +223,44 @@ jobs:
           go-version-file: cli/go.mod
           cache: false
 
-      - name: Install Homebrew dependencies
-        run: brew install ccache embree
+      - name: Install Linux build and Vulkan dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            llvm \
+            ninja-build \
+            ccache \
+            pkg-config \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libx11-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libcurl4-openssl-dev
+          clang --version
+          ld.lld --version
+          df -h /
 
       - name: Restore ccache
         id: ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ccache
-          key: ccache-macos26-xcode26.6-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+          key: ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
           restore-keys: |
-            ccache-macos26-xcode26.6-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-
-            ccache-macos26-xcode26.6-
+            ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-
+            ccache-linux-clang-
 
       - name: Restore Go caches
         id: go-cache
@@ -246,10 +268,10 @@ jobs:
         with:
           path: |
             ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos26-${{ hashFiles('cli/go.sum') }}
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
           restore-keys: |
-            go-macos26-
+            go-linux-
 
       - name: Restore Cargo caches
         id: cargo-cache
@@ -259,12 +281,16 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-macos26-${{ hashFiles('editor_gpui/Cargo.lock') }}
+          key: cargo-linux-${{ hashFiles('editor_gpui/Cargo.lock') }}
           restore-keys: |
-            cargo-macos26-
+            cargo-linux-
 
       - name: Build and run tests with coverage
         run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
           mkdir -p build/release/coverage
           rm -f build/release/coverage/*.profraw build/release/coverage/*.profdata
           export LLVM_PROFILE_FILE="$PWD/build/release/coverage/%p-%m.profraw"
@@ -274,6 +300,7 @@ jobs:
           cmake --build --preset check
           python3 scripts/ci_coverage.py --build-dir build/release --source-root "$PWD" --cobertura coverage-cpp.xml | tee coverage-cpp.txt
           ccache --show-stats
+          df -h /
 
       - name: Publish C++ coverage summary
         if: always() && hashFiles('coverage-cpp.txt') != ''
@@ -309,7 +336,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ccache
-          key: ccache-macos26-xcode26.6-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+          key: ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
 
       - name: Save Go caches (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -317,8 +344,8 @@ jobs:
         with:
           path: |
             ~/go/pkg/mod
-            ~/Library/Caches/go-build
-          key: go-macos26-${{ hashFiles('cli/go.sum') }}
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
 
       - name: Save Cargo caches (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -328,7 +355,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-macos26-${{ hashFiles('editor_gpui/Cargo.lock') }}
+          key: cargo-linux-${{ hashFiles('editor_gpui/Cargo.lock') }}
 
   ci-ok:
     name: ci-ok
