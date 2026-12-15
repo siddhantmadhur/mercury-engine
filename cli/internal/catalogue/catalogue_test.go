@@ -6,6 +6,7 @@ package catalogue
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -103,4 +104,119 @@ func TestModesAndTimeouts(t *testing.T) {
 			t.Fatalf("%s timeout = %d, want %d", name, spec.TimeoutSecs, want)
 		}
 	}
+}
+
+// Each apply_scene_operations op branch must list exactly the keys
+// AllowedKeys() in editor/rpc/tools/scene_write.cc accepts (plus "op"), and
+// require what ParseOperation requires.
+func TestApplySceneOperationsOpBranches(t *testing.T) {
+	spec, ok := Find("apply_scene_operations")
+	if !ok {
+		t.Fatal("missing apply_scene_operations")
+	}
+	var schema struct {
+		Defs map[string]struct {
+			OneOf []struct {
+				AdditionalProperties *bool                     `json:"additionalProperties"`
+				Required             []string                  `json:"required"`
+				Properties           map[string]map[string]any `json:"properties"`
+			} `json:"oneOf"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal([]byte(spec.InputSchemaJSON), &schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, def := range []string{"OpNodeSelector", "ComponentArgs", "TransformArgs"} {
+		if _, ok := schema.Defs[def]; !ok {
+			t.Fatalf("$defs.%s missing", def)
+		}
+	}
+
+	want := map[string]struct{ props, required []string }{
+		"create":             {[]string{"name", "parent", "transform", "components", "id"}, []string{"name"}},
+		"instantiate_prefab": {[]string{"prefab", "parent", "name", "transform", "id"}, []string{"prefab"}},
+		"delete":             {[]string{"node"}, []string{"node"}},
+		"reparent":           {[]string{"node", "new_parent", "keep_world_transform"}, []string{"node", "new_parent"}},
+		"set_transform":      {[]string{"node", "position", "rotation_euler_degrees", "rotation_quat", "scale"}, []string{"node"}},
+		"set_property":       {[]string{"node", "component", "field", "value"}, []string{"node", "component", "field", "value"}},
+		"add_component":      {[]string{"node", "type", "props"}, []string{"node", "type"}},
+		"remove_component":   {[]string{"node", "type"}, []string{"node", "type"}},
+	}
+
+	branches := schema.Defs["Operation"].OneOf
+	if len(branches) != len(want) {
+		t.Fatalf("Operation has %d oneOf branches, want %d", len(branches), len(want))
+	}
+	seen := map[string]bool{}
+	for i, b := range branches {
+		op, _ := b.Properties["op"]["const"].(string)
+		w, ok := want[op]
+		if !ok {
+			t.Fatalf("branch %d: unexpected op const %q", i, op)
+		}
+		if seen[op] {
+			t.Fatalf("op %q has two branches", op)
+		}
+		seen[op] = true
+		if b.AdditionalProperties == nil || *b.AdditionalProperties {
+			t.Errorf("%s: additionalProperties must be false", op)
+		}
+		var got []string
+		for k := range b.Properties {
+			if k != "op" {
+				got = append(got, k)
+			}
+		}
+		if !sameSet(got, w.props) {
+			t.Errorf("%s: properties = %v, want %v", op, sorted(got), sorted(w.props))
+		}
+		if !sameSet(b.Required, append([]string{"op"}, w.required...)) {
+			t.Errorf("%s: required = %v, want op + %v", op, sorted(b.Required), sorted(w.required))
+		}
+		for k, prop := range b.Properties {
+			switch k {
+			case "node", "parent", "new_parent":
+				if prop["$ref"] != "#/$defs/OpNodeSelector" {
+					t.Errorf("%s.%s: $ref = %v, want #/$defs/OpNodeSelector", op, k, prop["$ref"])
+				}
+			case "transform":
+				if prop["$ref"] != "#/$defs/TransformArgs" {
+					t.Errorf("%s.transform: $ref = %v, want #/$defs/TransformArgs", op, prop["$ref"])
+				}
+			case "components":
+				items, _ := prop["items"].(map[string]any)
+				if items["$ref"] != "#/$defs/ComponentArgs" {
+					t.Errorf("%s.components: items = %v, want $ref #/$defs/ComponentArgs", op, prop["items"])
+				}
+			case "id":
+				desc, _ := prop["description"].(string)
+				if !strings.Contains(desc, "SAME batch") || !strings.Contains(desc, `{"alias": id}`) {
+					t.Errorf("%s.id: description %q must explain same-batch aliases", op, desc)
+				}
+			}
+		}
+	}
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	m := map[string]int{}
+	for _, s := range a {
+		m[s]++
+	}
+	for _, s := range b {
+		if m[s] == 0 {
+			return false
+		}
+		m[s]--
+	}
+	return true
+}
+
+func sorted(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
 }

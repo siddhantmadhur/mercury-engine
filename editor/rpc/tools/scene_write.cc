@@ -140,6 +140,9 @@ constexpr KindName kKinds[] = {
 
 // The keys each kind accepts (besides "op"); anything else is an error with a
 // did-you-mean, so a typo does not silently do nothing.
+// Keep cli/internal/catalogue/catalogue.go (sceneOperationDef) in sync: its
+// oneOf branch for each op lists exactly these keys, and its required lists
+// match what ParseOperation below requires.
 std::vector<std::string> AllowedKeys(OpKind kind) {
   switch (kind) {
     case OpKind::kCreate:

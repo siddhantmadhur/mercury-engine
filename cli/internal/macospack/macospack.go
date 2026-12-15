@@ -637,6 +637,9 @@ func Package(opts Options) (Result, error) {
 			if err := p.writePlayerManifest(); err != nil {
 				return Result{}, err
 			}
+			if err := p.dedupeSDKRuntime(); err != nil {
+				return Result{}, err
+			}
 		}
 	}
 
@@ -1539,7 +1542,35 @@ func (p *packager) copyBundledRuntime() error {
 	if err := p.addRpath(p.exePath, "@executable_path/../Frameworks"); err != nil {
 		return err
 	}
+	// Drop the build machine's run paths (e.g. /opt/homebrew/lib or an SDK's
+	// lib folder). dyld searches LC_RPATHs in order, so a leftover absolute one
+	// would load Homebrew's embree/tbb instead of the bundled copies.
+	if err := p.deleteAbsoluteRpaths(p.exePath); err != nil {
+		return err
+	}
 	return p.processPendingDependencies()
+}
+
+// dedupeSDKRuntime removes the shared libraries an editor bundle's SDK ships in
+// Contents/Resources/sdk/lib (embree, tbb) when Contents/Frameworks already has
+// them: MercuryConfig.cmake falls back to ../../Frameworks, so one copy is
+// enough.
+func (p *packager) dedupeSDKRuntime() error {
+	dylibs, _ := filepath.Glob(filepath.Join(p.resDir, "sdk", "lib", "*.dylib"))
+	removed := 0
+	for _, dylib := range dylibs {
+		if _, ok := resolveRegularFile(filepath.Join(p.fwDir, filepath.Base(dylib))); !ok {
+			continue
+		}
+		if err := os.Remove(dylib); err != nil {
+			return err
+		}
+		removed++
+	}
+	if removed > 0 {
+		p.log("Removed %d SDK libraries already in Contents/Frameworks", removed)
+	}
+	return nil
 }
 
 func (p *packager) usesVulkan() bool {
@@ -2099,6 +2130,17 @@ func (p *packager) verifyBundle() error {
 				continue
 			}
 			leaks = append(leaks, fmt.Sprintf("%s -> %s", filepath.Base(f), dep))
+		}
+	}
+	for _, bin := range binaries {
+		rpaths, err := p.otoolRpaths(bin)
+		if err != nil {
+			return err
+		}
+		for _, rp := range rpaths {
+			if !strings.HasPrefix(rp, "@") {
+				leaks = append(leaks, fmt.Sprintf("%s -> LC_RPATH %s", filepath.Base(bin), rp))
+			}
 		}
 	}
 	if len(leaks) > 0 {

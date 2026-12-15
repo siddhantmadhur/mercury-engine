@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -209,6 +210,11 @@ func Doctor(repoRoot string) DoctorReport {
 		add("mercury-sdk", "warn", "no active installed SDK", "Run `mercury sdk install`, `mercury sdk install --from-build build/release`, or `mercury sdk link-editor`.")
 	} else {
 		add("mercury-sdk", "ok", sdkPath, "")
+		if runtime.GOOS == "darwin" {
+			if status, detail, fix := CheckSDKEmbree(sdkPath, HomebrewPrefixes); status != "" {
+				add("embree", status, detail, fix)
+			}
+		}
 	}
 
 	live, err := discovery.ListLive()
@@ -221,6 +227,46 @@ func Doctor(repoRoot string) DoctorReport {
 	}
 
 	return rep
+}
+
+// sdkUsesEmbree matches an SDK config built with Embree: the explicit marker
+// newer SDKs write, or the unconditional find_dependency of SDKs up to 1.0.3.
+var sdkUsesEmbree = regexp.MustCompile(`set\(Mercury_USES_EMBREE ON\)|if \(ON\)\s+find_dependency\(embree`)
+
+// HomebrewPrefixes are where CheckSDKEmbree looks for an installed embree.
+var HomebrewPrefixes = []string{"/opt/homebrew", "/usr/local"}
+
+// CheckSDKEmbree reports whether a game can link the Embree library the SDK at
+// sdkPath needs. It returns an empty status when the SDK does not use Embree.
+// An SDK built with Embree needs either its own copy (sdk/lib, or
+// Contents/Frameworks when the SDK lives inside Mercury.app) or an installed
+// embree 4 CMake package; without either, `mercury build` fails at configure.
+func CheckSDKEmbree(sdkPath string, brewPrefixes []string) (status, detail, fix string) {
+	// `mercury sdk link-editor` and MERCURY_SDK can name a symlink to
+	// Mercury.app/Contents/Resources/sdk; ../../Frameworks must be taken from
+	// the real location.
+	if real, err := filepath.EvalSymlinks(sdkPath); err == nil {
+		sdkPath = real
+	}
+	config, err := os.ReadFile(filepath.Join(sdkPath, "cmake", "MercuryConfig.cmake"))
+	if err != nil || !sdkUsesEmbree.Match(config) {
+		return "", "", ""
+	}
+	for _, dir := range []string{
+		filepath.Join(sdkPath, "lib"),
+		filepath.Join(sdkPath, "..", "..", "Frameworks"),
+	} {
+		if matches, _ := filepath.Glob(filepath.Join(dir, "libembree4.*.dylib")); len(matches) > 0 {
+			return "ok", "bundled with the SDK: " + filepath.Clean(matches[0]), ""
+		}
+	}
+	for _, prefix := range brewPrefixes {
+		if matches, _ := filepath.Glob(filepath.Join(prefix, "lib", "cmake", "embree-4*", "embree-config.cmake")); len(matches) > 0 {
+			return "ok", "installed: " + filepath.Dir(matches[0]), ""
+		}
+	}
+	return "fail", "the active SDK needs Embree 4 to build games, but it ships no copy and none is installed",
+		"Run `brew install embree` (or `mercury setup`), or update the SDK with `mercury update --component sdk`."
 }
 
 // FindRepoRoot walks upward from start (or cwd) to locate a Mercury checkout.
@@ -346,7 +392,7 @@ func (r *runner) setupMacOS() error {
 	if !r.opts.SkipSystemPackages {
 		if err := r.execStep("homebrew-packages",
 			"brew", "install", "cmake", "ninja", "ccache", "pkg-config",
-			"molten-vk", "vulkan-loader", "vulkan-headers", "rust", "go",
+			"embree", "molten-vk", "vulkan-loader", "vulkan-headers", "rust", "go",
 		); err != nil {
 			return err
 		}

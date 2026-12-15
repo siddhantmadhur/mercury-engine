@@ -42,8 +42,8 @@ Always pass `--json` (and `--non-interactive`) when automating. If multiple edit
 | All project files grouped by kind (`maps`, `scripts`, `assets`, ...) | `mercury editor project structure --json` |
 | Every built-in + custom C++ component & asset type | `mercury editor schema --json` / `mercury editor schema <Type> --json` |
 | Search or fetch C++ SDK header signatures & doc comments | `mercury editor api search <query>` / `mercury editor api get <Symbol>` |
-| List or inspect project assets (`res://...`) | `mercury editor assets list --path-glob '...' --json` / `mercury editor assets inspect <res>` |
-| Find or inspect scene nodes & components | `mercury editor scene find --name '...' --json` / `mercury editor scene get --path '...' --json` |
+| List or inspect project assets (`res://...`) | `mercury editor assets list --glob '...' --json` / `mercury editor assets inspect <res>` |
+| Find or inspect scene nodes & components | `mercury editor scene find --name '...' --json` / `mercury editor scene get '<path>' --json` |
 | Query edit-mode spatial bounds / overlaps | `mercury editor spatial --help` |
 | Read editor Console logs or crash reports | `mercury editor console --json` / `mercury editor crashes --json` |
 | List or read any `mercury://` resource URI | `mercury editor resources list --json` / `mercury editor resources read <uri>` |

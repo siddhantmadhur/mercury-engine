@@ -130,6 +130,120 @@ func transformArgsDef() map[string]any {
 	}
 }
 
+func componentArgsDef() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"type"},
+		"properties": map[string]any{
+			"type": map[string]any{"type": "string", "description": "Component type name."},
+			"props": map[string]any{
+				"type":        "object",
+				"description": "Initial property values by field name.",
+			},
+		},
+	}
+}
+
+// sceneOperationDef is one apply_scene_operations operation: a oneOf with a
+// branch per op. Each branch's properties must match AllowedKeys() in
+// editor/rpc/tools/scene_write.cc, and its required list what ParseOperation
+// there requires.
+func sceneOperationDef() map[string]any {
+	opRef := func(description string) map[string]any {
+		return map[string]any{"$ref": "#/$defs/OpNodeSelector", "description": description}
+	}
+	aliasID := map[string]any{
+		"type":        "string",
+		"description": "Names this node so later operations in the SAME batch can refer to it with {\"alias\": id}.",
+	}
+	transform := map[string]any{
+		"$ref":        "#/$defs/TransformArgs",
+		"description": "The new node's local transform.",
+	}
+	transformProps := transformArgsDef()["properties"].(map[string]any)
+	componentProps := componentArgsDef()["properties"].(map[string]any)
+
+	branch := func(op, description string, props map[string]any, required []string, extra map[string]any) map[string]any {
+		props["op"] = map[string]any{"const": op}
+		out := map[string]any{
+			"type":                 "object",
+			"description":          description,
+			"additionalProperties": false,
+			"required":             append([]string{"op"}, required...),
+			"properties":           props,
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+
+	setTransformAny := []any{}
+	for _, key := range []string{"position", "rotation_euler_degrees", "rotation_quat", "scale"} {
+		setTransformAny = append(setTransformAny, map[string]any{"required": []string{key}})
+	}
+
+	return map[string]any{
+		"type":        "object",
+		"description": "One scene operation selected by `op` (create, instantiate_prefab, delete, reparent, set_transform, set_property, add_component, remove_component).",
+		"oneOf": []any{
+			branch("create", "Creates a node with a Transform and optional components.", map[string]any{
+				"name":      map[string]any{"type": "string", "minLength": 1, "description": "The new node's name."},
+				"parent":    opRef("The parent node. Omit for the map root."),
+				"transform": transform,
+				"components": map[string]any{
+					"type":        "array",
+					"description": "Components to add besides Transform, at most one of each type.",
+					"items":       map[string]any{"$ref": "#/$defs/ComponentArgs"},
+				},
+				"id": aliasID,
+			}, []string{"name"}, nil),
+			branch("instantiate_prefab", "Instantiates a .mprefab under a parent.", map[string]any{
+				"prefab":    map[string]any{"type": "string", "minLength": 1, "description": "res:// path of the .mprefab, such as \"res://prefabs/crate.mprefab\"."},
+				"parent":    opRef("The parent node. Omit for the map root."),
+				"name":      map[string]any{"type": "string", "minLength": 1, "description": "The instance's name. Defaults to the prefab file's stem."},
+				"transform": transform,
+				"id":        aliasID,
+			}, []string{"prefab"}, nil),
+			branch("delete", "Deletes a node and its children.", map[string]any{
+				"node": opRef("The node to delete."),
+			}, []string{"node"}, nil),
+			branch("reparent", "Moves a node under a new parent.", map[string]any{
+				"node":       opRef("The node to move."),
+				"new_parent": opRef("The node's new parent."),
+				"keep_world_transform": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Keep the node where it is in the world (true) or keep its local transform (false). Defaults to true.",
+				},
+			}, []string{"node", "new_parent"}, nil),
+			branch("set_transform", "Sets parts of a node's local transform; give at least one of position, rotation_euler_degrees, rotation_quat, scale.", map[string]any{
+				"node":                   opRef("The node to change."),
+				"position":               transformProps["position"],
+				"rotation_euler_degrees": transformProps["rotation_euler_degrees"],
+				"rotation_quat":          transformProps["rotation_quat"],
+				"scale":                  transformProps["scale"],
+			}, []string{"node"}, map[string]any{"anyOf": setTransformAny}),
+			branch("set_property", "Sets one field of a component on a node.", map[string]any{
+				"node":      opRef("The node that holds the component."),
+				"component": map[string]any{"type": "string", "minLength": 1, "description": "Component type name."},
+				"field":     map[string]any{"type": "string", "minLength": 1, "description": "Field name, as get_component_schema lists it."},
+				"value":     map[string]any{"description": "The new value, in the field's JSON form."},
+			}, []string{"node", "component", "field", "value"}, nil),
+			branch("add_component", "Adds a component to a node.", map[string]any{
+				"node":  opRef("The node to add the component to."),
+				"type":  componentProps["type"],
+				"props": componentProps["props"],
+			}, []string{"node", "type"}, nil),
+			branch("remove_component", "Removes a component from a node.", map[string]any{
+				"node": opRef("The node that holds the component."),
+				"type": map[string]any{"type": "string", "minLength": 1, "description": "Component type name."},
+			}, []string{"node", "type"}, nil),
+		},
+	}
+}
+
 func cloneMap(in map[string]any) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
@@ -306,33 +420,8 @@ func buildAll() []ToolSpec {
 				"NodeSelector":   nodeSelectorDef(),
 				"OpNodeSelector": opNodeSelectorDef(),
 				"TransformArgs":  transformArgsDef(),
-				"ComponentArgs": map[string]any{
-					"type":                 "object",
-					"additionalProperties": false,
-					"required":             []string{"type"},
-					"properties": map[string]any{
-						"type": map[string]any{"type": "string", "description": "Component type name."},
-						"props": map[string]any{
-							"type":        "object",
-							"description": "Initial property values by field name.",
-						},
-					},
-				},
-				"Operation": map[string]any{
-					"type":        "object",
-					"description": "One scene operation selected by `op` (create, instantiate_prefab, delete, reparent, set_transform, set_property, add_component, remove_component).",
-					"required":    []string{"op"},
-					"properties": map[string]any{
-						"op": map[string]any{
-							"type": "string",
-							"enum": []string{
-								"create", "instantiate_prefab", "delete", "reparent",
-								"set_transform", "set_property", "add_component", "remove_component",
-							},
-							"description": "Operation kind.",
-						},
-					},
-				},
+				"ComponentArgs":  componentArgsDef(),
+				"Operation":      sceneOperationDef(),
 			}),
 		),
 		spec(

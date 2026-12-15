@@ -72,6 +72,21 @@ if (NOT "${ACTUAL_STR}" STREQUAL "${EXPECTED_STR}")
             "sdk/lib archive set mismatch!\nExpected: ${EXPECTED_STR}\nActual:   ${ACTUAL_STR}")
 endif ()
 
+# libmercury.a calls Embree; a macOS SDK must ship it so games link without
+# Homebrew (see cmake/MercurySdkRuntime.cmake).
+if (MERCURY_SDK_SHIPS_EMBREE)
+    file(GLOB SDK_EMBREE "${SDK_DIR}/lib/libembree4.*.dylib")
+    if (NOT SDK_EMBREE)
+        message(FATAL_ERROR "sdk/lib must ship libembree4.*.dylib")
+    endif ()
+    foreach (DYLIB ${SDK_EMBREE})
+        execute_process(COMMAND otool -D "${DYLIB}" OUTPUT_VARIABLE DYLIB_ID)
+        if (NOT DYLIB_ID MATCHES "@rpath/")
+            message(FATAL_ERROR "${DYLIB} must have an @rpath install name:\n${DYLIB_ID}")
+        endif ()
+    endforeach ()
+endif ()
+
 foreach (FORBIDDEN_PATH
         "${SDK_DIR}/include/mercury/rpc"
         "${SDK_DIR}/include/mercury/mcp"

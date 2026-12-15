@@ -177,6 +177,6 @@ smoothness = 0.6
 - Imported 3D models do not share a single forward axis — verify orientation with `mercury editor capture` rather than assuming `+Z` or `-Z`.
 - The default sun angle casts long shadows that can look like geometry gaps; adjust lighting or add fill light before assuming a mesh bug.
 - The default font covers Latin text only; use a custom font for symbols/emoji.
-- `mercury editor assets list` caps results at 100 entries by default — pass `--path-glob` on large projects.
+- `mercury editor assets list` caps results at 100 entries by default — pass `--glob` on large projects.
 - `mercury editor play logs` is silent while a healthy game is idle; check `mercury editor play status --json` (`frames`, `fps`, `map_loading`).
 - `mercury editor validate` reports unknown fields/enums on registered types as `error` (dropped at load time) and unknown component types (e.g. unbuilt scripts) as `warning`.

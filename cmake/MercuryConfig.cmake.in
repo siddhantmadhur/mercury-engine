@@ -12,9 +12,6 @@ if (NOT EMSCRIPTEN)
     if (NOT APPLE)
         find_dependency(Vulkan)
     endif ()
-    if (@MERCURY_HAS_EMBREE_FLAG@)
-        find_dependency(embree 4)
-    endif ()
     if (UNIX AND @MERCURY_HAS_SENTRY_FLAG@)
         find_dependency(CURL)
     endif ()
@@ -23,6 +20,49 @@ endif ()
 # MercuryConfig.cmake always lives at <sdk-root>/cmake/MercuryConfig.cmake
 # (whether <prefix>/sdk, Contents/Resources/sdk, or Contents/Resources/sdk-web).
 get_filename_component(Mercury_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+# libmercury.a calls Embree. Prefer the copy the SDK ships: sdk/lib in a
+# standalone SDK, or Contents/Frameworks when this SDK lives inside a
+# Mercury.app (resolved through symlinks, since `mercury sdk link-editor`
+# links the store to Contents/Resources/sdk). Fall back to an installed embree.
+set(Mercury_USES_EMBREE @MERCURY_HAS_EMBREE_FLAG@)
+if (NOT EMSCRIPTEN AND Mercury_USES_EMBREE AND NOT TARGET embree)
+    set(_MERCURY_EMBREE_LIBRARY "")
+    if (APPLE)
+        file(REAL_PATH "${Mercury_SDK_DIR}" _MERCURY_SDK_REAL_DIR)
+        foreach (_MERCURY_DIR
+                "${Mercury_SDK_DIR}/lib"
+                "${_MERCURY_SDK_REAL_DIR}/../../Frameworks")
+            file(GLOB _MERCURY_EMBREE_CANDIDATES
+                    "${_MERCURY_DIR}/libembree4.[0-9]*.dylib")
+            if (_MERCURY_EMBREE_CANDIDATES)
+                list(SORT _MERCURY_EMBREE_CANDIDATES)
+                list(GET _MERCURY_EMBREE_CANDIDATES 0 _MERCURY_EMBREE_LIBRARY)
+                break ()
+            endif ()
+        endforeach ()
+    endif ()
+    if (_MERCURY_EMBREE_LIBRARY)
+        get_filename_component(_MERCURY_EMBREE_LIBRARY
+                "${_MERCURY_EMBREE_LIBRARY}" ABSOLUTE)
+        get_filename_component(_MERCURY_EMBREE_NAME
+                "${_MERCURY_EMBREE_LIBRARY}" NAME)
+        add_library(embree SHARED IMPORTED)
+        set_target_properties(embree PROPERTIES
+                IMPORTED_LOCATION "${_MERCURY_EMBREE_LIBRARY}"
+                IMPORTED_SONAME "@rpath/${_MERCURY_EMBREE_NAME}")
+    else ()
+        find_package(embree 4 QUIET)
+        if (NOT embree_FOUND)
+            set(Mercury_FOUND FALSE)
+            string(CONCAT Mercury_NOT_FOUND_MESSAGE
+                    "this Mercury SDK needs Embree 4 but ships no copy of it. "
+                    "Install it (`brew install embree`, or `mercury setup`) "
+                    "or update the SDK (`mercury update --component sdk`).")
+            return()
+        endif ()
+    endif ()
+endif ()
 
 # In a macOS .app bundle, sdk-web omits duplicate headers and shares
 # ../sdk/include with the native SDK.
@@ -61,7 +101,7 @@ foreach (LIBRARY_NAME @MERCURY_SDK_LIBRARY_NAMES@)
     endif ()
     list(APPEND Mercury_LIBRARIES "${LIBRARY_PATH}")
 endforeach ()
-if (NOT EMSCRIPTEN AND @MERCURY_HAS_EMBREE_FLAG@ AND TARGET embree)
+if (NOT EMSCRIPTEN AND Mercury_USES_EMBREE AND TARGET embree)
     list(APPEND Mercury_LIBRARIES embree)
 endif ()
 

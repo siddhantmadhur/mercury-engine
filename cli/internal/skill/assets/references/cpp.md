@@ -118,7 +118,7 @@ root->Q<Label>("score")->SetText("Score: 10");
 
 ### Events & Runtime-Only APIs
 
-- Use `scripting/event.h` (`Event` fields, wireable via `mercury editor wire-event`) or scene-wide `EventBus`.
+- Use `scripting/event.h` (`Event` fields, wireable via `mercury editor scene wire-event`) or scene-wide `EventBus`.
 - `MeshRenderer.SetModel("res://...")` swaps a model at runtime through the model cache.
 - `BoneAttachment` attaches a node to an animated bone (`animator`, `bone`, and transform offsets).
 - Runtime-writable render fields: `SpriteRenderer` and `MeshRenderer` `color` and `visible`, plus `SpriteRenderer.sorting_order` (`-16384..16383`). Changing alpha on an opaque `MeshRenderer` material does not enable transparency.
@@ -147,6 +147,10 @@ One command per line: `<frame> <command> ...`
 - `record start <file.mp4> [w h [fps]]`, `record clip <file.mp4> <frames> [w h [fps]]`, `record stop`
 - `log <text...>`, `quit`
 
+`dump`, `capture` and `record` output paths must stay inside the project root. Relative paths resolve against the project root (not the working directory), and `res://` paths are accepted. An absolute path outside the project, or a `..` path that leaves it, is refused and logged as `... skipped: path <p> escapes the project root`; no file is written.
+
 One-shot environment variables without a script:
 - `MERCURY_CAPTURE=<file.png>`, `MERCURY_CAPTURE_FRAME=<app_frame>`, `MERCURY_CAPTURE_QUIT=1`
 - `MERCURY_RECORD=<file.mp4>`, `MERCURY_RECORD_WIDTH=640`, `MERCURY_RECORD_HEIGHT=360`, `MERCURY_RECORD_FPS=30`, `MERCURY_RECORD_FRAMES=N`, `MERCURY_RECORD_QUIT=1`
+
+The `MERCURY_CAPTURE` and `MERCURY_RECORD` paths follow the same project-root rule. Packaged release builds (games loaded from `.mpack` archives) ignore `MERCURY_CAPTURE*`, `MERCURY_RECORD*` and `MERCURY_INPUT_SCRIPT` on purpose, so environment variables cannot make a shipped game write files. Capture and record from a dev build or the editor's Play instead.

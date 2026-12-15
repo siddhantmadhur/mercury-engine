@@ -225,3 +225,83 @@ func TestFindRepoRootWithoutCargoToml(t *testing.T) {
 		t.Fatalf("FindRepoRoot(%q) = %q, want %q", sub, got, root)
 	}
 }
+
+func TestCheckSDKEmbree(t *testing.T) {
+	writeConfig := func(t *testing.T, sdkDir, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(sdkDir, "cmake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sdkDir, "cmake", "MercuryConfig.cmake"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	touch := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const usesEmbree = "set(Mercury_USES_EMBREE ON)\nif (NOT EMSCRIPTEN AND Mercury_USES_EMBREE AND NOT TARGET embree)\n"
+	const legacyEmbree = "    if (ON)\n        find_dependency(embree 4)\n    endif ()\n"
+	const noEmbree = "set(Mercury_USES_EMBREE OFF)\nif (NOT EMSCRIPTEN AND Mercury_USES_EMBREE AND NOT TARGET embree)\n"
+	noBrew := []string{t.TempDir()}
+
+	t.Run("sdk without embree", func(t *testing.T) {
+		sdkDir := t.TempDir()
+		writeConfig(t, sdkDir, noEmbree)
+		if status, _, _ := CheckSDKEmbree(sdkDir, noBrew); status != "" {
+			t.Fatalf("expected no check, got %q", status)
+		}
+	})
+	t.Run("legacy sdk with nothing installed fails", func(t *testing.T) {
+		sdkDir := t.TempDir()
+		writeConfig(t, sdkDir, legacyEmbree)
+		status, _, fix := CheckSDKEmbree(sdkDir, noBrew)
+		if status != "fail" || !strings.Contains(fix, "brew install embree") {
+			t.Fatalf("expected fail with brew fix, got %q %q", status, fix)
+		}
+	})
+	t.Run("bundled in sdk/lib", func(t *testing.T) {
+		sdkDir := t.TempDir()
+		writeConfig(t, sdkDir, usesEmbree)
+		touch(t, filepath.Join(sdkDir, "lib", "libembree4.4.dylib"))
+		if status, _, _ := CheckSDKEmbree(sdkDir, noBrew); status != "ok" {
+			t.Fatalf("expected ok, got %q", status)
+		}
+	})
+	t.Run("bundled in app Frameworks", func(t *testing.T) {
+		contents := t.TempDir()
+		sdkDir := filepath.Join(contents, "Resources", "sdk")
+		writeConfig(t, sdkDir, usesEmbree)
+		touch(t, filepath.Join(contents, "Frameworks", "libembree4.4.dylib"))
+		if status, _, _ := CheckSDKEmbree(sdkDir, noBrew); status != "ok" {
+			t.Fatalf("expected ok, got %q", status)
+		}
+	})
+	t.Run("bundled in app Frameworks through a symlink", func(t *testing.T) {
+		contents := t.TempDir()
+		sdkDir := filepath.Join(contents, "Resources", "sdk")
+		writeConfig(t, sdkDir, usesEmbree)
+		touch(t, filepath.Join(contents, "Frameworks", "libembree4.4.dylib"))
+		link := filepath.Join(t.TempDir(), "editor")
+		if err := os.Symlink(sdkDir, link); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _ := CheckSDKEmbree(link, noBrew); status != "ok" {
+			t.Fatalf("expected ok, got %q", status)
+		}
+	})
+	t.Run("installed with homebrew", func(t *testing.T) {
+		sdkDir := t.TempDir()
+		writeConfig(t, sdkDir, usesEmbree)
+		brew := t.TempDir()
+		touch(t, filepath.Join(brew, "lib", "cmake", "embree-4.5.0", "embree-config.cmake"))
+		if status, _, _ := CheckSDKEmbree(sdkDir, []string{brew}); status != "ok" {
+			t.Fatalf("expected ok, got %q", status)
+		}
+	})
+}

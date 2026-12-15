@@ -231,6 +231,9 @@ package-macos-job:
     - cmake --install build/release --prefix dist/sdk-stage --component sdk
     - mkdir -p dist/sdk-stage/sdk/bin
     - cp build/release/bin/mercury_player dist/sdk-stage/sdk/bin/mercury_player
+    # Run the standalone player against the SDK's own embree/tbb (sdk/lib), not
+    # the build machine's Homebrew.
+    - bash scripts/relink_sdk_player.sh dist/sdk-stage/sdk
     - find dist/sdk-stage/sdk/lib -name '*.a' -exec strip -S {} +
     - tar --no-mac-metadata -C dist/sdk-stage -czf "dist/mercury-sdk-${VERSION}-macos-${ARCH}.tar.gz" sdk
     - rm -rf dist/macos-editor dist/sdk-stage dist/mercury-icon.png

@@ -393,8 +393,10 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 	// Compile a game executable directly against extSymlink so its load
 	// command contains extLibDir/libfakevk.1.dylib (not @rpath).
 	gameExe := filepath.Join(tmp, "game_exe")
+	// The absolute LC_RPATH mimics a game built against Homebrew or an SDK's
+	// lib folder; it must not survive packaging.
 	compileTestC(t, "int fake_vk_init(void);\nint main(void) { return fake_vk_init() == 7 ? 0 : 1; }\n",
-		gameExe, "-L"+extLibDir, "-lfakevk.1")
+		gameExe, "-L"+extLibDir, "-lfakevk.1", "-Wl,-rpath,"+extLibDir)
 
 	listFile := filepath.Join(tmp, "player-libs.txt")
 	if err := os.WriteFile(listFile, []byte("libfakevk.1.4.0.dylib\n"), 0o644); err != nil {
@@ -444,6 +446,13 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 	}
 	if strings.Contains(string(otoolOut), extLibDir) {
 		t.Fatalf("bundled executable still leaks external library path:\n%s", string(otoolOut))
+	}
+	loadOut, err := exec.Command("otool", "-l", bundledExe).CombinedOutput()
+	if err != nil {
+		t.Fatalf("otool -l failed: %v\n%s", err, loadOut)
+	}
+	if rpaths := ParseOtoolRpaths(string(loadOut)); len(rpaths) != 1 || rpaths[0] != "@executable_path/../Frameworks" {
+		t.Fatalf("bundled executable rpaths = %v, want only @executable_path/../Frameworks", rpaths)
 	}
 
 	if runOut, err := exec.Command(bundledExe).CombinedOutput(); err != nil {

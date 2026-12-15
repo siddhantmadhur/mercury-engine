@@ -149,7 +149,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Go, MoltenVK, Vulkan, DXC
+mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Go, MoltenVK, Vulkan, DXC, embree
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests

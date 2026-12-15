@@ -978,6 +978,15 @@ endforeach ()
 install(FILES ${MERCURY_SDK_INSTALL_ARCHIVES}
         DESTINATION sdk/lib
         COMPONENT sdk)
+# libmercury.a calls Embree, so a game links its shared library. Ship it (and
+# TBB) in sdk/lib so games build without Homebrew; MercuryConfig.cmake prefers
+# this copy (or the one in a Mercury.app's Contents/Frameworks).
+if (APPLE AND NOT EMSCRIPTEN AND TARGET embree)
+    install(CODE "set(MERCURY_SDK_RUNTIME_LIBRARIES \"$<TARGET_FILE:embree>\")"
+            COMPONENT sdk)
+    install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercurySdkRuntime.cmake"
+            COMPONENT sdk)
+endif ()
 install(DIRECTORY "${CMAKE_BINARY_DIR}/materials/"
         DESTINATION sdk/materials
         COMPONENT sdk
@@ -994,6 +1003,7 @@ if (MERCURY_BUILD_TESTS AND NOT EMSCRIPTEN)
                     "-DMERCURY_BINARY_DIR=${CMAKE_BINARY_DIR}"
                     "-DMERCURY_GENERATOR=${CMAKE_GENERATOR}"
                     "-DMERCURY_EXPECTED_SDK_LIBS=${MERCURY_EXPECTED_SDK_LIBS_CSV}"
+                    "-DMERCURY_SDK_SHIPS_EMBREE=$<AND:$<BOOL:${APPLE}>,$<TARGET_EXISTS:embree>>"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_release_layout_test.cmake")
 endif ()
 

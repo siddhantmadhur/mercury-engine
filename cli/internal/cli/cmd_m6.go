@@ -167,7 +167,7 @@ func newPlayTestCmd(app *App) *cobra.Command {
 
 	cmd.Flags().StringVar(&mapPath, "map", "", "res:// path to .mmap")
 	cmd.Flags().IntVar(&frames, "frames", 120, "Frames to simulate")
-	cmd.Flags().StringVar(&inputScript, "input-script", "", "Inline MERCURY_INPUT_SCRIPT text")
+	cmd.Flags().StringVar(&inputScript, "input-script", "", "Inline MERCURY_INPUT_SCRIPT text (dump/capture/record paths must stay inside the project root)")
 	cmd.Flags().StringVar(&inputsJSON, "inputs-json", "", "JSON array of structured inputs [{frame,command,args}], @file, or -")
 	cmd.Flags().IntSliceVar(&captureAt, "capture-at", nil, "Frame number(s) to capture screenshots")
 	cmd.Flags().StringVar(&assertionsInline, "assertions", "", "Inline JSON array of entity assertions")

@@ -259,9 +259,13 @@ Valid transition condition operators are `"if"`, `"ifnot"` (2-element `[param, o
 - `record start <file.mp4> [width height [fps]]`, `record clip <file.mp4> <frames> [width height [fps]]`, `record stop` (streams low-res 30 fps RGBA frames into `ffmpeg` to produce a compact H.264 MP4 clip; defaults to 640x360 @ 30 fps; relative paths resolve against the project root; works headless and windowed)
 - `log <text...>`, `quit` (waits for pending dumps, captures, and finalizes active recordings)
 
+`dump`, `capture` and `record` paths must stay inside the project root. An absolute path outside the project, or a `..` path that leaves it, is refused and logged as `... skipped: path <p> escapes the project root`; no file is written. `res://` paths and absolute paths inside the project are accepted.
+
 `MERCURY_CAPTURE=<file>`, `MERCURY_CAPTURE_FRAME=<app frame>` and `MERCURY_CAPTURE_QUIT=1` capture without a script. The frame is an application frame, not an input-script frame. A headless capture renders the main camera offscreen.
 
 `MERCURY_RECORD=<file.mp4>` (with optional `MERCURY_RECORD_WIDTH=640`, `MERCURY_RECORD_HEIGHT=360`, `MERCURY_RECORD_FPS=30`, `MERCURY_RECORD_FRAMES=N`, `MERCURY_RECORD_QUIT=1`) records a low-res 30 fps MP4 clip via `ffmpeg` without a script.
+
+The `MERCURY_CAPTURE` and `MERCURY_RECORD` paths follow the same project-root rule. Packaged release builds (games loaded from `.mpack` archives) ignore `MERCURY_CAPTURE*`, `MERCURY_RECORD*` and `MERCURY_INPUT_SCRIPT` on purpose, so environment variables cannot make a shipped game write files. Capture and record from a dev build or the editor's Play instead.
 
 The `play_input` tool (`mercury editor play input`) sends the same commands (without a frame number) to a running Play session; `play_dump` (`mercury editor play dump`), `play_capture` (`mercury editor play capture`), and `play_record` (`mercury editor play record`) return a runtime dump, a PNG, and a low-res 30 fps MP4 clip respectively.
 

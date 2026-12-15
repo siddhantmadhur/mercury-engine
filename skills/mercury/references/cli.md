@@ -61,13 +61,13 @@ Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI 
 | Command | Purpose |
 |---|---|
 | `mercury editor scene find [--name '...']` | Query nodes in the open map |
-| `mercury editor scene get --path '...'\|--uid N` | Inspect a node and all its components |
+| `mercury editor scene get <path>\|--uid N` | Inspect a node and all its components |
 | `mercury editor scene apply [--dry-run] ...` | Atomically apply a batch of scene operations |
 | `mercury editor scene save` | Save the open map to disk |
-| `mercury editor wire-event ...` | Wire/clear reflected `Event` callbacks on a component |
+| `mercury editor scene wire-event ...` | Wire/clear reflected `Event` callbacks on a component |
 | `mercury editor prefab ...` | Create/instantiate/inspect `.mprefab` assets |
 | `mercury editor spatial ...` | Edit-mode OBB spatial queries (not runtime physics) |
-| `mercury editor assets list [--path-glob '...']` | List assets (default cap 100 — pass `--path-glob` on large projects) |
+| `mercury editor assets list [--glob '...']` | List assets (default cap 100 — pass `--glob` on large projects) |
 | `mercury editor assets inspect <res_path>` | Read a parsed `.masset`/asset file |
 | `mercury editor assets write <res_path> ...` | Create or update a `.masset` (validated against live schema) |
 | `mercury editor script new <Name> --kind ... [--build]` | Scaffold `cpp_behaviour`, `cpp_system`, or `cpp_editor_system` |
