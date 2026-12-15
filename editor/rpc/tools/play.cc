@@ -156,8 +156,8 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
   if (!OptionalString(args, "map", &map_arg, &error) ||
       !OptionalBool(args, "save", false, &save, &error) ||
       !OptionalBool(args, "paused", false, &start_paused, &error) ||
-      !OptionalBool(args, "ignore_user_input", start_paused,
-                    &ignore_user_input, &error)) {
+      !OptionalBool(args, "ignore_user_input", start_paused, &ignore_user_input,
+                    &error)) {
     return Fail(error);
   }
   std::vector<std::string> extra_env;
@@ -970,7 +970,8 @@ ToolResult PlayInput(EditorScene& scene, const json& args) {
       return Fail("could not write to the game process; is it still running?");
     }
   }
-  return Ok({{"sent", lines.size()}, {"user_input_ignored", ignore_user_input}});
+  return Ok(
+      {{"sent", lines.size()}, {"user_input_ignored", ignore_user_input}});
 }
 
 enum class ArtifactKind { kDump, kCapture, kRecord, kStep };
@@ -1166,8 +1167,9 @@ void PlayCaptureTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
     return;
   }
   if (ActiveArtifact()) {
-    done(Fail("a play_dump, play_capture, play_record or play_step is already "
-              "waiting"));
+    done(
+        Fail("a play_dump, play_capture, play_record or play_step is already "
+             "waiting"));
     return;
   }
   auto project = scene.GetProject();
@@ -1178,20 +1180,23 @@ void PlayCaptureTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
   uint32_t width = 0;
   uint32_t height = 0;
   if (args.contains("width") && !args.at("width").is_null()) {
-    if (!ParseUint(args.at("width"), &width) || (width != 0 && (width < 64 || width > 3840))) {
+    if (!ParseUint(args.at("width"), &width) ||
+        (width != 0 && (width < 64 || width > 3840))) {
       done(Fail("\"width\" must be 0 or an integer between 64 and 3840"));
       return;
     }
   }
   if (args.contains("height") && !args.at("height").is_null()) {
-    if (!ParseUint(args.at("height"), &height) || (height != 0 && (height < 64 || height > 2160))) {
+    if (!ParseUint(args.at("height"), &height) ||
+        (height != 0 && (height < 64 || height > 2160))) {
       done(Fail("\"height\" must be 0 or an integer between 64 and 2160"));
       return;
     }
   }
   if ((width == 0) != (height == 0)) {
-    done(Fail("provide both \"width\" and \"height\", or omit both for native "
-              "resolution"));
+    done(
+        Fail("provide both \"width\" and \"height\", or omit both for native "
+             "resolution"));
     return;
   }
   std::string cache_error;
@@ -1226,8 +1231,9 @@ void PlayStepTool(EditorScene& scene, const json& args, rpc::ToolDone done) {
     return;
   }
   if (ActiveArtifact()) {
-    done(Fail("a play_dump, play_capture, play_record or play_step is already "
-              "waiting"));
+    done(
+        Fail("a play_dump, play_capture, play_record or play_step is already "
+             "waiting"));
     return;
   }
   auto project = scene.GetProject();
@@ -1639,7 +1645,8 @@ void TickPlayArtifacts() {
                    ? "timed out waiting for the game to finish recording"
                    : (kind == ArtifactKind::kStep
                           ? "timed out waiting for the game to finish the step"
-                          : "timed out waiting for the game to capture a frame")));
+                          : "timed out waiting for the game to capture a "
+                            "frame")));
   }
 }
 

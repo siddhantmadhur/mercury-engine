@@ -80,7 +80,8 @@ class InputManager {
   const GamepadState& GetGamepad() const { return gamepad_; }
 
   // Virtual gamepad injection for live/scripted agent control. Once active,
-  // virtual state takes precedence over physical polling until ResetVirtualGamepad().
+  // virtual state takes precedence over physical polling until
+  // ResetVirtualGamepad().
   void SetVirtualGamepadButton(int button, bool down);
   void SetVirtualGamepadAxis(int axis, float value);
   void ResetVirtualGamepad();

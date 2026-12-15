@@ -289,10 +289,10 @@ void InputManager::PollGamepads() {
       gamepad_.buttons[i] = state.buttons[i] == GLFW_PRESS;
     for (int i = 0; i < 6; i++) gamepad_.axes[i] = state.axes[i];
     // Triggers report -1..1; normalize to 0..1 with rest calibration.
-    gamepad_.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] = normalize_trigger(
-        jid, 0, state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER]);
-    gamepad_.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] = normalize_trigger(
-        jid, 1, state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER]);
+    gamepad_.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] =
+        normalize_trigger(jid, 0, state.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER]);
+    gamepad_.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] =
+        normalize_trigger(jid, 1, state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER]);
     return;
   }
 
@@ -306,9 +306,10 @@ void InputManager::PollGamepads() {
     glfwGetJoystickButtons(jid, &btn_count);
     if (axis_count < 4 || btn_count < 10) continue;
     const char* jname = glfwGetJoystickName(jid);
-    if (jname && (std::strstr(jname, "360") || std::strstr(jname, "Xbox") ||
-                  std::strstr(jname, "X-Box") || std::strstr(jname, "Controller") ||
-                  std::strstr(jname, "Gamepad"))) {
+    if (jname &&
+        (std::strstr(jname, "360") || std::strstr(jname, "Xbox") ||
+         std::strstr(jname, "X-Box") || std::strstr(jname, "Controller") ||
+         std::strstr(jname, "Gamepad"))) {
       chosen_jid = jid;
       break;
     }
@@ -324,7 +325,8 @@ void InputManager::PollGamepads() {
 
   int axis_count = 0, btn_count = 0, hat_count = 0;
   const float* raw_axes = glfwGetJoystickAxes(chosen_jid, &axis_count);
-  const unsigned char* raw_btns = glfwGetJoystickButtons(chosen_jid, &btn_count);
+  const unsigned char* raw_btns =
+      glfwGetJoystickButtons(chosen_jid, &btn_count);
   const unsigned char* raw_hats = glfwGetJoystickHats(chosen_jid, &hat_count);
   const char* jname = glfwGetJoystickName(chosen_jid);
   gamepad_.connected = true;
@@ -335,8 +337,9 @@ void InputManager::PollGamepads() {
     if (axis_count > 1) gamepad_.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] = raw_axes[1];
     if (axis_count >= 6) {
       // macOS 360Controller / XInput standard: a2=LT, a3=RX, a4=RY, a5=RT
-      // or a2=RX, a3=RY, a4=LT, a5=RT; detect Xbox 360 macOS layout if raw_axes[4]
-      // stays near +/-1 or 0 while 2/3 look like centered right stick, else map standard.
+      // or a2=RX, a3=RY, a4=LT, a5=RT; detect Xbox 360 macOS layout if
+      // raw_axes[4] stays near +/-1 or 0 while 2/3 look like centered right
+      // stick, else map standard.
       gamepad_.axes[GLFW_GAMEPAD_AXIS_RIGHT_X] = raw_axes[2];
       gamepad_.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y] = raw_axes[3];
       gamepad_.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] =
@@ -350,24 +353,42 @@ void InputManager::PollGamepads() {
   }
   if (raw_btns) {
     // Standard Xbox 360 raw button order: A,B,X,Y,LB,RB,Back,Start,Guide,LS,RS
-    if (btn_count > 0) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_A] = raw_btns[0] == GLFW_PRESS;
-    if (btn_count > 1) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_B] = raw_btns[1] == GLFW_PRESS;
-    if (btn_count > 2) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_X] = raw_btns[2] == GLFW_PRESS;
-    if (btn_count > 3) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_Y] = raw_btns[3] == GLFW_PRESS;
-    if (btn_count > 4) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = raw_btns[4] == GLFW_PRESS;
-    if (btn_count > 5) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = raw_btns[5] == GLFW_PRESS;
-    if (btn_count > 6) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_BACK] = raw_btns[6] == GLFW_PRESS;
-    if (btn_count > 7) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_START] = raw_btns[7] == GLFW_PRESS;
-    if (btn_count > 8) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_GUIDE] = raw_btns[8] == GLFW_PRESS;
-    if (btn_count > 9) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] = raw_btns[9] == GLFW_PRESS;
-    if (btn_count > 10) gamepad_.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] = raw_btns[10] == GLFW_PRESS;
+    if (btn_count > 0)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_A] = raw_btns[0] == GLFW_PRESS;
+    if (btn_count > 1)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_B] = raw_btns[1] == GLFW_PRESS;
+    if (btn_count > 2)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_X] = raw_btns[2] == GLFW_PRESS;
+    if (btn_count > 3)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_Y] = raw_btns[3] == GLFW_PRESS;
+    if (btn_count > 4)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] =
+          raw_btns[4] == GLFW_PRESS;
+    if (btn_count > 5)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] =
+          raw_btns[5] == GLFW_PRESS;
+    if (btn_count > 6)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_BACK] = raw_btns[6] == GLFW_PRESS;
+    if (btn_count > 7)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_START] = raw_btns[7] == GLFW_PRESS;
+    if (btn_count > 8)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_GUIDE] = raw_btns[8] == GLFW_PRESS;
+    if (btn_count > 9)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] =
+          raw_btns[9] == GLFW_PRESS;
+    if (btn_count > 10)
+      gamepad_.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] =
+          raw_btns[10] == GLFW_PRESS;
   }
   if (raw_hats && hat_count > 0) {
     const unsigned char hat = raw_hats[0];
     gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_UP] = (hat & GLFW_HAT_UP) != 0;
-    gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] = (hat & GLFW_HAT_RIGHT) != 0;
-    gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_DOWN] = (hat & GLFW_HAT_DOWN) != 0;
-    gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] = (hat & GLFW_HAT_LEFT) != 0;
+    gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] =
+        (hat & GLFW_HAT_RIGHT) != 0;
+    gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_DOWN] =
+        (hat & GLFW_HAT_DOWN) != 0;
+    gamepad_.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] =
+        (hat & GLFW_HAT_LEFT) != 0;
   }
 }
 void InputManager::HandleScrollCallback(GLFWwindow* window, double xoffset,
@@ -591,33 +612,60 @@ std::string InputManager::KeyName(Key k) {
     return "f" + std::to_string(1 + (k - GLFW_KEY_F1));
   }
   switch (k) {
-    case GLFW_KEY_SPACE: return "space";
-    case GLFW_KEY_ESCAPE: return "escape";
-    case GLFW_KEY_ENTER: return "enter";
-    case GLFW_KEY_TAB: return "tab";
-    case GLFW_KEY_BACKSPACE: return "backspace";
-    case GLFW_KEY_UP: return "upArrow";
-    case GLFW_KEY_DOWN: return "downArrow";
-    case GLFW_KEY_LEFT: return "leftArrow";
-    case GLFW_KEY_RIGHT: return "rightArrow";
-    case GLFW_KEY_LEFT_SHIFT: return "leftShift";
-    case GLFW_KEY_RIGHT_SHIFT: return "rightShift";
-    case GLFW_KEY_LEFT_CONTROL: return "leftCtrl";
-    case GLFW_KEY_RIGHT_CONTROL: return "rightCtrl";
-    case GLFW_KEY_LEFT_ALT: return "leftAlt";
-    case GLFW_KEY_RIGHT_ALT: return "rightAlt";
-    case GLFW_KEY_LEFT_BRACKET: return "leftBracket";
-    case GLFW_KEY_RIGHT_BRACKET: return "rightBracket";
-    case GLFW_KEY_MINUS: return "minus";
-    case GLFW_KEY_EQUAL: return "equals";
-    case GLFW_KEY_COMMA: return "comma";
-    case GLFW_KEY_PERIOD: return "period";
-    case GLFW_KEY_SLASH: return "slash";
-    case GLFW_KEY_SEMICOLON: return "semicolon";
-    case GLFW_KEY_APOSTROPHE: return "quote";
-    case GLFW_KEY_GRAVE_ACCENT: return "backquote";
-    case GLFW_KEY_BACKSLASH: return "backslash";
-    default: return "key_" + std::to_string(k);
+    case GLFW_KEY_SPACE:
+      return "space";
+    case GLFW_KEY_ESCAPE:
+      return "escape";
+    case GLFW_KEY_ENTER:
+      return "enter";
+    case GLFW_KEY_TAB:
+      return "tab";
+    case GLFW_KEY_BACKSPACE:
+      return "backspace";
+    case GLFW_KEY_UP:
+      return "upArrow";
+    case GLFW_KEY_DOWN:
+      return "downArrow";
+    case GLFW_KEY_LEFT:
+      return "leftArrow";
+    case GLFW_KEY_RIGHT:
+      return "rightArrow";
+    case GLFW_KEY_LEFT_SHIFT:
+      return "leftShift";
+    case GLFW_KEY_RIGHT_SHIFT:
+      return "rightShift";
+    case GLFW_KEY_LEFT_CONTROL:
+      return "leftCtrl";
+    case GLFW_KEY_RIGHT_CONTROL:
+      return "rightCtrl";
+    case GLFW_KEY_LEFT_ALT:
+      return "leftAlt";
+    case GLFW_KEY_RIGHT_ALT:
+      return "rightAlt";
+    case GLFW_KEY_LEFT_BRACKET:
+      return "leftBracket";
+    case GLFW_KEY_RIGHT_BRACKET:
+      return "rightBracket";
+    case GLFW_KEY_MINUS:
+      return "minus";
+    case GLFW_KEY_EQUAL:
+      return "equals";
+    case GLFW_KEY_COMMA:
+      return "comma";
+    case GLFW_KEY_PERIOD:
+      return "period";
+    case GLFW_KEY_SLASH:
+      return "slash";
+    case GLFW_KEY_SEMICOLON:
+      return "semicolon";
+    case GLFW_KEY_APOSTROPHE:
+      return "quote";
+    case GLFW_KEY_GRAVE_ACCENT:
+      return "backquote";
+    case GLFW_KEY_BACKSLASH:
+      return "backslash";
+    default:
+      return "key_" + std::to_string(k);
   }
 }
 
@@ -633,9 +681,12 @@ std::vector<std::string> InputManager::GetHeldMouseButtons() const {
   std::vector<std::string> out;
   for (const auto& [btn, status] : mouse_btn_status_) {
     if (status == kJustPressed || status == kContinuous) {
-      if (btn == MouseButton::kLeft) out.push_back("left");
-      else if (btn == MouseButton::kRight) out.push_back("right");
-      else if (btn == MouseButton::kMiddle) out.push_back("middle");
+      if (btn == MouseButton::kLeft)
+        out.push_back("left");
+      else if (btn == MouseButton::kRight)
+        out.push_back("right");
+      else if (btn == MouseButton::kMiddle)
+        out.push_back("middle");
     }
   }
   return out;
@@ -652,9 +703,12 @@ void InputManager::ReleaseAllInputs(GLFWwindow* window) {
   std::vector<int> buttons;
   for (const auto& [btn, status] : mouse_btn_status_) {
     if (status == kJustPressed || status == kContinuous) {
-      if (btn == MouseButton::kLeft) buttons.push_back(GLFW_MOUSE_BUTTON_LEFT);
-      else if (btn == MouseButton::kRight) buttons.push_back(GLFW_MOUSE_BUTTON_RIGHT);
-      else if (btn == MouseButton::kMiddle) buttons.push_back(GLFW_MOUSE_BUTTON_MIDDLE);
+      if (btn == MouseButton::kLeft)
+        buttons.push_back(GLFW_MOUSE_BUTTON_LEFT);
+      else if (btn == MouseButton::kRight)
+        buttons.push_back(GLFW_MOUSE_BUTTON_RIGHT);
+      else if (btn == MouseButton::kMiddle)
+        buttons.push_back(GLFW_MOUSE_BUTTON_MIDDLE);
     }
   }
   for (int b : buttons) {

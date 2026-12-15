@@ -256,9 +256,7 @@ void Application::StepFrame() {
   InputScript::Hooks hooks;
   hooks.capture = [this](const std::string& file) { RequestCapture(file); };
   hooks.capture_sized = [this](const std::string& file, uint32_t w,
-                               uint32_t h) {
-    RequestCaptureSized(file, w, h);
-  };
+                               uint32_t h) { RequestCaptureSized(file, w, h); };
   hooks.record_start = [this](const std::string& file, uint64_t max_frames,
                               uint32_t width, uint32_t height, uint32_t fps) {
     StartRecording(file, max_frames, width, height, fps);
@@ -656,16 +654,15 @@ void Application::FinishActiveStep(const std::string& dump_json,
     fs::path cap_abs(step.capture_path);
     if (project) cap_abs = project->Resolve(step.capture_path);
     std::error_code ec;
-    const uintmax_t bytes =
-        (!cap_abs.empty() && fs::exists(cap_abs, ec) && !ec)
-            ? fs::file_size(cap_abs, ec)
-            : 0;
-    const uint32_t out_w =
-        step.capture_width > 0 ? step.capture_width
+    const uintmax_t bytes = (!cap_abs.empty() && fs::exists(cap_abs, ec) && !ec)
+                                ? fs::file_size(cap_abs, ec)
+                                : 0;
+    const uint32_t out_w = step.capture_width > 0
+                               ? step.capture_width
                                : static_cast<uint32_t>(std::max(0, width_));
-    const uint32_t out_h =
-        step.capture_height > 0 ? step.capture_height
-                                : static_cast<uint32_t>(std::max(0, height_));
+    const uint32_t out_h = step.capture_height > 0
+                               ? step.capture_height
+                               : static_cast<uint32_t>(std::max(0, height_));
     res["capture"] = {
         {"path", step.capture_path},
         {"absolute_path", cap_abs.string()},
@@ -678,7 +675,8 @@ void Application::FinishActiveStep(const std::string& dump_json,
     if (!dump_error.empty()) {
       res["dump_error"] = dump_error;
     } else if (!dump_json.empty()) {
-      const nlohmann::json doc = nlohmann::json::parse(dump_json, nullptr, false);
+      const nlohmann::json doc =
+          nlohmann::json::parse(dump_json, nullptr, false);
       if (!doc.is_discarded()) {
         res["nodes"] = doc.value("nodes", nlohmann::json::array());
         res["errors"] = doc.value("errors", nlohmann::json::array());

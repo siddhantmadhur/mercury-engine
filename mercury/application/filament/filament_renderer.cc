@@ -746,7 +746,8 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
     filament::Engine* engine, const RenderMaterial& material,
     const filament::Box* transmissive_box, const glm::mat4* transmissive_world,
     bool* out_transmissive) {
-  const bool is_unlit = material.sdf_text || material.unlit || material.additive;
+  const bool is_unlit =
+      material.sdf_text || material.unlit || material.additive;
   const bool is_transmissive = !is_unlit && material.transmission > 0.0f;
   if (out_transmissive) *out_transmissive = is_transmissive;
   const int surface =
@@ -797,9 +798,8 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
   };
   filament::TextureSampler sampler(
       filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
-      filament::TextureSampler::MagFilter::LINEAR,
-      to_wrap(material.wrap_s), to_wrap(material.wrap_t),
-      filament::TextureSampler::WrapMode::REPEAT);
+      filament::TextureSampler::MagFilter::LINEAR, to_wrap(material.wrap_s),
+      to_wrap(material.wrap_t), filament::TextureSampler::WrapMode::REPEAT);
 
   filament::MaterialInstance* instance = base->createInstance();
   SetBaseColor(instance, material);
@@ -1515,8 +1515,9 @@ void FilamentRenderer::SyncScene(GameScene& game) {
         scene_revision_++;
         for (DrawRecord& draw : record.draws) {
           const bool draw_visible =
-              visible && (draw.batched || draw.draw_index >= mesh.draws.size() ||
-                          mesh.draws[draw.draw_index].visible);
+              visible &&
+              (draw.batched || draw.draw_index >= mesh.draws.size() ||
+               mesh.draws[draw.draw_index].visible);
           if (draw_visible && !draw.in_scene) {
             scene_->addEntity(draw.renderable);
             draw.in_scene = true;
@@ -1547,8 +1548,8 @@ void FilamentRenderer::SyncScene(GameScene& game) {
             if (!mat.sdf_text) {
               sm.instance->setParameter(
                   "emissive",
-                  ToFilament(glm::vec4(mat.emission * kLuminancePerIntensity,
-                                       1.0f)));
+                  ToFilament(
+                      glm::vec4(mat.emission * kLuminancePerIntensity, 1.0f)));
             }
             const uint64_t want_tex = mat.texture ? mat.texture->id : 0;
             if (mat.render_texture.empty() && sm.texture_id != want_tex) {
@@ -1566,9 +1567,8 @@ void FilamentRenderer::SyncScene(GameScene& game) {
               };
               filament::TextureSampler s(
                   filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
-                  filament::TextureSampler::MagFilter::LINEAR,
-                  to_w(mat.wrap_s), to_w(mat.wrap_t),
-                  filament::TextureSampler::WrapMode::REPEAT);
+                  filament::TextureSampler::MagFilter::LINEAR, to_w(mat.wrap_s),
+                  to_w(mat.wrap_t), filament::TextureSampler::WrapMode::REPEAT);
               sm.instance->setParameter("baseColorMap", tex, s);
               sm.texture_id = want_tex;
             }
@@ -1584,8 +1584,8 @@ void FilamentRenderer::SyncScene(GameScene& game) {
             if (!mat.sdf_text) {
               draw.material->setParameter(
                   "emissive",
-                  ToFilament(glm::vec4(mat.emission * kLuminancePerIntensity,
-                                       1.0f)));
+                  ToFilament(
+                      glm::vec4(mat.emission * kLuminancePerIntensity, 1.0f)));
             }
             const uint64_t want_tex = mat.texture ? mat.texture->id : 0;
             if (mat.render_texture.empty() && draw.texture_id != want_tex) {
@@ -1603,16 +1603,16 @@ void FilamentRenderer::SyncScene(GameScene& game) {
               };
               filament::TextureSampler s(
                   filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
-                  filament::TextureSampler::MagFilter::LINEAR,
-                  to_w(mat.wrap_s), to_w(mat.wrap_t),
-                  filament::TextureSampler::WrapMode::REPEAT);
+                  filament::TextureSampler::MagFilter::LINEAR, to_w(mat.wrap_s),
+                  to_w(mat.wrap_t), filament::TextureSampler::WrapMode::REPEAT);
               draw.material->setParameter("baseColorMap", tex, s);
               draw.texture_id = want_tex;
             }
           }
           const bool draw_visible =
-              visible && (draw.batched || draw.draw_index >= mesh.draws.size() ||
-                          mesh.draws[draw.draw_index].visible);
+              visible &&
+              (draw.batched || draw.draw_index >= mesh.draws.size() ||
+               mesh.draws[draw.draw_index].visible);
           if (draw_visible && !draw.in_scene) {
             scene_->addEntity(draw.renderable);
             draw.in_scene = true;

@@ -785,9 +785,10 @@ class MiniaudioBackend final : public IAudioBackend {
     const std::string file =
         resolver_ ? resolver_(res_path) : std::string(res_path);
     auto sound = std::make_unique<Sound>();
-    // The resource manager runs with MA_RESOURCE_MANAGER_FLAG_NO_THREADING (jobThreadCount=0),
-    // so MA_SOUND_FLAG_STREAM ring buffers cannot be refilled asynchronously and stall after ~2s.
-    // Always decode cleanly so long tracks and looping BGM play to completion and loop reliably.
+    // The resource manager runs with MA_RESOURCE_MANAGER_FLAG_NO_THREADING
+    // (jobThreadCount=0), so MA_SOUND_FLAG_STREAM ring buffers cannot be
+    // refilled asynchronously and stall after ~2s. Always decode cleanly so
+    // long tracks and looping BGM play to completion and loop reliably.
     (void)stream;
     const ma_uint32 flags = MA_SOUND_FLAG_DECODE;
     BusNode* bus = FindBus(bus_name);

@@ -424,7 +424,9 @@ class MapScene : public GameScene {
   RenderSettings GetRenderSettings() const override;
   void SetRenderSettingsOverride(const RenderSettings& settings);
   void ClearRenderSettingsOverride();
-  bool HasRenderSettingsOverride() const { return has_render_settings_override_; }
+  bool HasRenderSettingsOverride() const {
+    return has_render_settings_override_;
+  }
   // Picks the current camera (the enabled one with the highest depth) and
   // lists it with RenderTexture and overlay cameras.
   std::vector<RenderCamera> GetRenderCameras(float width,

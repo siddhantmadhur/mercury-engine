@@ -1695,8 +1695,7 @@ void FilamentApplication::RequestCapture(const std::string& file) {
 }
 
 void FilamentApplication::RequestCaptureSized(const std::string& file,
-                                              uint32_t width,
-                                              uint32_t height) {
+                                              uint32_t width, uint32_t height) {
   // Like dumps, capture paths belong inside the project root when a project is
   // loaded so an input script cannot write outside it.
   std::filesystem::path path(file);

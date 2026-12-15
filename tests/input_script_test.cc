@@ -190,8 +190,8 @@ TEST(InputScript, LiveControlCommandsMoveClickScrollTypePadAndReleaseAll) {
 
   std::string error;
   // Normalized move + click
-  ASSERT_TRUE(script.ApplyLiveLine("move 0.5n 0.25n", 1, input, nullptr, hooks,
-                                   &error))
+  ASSERT_TRUE(
+      script.ApplyLiveLine("move 0.5n 0.25n", 1, input, nullptr, hooks, &error))
       << error;
   EXPECT_FLOAT_EQ(input.GetCursorPos().x, 640.0f);
   EXPECT_FLOAT_EQ(input.GetCursorPos().y, 180.0f);
@@ -220,8 +220,8 @@ TEST(InputScript, LiveControlCommandsMoveClickScrollTypePadAndReleaseAll) {
   EXPECT_EQ(char_count, 4);
 
   // Virtual gamepad survives PollGamepads() and auto-releases tap on next frame
-  ASSERT_TRUE(
-      script.ApplyLiveLine("pad axis lx 0.75", 2, input, nullptr, hooks, &error))
+  ASSERT_TRUE(script.ApplyLiveLine("pad axis lx 0.75", 2, input, nullptr, hooks,
+                                   &error))
       << error;
   ASSERT_TRUE(script.ApplyLiveLine("pad button a tap", 2, input, nullptr, hooks,
                                    &error))
@@ -234,11 +234,10 @@ TEST(InputScript, LiveControlCommandsMoveClickScrollTypePadAndReleaseAll) {
   EXPECT_FALSE(input.GetGamepad().buttons[GLFW_GAMEPAD_BUTTON_A]);
 
   // Held key introspection + release_all
-  ASSERT_TRUE(
-      script.ApplyLiveLine("press w", 3, input, nullptr, hooks, &error))
+  ASSERT_TRUE(script.ApplyLiveLine("press w", 3, input, nullptr, hooks, &error))
       << error;
-  ASSERT_TRUE(
-      script.ApplyLiveLine("mouse right down", 3, input, nullptr, hooks, &error))
+  ASSERT_TRUE(script.ApplyLiveLine("mouse right down", 3, input, nullptr, hooks,
+                                   &error))
       << error;
   EXPECT_EQ(input.GetHeldKeyNames(), std::vector<std::string>({"w"}));
   EXPECT_EQ(input.GetHeldMouseButtons(), std::vector<std::string>({"right"}));
@@ -277,9 +276,13 @@ TEST(InputScript, LiveControlCommandsMoveClickScrollTypePadAndReleaseAll) {
 
   // ValidateLiveCommand blocks internal host commands when allow_control=false
   EXPECT_FALSE(InputScript::ValidateLiveCommand("pause", false, &error));
-  EXPECT_FALSE(InputScript::ValidateLiveCommand("user_input off", false, &error));
-  EXPECT_FALSE(InputScript::ValidateLiveCommand("step_req a.json", false, &error));
-  EXPECT_TRUE(InputScript::ValidateLiveCommand("move 0.5n 0.5n", false, &error));
-  EXPECT_TRUE(InputScript::ValidateLiveCommand("pad axis lx -1", false, &error));
+  EXPECT_FALSE(
+      InputScript::ValidateLiveCommand("user_input off", false, &error));
+  EXPECT_FALSE(
+      InputScript::ValidateLiveCommand("step_req a.json", false, &error));
+  EXPECT_TRUE(
+      InputScript::ValidateLiveCommand("move 0.5n 0.5n", false, &error));
+  EXPECT_TRUE(
+      InputScript::ValidateLiveCommand("pad axis lx -1", false, &error));
   EXPECT_TRUE(InputScript::ValidateLiveCommand("release_all", false, &error));
 }
