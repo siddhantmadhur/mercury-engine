@@ -13,8 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,9 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
-
-	"git.smadhur.dev/mercury/cli/internal/sdk"
 )
 
 const (
@@ -34,9 +29,6 @@ const (
 	DefaultEditorName = "Mercury"
 	// DefaultEditorCopyright is written to NSHumanReadableCopyright for editor bundles.
 	DefaultEditorCopyright = "Copyright © 2026 Siddhant Madhur"
-	// DefaultGitLabProjectAPI is queried for the project's avatar_url when
-	// packaging the editor without an explicit --icon path.
-	DefaultGitLabProjectAPI = "https://git.smadhur.dev/api/v4/projects/mercury%2Fmercury"
 )
 
 // RuntimeOptions supplies pre-bundled dylibs and Vulkan ICD manifest from an
@@ -50,31 +42,30 @@ type RuntimeOptions struct {
 
 // Options configures macOS .app bundle creation.
 type Options struct {
-	Target           string          `json:"target,omitempty"` // "player" (default) or "editor"
-	ProjectPath      string          `json:"project_path,omitempty"`
-	RepoRoot         string          `json:"repo_root,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	DisplayName      string          `json:"display_name,omitempty"`
-	Publisher        string          `json:"publisher,omitempty"`
-	BundleID         string          `json:"bundle_id,omitempty"`
-	Version          string          `json:"version,omitempty"`
-	MinMacOS         string          `json:"min_macos,omitempty"`
-	OutputDir        string          `json:"output_dir,omitempty"`
-	IconPath         string          `json:"icon_path,omitempty"`
-	Executable       string          `json:"executable,omitempty"`
-	Identity         string          `json:"identity,omitempty"`
-	NoSign           bool            `json:"no_sign,omitempty"`
-	PacksDir         string          `json:"packs_dir,omitempty"`
-	SkipBuild        bool            `json:"skip_build,omitempty"`
-	BuildDir         string          `json:"build_dir,omitempty"`
-	NoEngineLibs     bool            `json:"no_engine_libs,omitempty"`
-	PrebuiltSDKDir   string          `json:"prebuilt_sdk_dir,omitempty"`
-	StripSDK         bool            `json:"strip_sdk,omitempty"`
-	Zip              bool            `json:"zip,omitempty"`
-	Verbose          bool            `json:"verbose,omitempty"`
-	NoDefaultIcon    bool            `json:"no_default_icon,omitempty"`
-	GitLabProjectAPI string          `json:"gitlab_project_api,omitempty"`
-	Runtime          *RuntimeOptions `json:"runtime,omitempty"`
+	Target         string          `json:"target,omitempty"` // "player" (default) or "editor"
+	ProjectPath    string          `json:"project_path,omitempty"`
+	RepoRoot       string          `json:"repo_root,omitempty"`
+	Name           string          `json:"name,omitempty"`
+	DisplayName    string          `json:"display_name,omitempty"`
+	Publisher      string          `json:"publisher,omitempty"`
+	BundleID       string          `json:"bundle_id,omitempty"`
+	Version        string          `json:"version,omitempty"`
+	MinMacOS       string          `json:"min_macos,omitempty"`
+	OutputDir      string          `json:"output_dir,omitempty"`
+	IconPath       string          `json:"icon_path,omitempty"`
+	Executable     string          `json:"executable,omitempty"`
+	Identity       string          `json:"identity,omitempty"`
+	NoSign         bool            `json:"no_sign,omitempty"`
+	PacksDir       string          `json:"packs_dir,omitempty"`
+	SkipBuild      bool            `json:"skip_build,omitempty"`
+	BuildDir       string          `json:"build_dir,omitempty"`
+	NoEngineLibs   bool            `json:"no_engine_libs,omitempty"`
+	PrebuiltSDKDir string          `json:"prebuilt_sdk_dir,omitempty"`
+	StripSDK       bool            `json:"strip_sdk,omitempty"`
+	Zip            bool            `json:"zip,omitempty"`
+	Verbose        bool            `json:"verbose,omitempty"`
+	NoDefaultIcon  bool            `json:"no_default_icon,omitempty"`
+	Runtime        *RuntimeOptions `json:"runtime,omitempty"`
 
 	// LogFn receives human-readable progress lines when non-nil.
 	LogFn func(line string) `json:"-"`
@@ -585,24 +576,7 @@ func Package(opts Options) (Result, error) {
 			}
 			p.iconFile = iconFile
 		} else {
-			apiURL := opts.GitLabProjectAPI
-			if apiURL == "" {
-				apiURL = DefaultGitLabProjectAPI
-			}
-			tmpIconDir, err := os.MkdirTemp("", "mercury-gitlab-icon-*")
-			if err == nil {
-				defer os.RemoveAll(tmpIconDir)
-				if fetched, ferr := FetchGitLabProjectIcon(apiURL, tmpIconDir); ferr == nil {
-					p.log("  icon    : fetched from GitLab (%s)", filepath.Base(fetched))
-					iconFile, ierr := p.installIcon(fetched)
-					if ierr != nil {
-						return Result{}, ierr
-					}
-					p.iconFile = iconFile
-				} else {
-					p.log("Warning: could not fetch editor icon from GitLab (%v); continuing without icon", ferr)
-				}
-			}
+			p.log("Warning: no local editor icon found (e.g. assets/icon.png); continuing without icon")
 		}
 	}
 
@@ -938,91 +912,6 @@ func (p *packager) createSkeleton(realExe, realPlayer string) error {
 		}
 	}
 	return nil
-}
-
-// FetchGitLabProjectIcon queries the GitLab project API (defaulting to
-// DefaultGitLabProjectAPI) for avatar_url, downloads the project logo into
-// destDir, and returns the saved file path (.png or .icns).
-func FetchGitLabProjectIcon(apiURL, destDir string) (string, error) {
-	if strings.TrimSpace(apiURL) == "" {
-		apiURL = DefaultGitLabProjectAPI
-	}
-	if err := sdk.ValidateDownloadURL(apiURL); err != nil {
-		return "", err
-	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "mercury-cli")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitLab project API returned HTTP %d", resp.StatusCode)
-	}
-	var proj struct {
-		AvatarURL string `json:"avatar_url"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&proj); err != nil {
-		return "", fmt.Errorf("decode GitLab project JSON: %w", err)
-	}
-	avatarRaw := strings.TrimSpace(proj.AvatarURL)
-	if avatarRaw == "" {
-		return "", errors.New("GitLab project has no avatar_url configured")
-	}
-
-	avatarURL := avatarRaw
-	if base, err := url.Parse(apiURL); err == nil {
-		if rel, err := url.Parse(avatarRaw); err == nil {
-			avatarURL = base.ResolveReference(rel).String()
-		}
-	}
-	if err := sdk.ValidateDownloadURL(avatarURL); err != nil {
-		return "", err
-	}
-
-	imgReq, err := http.NewRequest(http.MethodGet, avatarURL, nil)
-	if err != nil {
-		return "", err
-	}
-	imgReq.Header.Set("User-Agent", "mercury-cli")
-	imgResp, err := client.Do(imgReq)
-	if err != nil {
-		return "", err
-	}
-	defer imgResp.Body.Close()
-	if imgResp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download avatar %s returned HTTP %d", avatarURL, imgResp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(imgResp.Body, 16<<20))
-	if err != nil {
-		return "", err
-	}
-	if len(data) < 8 {
-		return "", errors.New("downloaded avatar is unexpectedly small")
-	}
-
-	ext := ""
-	switch {
-	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
-		ext = ".png"
-	case bytes.HasPrefix(data, []byte("icns")):
-		ext = ".icns"
-	default:
-		return "", errors.New("GitLab project avatar must be a PNG or ICNS image")
-	}
-
-	outPath := filepath.Join(destDir, "AppIcon"+ext)
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
-		return "", err
-	}
-	return outPath, nil
 }
 
 func (p *packager) installIcon(icon string) (string, error) {

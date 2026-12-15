@@ -70,7 +70,7 @@ func (a *App) pickReleaseVersion(
 	installed map[string]bool,
 	activeVer string,
 ) (string, error) {
-	p.Note("Fetching available versions from %s RSS feed...", displaySourceName(source))
+	p.Note("Fetching available versions from %s...", displaySourceName(source))
 	releases, feedURL, err := update.ListVersions(source, channel)
 	if err != nil {
 		return "", fmt.Errorf("fetch release versions from %s: %w", feedURL, err)
@@ -133,9 +133,7 @@ func (a *App) pickReleaseVersion(
 
 func displaySourceName(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "", "gitlab", "gitlab-rss", "rss":
-		return "GitLab"
-	case "github":
+	case "", "github", "gitlab", "gitlab-rss", "rss":
 		return "GitHub"
 	default:
 		return source

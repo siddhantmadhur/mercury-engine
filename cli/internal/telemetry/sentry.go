@@ -44,7 +44,7 @@ const (
 	CurrentPrivacyPolicyVersion = 3
 
 	// PrivacyPolicyURL is the public link to Mercury's Privacy Policy.
-	PrivacyPolicyURL = "https://git.smadhur.dev/mercury/mercury/-/blob/main/PRIVACY.md"
+	PrivacyPolicyURL = "https://github.com/siddhantmadhur/mercury-engine/blob/main/PRIVACY.md"
 
 	// DefaultSentryDSN is the default Sentry project DSN for Mercury CLI
 	// telemetry. Override with MERCURY_SENTRY_DSN (or disable via
