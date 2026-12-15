@@ -61,6 +61,36 @@ type ContextHost interface {
 	InvokeContext(ctx context.Context, tool string, argsJSON string, replyCh chan<- Reply)
 }
 
+type clientContextKey struct{}
+
+// WithClient returns a context carrying the calling RPC client identity.
+func WithClient(ctx context.Context, client string) context.Context {
+	return context.WithValue(ctx, clientContextKey{}, client)
+}
+
+// ClientFromContext returns the calling RPC client identity stored on ctx, or
+// empty string if none was attached.
+func ClientFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(clientContextKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func incomingClient(ctx context.Context) string {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vals := md.Get("x-mercury-client"); len(vals) > 0 {
+			if c := strings.TrimSpace(vals[0]); c != "" {
+				return c
+			}
+		}
+	}
+	return "unknown"
+}
+
 // Config configures a Server instance.
 type Config struct {
 	Port                uint16
@@ -71,6 +101,7 @@ type Config struct {
 	ProjectName         string
 	ProjectRoot         string
 	ToolTimeoutOverride time.Duration // Test-only override; 0 uses per-tool defaults.
+	JobTTL              time.Duration // Test-only override; 0 defaults to 10 minutes.
 }
 
 // Server owns a running gRPC EditorService listener on 127.0.0.1.
@@ -83,6 +114,9 @@ type Server struct {
 	pid           uint32
 	endpoint      string
 	timeoutOver   time.Duration
+	jobs          *jobStore
+	bgCtx         context.Context
+	bgCancel      context.CancelFunc
 
 	mu          sync.RWMutex
 	readOnly    bool
@@ -113,6 +147,7 @@ func Start(cfg Config, host Host) (*Server, error) {
 	addr := lis.Addr().(*net.TCPAddr)
 	endpoint := fmt.Sprintf("http://127.0.0.1:%d", addr.Port)
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Server{
 		host:          host,
 		token:         cfg.Token,
@@ -120,6 +155,9 @@ func Start(cfg Config, host Host) (*Server, error) {
 		pid:           cfg.PID,
 		endpoint:      endpoint,
 		timeoutOver:   cfg.ToolTimeoutOverride,
+		jobs:          newJobStore(cfg.JobTTL),
+		bgCtx:         bgCtx,
+		bgCancel:      bgCancel,
 		readOnly:      cfg.ReadOnly,
 		projectName:   cfg.ProjectName,
 		projectRoot:   cfg.ProjectRoot,
@@ -161,6 +199,7 @@ func (s *Server) UpdateMetadata(projectName, projectRoot string, readOnly bool) 
 // forcing termination so editor shutdown never blocks indefinitely.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
+		s.bgCancel()
 		done := make(chan struct{})
 		go func() {
 			s.grpcServer.GracefulStop()
@@ -332,7 +371,13 @@ func (s *Server) InvokeTool(ctx context.Context, req *rpcv1.InvokeToolRequest) (
 		return nil, status.Errorf(codes.InvalidArgument, "unknown tool %q", name)
 	}
 
-	if name == "get_server_info" {
+	argsJSON := req.GetArgsJson()
+	if strings.TrimSpace(argsJSON) == "" {
+		argsJSON = "{}"
+	}
+
+	switch name {
+	case "get_server_info":
 		info := s.serverInfoPayload()
 		raw, _ := json.Marshal(map[string]any{
 			"version":      info.Version,
@@ -347,6 +392,12 @@ func (s *Server) InvokeTool(ctx context.Context, req *rpcv1.InvokeToolRequest) (
 			Ok:         true,
 			ResultJson: string(raw),
 		}, nil
+	case "list_jobs":
+		return s.handleListJobs(), nil
+	case "get_job":
+		return s.handleGetJob(argsJSON), nil
+	case "wait_job":
+		return s.handleWaitJob(ctx, argsJSON)
 	}
 
 	spec, ok := catalogue.Find(name)
@@ -361,11 +412,28 @@ func (s *Server) InvokeTool(ctx context.Context, req *rpcv1.InvokeToolRequest) (
 		}, nil
 	}
 
-	argsJSON := req.GetArgsJson()
-	if strings.TrimSpace(argsJSON) == "" {
-		argsJSON = "{}"
+	clientName := incomingClient(ctx)
+
+	if req.GetBackground() {
+		j := s.jobs.start(s.bgCtx, spec.Name, func(bgCtx context.Context) (*rpcv1.InvokeToolResponse, error) {
+			return s.runTool(WithClient(bgCtx, clientName), spec, argsJSON)
+		})
+		raw, _ := json.Marshal(map[string]any{
+			"job_id": j.id,
+			"tool":   spec.Name,
+			"status": string(jobStateRunning),
+		})
+		return &rpcv1.InvokeToolResponse{
+			Ok:         true,
+			ResultJson: string(raw),
+			JobId:      j.id,
+		}, nil
 	}
 
+	return s.runTool(WithClient(ctx, clientName), spec, argsJSON)
+}
+
+func (s *Server) runTool(ctx context.Context, spec catalogue.ToolSpec, argsJSON string) (*rpcv1.InvokeToolResponse, error) {
 	timeout := time.Duration(spec.TimeoutSecs) * time.Second
 	reply, err := s.invokeHost(ctx, spec.Name, argsJSON, timeout)
 	if err != nil {

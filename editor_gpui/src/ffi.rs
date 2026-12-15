@@ -45,6 +45,8 @@ pub struct MeFastTickState {
     pub input_actions_rev: u64,
     pub animator_rev: u64,
     pub vcs_rev: u64,
+    pub activity_rev: u64,
+    pub agent_edit_count: u64,
     pub scene_frame_id: u64,
     pub preview_frame_id: u64,
     pub ui_frame_id: u64,
@@ -82,6 +84,7 @@ unsafe extern "C" {
     fn me_step_frame(ctx: *mut MercuryEditorContext);
     fn me_poll_tick_state(ctx: *mut MercuryEditorContext, out: *mut MeFastTickState) -> c_int;
     fn me_free_string(s: *mut c_char);
+    fn me_set_modal_dialog(ctx: *mut MercuryEditorContext, title: *const c_char);
     fn me_install_macos_gpui_drag_fix();
     fn me_macos_sync_window_menu(checked_titles_pipe: *const c_char);
     fn me_macos_show_about_panel();
@@ -582,6 +585,22 @@ unsafe extern "C" {
         layer_idx: c_int,
         name: *const c_char,
     );
+
+    fn me_get_activity_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
+    fn me_clear_activity(ctx: *mut MercuryEditorContext);
+    fn me_revert_agent_session_json(
+        ctx: *mut MercuryEditorContext,
+        client: *const c_char,
+    ) -> *mut c_char;
+    fn me_list_checkpoints_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
+    fn me_create_checkpoint_json(
+        ctx: *mut MercuryEditorContext,
+        label: *const c_char,
+    ) -> *mut c_char;
+    fn me_restore_checkpoint_json(
+        ctx: *mut MercuryEditorContext,
+        ref_name: *const c_char,
+    ) -> *mut c_char;
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1626,6 +1645,13 @@ impl MercuryEngine {
         let mut out = MeFastTickState::default();
         let ok = unsafe { me_poll_tick_state(self.raw, &mut out) };
         if ok != 0 { Some(out) } else { None }
+    }
+
+    pub fn set_modal_dialog(&self, title: Option<&str>) {
+        let c = title.and_then(|s| CString::new(s).ok());
+        unsafe {
+            me_set_modal_dialog(self.raw, c.as_ref().map_or(ptr::null(), |s| s.as_ptr()));
+        }
     }
 
     pub fn has_project(&self) -> bool {
@@ -3500,4 +3526,111 @@ impl MercuryEngine {
             unsafe { me_anim_rename_layer(self.raw, layer_idx, c.as_ptr()) };
         }
     }
+
+    // Agent Activity & Checkpoints
+    pub fn activity_state(&mut self) -> ActivityState {
+        let raw = unsafe { me_get_activity_json(self.raw) };
+        let s = take_c_string(raw);
+        serde_json::from_str(&s).unwrap_or_default()
+    }
+
+    pub fn clear_activity(&mut self) {
+        unsafe { me_clear_activity(self.raw) };
+    }
+
+    pub fn revert_agent_session(&mut self, client: Option<&str>) -> RevertSessionResult {
+        let c = client.and_then(|s| CString::new(s).ok());
+        let raw = unsafe {
+            me_revert_agent_session_json(self.raw, c.as_ref().map_or(ptr::null(), |s| s.as_ptr()))
+        };
+        let s = take_c_string(raw);
+        serde_json::from_str(&s).unwrap_or_default()
+    }
+
+    pub fn list_checkpoints(&mut self) -> CheckpointListState {
+        let raw = unsafe { me_list_checkpoints_json(self.raw) };
+        let s = take_c_string(raw);
+        serde_json::from_str(&s).unwrap_or_default()
+    }
+
+    pub fn create_checkpoint(&mut self, label: &str) -> CheckpointOpResult {
+        let c = CString::new(label).unwrap_or_default();
+        let raw = unsafe { me_create_checkpoint_json(self.raw, c.as_ptr()) };
+        let s = take_c_string(raw);
+        serde_json::from_str(&s).unwrap_or_default()
+    }
+
+    pub fn restore_checkpoint(&mut self, ref_name: &str) -> CheckpointOpResult {
+        let c = CString::new(ref_name).unwrap_or_default();
+        let raw = unsafe { me_restore_checkpoint_json(self.raw, c.as_ptr()) };
+        let s = take_c_string(raw);
+        serde_json::from_str(&s).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ActivityEntry {
+    pub seq: u64,
+    pub time: String,
+    pub client: String,
+    pub tool: String,
+    pub args_summary: String,
+    pub ok: bool,
+    pub mutating: bool,
+    pub undo_depth_before: usize,
+    pub undo_depth_after: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ActivityState {
+    pub revision: u64,
+    pub agent_edit_count: u64,
+    pub undo_depth: usize,
+    pub last_undo_source: String,
+    pub checkpoints_supported: bool,
+    pub vcs_backend: String,
+    pub entries: Vec<ActivityEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RevertSessionResult {
+    pub ok: bool,
+    pub steps_reverted: usize,
+    pub client: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CheckpointItem {
+    pub name: String,
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+    pub commit: String,
+    pub date: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CheckpointListState {
+    pub ok: bool,
+    pub supported: bool,
+    pub backend: String,
+    pub checkpoints: Vec<CheckpointItem>,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CheckpointOpResult {
+    pub ok: bool,
+    pub checkpoint: Option<CheckpointItem>,
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+    pub reloaded_map: bool,
+    pub error: String,
 }

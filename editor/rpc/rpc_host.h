@@ -63,6 +63,12 @@ class RpcHost {
   // Stops the server and removes the instance descriptor file.
   void Stop();
 
+  // Reports an active blocking modal dialog (e.g. a native file picker) so
+  // incoming RPC tool calls fail fast instead of stalling on the UI thread.
+  // Pass an empty string to clear. Thread-safe.
+  void SetModalDialog(std::string title);
+  std::string ModalDialog() const;
+
   // UI-thread dispatcher hooks. The editor frontend registers its main-thread
   // registers its main-thread queue via SetDefaultDispatcher; tests can
   // override it temporarily with SetDispatcherForTest.

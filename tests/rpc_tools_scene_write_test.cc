@@ -275,6 +275,51 @@ TEST(RpcToolsSceneWriteTest, CreateAddsANodeWithTransformAndComponents) {
   EXPECT_TRUE(fixture.Scene().IsDirty());
 }
 
+// The reply carries the state the batch produced: each touched node once, as
+// get_node with components, plus the uids of deleted nodes.
+TEST(RpcToolsSceneWriteTest, ReturnsTheStateOfTouchedNodes) {
+  RpcToolFixture fixture;
+  const ToolResult result = Apply(
+      fixture,
+      json::array({json{{"op", "create"}, {"name", "Crate"}, {"id", "crate"}},
+                   json{{"op", "create"}, {"name", "Temp"}, {"id", "temp"}},
+                   json{{"op", "set_transform"},
+                        {"node", json{{"alias", "crate"}}},
+                        {"position", json::array({4, 5, 6})}},
+                   json{{"op", "add_component"},
+                        {"node", json{{"alias", "crate"}}},
+                        {"type", "BoxCollider"}},
+                   json{{"op", "delete"}, {"node", json{{"alias", "temp"}}}}}));
+  ASSERT_TRUE(result.ok) << result.result.dump();
+  const json& nodes = result.result["nodes"];
+  ASSERT_EQ(nodes.size(), 1u) << result.result.dump();
+  EXPECT_EQ(nodes[0]["uid"], result.result["created"][0]["uid"]);
+  EXPECT_EQ(nodes[0]["path"], "RollABall/Crate");
+  EXPECT_TRUE(Near(nodes[0]["transform"]["position"], {4, 5, 6}));
+  EXPECT_TRUE(HasComponent(nodes[0], "BoxCollider"));
+  ASSERT_EQ(result.result["deleted"].size(), 1u);
+  EXPECT_EQ(result.result["deleted"][0], result.result["created"][1]["uid"]);
+}
+
+TEST(RpcToolsSceneWriteTest, ReturnStateFalseOmitsTheState) {
+  RpcToolFixture fixture;
+  const ToolResult result = fixture.CallTool(
+      "apply_scene_operations",
+      json{{"operations",
+            json::array({json{{"op", "create"}, {"name", "Crate"}}})},
+           {"return_state", false}});
+  ASSERT_TRUE(result.ok) << result.result.dump();
+  EXPECT_FALSE(result.result.contains("nodes"));
+  EXPECT_FALSE(result.result.contains("deleted"));
+  EXPECT_FALSE(
+      fixture
+          .CallTool("apply_scene_operations",
+                    json{{"operations",
+                          json::array({json{{"op", "create"}, {"name", "B"}}})},
+                         {"return_state", "yes"}})
+          .ok);
+}
+
 TEST(RpcToolsSceneWriteTest, CreateDefaultsToTheRootAndRenamesDuplicates) {
   RpcToolFixture fixture;
   const ToolResult result =
@@ -1345,6 +1390,9 @@ TEST(RpcToolsSceneWriteTest, SaveMapWritesTheOpenMap) {
   const ToolResult result = fixture.CallTool("save_map");
   ASSERT_TRUE(result.ok) << result.result.dump();
   EXPECT_EQ(result.result["path"], fixture.Scene().GetMapPath());
+  // save_map reads the file back and only then reports success.
+  EXPECT_EQ(result.result["verified"], true);
+  EXPECT_GT(result.result["bytes"].get<size_t>(), 0u);
   EXPECT_EQ(result.result["path"], "res://Content/Maps/main.mmap");
   EXPECT_FALSE(fixture.Scene().IsDirty());
 

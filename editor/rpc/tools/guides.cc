@@ -172,12 +172,14 @@ std::string ToolsSection() {
     if (entry->name.starts_with("__")) continue;
     rows.push_back({entry->name, entry->mode});
   }
-  // get_server_info is answered by the gRPC server itself and is not
-  // registered in the editor (cli/internal/rpcserver/server.go).
-  if (std::none_of(rows.begin(), rows.end(), [](const Row& row) {
-        return row.name == "get_server_info";
-      })) {
-    rows.push_back({"get_server_info", ToolMode::kRead});
+  // Server-only pseudo-tools are answered by the gRPC server itself and are
+  // not registered in the editor (cli/internal/rpcserver/{server,jobs}.go).
+  for (const char* server_tool :
+       {"get_server_info", "list_jobs", "get_job", "wait_job"}) {
+    if (std::none_of(rows.begin(), rows.end(),
+                     [&](const Row& row) { return row.name == server_tool; })) {
+      rows.push_back({server_tool, ToolMode::kRead});
+    }
   }
   std::sort(rows.begin(), rows.end(),
             [](const Row& a, const Row& b) { return a.name < b.name; });

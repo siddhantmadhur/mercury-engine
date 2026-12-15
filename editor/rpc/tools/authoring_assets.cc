@@ -303,11 +303,27 @@ ToolResult CreateOrUpdateAssetTool(EditorScene& scene, const json& args) {
   // headlessly (they only change revisions) so this tool needs no UI.
   scene.Assets().Forget(res_path);
   scene.SelectAsset(res_path);
+  // Read the file back through the engine's loader (what inspect_asset
+  // returns), so the reply shows what was stored, not what was asked for,
+  // and a file that does not load again is an error instead of a silent
+  // success.
+  std::string stored_text, stored_error;
+  if (!introspection::InspectAsset(*project, res_path, &stored_text,
+                                   &stored_error)) {
+    return Error(std::format("saved {} but it does not load again: {}",
+                             res_path, stored_error));
+  }
+  json stored = json::parse(stored_text, nullptr, false);
+  if (stored.is_discarded()) {
+    return Error("saved " + res_path +
+                 " but its description could not be read back");
+  }
   return ToolResult{true,
                     json{{"path", res_path},
                          {"type", asset.type},
                          {"created", !exists},
-                         {"fields_written", std::move(written)}},
+                         {"fields_written", std::move(written)},
+                         {"stored", std::move(stored)}},
                     {}};
 }
 

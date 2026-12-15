@@ -228,9 +228,12 @@ func newCallCmd(app *App) *cobra.Command {
 					return err
 				}
 			}
-			resp, err := app.invokeTool(cmd.Context(), tool, rawArgs)
+			resp, err := app.invokeToolWithBackground(cmd.Context(), tool, rawArgs, app.Background)
 			if err != nil {
 				return err
+			}
+			if resp.GetJobId() != "" && tool != "get_job" && tool != "wait_job" {
+				return app.printBackgroundJob(resp)
 			}
 			for i, img := range resp.GetImages() {
 				if outDir != "" {

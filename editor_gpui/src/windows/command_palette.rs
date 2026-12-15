@@ -16,7 +16,8 @@ use crate::{
     OpenMigration, OpenPreferences, OpenProject, OpenProjectTrust, OpenUpdates, PackageLinux,
     PackageMacOS, PackageWeb, Quit, Redo, ResetWindowLayout, SaveMap, SaveMapAs, SetMainMap,
     ToggleAnimatorWindow, ToggleCameraPreviewWindow, ToggleConsolePanel, ToggleHierarchyPanel,
-    ToggleInputActionsWindow, ToggleInspectorPanel, TogglePlay, ToggleProfilerWindow,
+    ToggleActivityPanel, ToggleInputActionsWindow, ToggleInspectorPanel, TogglePlay,
+    ToggleProfilerWindow,
     ToggleProjectPanel, ToggleUiBuilderWindow, ToggleVcsPanel, Undo,
 };
 use gpui::{
@@ -151,6 +152,7 @@ const COMMANDS: &[PaletteCommand] = &[
     cmd_action!("win-hierarchy", "Window", "Toggle Hierarchy Panel", "scene tree dock", icons::LIST_TREE, "", "", true, ToggleHierarchyPanel),
     cmd_action!("win-vcs", "Window", "Toggle Version Control Panel", "git lore diff commit", icons::GIT_BRANCH, "", "", true, ToggleVcsPanel),
     cmd_action!("win-inspector", "Window", "Toggle Inspector Panel", "properties components", icons::SLIDERS, "", "", true, ToggleInspectorPanel),
+    cmd_action!("win-activity", "Window", "Toggle Agent Activity Panel", "agent journal revert checkpoint", icons::ACTIVITY, "", "", true, ToggleActivityPanel),
     cmd_action!("win-project", "Window", "Toggle Project Browser Panel", "assets files folders", icons::FOLDER, "", "", true, ToggleProjectPanel),
     cmd_action!("win-console", "Window", "Toggle Console Panel", "logs output terminal", icons::TERMINAL, "", "", true, ToggleConsolePanel),
     cmd_action!("win-ui", "Window", "Toggle UI Builder Window", "uxml uss interface", icons::LAYOUT_TEMPLATE, "", "", true, ToggleUiBuilderWindow),

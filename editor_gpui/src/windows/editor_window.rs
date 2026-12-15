@@ -9,6 +9,7 @@
 //! quiet status bar.
 
 use crate::ffi;
+use crate::panels::activity::ActivityPanel;
 use crate::panels::console::ConsolePanel;
 use crate::panels::hierarchy::HierarchyPanel;
 use crate::panels::inspector::InspectorPanel;
@@ -78,6 +79,28 @@ fn build_left_dock(
     }
 }
 
+fn build_right_dock(
+    panels: PanelVisibility,
+    inspector: &Entity<InspectorPanel>,
+    activity: &Entity<ActivityPanel>,
+    weak_dock: &WeakEntity<DockArea>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (DockItem, bool) {
+    let mut tabs: Vec<Arc<dyn PanelView>> = Vec::new();
+    if panels.inspector {
+        tabs.push(Arc::new(inspector.clone()));
+    }
+    if panels.activity {
+        tabs.push(Arc::new(activity.clone()));
+    }
+    if tabs.is_empty() {
+        (DockItem::tabs(vec![], weak_dock, window, cx), false)
+    } else {
+        (DockItem::tabs(tabs, weak_dock, window, cx), true)
+    }
+}
+
 struct FpsIndicator {
     store: Entity<EditorStore>,
     last_fps_rev: u64,
@@ -119,6 +142,7 @@ pub struct EditorWindowView {
     hierarchy: Entity<HierarchyPanel>,
     vcs: Entity<VcsPanel>,
     inspector: Entity<InspectorPanel>,
+    activity: Entity<ActivityPanel>,
     project: Entity<ProjectBrowserPanel>,
     console: Entity<ConsolePanel>,
     fps_indicator: Entity<FpsIndicator>,
@@ -173,6 +197,7 @@ impl EditorWindowView {
         let vcs = cx.new(|cx| VcsPanel::new(store.clone(), window, cx));
         let viewport = cx.new(|cx| SceneViewportPanel::new(store.clone(), cx));
         let inspector = cx.new(|cx| InspectorPanel::new(store.clone(), window, cx));
+        let activity = cx.new(|cx| ActivityPanel::new(store.clone(), window, cx));
         let project = cx.new(|cx| ProjectBrowserPanel::new(store.clone(), window, cx));
         let console = cx.new(|cx| ConsolePanel::new(store.clone(), window, cx));
         let fps_indicator = cx.new(|cx| FpsIndicator::new(store.clone(), cx));
@@ -196,7 +221,14 @@ impl EditorWindowView {
             window,
             cx,
         );
-        let right = DockItem::tab(inspector.clone(), &weak_dock, window, cx);
+        let (right, right_open) = build_right_dock(
+            applied_panels,
+            &inspector,
+            &activity,
+            &weak_dock,
+            window,
+            cx,
+        );
         // Bottom middle dock: Console gets the full width between left and right docks.
         let (bottom, bottom_open) = if applied_panels.console {
             (DockItem::tab(console.clone(), &weak_dock, window, cx), true)
@@ -207,7 +239,7 @@ impl EditorWindowView {
         dock_area.update(cx, |area, cx| {
             area.set_center(center, window, cx);
             area.set_left_dock(left, Some(px(LEFT_DOCK_WIDTH)), left_open, window, cx);
-            area.set_right_dock(right, Some(px(330.0)), applied_panels.inspector, window, cx);
+            area.set_right_dock(right, Some(px(330.0)), right_open, window, cx);
             area.set_bottom_dock(bottom, Some(px(220.0)), bottom_open, window, cx);
         });
 
@@ -222,6 +254,7 @@ impl EditorWindowView {
             hierarchy,
             vcs,
             inspector,
+            activity,
             project,
             console,
             fps_indicator,
@@ -269,16 +302,17 @@ impl EditorWindowView {
             });
         }
 
-        let right_changed = reset || prev.inspector != panels.inspector;
+        let right_changed =
+            reset || prev.inspector != panels.inspector || prev.activity != panels.activity;
         if right_changed {
-            let (item, open) = if panels.inspector {
-                (
-                    DockItem::tab(self.inspector.clone(), &weak_dock, window, cx),
-                    true,
-                )
-            } else {
-                (DockItem::tabs(vec![], &weak_dock, window, cx), false)
-            };
+            let (item, open) = build_right_dock(
+                panels,
+                &self.inspector,
+                &self.activity,
+                &weak_dock,
+                window,
+                cx,
+            );
             self.dock_area.update(cx, |area, cx| {
                 area.set_right_dock(item, Some(px(330.0)), open, window, cx);
             });

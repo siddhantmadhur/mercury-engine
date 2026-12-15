@@ -61,6 +61,11 @@ char* AllocCString(const std::string& s) {
   return out;
 }
 
+char* AllocJson(const json& j) {
+  return AllocCString(
+      j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
 uint32_t PackColor(Mercury::OverlayColor c) {
   return static_cast<uint32_t>(c.r) | (static_cast<uint32_t>(c.g) << 8) |
          (static_cast<uint32_t>(c.b) << 16) |
@@ -691,6 +696,8 @@ int me_poll_tick_state(MercuryEditorContext* ctx, MeFastTickState* out) {
   out->input_actions_rev = s.InputActionsRef().StateRevision();
   out->animator_rev = s.AnimatorRef().StateRevision();
   out->vcs_rev = s.VcsRef().StateRevision();
+  out->activity_rev = s.Activity().Revision();
+  out->agent_edit_count = s.Activity().AgentEditCount();
   out->scene_frame_id = host ? host->SceneFrameId() : 0;
   out->preview_frame_id = host ? host->PreviewFrameId() : 0;
   out->ui_frame_id = host ? host->UIPreviewFrameId() : 0;
@@ -751,6 +758,11 @@ int me_poll_tick_state(MercuryEditorContext* ctx, MeFastTickState* out) {
 }
 
 void me_free_string(char* str) { std::free(str); }
+
+void me_set_modal_dialog(MercuryEditorContext* ctx, const char* title) {
+  if (!ctx || !ctx->scene) return;
+  ctx->scene->Rpc().SetModalDialog(title ? std::string(title) : std::string());
+}
 
 void me_install_macos_gpui_drag_fix(void) {
 #if defined(__APPLE__)
@@ -4330,6 +4342,153 @@ void me_anim_rename_layer(MercuryEditorContext* ctx, int layer_idx,
   if (ctx && ctx->scene && name) {
     ctx->scene->AnimatorRef().RenameLayer(layer_idx, name);
   }
+}
+
+// --- Agent Activity & Checkpoints -------------------------------------------
+
+char* me_get_activity_json(MercuryEditorContext* ctx) {
+  if (!ctx || !ctx->scene) {
+    return AllocJson(nlohmann::json{{"entries", nlohmann::json::array()}});
+  }
+  auto& s = *ctx->scene;
+  const auto entries = s.Activity().Entries();
+  nlohmann::json arr = nlohmann::json::array();
+  for (const auto& e : entries) {
+    arr.push_back(nlohmann::json{
+        {"seq", e.seq},
+        {"time", e.time},
+        {"client", e.client},
+        {"tool", e.tool},
+        {"args_summary", e.args_summary},
+        {"ok", e.ok},
+        {"mutating", e.mutating},
+        {"undo_depth_before", e.undo_depth_before},
+        {"undo_depth_after", e.undo_depth_after},
+    });
+  }
+  const auto* vcs = s.VcsRef().Active();
+  const bool checkpoints_supported =
+      vcs && vcs->SupportsCheckpoints() && vcs->IsRepository();
+  return AllocJson(nlohmann::json{
+      {"revision", s.Activity().Revision()},
+      {"agent_edit_count", s.Activity().AgentEditCount()},
+      {"undo_depth", s.UndoDepth()},
+      {"last_undo_source", s.LastUndoSource()},
+      {"checkpoints_supported", checkpoints_supported},
+      {"vcs_backend", vcs ? vcs->DisplayName() : std::string()},
+      {"entries", std::move(arr)},
+  });
+}
+
+void me_clear_activity(MercuryEditorContext* ctx) {
+  if (ctx && ctx->scene) {
+    ctx->scene->Activity().Clear();
+  }
+}
+
+char* me_revert_agent_session_json(MercuryEditorContext* ctx,
+                                   const char* client) {
+  if (!ctx || !ctx->scene) {
+    return AllocJson(
+        nlohmann::json{{"ok", false}, {"error", "no editor scene"}});
+  }
+  const auto res =
+      ctx->scene->RevertAgentSession(client ? std::string(client) : "");
+  return AllocJson(nlohmann::json{
+      {"ok", res.ok},
+      {"steps_reverted", res.steps_reverted},
+      {"client", res.client},
+      {"error", res.error},
+  });
+}
+
+char* me_list_checkpoints_json(MercuryEditorContext* ctx) {
+  if (!ctx || !ctx->scene) {
+    return AllocJson(nlohmann::json{
+        {"ok", false},
+        {"supported", false},
+        {"checkpoints", nlohmann::json::array()},
+        {"error", "no editor scene"},
+    });
+  }
+  auto* vcs = ctx->scene->VcsRef().Active();
+  if (!vcs) {
+    return AllocJson(nlohmann::json{
+        {"ok", false},
+        {"supported", false},
+        {"checkpoints", nlohmann::json::array()},
+        {"error", "no VCS backend"},
+    });
+  }
+  std::vector<Mercury::VcsCheckpoint> cps;
+  std::string err;
+  const bool ok = vcs->ListCheckpoints(cps, &err);
+  nlohmann::json arr = nlohmann::json::array();
+  for (const auto& cp : cps) {
+    arr.push_back(nlohmann::json{
+        {"name", cp.name},
+        {"ref", cp.ref},
+        {"commit", cp.commit},
+        {"date", cp.date},
+        {"message", cp.message},
+    });
+  }
+  return AllocJson(nlohmann::json{
+      {"ok", ok},
+      {"supported", vcs->SupportsCheckpoints()},
+      {"backend", vcs->DisplayName()},
+      {"checkpoints", std::move(arr)},
+      {"error", err},
+  });
+}
+
+char* me_create_checkpoint_json(MercuryEditorContext* ctx, const char* label) {
+  if (!ctx || !ctx->scene) {
+    return AllocJson(
+        nlohmann::json{{"ok", false}, {"error", "no editor scene"}});
+  }
+  auto* vcs = ctx->scene->VcsRef().Active();
+  if (!vcs) {
+    return AllocJson(
+        nlohmann::json{{"ok", false}, {"error", "no VCS backend"}});
+  }
+  const auto res = vcs->CreateCheckpoint(label ? std::string(label) : "");
+  nlohmann::json out{
+      {"ok", res.ok},
+      {"error", res.error},
+  };
+  if (res.ok) {
+    out["checkpoint"] = nlohmann::json{
+        {"name", res.checkpoint.name},       {"ref", res.checkpoint.ref},
+        {"commit", res.checkpoint.commit},   {"date", res.checkpoint.date},
+        {"message", res.checkpoint.message},
+    };
+  }
+  return AllocJson(out);
+}
+
+char* me_restore_checkpoint_json(MercuryEditorContext* ctx, const char* ref) {
+  if (!ctx || !ctx->scene || !ref) {
+    return AllocJson(
+        nlohmann::json{{"ok", false}, {"error", "invalid arguments"}});
+  }
+  auto* vcs = ctx->scene->VcsRef().Active();
+  if (!vcs) {
+    return AllocJson(
+        nlohmann::json{{"ok", false}, {"error", "no VCS backend"}});
+  }
+  std::string err;
+  const bool ok = vcs->RestoreCheckpoint(ref, &err);
+  bool reloaded = false;
+  if (ok && !ctx->scene->GetMapPath().empty()) {
+    reloaded = ctx->scene->OpenMap(ctx->scene->GetMapPath());
+  }
+  return AllocJson(nlohmann::json{
+      {"ok", ok},
+      {"ref", ref},
+      {"reloaded_map", reloaded},
+      {"error", err},
+  });
 }
 
 }  // extern "C"

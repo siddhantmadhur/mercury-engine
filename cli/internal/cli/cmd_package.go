@@ -5,6 +5,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -473,12 +474,19 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 				Error   string   `json:"error,omitempty"`
 				LogTail []string `json:"log_tail,omitempty"`
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "package_project", args, &out)
+			resp, err := app.invokeTool(cmd.Context(), "package_project", args)
 			if err != nil {
 				if strings.Contains(err.Error(), "no running Mercury Editor") {
 					return fmt.Errorf("%w; open the project in Mercury Editor to package via gRPC (or pass --packs DIR on macOS)", err)
 				}
 				return err
+			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
+			raw := resp.GetResultJson()
+			if err := json.Unmarshal([]byte(raw), &out); err != nil {
+				return fmt.Errorf("parse package_project response: %w", err)
 			}
 			if app.JSON {
 				return app.writeRawJSON(raw)

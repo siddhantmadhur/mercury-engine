@@ -31,6 +31,7 @@
 #include "input_actions_window.h"
 #include "lore_vcs.h"
 #include "vcs_backend.h"
+#include "rpc/activity_journal.h"
 #include "rpc/rpc_host.h"
 #include "overlay_canvas.h"
 #include "play_session.h"
@@ -205,6 +206,32 @@ class EditorScene : public MapScene {
   const Map& GetMap() const { return map_; }
 
   // Undo/redo & change coalescing
+  struct UndoEntry {
+    Map snapshot;
+    std::string source = "human";  // "human" or RPC client identity
+  };
+  struct RevertResult {
+    bool ok = false;
+    size_t steps_reverted = 0;
+    std::string client;
+    std::string error;
+  };
+  class ScopedEditSource {
+   public:
+    ScopedEditSource(EditorScene& scene, std::string source)
+        : scene_(scene), prev_(std::move(scene.active_edit_source_)) {
+      scene_.active_edit_source_ =
+          source.empty() ? std::string("unknown") : std::move(source);
+    }
+    ~ScopedEditSource() { scene_.active_edit_source_ = std::move(prev_); }
+    ScopedEditSource(const ScopedEditSource&) = delete;
+    ScopedEditSource& operator=(const ScopedEditSource&) = delete;
+
+   private:
+    EditorScene& scene_;
+    std::string prev_;
+  };
+
   void BeginEdit();
   void CommitEdit();
   // `rebuild_scene` false is for a change to one node's Transform, which
@@ -216,6 +243,15 @@ class EditorScene : public MapScene {
   void Redo();
   bool CanUndo() const { return !undo_.empty() || edit_open_; }
   bool CanRedo() const { return !redo_.empty(); }
+  size_t UndoDepth() const { return undo_.size(); }
+  std::string LastUndoSource() const {
+    return undo_.empty() ? std::string() : undo_.back().source;
+  }
+  const std::vector<UndoEntry>& UndoHistory() const { return undo_; }
+  // Undoes back to the first step of the most recent agent session (or of
+  // `client` if non-empty). Refuses with a clear error if a human edit
+  // occurred after or between the agent's edits.
+  RevertResult RevertAgentSession(const std::string& client = {});
 
   // Monotonic revision counters for retained UI updates
   uint64_t MapRevision() const { return map_revision_; }
@@ -324,6 +360,8 @@ class EditorScene : public MapScene {
   VcsManager& VcsRef() { return vcs_; }
   // The local gRPC server; see rpc/rpc_host.h.
   RpcHost& Rpc() { return rpc_; }
+  rpc::ActivityJournal& Activity() { return activity_journal_; }
+  const rpc::ActivityJournal& Activity() const { return activity_journal_; }
   // Expires when the editor starts shutting this scene down (the start of
   // OnDestroy, before the subsystems stop) or when the scene is destroyed.
   // Work that outlives one UI-thread callback (an async RPC tool, a timer)
@@ -509,6 +547,7 @@ class EditorScene : public MapScene {
   // The local gRPC server host; declared after console_ so its reference is
   // valid.
   RpcHost rpc_{*this, console_};
+  rpc::ActivityJournal activity_journal_;
 
   Map map_;
   std::string map_path_;
@@ -516,8 +555,9 @@ class EditorScene : public MapScene {
   bool scene_dirty_ = true;
   uint64_t transform_uid_ = 0;
 
-  std::vector<Map> undo_;
-  std::vector<Map> redo_;
+  std::vector<UndoEntry> undo_;
+  std::vector<UndoEntry> redo_;
+  std::string active_edit_source_ = "human";
   Map last_committed_;
   bool edit_open_ = false;
   bool coalesced_session_ = false;

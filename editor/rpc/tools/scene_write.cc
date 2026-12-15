@@ -801,7 +801,51 @@ class Batch {
  public:
   explicit Batch(EditorScene& scene) : scene_(scene), map_(scene.GetMap()) {}
 
+  // Applies one operation and records which node it touched (or deleted), so
+  // the reply can return the state the batch produced.
   bool Apply(const Operation& op, Failure* failure) {
+    uint64_t target = 0;
+    if (op.kind != OpKind::kCreate && op.kind != OpKind::kInstantiatePrefab) {
+      Failure ignored;
+      if (MapNode* node = Resolve(op.node, &ignored)) target = node->uid;
+    }
+    if (!ApplyKind(op, failure)) return false;
+    if (op.kind == OpKind::kDelete) {
+      if (target != 0) deleted_.push_back(target);
+    } else if (target != 0) {
+      Touch(target);
+    }
+    return true;
+  }
+
+  // The touched nodes that still exist, in first-touched order, as
+  // rpc::NodeToJson with components: what an agent would otherwise have to
+  // read back with get_node to see clamped values or renamed nodes.
+  json TouchedState() const {
+    json nodes = json::array();
+    for (const uint64_t uid : touched_) {
+      if (const MapNode* node = map_.FindByUid(uid)) {
+        nodes.push_back(rpc::NodeToJson(scene_, *node, true));
+      }
+    }
+    return nodes;
+  }
+
+  json Deleted() const {
+    json uids = json::array();
+    for (const uint64_t uid : deleted_) {
+      if (!map_.FindByUid(uid)) uids.push_back(uid);
+    }
+    return uids;
+  }
+
+ private:
+  void Touch(uint64_t uid) {
+    if (touched_set_.insert(uid).second) touched_.push_back(uid);
+  }
+
+ public:
+  bool ApplyKind(const Operation& op, Failure* failure) {
     switch (op.kind) {
       case OpKind::kCreate:
         return Create(op, failure);
@@ -865,6 +909,7 @@ class Batch {
       aliases_[op.id] = node.uid;
     }
     created_.push_back(std::move(entry));
+    Touch(node.uid);
     if (node.name != SanitizeNodeName(op.name)) {
       Warn(
           std::format("operations[{}]: the name \"{}\" was already taken "
@@ -1067,6 +1112,9 @@ class Batch {
   std::map<std::string, uint64_t> aliases_;
   json created_ = json::array();
   json warnings_ = json::array();
+  std::vector<uint64_t> touched_;
+  std::set<uint64_t> touched_set_;
+  std::vector<uint64_t> deleted_;
 };
 
 ToolResult OperationError(const Operation* op, size_t index,
@@ -1085,8 +1133,8 @@ ToolResult ApplySceneOperations(EditorScene& scene, const json& args) {
   if (!args.is_object()) return ErrorResult("arguments must be an object");
   scene.RefreshScriptSchemaIfChanged();
   Failure top;
-  if (!CheckKeys(args, {"operations", "select", "dry_run"}, "the arguments",
-                 &top)) {
+  if (!CheckKeys(args, {"operations", "select", "dry_run", "return_state"},
+                 "the arguments", &top)) {
     return ErrorResult(top.message, top.suggestion);
   }
   if (!scene.GetProject()) return ErrorResult("no project is open");
@@ -1108,6 +1156,13 @@ ToolResult ApplySceneOperations(EditorScene& scene, const json& args) {
       return ErrorResult("\"dry_run\" must be true or false");
     }
     dry_run = args.at("dry_run").get<bool>();
+  }
+  bool return_state = true;
+  if (!IsAbsent(args, "return_state")) {
+    if (!args.at("return_state").is_boolean()) {
+      return ErrorResult("\"return_state\" must be true or false");
+    }
+    return_state = args.at("return_state").get<bool>();
   }
 
   // 1. Check every operation, collecting ALL errors, without touching the map.
@@ -1259,6 +1314,10 @@ ToolResult ApplySceneOperations(EditorScene& scene, const json& args) {
   json result{{"applied", operations.size()},
               {"created", batch.TakeCreated()},
               {"warnings", batch.TakeWarnings()}};
+  if (return_state) {
+    result["nodes"] = batch.TouchedState();
+    result["deleted"] = batch.Deleted();
+  }
   if (selected_uid != 0) result["selected"] = scene.GetSelectedUid();
   return ToolResult{true, std::move(result), {}};
 }
@@ -1295,7 +1354,30 @@ ToolResult SaveMap(EditorScene& scene, const json&) {
     return ErrorResult("could not save " + scene.GetMapPath() +
                        " (see the editor console)");
   }
-  return ToolResult{true, json{{"path", scene.GetMapPath()}}, {}};
+  // Read the file back: a save that reported success but left the map dirty
+  // or wrote something other than the open map must fail loudly, not let an
+  // agent believe its edits are on disk.
+  if (scene.IsDirty()) {
+    return ErrorResult("saved " + scene.GetMapPath() +
+                       " but the map is still marked unsaved; save again from "
+                       "the editor and check the console");
+  }
+  const std::filesystem::path file =
+      scene.GetProject()->Resolve(scene.GetMapPath());
+  const std::optional<std::string> on_disk = os::ReadText(file);
+  auto type_of = [&scene](const std::string& path) {
+    return scene.Assets().TypeOf(path);
+  };
+  if (!on_disk || *on_disk != scene.GetMap().SaveToString(type_of)) {
+    return ErrorResult("saved " + scene.GetMapPath() +
+                       " but the file on disk does not match the open map; "
+                       "another program may have changed it");
+  }
+  return ToolResult{true,
+                    json{{"path", scene.GetMapPath()},
+                         {"verified", true},
+                         {"bytes", on_disk->size()}},
+                    {}};
 }
 
 json HistoryState(const EditorScene& scene) {

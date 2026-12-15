@@ -279,9 +279,16 @@ func newBuildCmd(app *App) *cobra.Command {
 				} `json:"diagnostics"`
 				LogTail []string `json:"log_tail"`
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "build_scripts", nil, &res)
+			resp, err := app.invokeTool(cmd.Context(), "build_scripts", nil)
 			if err != nil {
 				return err
+			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
+			raw := resp.GetResultJson()
+			if err := json.Unmarshal([]byte(raw), &res); err != nil {
+				return fmt.Errorf("parse build_scripts response: %w", err)
 			}
 			if app.JSON {
 				if err := app.writeRawJSON(raw); err != nil {
@@ -366,9 +373,16 @@ func newScriptCmd(app *App) *cobra.Command {
 				ClassName string   `json:"class_name"`
 				Kind      string   `json:"kind"`
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "scaffold_script", req, &res)
+			resp, err := app.invokeTool(cmd.Context(), "scaffold_script", req)
 			if err != nil {
 				return err
+			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
+			raw := resp.GetResultJson()
+			if err := json.Unmarshal([]byte(raw), &res); err != nil {
+				return fmt.Errorf("parse scaffold_script response: %w", err)
 			}
 			if app.JSON {
 				return app.writeRawJSON(raw)

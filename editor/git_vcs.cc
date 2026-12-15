@@ -161,6 +161,46 @@ std::vector<std::string> BuildGitEnvironment(const fs::path& root) {
   return env;
 }
 
+std::vector<std::string> BuildGitPrefixArgs() {
+#if defined(_WIN32)
+  constexpr const char* kDisabledHooksPath = "core.hooksPath=NUL";
+#else
+  constexpr const char* kDisabledHooksPath = "core.hooksPath=/dev/null";
+#endif
+  // Harden against untrusted repo-local .git/config (e.g. core.fsmonitor,
+  // hooks, ext:: remotes, external diff drivers, interactive editors, and
+  // custom gpg/ssh signing commands).
+  return {
+      "--no-pager",
+      "-c",
+      "color.ui=never",
+      "-c",
+      "core.quotepath=false",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      kDisabledHooksPath,
+      "-c",
+      "protocol.ext.allow=never",
+      "-c",
+      "diff.external=",
+      "-c",
+      "core.editor=true",
+      "-c",
+      "sequence.editor=true",
+      "-c",
+      "commit.gpgSign=false",
+      "-c",
+      "tag.gpgSign=false",
+      "-c",
+      "gpg.program=false",
+      "-c",
+      "gpg.ssh.program=false",
+      "-c",
+      "gpg.x509.program=false",
+  };
+}
+
 }  // namespace
 
 GitVcs::GitVcs(Console& console, EditorSettings& settings)
@@ -171,44 +211,7 @@ GitVcs::GitVcs(Console& console, EditorSettings& settings)
             VcsProcessRunner::CommandSpec spec;
             spec.executable =
                 VcsFindSafeExecutable(settings_.git_executable, "git", root);
-#if defined(_WIN32)
-            constexpr const char* kDisabledHooksPath = "core.hooksPath=NUL";
-#else
-            constexpr const char* kDisabledHooksPath =
-                "core.hooksPath=/dev/null";
-#endif
-            // Harden against untrusted repo-local .git/config (e.g.
-            // core.fsmonitor, hooks, ext:: remotes, external diff drivers,
-            // interactive editors, and custom gpg/ssh signing commands).
-            spec.prefix_args = {
-                "--no-pager",
-                "-c",
-                "color.ui=never",
-                "-c",
-                "core.quotepath=false",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                kDisabledHooksPath,
-                "-c",
-                "protocol.ext.allow=never",
-                "-c",
-                "diff.external=",
-                "-c",
-                "core.editor=true",
-                "-c",
-                "sequence.editor=true",
-                "-c",
-                "commit.gpgSign=false",
-                "-c",
-                "tag.gpgSign=false",
-                "-c",
-                "gpg.program=false",
-                "-c",
-                "gpg.ssh.program=false",
-                "-c",
-                "gpg.x509.program=false",
-            };
+            spec.prefix_args = BuildGitPrefixArgs();
             spec.environment = BuildGitEnvironment(root);
             spec.display_name = "git";
             spec.missing_error =
@@ -216,8 +219,7 @@ GitVcs::GitVcs(Console& console, EditorSettings& settings)
                 "to the git executable in Options";
             return spec;
           },
-          [this]() { BumpRevision(); }, {}) {
-}
+          [this]() { BumpRevision(); }, {}) {}
 
 GitVcs::~GitVcs() = default;
 
@@ -1551,6 +1553,225 @@ void GitVcs::ShowStash(const std::string& ref) {
         BumpRevision();
       },
       true, "stash show", /*suppress_error=*/true);
+}
+
+// ------------------------------------------------------------- Checkpoints ---
+
+bool GitVcs::RunGitSync(const std::vector<std::string>& args,
+                        std::vector<std::string>& out_lines,
+                        std::string* error) const {
+  out_lines.clear();
+  if (!project_) {
+    if (error) *error = "No project is open.";
+    return false;
+  }
+  const fs::path root = project_->GetRoot();
+  const fs::path exe =
+      VcsFindSafeExecutable(settings_.git_executable, "git", root);
+  if (exe.empty()) {
+    if (error) {
+      *error =
+          "git was not found outside the project; set an absolute path to the "
+          "git executable in Options";
+    }
+    return false;
+  }
+
+  std::vector<std::string> full;
+  full.push_back(exe.string());
+  for (std::string& a : BuildGitPrefixArgs()) full.push_back(std::move(a));
+  full.insert(full.end(), args.begin(), args.end());
+
+  os::Process proc;
+  std::string start_err;
+  if (!proc.Start(full, root, &start_err, BuildGitEnvironment(root))) {
+    if (error) *error = start_err.empty() ? "failed to start git" : start_err;
+    return false;
+  }
+  proc.Wait(15000);
+  out_lines = proc.TakeOutput();
+  const int exit_code = proc.GetExitCode().value_or(-1);
+  if (exit_code != 0) {
+    if (error) {
+      std::string msg = VcsTrim(JoinLines(out_lines));
+      if (msg.empty())
+        msg = "git exited with code " + std::to_string(exit_code);
+      *error = std::move(msg);
+    }
+    return false;
+  }
+  return true;
+}
+
+VcsCheckpointResult GitVcs::CreateCheckpoint(const std::string& label) {
+  VcsCheckpointResult res;
+  if (!project_) {
+    res.error = "No project is open.";
+    return res;
+  }
+  if (!IsRepository()) {
+    res.error = "The open project is not a Git repository.";
+    return res;
+  }
+
+  std::vector<VcsCheckpoint> existing;
+  std::string list_err;
+  if (!ListCheckpoints(existing, &list_err)) {
+    res.error = list_err;
+    return res;
+  }
+  uint64_t max_id = 0;
+  for (const auto& cp : existing) {
+    try {
+      size_t pos = 0;
+      const uint64_t val = std::stoull(cp.name, &pos);
+      if (pos == cp.name.size() && val > max_id) max_id = val;
+    } catch (...) {
+    }
+  }
+  const std::string name = std::to_string(max_id + 1);
+  const std::string ref = "refs/mercury/checkpoints/" + name;
+  const std::string trimmed_label = VcsTrim(label);
+  const std::string message =
+      trimmed_label.empty() ? ("mercury checkpoint " + name) : trimmed_label;
+
+  std::vector<std::string> lines;
+  std::string git_err;
+  if (!RunGitSync({"stash", "create", message}, lines, &git_err)) {
+    res.error = "git stash create failed: " + git_err;
+    return res;
+  }
+  std::string oid = lines.empty() ? std::string() : VcsTrim(lines.front());
+  if (oid.empty()) {
+    if (!RunGitSync({"rev-parse", "--verify", "HEAD"}, lines, &git_err) ||
+        lines.empty()) {
+      res.error = "Cannot create checkpoint: repository has no commits yet.";
+      return res;
+    }
+    oid = VcsTrim(lines.front());
+  }
+
+  if (!RunGitSync({"update-ref", "-m", message, ref, oid}, lines, &git_err)) {
+    res.error = "git update-ref failed: " + git_err;
+    return res;
+  }
+
+  VcsCheckpoint cp;
+  cp.name = name;
+  cp.ref = ref;
+  cp.commit = oid;
+  cp.message = message;
+
+  std::vector<std::string> meta_lines;
+  if (RunGitSync({"show", "-s", "--format=%cI", oid}, meta_lines) &&
+      !meta_lines.empty()) {
+    cp.date = VcsTrim(meta_lines.front());
+  }
+
+  console_.Info("Created Git checkpoint " + name + " (" +
+                oid.substr(0, std::min<size_t>(8, oid.size())) + ")");
+  BumpRevision();
+  res.ok = true;
+  res.checkpoint = std::move(cp);
+  return res;
+}
+
+bool GitVcs::ListCheckpoints(std::vector<VcsCheckpoint>& out,
+                             std::string* error) const {
+  out.clear();
+  if (!project_) {
+    if (error) *error = "No project is open.";
+    return false;
+  }
+  if (!IsRepository()) {
+    if (error) *error = "The open project is not a Git repository.";
+    return false;
+  }
+
+  std::vector<std::string> lines;
+  if (!RunGitSync(
+          {"for-each-ref", "--sort=-creatordate",
+           "--format=%(refname)%1f%(objectname)%1f%(creatordate:iso-strict)"
+           "%1f%(contents:subject)",
+           "refs/mercury/checkpoints"},
+          lines, error)) {
+    return false;
+  }
+
+  constexpr std::string_view kPrefix = "refs/mercury/checkpoints/";
+  for (const std::string& line : lines) {
+    if (line.empty()) continue;
+    const auto parts = SplitChar(line, kUnitSep);
+    if (parts.size() < 4) continue;
+    VcsCheckpoint cp;
+    cp.ref = parts[0];
+    if (cp.ref.starts_with(kPrefix)) {
+      cp.name = cp.ref.substr(kPrefix.size());
+    } else {
+      cp.name = cp.ref;
+    }
+    cp.commit = parts[1];
+    cp.date = parts[2];
+    cp.message = parts[3];
+    out.push_back(std::move(cp));
+  }
+
+  std::sort(
+      out.begin(), out.end(),
+      [](const VcsCheckpoint& a, const VcsCheckpoint& b) {
+        auto parse_num = [](const std::string& s) -> std::pair<bool, uint64_t> {
+          try {
+            size_t pos = 0;
+            uint64_t v = std::stoull(s, &pos);
+            if (pos == s.size()) return {true, v};
+          } catch (...) {
+          }
+          return {false, 0};
+        };
+        const auto [an, av] = parse_num(a.name);
+        const auto [bn, bv] = parse_num(b.name);
+        if (an && bn && av != bv) return av > bv;
+        if (a.date != b.date) return a.date > b.date;
+        return a.name > b.name;
+      });
+  return true;
+}
+
+bool GitVcs::RestoreCheckpoint(const std::string& name_or_ref,
+                               std::string* error) {
+  if (!project_) {
+    if (error) *error = "No project is open.";
+    return false;
+  }
+  if (!IsRepository()) {
+    if (error) *error = "The open project is not a Git repository.";
+    return false;
+  }
+  const std::string token = VcsTrim(name_or_ref);
+  if (!VcsIsSafeArgToken(token) || token.find("..") != std::string::npos) {
+    if (error) *error = "Invalid checkpoint name or ref.";
+    return false;
+  }
+  constexpr std::string_view kPrefix = "refs/mercury/checkpoints/";
+  const std::string ref =
+      token.starts_with(kPrefix) ? token : (std::string(kPrefix) + token);
+
+  std::vector<std::string> lines;
+  std::string git_err;
+  if (!RunGitSync({"rev-parse", "--verify", "--quiet", ref + "^{commit}"},
+                  lines, &git_err)) {
+    if (error) *error = "Checkpoint not found: " + ref;
+    return false;
+  }
+  if (!RunGitSync({"restore", "--source=" + ref, "--worktree", "--", "."},
+                  lines, &git_err)) {
+    if (error) *error = "git restore failed: " + git_err;
+    return false;
+  }
+
+  console_.Info("Restored Git checkpoint " + ref);
+  Refresh();
+  return true;
 }
 
 // ----------------------------------------------------- Git LFS & Locking ---

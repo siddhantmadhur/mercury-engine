@@ -134,6 +134,9 @@ impl LauncherView {
     }
 
     fn browse_for_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store
+            .read(cx)
+            .set_modal_dialog(Some("Open Project"));
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: true,
@@ -143,7 +146,11 @@ impl LauncherView {
         let store = self.store.clone();
         let win_handle = window.window_handle();
         cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            let picked = rx.await;
+            let _ = cx.update(|cx| {
+                store.read(cx).set_modal_dialog(None);
+            });
+            if let Ok(Ok(Some(paths))) = picked {
                 if let Some(first) = paths.first() {
                     let path_str = first.to_string_lossy().into_owned();
                     let _ = cx.update(|cx| {
@@ -165,6 +172,9 @@ impl LauncherView {
     }
 
     fn browse_parent_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store
+            .read(cx)
+            .set_modal_dialog(Some("Choose Parent Folder"));
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -172,9 +182,14 @@ impl LauncherView {
             prompt: Some("Choose parent folder for the new project".into()),
         });
         let folder_input = self.folder_input.clone();
+        let store = self.store.clone();
         let win_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            let picked = rx.await;
+            let _ = cx.update(|cx| {
+                store.read(cx).set_modal_dialog(None);
+            });
+            if let Ok(Ok(Some(paths))) = picked {
                 if let Some(first) = paths.first() {
                     let dir_str = first.to_string_lossy().into_owned();
                     let _ = win_handle.update(cx, |_, window, cx| {

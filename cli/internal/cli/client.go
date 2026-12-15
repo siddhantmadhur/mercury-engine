@@ -62,10 +62,38 @@ func (a *App) connect() (rpcv1.EditorServiceClient, discovery.Instance, func(), 
 	return rpcv1.NewEditorServiceClient(conn), inst, cleanup, nil
 }
 
+func (a *App) resolveClientName() string {
+	if c := strings.TrimSpace(a.Client); c != "" {
+		return c
+	}
+	if c := strings.TrimSpace(os.Getenv("MERCURY_CLIENT")); c != "" {
+		return c
+	}
+	switch {
+	case os.Getenv("CLAUDECODE") != "" || os.Getenv("CLAUDE_CODE") != "" || os.Getenv("CLAUDE_CODE_ENTRYPOINT") != "":
+		return "claude-code"
+	case os.Getenv("CODEX_CI") != "" || os.Getenv("CODEX_SANDBOX") != "" || os.Getenv("CODEX_THREAD_ID") != "":
+		return "codex"
+	case os.Getenv("CURSOR_AGENT") != "" || os.Getenv("CURSOR_TRACE_ID") != "":
+		return "cursor"
+	case os.Getenv("GEMINI_CLI") != "" || os.Getenv("ANTIGRAVITY_AGENT") != "":
+		return "gemini"
+	default:
+		return "mercury-cli"
+	}
+}
+
 func (a *App) authContext(parent context.Context, inst discovery.Instance, d time.Duration) (context.Context, context.CancelFunc) {
 	ctx := parent
+	pairs := make([]string, 0, 4)
 	if inst.Token != "" {
-		ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+inst.Token))
+		pairs = append(pairs, "authorization", "Bearer "+inst.Token)
+	}
+	if clientName := a.resolveClientName(); clientName != "" {
+		pairs = append(pairs, "x-mercury-client", clientName)
+	}
+	if len(pairs) > 0 {
+		ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs(pairs...))
 	}
 	if a.Timeout > 0 {
 		d = a.Timeout
@@ -83,12 +111,36 @@ func toolTimeout(tool string) time.Duration {
 	return time.Duration(catalogue.DefaultTimeoutSecs+5) * time.Second
 }
 
+func isLongRunningTool(tool string) bool {
+	if spec, ok := catalogue.Find(tool); ok {
+		return spec.LongRunning
+	}
+	return false
+}
+
+func isServerPseudoTool(tool string) bool {
+	switch tool {
+	case "get_server_info", "list_jobs", "get_job", "wait_job":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *App) invokeTool(parent context.Context, tool string, args any) (*rpcv1.InvokeToolResponse, error) {
+	return a.invokeToolWithBackground(parent, tool, args, a.Background && isLongRunningTool(tool))
+}
+
+func (a *App) invokeToolWithBackground(parent context.Context, tool string, args any, background bool) (*rpcv1.InvokeToolResponse, error) {
 	client, inst, cleanup, err := a.connect()
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
+
+	if isServerPseudoTool(tool) {
+		background = false
+	}
 
 	var argsJSON string
 	switch v := args.(type) {
@@ -108,12 +160,17 @@ func (a *App) invokeTool(parent context.Context, tool string, args any) (*rpcv1.
 		argsJSON = string(raw)
 	}
 
-	ctx, cancel := a.authContext(parent, inst, toolTimeout(tool))
+	timeout := toolTimeout(tool)
+	if background {
+		timeout = time.Duration(catalogue.DefaultTimeoutSecs+5) * time.Second
+	}
+	ctx, cancel := a.authContext(parent, inst, timeout)
 	defer cancel()
 
 	resp, err := client.InvokeTool(ctx, &rpcv1.InvokeToolRequest{
-		Tool:     tool,
-		ArgsJson: argsJSON,
+		Tool:       tool,
+		ArgsJson:   argsJSON,
+		Background: background,
 	})
 	if err != nil {
 		return nil, err
@@ -137,6 +194,14 @@ func (a *App) invokeTool(parent context.Context, tool string, args any) (*rpcv1.
 		return nil, errors.New(resp.GetResultJson())
 	}
 	return resp, nil
+}
+
+func (a *App) printBackgroundJob(resp *rpcv1.InvokeToolResponse) error {
+	if a.JSON {
+		return a.writeRawJSON(resp.GetResultJson())
+	}
+	fmt.Fprintf(a.Stdout, "Started background job %s (collect with: mercury editor jobs wait %s)\n", resp.GetJobId(), resp.GetJobId())
+	return nil
 }
 
 func (a *App) invokeAndDecode(parent context.Context, tool string, args any, dst any) (string, error) {

@@ -449,6 +449,7 @@ type InvokeToolRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Tool          string                 `protobuf:"bytes,1,opt,name=tool,proto3" json:"tool,omitempty"`
 	ArgsJson      string                 `protobuf:"bytes,2,opt,name=args_json,json=argsJson,proto3" json:"args_json,omitempty"`
+	Background    bool                   `protobuf:"varint,3,opt,name=background,proto3" json:"background,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -497,11 +498,19 @@ func (x *InvokeToolRequest) GetArgsJson() string {
 	return ""
 }
 
+func (x *InvokeToolRequest) GetBackground() bool {
+	if x != nil {
+		return x.Background
+	}
+	return false
+}
+
 type InvokeToolResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
 	ResultJson    string                 `protobuf:"bytes,2,opt,name=result_json,json=resultJson,proto3" json:"result_json,omitempty"`
 	Images        []*ImagePng            `protobuf:"bytes,3,rep,name=images,proto3" json:"images,omitempty"`
+	JobId         string                 `protobuf:"bytes,4,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -555,6 +564,13 @@ func (x *InvokeToolResponse) GetImages() []*ImagePng {
 		return x.Images
 	}
 	return nil
+}
+
+func (x *InvokeToolResponse) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
 }
 
 type ResourceInfo struct {
@@ -1123,15 +1139,19 @@ const file_mercury_editor_proto_rawDesc = "" +
 	"\x05tools\x18\x01 \x03(\v2\x18.mercury.rpc.v1.ToolInfoR\x05tools\"4\n" +
 	"\bImagePng\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12\x14\n" +
-	"\x05label\x18\x02 \x01(\tR\x05label\"D\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\"d\n" +
 	"\x11InvokeToolRequest\x12\x12\n" +
 	"\x04tool\x18\x01 \x01(\tR\x04tool\x12\x1b\n" +
-	"\targs_json\x18\x02 \x01(\tR\bargsJson\"w\n" +
+	"\targs_json\x18\x02 \x01(\tR\bargsJson\x12\x1e\n" +
+	"\n" +
+	"background\x18\x03 \x01(\bR\n" +
+	"background\"\x8e\x01\n" +
 	"\x12InvokeToolResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x1f\n" +
 	"\vresult_json\x18\x02 \x01(\tR\n" +
 	"resultJson\x120\n" +
-	"\x06images\x18\x03 \x03(\v2\x18.mercury.rpc.v1.ImagePngR\x06images\"s\n" +
+	"\x06images\x18\x03 \x03(\v2\x18.mercury.rpc.v1.ImagePngR\x06images\x12\x15\n" +
+	"\x06job_id\x18\x04 \x01(\tR\x05jobId\"s\n" +
 	"\fResourceInfo\x12\x10\n" +
 	"\x03uri\x18\x01 \x01(\tR\x03uri\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +

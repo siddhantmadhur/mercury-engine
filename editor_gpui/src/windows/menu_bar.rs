@@ -17,7 +17,8 @@ use crate::{
     OpenMap, OpenMigration, OpenPreferences, OpenProject, OpenProjectTrust, OpenUpdates,
     PackageLinux, PackageMacOS, PackageWeb, Quit, Redo, ResetWindowLayout, SaveMap, SaveMapAs,
     SetMainMap, ToggleAnimatorWindow, ToggleCameraPreviewWindow, ToggleConsolePanel,
-    ToggleHierarchyPanel, ToggleInputActionsWindow, ToggleInspectorPanel, ToggleMetalHud,
+    ToggleActivityPanel, ToggleHierarchyPanel, ToggleInputActionsWindow, ToggleInspectorPanel,
+    ToggleMetalHud,
     TogglePlay, ToggleProfilerWindow, ToggleProjectPanel, ToggleUiBuilderWindow, ToggleVcsPanel,
     Undo,
 };
@@ -201,6 +202,11 @@ fn build_editor_app_menu(
             sub.menu_with_check("Hierarchy", panels.hierarchy, Box::new(ToggleHierarchyPanel))
                 .menu_with_check("Version Control", panels.vcs, Box::new(ToggleVcsPanel))
                 .menu_with_check("Inspector", panels.inspector, Box::new(ToggleInspectorPanel))
+                .menu_with_check(
+                    "Agent Activity",
+                    panels.activity,
+                    Box::new(ToggleActivityPanel),
+                )
                 .menu_with_check(
                     "Project Browser",
                     panels.project,

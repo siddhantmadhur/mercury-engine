@@ -65,6 +65,8 @@ typedef struct MeFastTickState {
   uint64_t input_actions_rev;
   uint64_t animator_rev;
   uint64_t vcs_rev;
+  uint64_t activity_rev;
+  uint64_t agent_edit_count;
   uint64_t scene_frame_id;
   uint64_t preview_frame_id;
   uint64_t ui_frame_id;
@@ -100,6 +102,8 @@ MERCURY_FFI_EXPORT void me_step_frame(MercuryEditorContext* ctx);
 MERCURY_FFI_EXPORT int me_poll_tick_state(MercuryEditorContext* ctx,
                                           MeFastTickState* out);
 MERCURY_FFI_EXPORT void me_free_string(char* str);
+MERCURY_FFI_EXPORT void me_set_modal_dialog(MercuryEditorContext* ctx,
+                                            const char* title);
 
 // macOS helper: GPUI 0.2.2 omits `rightMouseDragged:` / `otherMouseDragged:`
 // selectors on `GPUIView` even though its event parser handles them.
@@ -644,6 +648,18 @@ MERCURY_FFI_EXPORT void me_anim_set_clip_looping(MercuryEditorContext* ctx,
                                                  int loop_on);
 MERCURY_FFI_EXPORT void me_anim_rename_layer(MercuryEditorContext* ctx,
                                              int layer_idx, const char* name);
+
+// --- Agent Activity & Checkpoints -------------------------------------------
+
+MERCURY_FFI_EXPORT char* me_get_activity_json(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT void me_clear_activity(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT char* me_revert_agent_session_json(MercuryEditorContext* ctx,
+                                                      const char* client);
+MERCURY_FFI_EXPORT char* me_list_checkpoints_json(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT char* me_create_checkpoint_json(MercuryEditorContext* ctx,
+                                                   const char* label);
+MERCURY_FFI_EXPORT char* me_restore_checkpoint_json(MercuryEditorContext* ctx,
+                                                    const char* ref);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -100,6 +100,10 @@ TEST(RpcToolsAuthoringAssetsTest, AssetCreateAndUpdateRoundTrip) {
   EXPECT_EQ(created.result["type"], "Material");
   EXPECT_TRUE(created.result["created"].get<bool>());
   EXPECT_EQ(created.result["fields_written"], json({"roughness"}));
+  // The reply shows the asset as the engine loads it back from disk.
+  ASSERT_TRUE(created.result["stored"].is_object()) << created.result.dump(2);
+  EXPECT_DOUBLE_EQ(
+      created.result["stored"]["properties"]["roughness"].get<double>(), 0.25);
   ASSERT_TRUE(
       fs::exists(fixture.Root() / "assets" / "rpc_tool_material.masset"));
 

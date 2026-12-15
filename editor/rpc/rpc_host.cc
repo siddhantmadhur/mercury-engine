@@ -119,18 +119,36 @@ void CompleteError(std::uint64_t reply_id, std::string_view message) {
 // wxTheApp->CallAfter, guarded by the alive and session_alive tokens.
 // ---------------------------------------------------------------------------
 
+struct ModalDialogState {
+  mutable std::mutex mutex;
+  std::string title;
+
+  void Set(std::string next) {
+    std::lock_guard<std::mutex> lock(mutex);
+    title = std::move(next);
+  }
+
+  std::string Get() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return title;
+  }
+};
+
 class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
  public:
   ToolHostState(EditorScene& scene, std::shared_ptr<std::atomic<bool>> alive,
                 std::shared_ptr<std::atomic<bool>> session_alive,
-                std::shared_ptr<CallTracker> tracker)
+                std::shared_ptr<CallTracker> tracker,
+                std::shared_ptr<ModalDialogState> modal_state)
       : scene_(scene),
         alive_(std::move(alive)),
         session_alive_(std::move(session_alive)),
-        tracker_(std::move(tracker)) {}
+        tracker_(std::move(tracker)),
+        modal_state_(std::move(modal_state)) {}
 
-  void HandleInvoke(std::uint64_t reply_id, std::string name,
-                    std::string args) const {
+  void HandleInvoke(std::uint64_t reply_id, std::string client,
+                    std::string name, std::string args) const {
+    if (client.empty()) client = "unknown";
     auto completed = std::make_shared<std::atomic<bool>>(false);
     auto finish_raw = [completed, reply_id](bool ok,
                                             const std::string& result_json,
@@ -145,8 +163,15 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
     };
 
     try {
+      if (modal_state_) {
+        if (const std::string title = modal_state_->Get(); !title.empty()) {
+          finish_error("editor is showing a modal dialog: " + title);
+          return;
+        }
+      }
       auto self = shared_from_this();
-      const auto run = [self, finish_raw, finish_error, name = std::move(name),
+      const auto run = [self, finish_raw, finish_error,
+                        client = std::move(client), name = std::move(name),
                         args = std::move(args)]() {
         try {
           if (!self->alive_->load()) {
@@ -166,8 +191,23 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
           auto rpc_tx = std::make_shared<Sentry::ScopedTransaction>(
               "rpc." + name, "rpc.tool");
           rpc_tx->SetTag("tool", name);
+
+          const bool should_journal =
+              !name.starts_with("__") && name != "ping" &&
+              name != "read_console" && name != "play_logs";
+          const ToolEntry* tool_entry = ToolRegistry::Instance().Find(name);
+          const bool tool_mutates =
+              tool_entry && tool_entry->mode != ToolMode::kRead;
+          const size_t undo_before = self->scene_.UndoDepth();
+          const std::string args_summary =
+              should_journal ? ActivityJournal::SummarizeArgs(name, args)
+                             : std::string();
+
           ToolDone done = self->tracker_->Track([self, finish_raw, finish_error,
-                                                 rpc_tx, tool_name = name](
+                                                 rpc_tx, tool_name = name,
+                                                 client_name = client,
+                                                 should_journal, tool_mutates,
+                                                 undo_before, args_summary](
                                                     ToolResult result) {
             if (rpc_tx) {
               rpc_tx->SetStatus(result.ok ? Sentry::SpanStatus::kOk
@@ -182,11 +222,24 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
                 finish_error("editor shutting down");
                 return;
               }
+              if (should_journal) {
+                const size_t undo_after = self->scene_.UndoDepth();
+                ActivityEntry entry;
+                entry.client = client_name;
+                entry.tool = tool_name;
+                entry.args_summary = args_summary;
+                entry.ok = result.ok;
+                entry.mutating = tool_mutates || (undo_after != undo_before);
+                entry.undo_depth_before = undo_before;
+                entry.undo_depth_after = undo_after;
+                self->scene_.Activity().Record(std::move(entry));
+              }
               finish_raw(result.ok, SafeDumpJson(result.result), result.images);
             } catch (...) {
               finish_error("internal error serializing tool result");
             }
           });
+          EditorScene::ScopedEditSource edit_source(self->scene_, client);
           ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
                                                std::move(done));
         } catch (const std::exception& e) {
@@ -214,9 +267,11 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
   std::shared_ptr<std::atomic<bool>> alive_;
   std::shared_ptr<std::atomic<bool>> session_alive_;
   std::shared_ptr<CallTracker> tracker_;
+  std::shared_ptr<ModalDialogState> modal_state_;
 };
 
 extern "C" void InvokeCallback(void* user_data, std::uint64_t reply_id,
+                               const char* client, size_t client_len,
                                const char* tool, size_t tool_len,
                                const char* args_json, size_t args_len) {
   try {
@@ -225,9 +280,12 @@ extern "C" void InvokeCallback(void* user_data, std::uint64_t reply_id,
       CompleteError(reply_id, "the editor is not available");
       return;
     }
+    std::string client_name(client ? client : "", client_len);
     std::string name(tool ? tool : "", tool_len);
     std::string args(args_json ? args_json : "", args_len);
-    (*state_ptr)->HandleInvoke(reply_id, std::move(name), std::move(args));
+    (*state_ptr)
+        ->HandleInvoke(reply_id, std::move(client_name), std::move(name),
+                       std::move(args));
   } catch (...) {
     try {
       CompleteError(reply_id, "internal RPC dispatch error");
@@ -248,6 +306,8 @@ struct RpcHost::Impl {
   std::shared_ptr<std::atomic<bool>> session_alive;
   std::shared_ptr<rpc::CallTracker> tracker =
       std::make_shared<rpc::CallTracker>();
+  std::shared_ptr<rpc::ModalDialogState> modal_state =
+      std::make_shared<rpc::ModalDialogState>();
   std::unique_ptr<std::shared_ptr<rpc::ToolHostState>> host_holder;
 
   std::uint64_t handle = 0;
@@ -329,7 +389,7 @@ struct RpcHost::Impl {
     session_alive = std::make_shared<std::atomic<bool>>(true);
     host_holder = std::make_unique<std::shared_ptr<rpc::ToolHostState>>(
         std::make_shared<rpc::ToolHostState>(scene, alive, session_alive,
-                                             tracker));
+                                             tracker, modal_state));
 
     char* err_msg = nullptr;
     handle = MercuryRpcStartServer(
@@ -465,5 +525,11 @@ void RpcHost::ApplySettings() { impl_->ApplySettings(); }
 void RpcHost::RefreshMetadata() { impl_->RefreshMetadata(); }
 
 void RpcHost::Stop() { impl_->Stop(); }
+
+void RpcHost::SetModalDialog(std::string title) {
+  impl_->modal_state->Set(std::move(title));
+}
+
+std::string RpcHost::ModalDialog() const { return impl_->modal_state->Get(); }
 
 }  // namespace Mercury

@@ -60,12 +60,19 @@ message ImagePng {
 message InvokeToolRequest {
   string tool = 1;
   string args_json = 2;
+  // Run the call as a background job: the reply comes back at once with
+  // job_id set, and the result is collected with the wait_job / get_job
+  // tools. For long calls (builds, packaging, tests) that outlive a client's
+  // own timeout.
+  bool background = 3;
 }
 
 message InvokeToolResponse {
   bool ok = 1;
   string result_json = 2;
   repeated ImagePng images = 3;
+  // Set when the call was started as a background job.
+  string job_id = 4;
 }
 
 message ResourceInfo {

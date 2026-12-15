@@ -207,6 +207,9 @@ TEST(RpcToolsGuidesTest, GuideListsTheRegisteredTools) {
   const std::string text = GuideContent(fixture, "AGENTS.md");
   EXPECT_TRUE(Contains(text, "| `ping` | Read |"));
   EXPECT_TRUE(Contains(text, "| `get_server_info` | Read |"));
+  EXPECT_TRUE(Contains(text, "| `list_jobs` | Read |"));
+  EXPECT_TRUE(Contains(text, "| `get_job` | Read |"));
+  EXPECT_TRUE(Contains(text, "| `wait_job` | Read |"));
   EXPECT_TRUE(Contains(text, "| `get_agent_guides` | Read |"));
   // The reserved transport names are not tools.
   EXPECT_FALSE(Contains(text, "| `__resources"));

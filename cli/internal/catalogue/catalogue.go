@@ -30,6 +30,7 @@ type ToolSpec struct {
 	Description     string
 	Mode            Mode
 	TimeoutSecs     uint32
+	LongRunning     bool
 	InputSchemaJSON string
 }
 
@@ -52,6 +53,7 @@ func spec(name, description string, mode Mode, timeoutSecs uint32, schema map[st
 		Description:     description,
 		Mode:            mode,
 		TimeoutSecs:     timeoutSecs,
+		LongRunning:     timeoutSecs > 60,
 		InputSchemaJSON: string(raw),
 	}
 }
@@ -290,7 +292,47 @@ func buildAll() []ToolSpec {
 			DefaultTimeoutSecs,
 			emptyObjSchema(),
 		),
+		spec(
+			"list_jobs",
+			"Lists active and recently finished background RPC jobs (retained for 10 minutes after completion).",
+			ModeRead,
+			DefaultTimeoutSecs,
+			emptyObjSchema(),
+		),
+		spec(
+			"get_job",
+			"Returns the current status and (once finished) result and any images of one background RPC job without waiting.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"job_id": map[string]any{
+					"type":        "string",
+					"description": "The job_id returned when a tool was invoked with background=true.",
+				},
+			}, []string{"job_id"}, nil),
+		),
 	)
+	waitJobSpec := spec(
+		"wait_job",
+		"Waits up to max_secs (default 50, max 600) for a background RPC job to finish and returns its result and any images once complete, or status \"running\" if still in progress.",
+		ModeRead,
+		600,
+		objSchema(map[string]any{
+			"job_id": map[string]any{
+				"type":        "string",
+				"description": "The job_id returned when a tool was invoked with background=true.",
+			},
+			"max_secs": map[string]any{
+				"type":        "number",
+				"minimum":     0,
+				"maximum":     600,
+				"default":     50,
+				"description": "Maximum seconds to wait before returning current status (default 50, max 600).",
+			},
+		}, []string{"job_id"}, nil),
+	)
+	waitJobSpec.LongRunning = false
+	tools = append(tools, waitJobSpec)
 
 	// Scene Read
 	tools = append(tools,
@@ -398,7 +440,7 @@ func buildAll() []ToolSpec {
 	tools = append(tools,
 		spec(
 			"apply_scene_operations",
-			"Edits the open map with an atomic, all-or-nothing batch of operations (create, instantiate_prefab, delete, reparent, set_transform, set_property, add_component, remove_component) as one undo step. Supports dry_run validation and intra-batch aliases.",
+			"Edits the open map with an atomic, all-or-nothing batch of operations (create, instantiate_prefab, delete, reparent, set_transform, set_property, add_component, remove_component) as one undo step. Supports dry_run validation and intra-batch aliases. Returns the touched nodes' resulting state.",
 			ModeWrite,
 			DefaultTimeoutSecs,
 			objSchema(map[string]any{
@@ -415,6 +457,11 @@ func buildAll() []ToolSpec {
 					"type":        "boolean",
 					"default":     false,
 					"description": "Validate the whole batch without changing the map, selection, or undo history.",
+				},
+				"return_state": map[string]any{
+					"type":        "boolean",
+					"default":     true,
+					"description": "Return the post-batch state of every touched node (\"nodes\", as get_node with components) and the uids of deleted nodes (\"deleted\"). Read it to confirm what was stored (clamped values, renamed nodes) instead of calling get_node. Pass false on very large batches.",
 				},
 			}, []string{"operations"}, map[string]any{
 				"NodeSelector":   nodeSelectorDef(),
@@ -808,6 +855,32 @@ func buildAll() []ToolSpec {
 				"settings": map[string]any{
 					"type":        "object",
 					"description": "update_settings only: dotted or nested project settings.",
+				},
+			}, []string{"action"}, nil),
+		),
+		spec(
+			"manage_checkpoints",
+			"Creates, lists, or restores Git safety checkpoints under refs/mercury/checkpoints/<n> without modifying the working tree on create. Lore repositories return a not-supported error.",
+			ModeWrite,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"action": map[string]any{
+					"type":        "string",
+					"enum":        []string{"create", "list", "restore"},
+					"description": "Checkpoint operation to perform.",
+				},
+				"label": map[string]any{
+					"type":        "string",
+					"description": "Optional label/message for action=\"create\".",
+				},
+				"ref": map[string]any{
+					"type":        "string",
+					"description": "Checkpoint number or full ref (refs/mercury/checkpoints/<n>) for action=\"restore\".",
+				},
+				"confirm": map[string]any{
+					"type":        "boolean",
+					"default":     false,
+					"description": "Must be true for action=\"restore\", which overwrites working tree files.",
 				},
 			}, []string{"action"}, nil),
 		),

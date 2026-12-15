@@ -951,3 +951,76 @@ TEST_F(GitVcsIntegrationTest, OverlappingRefreshIsNotDroppedAndCoalescesRevs) {
   // ~40.
   EXPECT_LE(git_->StateRevision() - rev_before, 8u);
 }
+
+TEST_F(GitVcsIntegrationTest,
+       CheckpointsSnapshotAndRestoreWithoutTouchingHead) {
+  InitAndConfigureIdentity(/*with_remote=*/false, /*initial_commit=*/true);
+
+  const fs::path tracked = root_ / "Content" / "scene.txt";
+  fs::create_directories(tracked.parent_path());
+  ASSERT_TRUE(os::WriteFileAtomic(tracked, "v1-committed\n"));
+  git_->StageAll();
+  PumpUntilIdle(*git_);
+  git_->Commit("Add scene.txt", false, false);
+  PumpUntilIdle(*git_);
+
+  // Checkpoint #1 on clean working tree snapshots HEAD.
+  auto cp1 = git_->CreateCheckpoint("before agent edits");
+  ASSERT_TRUE(cp1.ok) << cp1.error;
+  EXPECT_EQ(cp1.checkpoint.name, "1");
+  EXPECT_EQ(cp1.checkpoint.ref, "refs/mercury/checkpoints/1");
+
+  // Modify tracked file without committing; checkpoint #2 snapshots dirty tree
+  // without altering the working tree.
+  ASSERT_TRUE(os::WriteFileAtomic(tracked, "v2-agent-edit\n"));
+  auto cp2 = git_->CreateCheckpoint("after agent edit");
+  ASSERT_TRUE(cp2.ok) << cp2.error;
+  EXPECT_EQ(cp2.checkpoint.name, "2");
+  EXPECT_EQ(cp2.checkpoint.ref, "refs/mercury/checkpoints/2");
+  {
+    std::ifstream in(tracked);
+    std::string content;
+    std::getline(in, content);
+    EXPECT_EQ(content, "v2-agent-edit");
+  }
+
+  // List returns newest first (#2, #1).
+  std::vector<VcsCheckpoint> list;
+  std::string err;
+  ASSERT_TRUE(git_->ListCheckpoints(list, &err)) << err;
+  ASSERT_EQ(list.size(), 2u);
+  EXPECT_EQ(list[0].name, "2");
+  EXPECT_EQ(list[1].name, "1");
+
+  // Clobber the file, then restore checkpoint #2 and then #1.
+  ASSERT_TRUE(os::WriteFileAtomic(tracked, "v3-broken\n"));
+  ASSERT_TRUE(git_->RestoreCheckpoint("2", &err)) << err;
+  {
+    std::ifstream in(tracked);
+    std::string content;
+    std::getline(in, content);
+    EXPECT_EQ(content, "v2-agent-edit");
+  }
+
+  ASSERT_TRUE(git_->RestoreCheckpoint("refs/mercury/checkpoints/1", &err))
+      << err;
+  {
+    std::ifstream in(tracked);
+    std::string content;
+    std::getline(in, content);
+    EXPECT_EQ(content, "v1-committed");
+  }
+
+  // Lore backend reports checkpoints not supported.
+  LoreVcs lore(console_, settings_);
+  EXPECT_FALSE(lore.SupportsCheckpoints());
+  auto lore_cp = lore.CreateCheckpoint("x");
+  EXPECT_FALSE(lore_cp.ok);
+  EXPECT_NE(lore_cp.error.find("not supported"), std::string::npos);
+  std::vector<VcsCheckpoint> lore_list;
+  std::string lore_err;
+  EXPECT_FALSE(lore.ListCheckpoints(lore_list, &lore_err));
+  EXPECT_NE(lore_err.find("not supported"), std::string::npos);
+  EXPECT_FALSE(lore.RestoreCheckpoint("1", &lore_err));
+  EXPECT_NE(lore_err.find("not supported"), std::string::npos);
+}

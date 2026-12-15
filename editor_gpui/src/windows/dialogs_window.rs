@@ -994,6 +994,9 @@ impl BuildPackageView {
     }
 
     fn browse_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store
+            .read(cx)
+            .set_modal_dialog(Some("Choose Build Output Folder"));
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1001,9 +1004,14 @@ impl BuildPackageView {
             prompt: Some("Choose Build Output Folder".into()),
         });
         let out_in = self.out_dir_in.clone();
+        let store = self.store.clone();
         let win_h = window.window_handle();
         cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            let picked = rx.await;
+            let _ = cx.update(|cx| {
+                store.read(cx).set_modal_dialog(None);
+            });
+            if let Ok(Ok(Some(paths))) = picked {
                 if let Some(first) = paths.first() {
                     let s = first.to_string_lossy().into_owned();
                     let _ = win_h.update(cx, |_, window, cx| {

@@ -676,8 +676,21 @@ ToolResult ManageInputActions(EditorScene& scene, const json& args) {
   if (!SaveInputActions(file, working))
     return Error("could not write " + res_path);
 
+  // Parse the written file again so the reply describes what is on disk and a
+  // file that no longer parses is an error, not a silent success.
+  InputActionsDesc stored;
+  {
+    auto saved_text = os::ReadText(file);
+    std::string reread_error;
+    if (!saved_text ||
+        !ParseInputActions(*saved_text, &stored, &reread_error)) {
+      return Error("wrote " + res_path + " but it does not parse again: " +
+                   (saved_text ? reread_error : std::string("unreadable")));
+    }
+  }
+
   const auto header = WriteInputActionsHeader(*project, working, res_path);
-  json result = ActionsResult(res_path, working, header.written, header.errors);
+  json result = ActionsResult(res_path, stored, header.written, header.errors);
   if (!header.errors.empty()) {
     result["error"] =
         "the input actions were saved, but the generated header was not "
@@ -833,6 +846,35 @@ ToolResult SetMainMap(EditorScene& scene, Project& project, const json& args) {
   }
   if (!saved) return Error("could not save the project file");
   return Ok(json{{"path", res_path}, {"previous", previous}});
+}
+
+// The value a settings key holds in `project`, in the JSON form
+// manage_maps_and_settings accepts, for the read-back after a save.
+std::optional<json> StoredSetting(const Project& project,
+                                  const std::string& key) {
+  if (key == "name") return json(project.GetName());
+  if (key == "build.target") return json(project.GetBuildTarget());
+  if (key == "input_actions") return json(project.GetInputActionsPath());
+  if (key == "layers.names") return json(project.GetLayerNames());
+  if (key == "tags.names") return json(project.GetTags());
+  if (key == "physics.tick_rate") return json(project.GetTickRate());
+  if (key == "physics.queries_hit_triggers") {
+    return json(project.GetQueriesHitTriggers());
+  }
+  if (key == "physics.gravity") {
+    const glm::vec3 g = project.GetGravity();
+    return json::array({g.x, g.y, g.z});
+  }
+  if (key == "render.anti_aliasing") {
+    return json(project.GetRenderAntiAliasing());
+  }
+  if (key == "render.fsr") return json(project.GetRenderFsr());
+  if (key == "render.fsr_quality") return json(project.GetRenderFsrQuality());
+  if (key == "render.fsr_sharpness") {
+    return json(project.GetRenderFsrSharpness());
+  }
+  if (key == "render.scale") return json(project.GetRenderScale());
+  return std::nullopt;
 }
 
 ToolResult UpdateSettings(Project& project, const json& args) {
@@ -1003,7 +1045,23 @@ ToolResult UpdateSettings(Project& project, const json& args) {
     written.push_back(entry.key);
   }
   if (!project.Save()) return Error("could not save the project file");
-  return Ok(json{{"settings_written", std::move(written)}});
+  // Load the saved file again, as the engine will, and report what each
+  // written setting now holds: a value the loader drops or normalises shows
+  // up here instead of the agent assuming its write stuck.
+  std::string load_error;
+  const auto reloaded = Project::Load(project.GetFile(), &load_error);
+  if (!reloaded) {
+    return Error("saved the project file but it does not load again: " +
+                 load_error);
+  }
+  json stored = json::object();
+  for (const auto& entry : pending) {
+    if (auto value = StoredSetting(*reloaded, entry.key)) {
+      stored[entry.key] = std::move(*value);
+    }
+  }
+  return Ok(json{{"settings_written", std::move(written)},
+                 {"stored", std::move(stored)}});
 }
 
 ToolResult ManageMapsAndSettings(EditorScene& scene, const json& args) {

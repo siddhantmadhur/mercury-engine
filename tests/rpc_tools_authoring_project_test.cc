@@ -302,6 +302,13 @@ TEST(RpcToolsAuthoringProjectTest, UpdateSettingsPersistsWithValidation) {
                           {"input_actions", "res://input/actions.minput"}}}});
   ASSERT_TRUE(result.ok) << result.result.dump(2);
   EXPECT_EQ(result.result["settings_written"].size(), 7u);
+  // Read back from the saved .mproj.
+  const json& stored = result.result["stored"];
+  EXPECT_EQ(stored["name"], "RPC Renamed");
+  EXPECT_EQ(stored["render.anti_aliasing"], "fxaa");
+  EXPECT_EQ(stored["render.fsr"], true);
+  EXPECT_NEAR(stored["render.scale"].get<double>(), 0.8, 1e-6);
+  EXPECT_EQ(stored["input_actions"], "res://input/actions.minput");
 
   auto reloaded = Project::Load(ProjectFile(fixture.Root()));
   ASSERT_NE(reloaded, nullptr);

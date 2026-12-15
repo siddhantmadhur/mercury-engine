@@ -732,9 +732,16 @@ func newPlayRecordCmd(app *App) *cobra.Command {
 				Width        uint32 `json:"width"`
 				Height       uint32 `json:"height"`
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "play_record", req, &res)
+			resp, err := app.invokeTool(cmd.Context(), "play_record", req)
 			if err != nil {
 				return err
+			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
+			raw := resp.GetResultJson()
+			if err := json.Unmarshal([]byte(raw), &res); err != nil {
+				return fmt.Errorf("parse play_record response: %w", err)
 			}
 			sourcePath := res.AbsolutePath
 			if sourcePath == "" {
@@ -837,11 +844,14 @@ func newPlayInspectCmd(app *App) *cobra.Command {
 			if len(nodes) > 0 {
 				req["nodes"] = nodes
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "inspect_runtime_entity", req, nil)
+			resp, err := app.invokeTool(cmd.Context(), "inspect_runtime_entity", req)
 			if err != nil {
 				return err
 			}
-			return app.writeRawJSON(raw)
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
+			return app.writeRawJSON(resp.GetResultJson())
 		},
 	}
 	cmd.Flags().StringVar(&mapPath, "map", "", "res:// path to .mmap")

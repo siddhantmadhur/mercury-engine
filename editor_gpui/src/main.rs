@@ -85,6 +85,7 @@ actions!(
         ToggleHierarchyPanel,
         ToggleVcsPanel,
         ToggleInspectorPanel,
+        ToggleActivityPanel,
         ToggleProjectPanel,
         ToggleConsolePanel,
         ToggleUiBuilderWindow,
@@ -243,6 +244,7 @@ pub fn install_editor_menus(store: &Entity<EditorStore>, cx: &mut App) {
                 MenuItem::action("Hierarchy", ToggleHierarchyPanel),
                 MenuItem::action("Version Control", ToggleVcsPanel),
                 MenuItem::action("Inspector", ToggleInspectorPanel),
+                MenuItem::action("Agent Activity", ToggleActivityPanel),
                 MenuItem::action("Project Browser", ToggleProjectPanel),
                 MenuItem::action("Console", ToggleConsolePanel),
                 MenuItem::separator(),
@@ -439,6 +441,7 @@ fn main() {
                     if root_dir.is_empty() {
                         return;
                     }
+                    st.read(cx).set_modal_dialog(Some("Open Map"));
                     let rx = cx.prompt_for_paths(PathPromptOptions {
                         files: true,
                         directories: false,
@@ -447,7 +450,11 @@ fn main() {
                     });
                     let st_async = st.clone();
                     cx.spawn(async move |cx| {
-                        if let Ok(Ok(Some(paths))) = rx.await {
+                        let picked = rx.await;
+                        let _ = cx.update(|cx| {
+                            st_async.read(cx).set_modal_dialog(None);
+                        });
+                        if let Ok(Ok(Some(paths))) = picked {
                             if let Some(path) = paths.into_iter().next() {
                                 let abs = path.to_string_lossy().to_string();
                                 let root = std::path::Path::new(&root_dir);
@@ -478,13 +485,18 @@ fn main() {
                     if root_dir.is_empty() {
                         return;
                     }
+                    st.read(cx).set_modal_dialog(Some("Save Map As"));
                     let rx = cx.prompt_for_new_path(
                         std::path::Path::new(&root_dir),
                         Some("NewMap.mmap"),
                     );
                     let st_async = st.clone();
                     cx.spawn(async move |cx| {
-                        if let Ok(Ok(Some(path))) = rx.await {
+                        let picked = rx.await;
+                        let _ = cx.update(|cx| {
+                            st_async.read(cx).set_modal_dialog(None);
+                        });
+                        if let Ok(Ok(Some(path))) = picked {
                             let root = std::path::Path::new(&root_dir);
                             if let Ok(rel) = path.strip_prefix(root) {
                                 let mut rel_s = rel.to_string_lossy().replace('\\', "/");
@@ -593,6 +605,7 @@ fn main() {
             on_toggle_panel!(ToggleHierarchyPanel, DockPanelId::Hierarchy);
             on_toggle_panel!(ToggleVcsPanel, DockPanelId::Vcs);
             on_toggle_panel!(ToggleInspectorPanel, DockPanelId::Inspector);
+            on_toggle_panel!(ToggleActivityPanel, DockPanelId::Activity);
             on_toggle_panel!(ToggleProjectPanel, DockPanelId::Project);
             on_toggle_panel!(ToggleConsolePanel, DockPanelId::Console);
 

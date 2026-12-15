@@ -174,4 +174,33 @@ TEST(EditorFfiTest, OpensExampleProjectAndRendersFilamentFrame) {
   me_destroy(ctx);
 }
 
+TEST(EditorFfiTest, ActivityJournalCheckpointsAndModalDialog) {
+  MercuryEditorContext* ctx = me_create(nullptr, nullptr);
+  ASSERT_NE(ctx, nullptr);
+
+  MeFastTickState fast{};
+  ASSERT_EQ(me_poll_tick_state(ctx, &fast), 1);
+
+  const auto activity_state =
+      nlohmann::json::parse(TakeJsonString(me_get_activity_json(ctx)));
+  EXPECT_TRUE(activity_state["entries"].is_array());
+  EXPECT_EQ(activity_state["revision"].get<uint64_t>(), fast.activity_rev);
+  EXPECT_EQ(activity_state["agent_edit_count"].get<uint64_t>(),
+            fast.agent_edit_count);
+
+  const auto revert_res = nlohmann::json::parse(
+      TakeJsonString(me_revert_agent_session_json(ctx, nullptr)));
+  EXPECT_FALSE(revert_res["ok"].get<bool>());
+
+  const auto cp_list =
+      nlohmann::json::parse(TakeJsonString(me_list_checkpoints_json(ctx)));
+  EXPECT_TRUE(cp_list["checkpoints"].is_array());
+
+  me_clear_activity(ctx);
+  me_set_modal_dialog(ctx, "Test Modal");
+  me_set_modal_dialog(ctx, nullptr);
+
+  me_destroy(ctx);
+}
+
 }  // namespace

@@ -223,7 +223,9 @@ With no subcommand, launches Mercury Editor (optionally opening a .mproj and
 	pf.IntVar(&app.PID, "pid", 0, "Target running editor by process ID")
 	pf.StringVar(&app.Endpoint, "endpoint", "", "Connect directly to an editor gRPC endpoint (e.g. http://127.0.0.1:54321)")
 	pf.StringVar(&app.Token, "token", "", "Bearer token when using --endpoint (or set MERCURY_TOKEN)")
+	pf.StringVar(&app.Client, "client", "", "Client identity label reported to the editor (or set MERCURY_CLIENT)")
 	pf.DurationVar(&app.Timeout, "timeout", 0, "Override the per-tool gRPC call deadline (e.g. 60s)")
+	pf.BoolVar(&app.Background, "background", false, "Run long-running calls as a background job and return its job ID immediately")
 
 	bindEditorLaunchFlags(cmd, &rootLaunchOpts)
 
@@ -249,6 +251,8 @@ With no subcommand, launches Mercury Editor (optionally opening a .mproj and
 		newInfoCmd(app),
 		newToolsCmd(app),
 		newCallCmd(app),
+		newJobsCmd(app),
+		newCheckpointCmd(app),
 		newStateCmd(app),
 		newSchemaCmd(app),
 		newConsoleCmd(app),

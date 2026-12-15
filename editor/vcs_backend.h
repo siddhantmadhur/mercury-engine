@@ -109,6 +109,20 @@ struct VcsStash {
   std::string message;
 };
 
+struct VcsCheckpoint {
+  std::string name;  // monotonic id, e.g. "1"
+  std::string ref;   // e.g. "refs/mercury/checkpoints/1"
+  std::string commit;
+  std::string date;
+  std::string message;
+};
+
+struct VcsCheckpointResult {
+  bool ok = false;
+  VcsCheckpoint checkpoint;
+  std::string error;
+};
+
 struct VcsLfsRule {
   std::string pattern;
   bool lfs = false;
@@ -413,6 +427,29 @@ class VcsBackend {
   virtual void StashPop(const std::string& /*ref*/) {}
   virtual void StashDrop(const std::string& /*ref*/) {}
   virtual void ShowStash(const std::string& /*ref*/) {}
+
+  // Agent safety checkpoints (supported by Git; Lore returns not supported).
+  virtual bool SupportsCheckpoints() const { return false; }
+  virtual VcsCheckpointResult CreateCheckpoint(
+      const std::string& /*label*/ = {}) {
+    return VcsCheckpointResult{
+        false, {}, "Checkpoints are not supported by " + DisplayName() + "."};
+  }
+  virtual bool ListCheckpoints(std::vector<VcsCheckpoint>& out,
+                               std::string* error = nullptr) const {
+    out.clear();
+    if (error) {
+      *error = "Checkpoints are not supported by " + DisplayName() + ".";
+    }
+    return false;
+  }
+  virtual bool RestoreCheckpoint(const std::string& /*name_or_ref*/,
+                                 std::string* error = nullptr) {
+    if (error) {
+      *error = "Checkpoints are not supported by " + DisplayName() + ".";
+    }
+    return false;
+  }
 
   virtual bool IsLfsAvailable() const { return false; }
   virtual std::string LfsVersion() const { return ""; }

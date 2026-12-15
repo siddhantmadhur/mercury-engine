@@ -108,6 +108,9 @@ func newPlayTestCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
 			var saved []string
 			for idx, img := range resp.GetImages() {
 				outPath := ""
@@ -233,10 +236,14 @@ func newPlayProfileCmd(app *App) *cobra.Command {
 			if mapPath != "" {
 				req["map"] = mapPath
 			}
-			raw, err := app.invokeAndDecode(cmd.Context(), "profile_simulation_frame", req, nil)
+			resp, err := app.invokeTool(cmd.Context(), "profile_simulation_frame", req)
 			if err != nil {
 				return err
 			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
+			}
+			raw := resp.GetResultJson()
 			if app.JSON {
 				return app.writeRawJSON(raw)
 			}
@@ -328,6 +335,9 @@ func newLightProbesCmd(app *App) *cobra.Command {
 			resp, err := app.invokeTool(cmd.Context(), "bake_light_probes", req)
 			if err != nil {
 				return err
+			}
+			if resp.GetJobId() != "" {
+				return app.printBackgroundJob(resp)
 			}
 			var saved []string
 			for idx, img := range resp.GetImages() {

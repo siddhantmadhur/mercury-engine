@@ -171,6 +171,14 @@ class GitVcs : public VcsBackend {
   void StashDrop(const std::string& ref) override;
   void ShowStash(const std::string& ref) override;
 
+  // Checkpoints (refs/mercury/checkpoints/<n>)
+  bool SupportsCheckpoints() const override { return true; }
+  VcsCheckpointResult CreateCheckpoint(const std::string& label = {}) override;
+  bool ListCheckpoints(std::vector<VcsCheckpoint>& out,
+                       std::string* error = nullptr) const override;
+  bool RestoreCheckpoint(const std::string& name_or_ref,
+                         std::string* error = nullptr) override;
+
   // Git LFS & file locking
   bool IsLfsAvailable() const override { return lfs_available_; }
   std::string LfsVersion() const override { return lfs_version_; }
@@ -227,6 +235,9 @@ class GitVcs : public VcsBackend {
   void RunLfs(std::vector<std::string> args,
               VcsProcessRunner::Callback done = {}, bool quiet = false,
               std::string op_label = {}, bool suppress_error = false);
+  bool RunGitSync(const std::vector<std::string>& args,
+                  std::vector<std::string>& out_lines,
+                  std::string* error = nullptr) const;
   bool HasLfsTrackingRules() const;
   std::string PickPushRemote() const;
   void CheckLfsAvailability();

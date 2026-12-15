@@ -267,6 +267,7 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
   input_actions_.SetProject(project);
   animator_.SetProject(project);
   vcs_.SetProject(project);
+  activity_journal_.SetProjectRoot(project->GetRoot());
   // Ensure the local gRPC server and its instance descriptor match the new
   // project root.
   rpc_.ApplySettings();
@@ -334,6 +335,7 @@ void EditorScene::CloseProject() {
   input_actions_.SetProject(nullptr);
   animator_.SetProject(nullptr);
   vcs_.SetProject(nullptr);
+  activity_journal_.SetProjectRoot({});
   StopAudioPreview();
   preview_audio_.reset();
   preview_audio_source_ = 0;
@@ -589,10 +591,25 @@ void EditorScene::MarkChanged(bool rebuild_scene, bool coalesced) {
     edit_open_ = false;
   }
   if (!edit_open_) {
-    undo_.push_back(last_committed_);
+    const size_t depth_before = undo_.size();
+    const std::string source = active_edit_source_.empty()
+                                   ? std::string("human")
+                                   : active_edit_source_;
+    undo_.push_back(UndoEntry{last_committed_, source});
     if (undo_.size() > kMaxUndoSteps) undo_.erase(undo_.begin());
     redo_.clear();
     edit_open_ = true;
+    if (source == "human") {
+      rpc::ActivityEntry entry;
+      entry.client = "human";
+      entry.tool = "scene_edit";
+      entry.args_summary = "Manual scene edit";
+      entry.ok = true;
+      entry.mutating = true;
+      entry.undo_depth_before = depth_before;
+      entry.undo_depth_after = undo_.size();
+      activity_journal_.Record(std::move(entry));
+    }
   }
   if (!coalesced && !coalesced_session_) {
     last_committed_ = map_;
@@ -612,9 +629,10 @@ void EditorScene::NotifyTransformEdited(uint64_t uid, bool coalesced) {
 void EditorScene::Undo() {
   CommitEdit();
   if (undo_.empty()) return;
-  redo_.push_back(map_);
-  map_ = std::move(undo_.back());
+  UndoEntry entry = std::move(undo_.back());
   undo_.pop_back();
+  redo_.push_back(UndoEntry{std::move(map_), std::move(entry.source)});
+  map_ = std::move(entry.snapshot);
   last_committed_ = map_;
   dirty_ = true;
   scene_dirty_ = true;
@@ -627,9 +645,10 @@ void EditorScene::Undo() {
 void EditorScene::Redo() {
   CommitEdit();
   if (redo_.empty()) return;
-  undo_.push_back(map_);
-  map_ = std::move(redo_.back());
+  UndoEntry entry = std::move(redo_.back());
   redo_.pop_back();
+  undo_.push_back(UndoEntry{std::move(map_), std::move(entry.source)});
+  map_ = std::move(entry.snapshot);
   last_committed_ = map_;
   dirty_ = true;
   scene_dirty_ = true;
@@ -637,6 +656,90 @@ void EditorScene::Redo() {
   ++map_revision_;
   ++hierarchy_revision_;
   RequestViewRedraw();
+}
+
+EditorScene::RevertResult EditorScene::RevertAgentSession(
+    const std::string& client) {
+  CommitEdit();
+  RevertResult res;
+
+  // Find the most recent non-human edit in undo history.
+  size_t last_agent_idx = undo_.size();
+  for (size_t i = undo_.size(); i > 0; --i) {
+    const std::string& src = undo_[i - 1].source;
+    if (src == "human") continue;
+    if (!client.empty() && src != client) continue;
+    last_agent_idx = i - 1;
+    break;
+  }
+  if (last_agent_idx == undo_.size()) {
+    res.error = client.empty()
+                    ? "No agent edits in undo history to revert."
+                    : "No undo steps from '" + client + "' to revert.";
+    return res;
+  }
+
+  const std::string target =
+      client.empty() ? undo_[last_agent_idx].source : client;
+  res.client = target;
+
+  // Refuse if a human edit (or another source's edit) happened after the
+  // agent's last edit.
+  if (last_agent_idx + 1 < undo_.size()) {
+    for (size_t i = last_agent_idx + 1; i < undo_.size(); ++i) {
+      if (undo_[i].source == "human") {
+        res.error =
+            "Cannot revert agent session: a human edit was made after the "
+            "agent's changes.";
+        return res;
+      }
+    }
+    res.error = "Cannot revert session for '" + target + "': edits from '" +
+                undo_.back().source + "' occurred afterwards.";
+    return res;
+  }
+
+  // Count contiguous trailing edits belonging to `target`.
+  size_t first_idx = last_agent_idx;
+  while (first_idx > 0 && undo_[first_idx - 1].source == target) {
+    --first_idx;
+  }
+
+  // Also refuse if an earlier edit by the same agent sits behind a human edit
+  // in between.
+  bool saw_human = false;
+  for (size_t i = first_idx; i > 0; --i) {
+    const std::string& src = undo_[i - 1].source;
+    if (src == "human") {
+      saw_human = true;
+    } else if (src == target && saw_human) {
+      res.error =
+          "Cannot revert agent session: a human edit occurred between agent "
+          "edits.";
+      return res;
+    }
+  }
+
+  const size_t depth_before = undo_.size();
+  const size_t steps = undo_.size() - first_idx;
+  for (size_t i = 0; i < steps; ++i) {
+    Undo();
+  }
+
+  rpc::ActivityEntry entry;
+  entry.client = "human";
+  entry.tool = "revert_agent_session";
+  entry.args_summary = "Reverted " + std::to_string(steps) +
+                       (steps == 1 ? " step from " : " steps from ") + target;
+  entry.ok = true;
+  entry.mutating = false;
+  entry.undo_depth_before = depth_before;
+  entry.undo_depth_after = undo_.size();
+  activity_journal_.Record(std::move(entry));
+
+  res.ok = true;
+  res.steps_reverted = steps;
+  return res;
 }
 
 MapNode* EditorScene::GetSelectedNode() {

@@ -20,6 +20,8 @@ typedef struct MercuryRpcImage {
 typedef void (*MercuryRpcInvokeFn)(
 	void* user_data,
 	uint64_t reply_id,
+	const char* client,
+	size_t client_len,
 	const char* tool,
 	size_t tool_len,
 	const char* args_json,
@@ -30,11 +32,13 @@ static inline void mercury_rpc_call_invoke(
 	MercuryRpcInvokeFn fn,
 	void* user_data,
 	uint64_t reply_id,
+	const char* client,
+	size_t client_len,
 	const char* tool,
 	size_t tool_len,
 	const char* args_json,
 	size_t args_len) {
-	fn(user_data, reply_id, tool, tool_len, args_json, args_len);
+	fn(user_data, reply_id, client, client_len, tool, tool_len, args_json, args_len);
 }
 */
 import "C"
@@ -136,8 +140,11 @@ func (h *cHost) Invoke(tool string, argsJSON string, replyCh chan<- rpcserver.Re
 func (h *cHost) InvokeContext(ctx context.Context, tool string, argsJSON string, replyCh chan<- rpcserver.Reply) {
 	id := registerPendingReply(ctx, h.serverHandle, replyCh, time.Now())
 
+	client := rpcserver.ClientFromContext(ctx)
+	cClient := C.CString(client)
 	cTool := C.CString(tool)
 	cArgs := C.CString(argsJSON)
+	defer C.free(unsafe.Pointer(cClient))
 	defer C.free(unsafe.Pointer(cTool))
 	defer C.free(unsafe.Pointer(cArgs))
 
@@ -145,6 +152,8 @@ func (h *cHost) InvokeContext(ctx context.Context, tool string, argsJSON string,
 		h.invokeFn,
 		h.userData,
 		C.uint64_t(id),
+		cClient,
+		C.size_t(len(client)),
 		cTool,
 		C.size_t(len(tool)),
 		cArgs,

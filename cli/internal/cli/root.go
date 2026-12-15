@@ -26,7 +26,9 @@ type App struct {
 	PID            int
 	Endpoint       string
 	Token          string
+	Client         string
 	Timeout        time.Duration
+	Background     bool
 
 	Stdout io.Writer
 	Stderr io.Writer
@@ -146,7 +148,9 @@ func NewRootCmd(app *App) *cobra.Command {
 	rootPkgCmd.Flags().IntVar(&app.PID, "pid", 0, "Target running editor by process ID")
 	rootPkgCmd.Flags().StringVar(&app.Endpoint, "endpoint", "", "Connect directly to an editor gRPC endpoint (e.g. http://127.0.0.1:54321)")
 	rootPkgCmd.Flags().StringVar(&app.Token, "token", "", "Bearer token when using --endpoint (or set MERCURY_TOKEN)")
+	rootPkgCmd.Flags().StringVar(&app.Client, "client", "", "Client identity label reported to the editor (or set MERCURY_CLIENT)")
 	rootPkgCmd.Flags().DurationVar(&app.Timeout, "timeout", 0, "Override the per-tool gRPC call deadline (e.g. 60s)")
+	rootPkgCmd.Flags().BoolVar(&app.Background, "background", false, "Run long-running editor calls as a background job and return its job ID")
 
 	root.AddCommand(
 		newNewCmd(app),

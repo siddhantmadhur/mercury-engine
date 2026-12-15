@@ -8,14 +8,15 @@
 #![allow(dead_code)]
 
 use crate::ffi::{
-    self, AnimatorState, AssetInspector, AvailableComponent, ConsoleEntry, EditorStateSnapshot,
-    FramePixels, HierarchyNode, InputActionsState, InspectorNode, ME_TICK_FLAG_CAN_REDO,
-    ME_TICK_FLAG_CAN_UNDO, ME_TICK_FLAG_DIRTY, ME_TICK_FLAG_FOCUS_ANIM, ME_TICK_FLAG_FOCUS_INPUT,
-    ME_TICK_FLAG_FOCUS_UI, ME_TICK_FLAG_HAS_PROJECT, ME_TICK_FLAG_HAS_UNSAVED,
+    self, ActivityState, AnimatorState, AssetInspector, AvailableComponent, CheckpointListState,
+    CheckpointOpResult, ConsoleEntry, EditorStateSnapshot, FramePixels, HierarchyNode,
+    InputActionsState, InspectorNode, ME_TICK_FLAG_CAN_REDO, ME_TICK_FLAG_CAN_UNDO,
+    ME_TICK_FLAG_DIRTY, ME_TICK_FLAG_FOCUS_ANIM, ME_TICK_FLAG_FOCUS_INPUT, ME_TICK_FLAG_FOCUS_UI,
+    ME_TICK_FLAG_GPU_BUSY, ME_TICK_FLAG_HAS_PROJECT, ME_TICK_FLAG_HAS_UNSAVED,
     ME_TICK_FLAG_IS_PLAYING, ME_TICK_FLAG_MODEL_PRELOADING, ME_TICK_FLAG_RELEASE_BUSY,
-    ME_TICK_FLAG_GPU_BUSY, ME_TICK_FLAG_RENDER_ACTIVE, ME_TICK_FLAG_SHOW_METAL_HUD,
-    ME_TICK_FLAG_VIEW_2D, MeFastTickState, MercuryEngine, OverlayBatch, ProfilerState,
-    ProjectDirEntry, UiBuilderState, VcsState,
+    ME_TICK_FLAG_RENDER_ACTIVE, ME_TICK_FLAG_SHOW_METAL_HUD, ME_TICK_FLAG_VIEW_2D,
+    MeFastTickState, MercuryEngine, OverlayBatch, ProfilerState, ProjectDirEntry,
+    RevertSessionResult, UiBuilderState, VcsState,
 };
 use gpui::{App, Context, Entity, WindowHandle};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ pub enum DockPanelId {
     Hierarchy,
     Vcs,
     Inspector,
+    Activity,
     Project,
     Console,
 }
@@ -34,6 +36,7 @@ pub struct PanelVisibility {
     pub hierarchy: bool,
     pub vcs: bool,
     pub inspector: bool,
+    pub activity: bool,
     pub project: bool,
     pub console: bool,
 }
@@ -44,6 +47,7 @@ impl Default for PanelVisibility {
             hierarchy: true,
             vcs: true,
             inspector: true,
+            activity: true,
             project: true,
             console: true,
         }
@@ -64,6 +68,8 @@ pub struct EditorStore {
     pub input_actions: InputActionsState,
     pub animator: AnimatorState,
     pub vcs: VcsState,
+    pub activity: ActivityState,
+    pub checkpoints: CheckpointListState,
 
     last_hierarchy_rev: u64,
     last_inspector_key: (u64, u64),
@@ -72,6 +78,7 @@ pub struct EditorStore {
     last_input_rev: u64,
     last_anim_rev: u64,
     last_vcs_rev: u64,
+    last_activity_rev: u64,
     last_dir_poll: Instant,
     last_profiler_notify: Instant,
 
@@ -81,6 +88,9 @@ pub struct EditorStore {
     pub preview_frame_id: u64,
     pub ui_frame_id: u64,
     pub project_entries_rev: u64,
+    pub activity_rev: u64,
+    pub agent_edit_count: u64,
+    pub activity_seen_edit_count: u64,
     pub chrome_rev: u64,
     pub fps_rev: u64,
     pub profiler_rev: u64,
@@ -161,6 +171,9 @@ impl EditorStore {
         } else {
             VcsState::default()
         };
+        let activity = engine.activity_state();
+        let init_activity_rev = activity.revision;
+        let init_agent_edits = activity.agent_edit_count;
 
         let store = Self {
             last_hierarchy_rev: state.hierarchy_revision,
@@ -170,12 +183,16 @@ impl EditorStore {
             last_input_rev: state.input_actions_rev,
             last_anim_rev: state.animator_rev,
             last_vcs_rev: state.vcs_rev,
+            last_activity_rev: init_activity_rev,
             last_dir_poll: Instant::now(),
             last_profiler_notify: Instant::now(),
             scene_frame_id: 0,
             preview_frame_id: 0,
             ui_frame_id: 0,
             project_entries_rev: 1,
+            activity_rev: init_activity_rev,
+            agent_edit_count: init_agent_edits,
+            activity_seen_edit_count: init_agent_edits,
             chrome_rev: 1,
             fps_rev: 1,
             profiler_rev: 1,
@@ -198,6 +215,8 @@ impl EditorStore {
             input_actions,
             animator,
             vcs,
+            activity,
+            checkpoints: CheckpointListState::default(),
             panels: PanelVisibility::default(),
             layout_rev: 0,
             layout_reset_requested: false,
@@ -267,17 +286,89 @@ impl EditorStore {
         &mut self.engine
     }
 
+    pub fn set_modal_dialog(&self, title: Option<&str>) {
+        self.engine.set_modal_dialog(title);
+    }
+
     pub fn toggle_panel(&mut self, panel: DockPanelId, cx: &mut Context<Self>) {
         match panel {
             DockPanelId::Hierarchy => self.panels.hierarchy = !self.panels.hierarchy,
             DockPanelId::Vcs => self.panels.vcs = !self.panels.vcs,
             DockPanelId::Inspector => self.panels.inspector = !self.panels.inspector,
+            DockPanelId::Activity => self.panels.activity = !self.panels.activity,
             DockPanelId::Project => self.panels.project = !self.panels.project,
             DockPanelId::Console => self.panels.console = !self.panels.console,
         }
         self.layout_rev = self.layout_rev.wrapping_add(1);
         self.chrome_rev = self.chrome_rev.wrapping_add(1);
         cx.notify();
+    }
+
+    pub fn unread_agent_edits(&self) -> u64 {
+        self.agent_edit_count
+            .saturating_sub(self.activity_seen_edit_count)
+    }
+
+    pub fn mark_activity_seen(&mut self, cx: &mut Context<Self>) {
+        if self.activity_seen_edit_count != self.agent_edit_count {
+            self.activity_seen_edit_count = self.agent_edit_count;
+            self.chrome_rev = self.chrome_rev.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_activity(&mut self, cx: &mut Context<Self>) {
+        self.engine.clear_activity();
+        self.activity = self.engine.activity_state();
+        self.last_activity_rev = self.activity.revision;
+        self.activity_rev = self.activity.revision;
+        self.activity_seen_edit_count = self.agent_edit_count;
+        self.chrome_rev = self.chrome_rev.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn revert_agent_session(
+        &mut self,
+        client: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> RevertSessionResult {
+        let res = self.engine.revert_agent_session(client);
+        self.force_refresh(cx);
+        res
+    }
+
+    pub fn refresh_checkpoints(&mut self, cx: &mut Context<Self>) {
+        self.checkpoints = self.engine.list_checkpoints();
+        self.activity_rev = self.activity_rev.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn create_checkpoint(&mut self, label: &str, cx: &mut Context<Self>) -> CheckpointOpResult {
+        let res = self.engine.create_checkpoint(label);
+        if res.ok {
+            self.checkpoints = self.engine.list_checkpoints();
+        }
+        self.activity = self.engine.activity_state();
+        self.last_activity_rev = self.activity.revision;
+        self.activity_rev = self.activity_rev.wrapping_add(1);
+        cx.notify();
+        res
+    }
+
+    pub fn restore_checkpoint(
+        &mut self,
+        ref_name: &str,
+        cx: &mut Context<Self>,
+    ) -> CheckpointOpResult {
+        let res = self.engine.restore_checkpoint(ref_name);
+        if res.ok {
+            self.checkpoints = self.engine.list_checkpoints();
+            self.force_refresh(cx);
+        } else {
+            self.activity_rev = self.activity_rev.wrapping_add(1);
+            cx.notify();
+        }
+        res
     }
 
     pub fn reset_window_layout(&mut self, cx: &mut Context<Self>) {
@@ -462,6 +553,18 @@ impl EditorStore {
             }
         }
 
+        if fast.activity_rev != self.last_activity_rev {
+            self.activity = self.engine.activity_state();
+            self.last_activity_rev = fast.activity_rev;
+            self.activity_rev = fast.activity_rev;
+            any_changed = true;
+        }
+        if fast.agent_edit_count != self.agent_edit_count {
+            self.agent_edit_count = fast.agent_edit_count;
+            chrome_changed = true;
+            any_changed = true;
+        }
+
         // Poll current project folder every ~2s while the viewport is idle (never
         // run synchronous directory scans on the UI thread mid-camera navigation).
         let now = Instant::now();
@@ -554,6 +657,13 @@ impl EditorStore {
             self.vcs = self.engine.vcs_state();
             self.last_vcs_rev = self.state.vcs_rev;
         }
+        let next_activity = self.engine.activity_state();
+        if next_activity.revision != self.last_activity_rev || self.activity.entries.len() != next_activity.entries.len() {
+            self.last_activity_rev = next_activity.revision;
+            self.activity_rev = next_activity.revision;
+            self.agent_edit_count = next_activity.agent_edit_count;
+            self.activity = next_activity;
+        }
     }
 
     pub fn force_refresh(&mut self, cx: &mut Context<Self>) {
@@ -564,6 +674,7 @@ impl EditorStore {
         self.last_input_rev = u64::MAX;
         self.last_anim_rev = u64::MAX;
         self.last_vcs_rev = u64::MAX;
+        self.last_activity_rev = u64::MAX;
         self.refresh_cached_models();
         if self.state.has_project {
             let next_entries = self.engine.list_project_dir(&self.project_dir);
@@ -1230,6 +1341,9 @@ pub fn sync_window_menu_checkmarks(store: &Entity<EditorStore>, cx: &App) {
     }
     if s.panels.inspector {
         checked.push("Inspector");
+    }
+    if s.panels.activity {
+        checked.push("Agent Activity");
     }
     if s.panels.project {
         checked.push("Project Browser");

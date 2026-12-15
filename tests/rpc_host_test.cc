@@ -367,7 +367,7 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   auto info = RunCliPumpingUi({"editor", "info", "--json"}, config.Path(), ui);
   ASSERT_EQ(info.exit_code, 0) << info.output;
   auto info_json = nlohmann::json::parse(info.output);
-  EXPECT_EQ(info_json["tool_count"], 48);
+  EXPECT_EQ(info_json["tool_count"], 52);
   EXPECT_EQ(info_json["read_only"], false);
   EXPECT_EQ(info_json["project_name"], "CliE2eGame");
 
@@ -476,5 +476,150 @@ TEST(RpcHostTest, E2eAsyncToolCompletesLaterAndHandlesShutdown) {
 
   // Calling done after host death is a harmless no-op.
   late_done(ToolResult{true, nlohmann::json{{"pong", true}}, {}});
+}
+
+TEST(RpcHostTest, ModalDialogFailsFastWithoutStallingOnUiThread) {
+  const Mercury::test::ScopedTempDir config("rpc_cli_modal");
+  TestScene test(config.Path());
+  // Register a dispatcher that intentionally NEVER runs queued UI callbacks,
+  // simulating a UI thread blocked inside a native OS modal dialog.
+  RpcHost::SetDispatcherForTest([](std::function<void()>) {});
+  struct ResetDispatcher {
+    ~ResetDispatcher() { RpcHost::SetDispatcherForTest({}); }
+  } reset_guard;
+
+  test.scene.Settings().rpc_enabled = true;
+  test.scene.Settings().rpc_ephemeral = true;
+  test.scene.Rpc().ApplySettings();
+  ASSERT_TRUE(test.scene.Rpc().Running());
+
+  test.scene.Rpc().SetModalDialog("Open Map");
+  EXPECT_EQ(test.scene.Rpc().ModalDialog(), "Open Map");
+
+  os::Process proc;
+  std::string err;
+  ASSERT_TRUE(proc.Start(
+      {MERCURY_CLI_PATH, "editor", "call", "get_editor_state", "{}", "--json"},
+      {}, &err,
+      {"XDG_CONFIG_HOME=" + config.Path().string(),
+       "MERCURY_DISABLE_SENTRY=1"}))
+      << err;
+
+  std::string combined;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+    for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_FALSE(proc.IsRunning()) << "RPC call stalled while modal flag was set";
+  for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+  EXPECT_NE(proc.GetExitCode(), std::optional<int>(0));
+  EXPECT_NE(combined.find("editor is showing a modal dialog: Open Map"),
+            std::string::npos)
+      << combined;
+
+  test.scene.Rpc().SetModalDialog({});
+  EXPECT_TRUE(test.scene.Rpc().ModalDialog().empty());
+  test.scene.Rpc().Stop();
+}
+
+TEST(RpcHostTest, ActivityJournalUndoTaggingAndRevertAgentSession) {
+  const Mercury::test::ScopedTempDir config("rpc_cli_activity");
+  const Mercury::test::ScopedTempDir proj_dir("rpc_cli_activity_proj");
+  TestScene test(config.Path());
+  UiQueue ui;
+
+  std::string err;
+  const fs::path mproj =
+      Templates::CreateProject(proj_dir.Path(), "ActivityGame", false, &err);
+  ASSERT_FALSE(mproj.empty()) << err;
+  ASSERT_TRUE(test.scene.OpenProject(mproj));
+
+  test.scene.Settings().rpc_enabled = true;
+  test.scene.Settings().rpc_ephemeral = true;
+  test.scene.Settings().rpc_allow_edits = true;
+  test.scene.Rpc().ApplySettings();
+  ASSERT_TRUE(test.scene.Rpc().Running());
+
+  const size_t initial_children =
+      test.scene.GetMap().GetRoot()->children.size();
+
+  // Two agent edits via CLI with --client test-agent.
+  const std::string op1 =
+      R"({"operations":[{"op":"create","name":"AgentNodeA"}]})";
+  const std::string op2 =
+      R"({"operations":[{"op":"create","name":"AgentNodeB"}]})";
+  auto r1 = RunCliPumpingUi({"editor", "--client", "test-agent", "call",
+                             "apply_scene_operations", op1, "--json"},
+                            config.Path(), ui);
+  ASSERT_EQ(r1.exit_code, 0) << r1.output;
+  auto r2 = RunCliPumpingUi({"editor", "--client", "test-agent", "call",
+                             "apply_scene_operations", op2, "--json"},
+                            config.Path(), ui);
+  ASSERT_EQ(r2.exit_code, 0) << r2.output;
+
+  EXPECT_EQ(test.scene.GetMap().GetRoot()->children.size(),
+            initial_children + 2);
+  EXPECT_EQ(test.scene.UndoDepth(), 2u);
+  EXPECT_EQ(test.scene.LastUndoSource(), "test-agent");
+  EXPECT_EQ(test.scene.Activity().AgentEditCount(), 2u);
+
+  // One human edit after the two agent edits.
+  ASSERT_NE(test.scene.CreateNode(test.scene.GetMap().GetRoot(), "HumanNode"),
+            nullptr);
+  EXPECT_EQ(test.scene.UndoDepth(), 3u);
+  EXPECT_EQ(test.scene.LastUndoSource(), "human");
+
+  // Journal shows all three edits (two agent + one human).
+  const auto entries = test.scene.Activity().Entries();
+  ASSERT_EQ(entries.size(), 3u);
+  EXPECT_EQ(entries[0].client, "test-agent");
+  EXPECT_EQ(entries[0].tool, "apply_scene_operations");
+  EXPECT_EQ(entries[0].undo_depth_before, 0u);
+  EXPECT_EQ(entries[0].undo_depth_after, 1u);
+  EXPECT_EQ(entries[1].client, "test-agent");
+  EXPECT_EQ(entries[1].undo_depth_before, 1u);
+  EXPECT_EQ(entries[1].undo_depth_after, 2u);
+  EXPECT_EQ(entries[2].client, "human");
+  EXPECT_EQ(entries[2].tool, "scene_edit");
+  EXPECT_EQ(entries[2].undo_depth_before, 2u);
+  EXPECT_EQ(entries[2].undo_depth_after, 3u);
+
+  // JSONL file was written under .mercury/agent-activity.jsonl.
+  const fs::path log_path = test.scene.Activity().LogPath();
+  ASSERT_TRUE(fs::exists(log_path));
+  {
+    std::ifstream in(log_path);
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty()) lines.push_back(line);
+    }
+    ASSERT_EQ(lines.size(), 3u);
+    auto j0 = nlohmann::json::parse(lines[0]);
+    EXPECT_EQ(j0["client"], "test-agent");
+    EXPECT_EQ(j0["tool"], "apply_scene_operations");
+    EXPECT_EQ(j0["ok"], true);
+  }
+
+  // Revert session refuses while the human edit is on top.
+  auto refused = test.scene.RevertAgentSession();
+  EXPECT_FALSE(refused.ok);
+  EXPECT_NE(refused.error.find("human edit"), std::string::npos)
+      << refused.error;
+  EXPECT_EQ(test.scene.UndoDepth(), 3u);
+
+  // Undoing the human edit leaves the two agent edits, so revert now succeeds.
+  test.scene.Undo();
+  EXPECT_EQ(test.scene.UndoDepth(), 2u);
+  auto reverted = test.scene.RevertAgentSession();
+  EXPECT_TRUE(reverted.ok) << reverted.error;
+  EXPECT_EQ(reverted.steps_reverted, 2u);
+  EXPECT_EQ(reverted.client, "test-agent");
+  EXPECT_EQ(test.scene.UndoDepth(), 0u);
+  EXPECT_EQ(test.scene.GetMap().GetRoot()->children.size(), initial_children);
+
+  test.scene.Rpc().Stop();
 }
 #endif  // !_WIN32

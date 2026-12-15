@@ -13,8 +13,8 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 48 {
-		t.Fatalf("expected 48 tools, got %d", len(tools))
+	if len(tools) != 52 {
+		t.Fatalf("expected 52 tools, got %d", len(tools))
 	}
 
 	seen := make(map[string]bool)
@@ -47,7 +47,8 @@ func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 
 func TestModesAndTimeouts(t *testing.T) {
 	readOnly := []string{
-		"ping", "get_server_info", "get_editor_state", "get_component_schema",
+		"ping", "get_server_info", "list_jobs", "get_job", "wait_job",
+		"get_editor_state", "get_component_schema",
 		"find_nodes", "get_node", "read_console", "select_node",
 		"query_scene_spatial", "capture_viewport", "list_project_assets",
 		"inspect_asset", "validate_project", "play_status", "play_logs",
@@ -68,7 +69,7 @@ func TestModesAndTimeouts(t *testing.T) {
 	writeOrExec := []string{
 		"apply_scene_operations", "save_map", "undo", "redo", "build_scripts",
 		"package_project", "scaffold_script", "create_or_update_asset", "manage_input_actions",
-		"manage_maps_and_settings", "wire_event_callback", "create_prefab_from_node",
+		"manage_maps_and_settings", "manage_checkpoints", "wire_event_callback", "create_prefab_from_node",
 		"inspect_or_edit_animator", "play_start", "play_stop", "play_input",
 		"play_pause", "play_resume", "play_step",
 		"play_dump", "play_capture", "play_record", "inspect_runtime_entity",
@@ -97,11 +98,28 @@ func TestModesAndTimeouts(t *testing.T) {
 		"package_project":          600,
 		"inspect_runtime_entity":   600,
 		"test_gameplay":            600,
+		"wait_job":                 600,
 	}
 	for name, want := range checks {
 		spec, _ := Find(name)
 		if spec.TimeoutSecs != want {
 			t.Fatalf("%s timeout = %d, want %d", name, spec.TimeoutSecs, want)
+		}
+	}
+
+	wantLong := map[string]bool{
+		"build_scripts":            true,
+		"package_project":          true,
+		"test_gameplay":            true,
+		"inspect_runtime_entity":   true,
+		"profile_simulation_frame": true,
+		"bake_light_probes":        true,
+		"play_record":              true,
+		"scaffold_script":          true,
+	}
+	for _, spec := range All() {
+		if spec.LongRunning != wantLong[spec.Name] {
+			t.Fatalf("%s LongRunning = %v, want %v", spec.Name, spec.LongRunning, wantLong[spec.Name])
 		}
 	}
 }

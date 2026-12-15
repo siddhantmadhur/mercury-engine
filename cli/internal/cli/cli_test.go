@@ -1004,3 +1004,160 @@ func TestPlayTestAndBuildScriptsJSONFailureReturnsToolError(t *testing.T) {
 		}
 	}
 }
+
+type backgroundTestHost struct {
+	release chan struct{}
+}
+
+func (h *backgroundTestHost) Invoke(tool string, _ string, replyCh chan<- rpcserver.Reply) {
+	switch tool {
+	case "build_scripts":
+		go func() {
+			<-h.release
+			replyCh <- rpcserver.Reply{
+				OK:         true,
+				ResultJSON: `{"ok":true,"message":"Build succeeded"}`,
+			}
+		}()
+	case "find_nodes":
+		replyCh <- rpcserver.Reply{
+			OK:         true,
+			ResultJSON: `{"nodes":[],"truncated":false}`,
+		}
+	default:
+		replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"ok":true}`}
+	}
+}
+
+func TestBackgroundFlagAndJobsCommands(t *testing.T) {
+	host := &backgroundTestHost{release: make(chan struct{})}
+	srv, err := rpcserver.Start(rpcserver.Config{
+		Token:       "tok",
+		PID:         uint32(os.Getpid()),
+		ProjectName: "Test",
+		ProjectRoot: t.TempDir(),
+	}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	instBytes, _ := json.Marshal(discovery.Instance{
+		PID:      os.Getpid(),
+		Endpoint: srv.Endpoint(),
+		Token:    "tok",
+	})
+	if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a long-running build in background mode.
+	out, _, err := runCLI(t, instDir, "editor", "build", "--background", "--json")
+	if err != nil {
+		t.Fatalf("editor build --background: %v (out=%s)", err, out)
+	}
+	var started struct {
+		JobID  string `json:"job_id"`
+		Tool   string `json:"tool"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &started); err != nil || started.JobID == "" || started.Tool != "build_scripts" {
+		t.Fatalf("unexpected background build output: %q (err=%v)", out, err)
+	}
+
+	// jobs list shows it running.
+	listOut, _, err := runCLI(t, instDir, "editor", "jobs", "list")
+	if err != nil || !strings.Contains(listOut, started.JobID) || !strings.Contains(listOut, "running") {
+		t.Fatalf("jobs list: out=%q err=%v", listOut, err)
+	}
+
+	// Release and collect with jobs wait.
+	close(host.release)
+	waitOut, _, err := runCLI(t, instDir, "editor", "jobs", "wait", started.JobID, "--max-secs", "5", "--json")
+	if err != nil {
+		t.Fatalf("jobs wait: %v (out=%s)", err, waitOut)
+	}
+	if !strings.Contains(waitOut, `"status": "done"`) || !strings.Contains(waitOut, `"Build succeeded"`) {
+		t.Fatalf("unexpected jobs wait output: %s", waitOut)
+	}
+
+	// jobs get also returns it.
+	getOut, _, err := runCLI(t, instDir, "editor", "jobs", "get", started.JobID)
+	if err != nil || !strings.Contains(getOut, "done") {
+		t.Fatalf("jobs get: out=%q err=%v", getOut, err)
+	}
+
+	// call --background works on non-long-running tools too.
+	callOut, _, err := runCLI(t, instDir, "editor", "call", "--background", "find_nodes", "{}")
+	if err != nil || !strings.Contains(callOut, "Started background job") {
+		t.Fatalf("call --background: out=%q err=%v", callOut, err)
+	}
+}
+
+func TestCheckpointCLICommands(t *testing.T) {
+	var lastArgs string
+	host := &mockFuncHost{
+		fn: func(tool, args string, replyCh chan<- rpcserver.Reply) {
+			lastArgs = args
+			switch {
+			case tool == "manage_checkpoints" && strings.Contains(args, `"create"`):
+				replyCh <- rpcserver.Reply{
+					OK:         true,
+					ResultJSON: `{"backend":"git","checkpoint":{"name":"1","ref":"refs/mercury/checkpoints/1","commit":"abcdef123456","date":"2026-12-14T18:00:00Z","message":"snap"}}`,
+				}
+			case tool == "manage_checkpoints" && strings.Contains(args, `"list"`):
+				replyCh <- rpcserver.Reply{
+					OK:         true,
+					ResultJSON: `{"backend":"git","supported":true,"checkpoints":[{"name":"1","ref":"refs/mercury/checkpoints/1","commit":"abcdef123456","date":"2026-12-14T18:00:00Z","message":"snap"}]}`,
+				}
+			case tool == "manage_checkpoints" && strings.Contains(args, `"restore"`):
+				replyCh <- rpcserver.Reply{
+					OK:         true,
+					ResultJSON: `{"backend":"git","restored":true,"ref":"1","reloaded_map":true}`,
+				}
+			default:
+				replyCh <- rpcserver.Reply{OK: false, ResultJSON: `{"error":"unexpected"}`}
+			}
+		},
+	}
+	srv, err := rpcserver.Start(rpcserver.Config{Token: "tok", PID: uint32(os.Getpid())}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	instBytes, _ := json.Marshal(discovery.Instance{PID: os.Getpid(), Endpoint: srv.Endpoint(), Token: "tok"})
+	if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := runCLI(t, instDir, "editor", "checkpoint", "create", "--label", "snap")
+	if err != nil || !strings.Contains(out, "Created checkpoint #1") {
+		t.Fatalf("checkpoint create: out=%q err=%v", out, err)
+	}
+
+	listOut, _, err := runCLI(t, instDir, "editor", "checkpoint", "list")
+	if err != nil || !strings.Contains(listOut, "abcdef12") {
+		t.Fatalf("checkpoint list: out=%q err=%v", listOut, err)
+	}
+
+	// Non-interactive restore without --yes fails.
+	if _, _, err := runCLI(t, instDir, "--non-interactive", "editor", "checkpoint", "restore", "1"); err == nil {
+		t.Fatal("expected restore without --yes in non-interactive mode to fail")
+	}
+
+	restOut, _, err := runCLI(t, instDir, "--non-interactive", "editor", "checkpoint", "restore", "1", "--yes")
+	if err != nil || !strings.Contains(restOut, "Restored checkpoint 1") || !strings.Contains(lastArgs, `"confirm":true`) {
+		t.Fatalf("checkpoint restore --yes: out=%q args=%q err=%v", restOut, lastArgs, err)
+	}
+}
+
+type mockFuncHost struct {
+	fn func(tool, args string, replyCh chan<- rpcserver.Reply)
+}
+
+func (m *mockFuncHost) Invoke(tool, args string, replyCh chan<- rpcserver.Reply) {
+	m.fn(tool, args, replyCh)
+}
