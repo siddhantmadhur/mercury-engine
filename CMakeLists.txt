@@ -771,6 +771,9 @@ if (MERCURY_BUILD_TESTS)
                 mercury_editor_ffi
                 nlohmann_json::nlohmann_json
                 GTest::gtest_main)
+        if (APPLE)
+            target_link_libraries(editor_ffi_test PRIVATE "-framework CoreFoundation")
+        endif ()
         target_compile_definitions(editor_ffi_test PRIVATE
                 MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
         set_target_properties(editor_ffi_test PROPERTIES EXCLUDE_FROM_ALL TRUE)

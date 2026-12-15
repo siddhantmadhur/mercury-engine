@@ -4,6 +4,10 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 #include <chrono>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -61,18 +65,28 @@ TEST(EditorFfiTest, OpensExampleProjectAndRendersFilamentFrame) {
       nlohmann::json::parse(TakeJsonString(me_get_hierarchy_json(ctx)));
   EXPECT_EQ(after_undo.size(), before_count);
 
-  // Render headless Filament frames until offscreen pixels arrive (use a
+  // Render headless Filament frames until an offscreen frame arrives (use a
   // wall-clock deadline like filament_smoke_test so software llvmpipe under CI
-  // load has time to JIT-compile shaders and complete readback).
+  // load has time to JIT-compile shaders and complete readback). On macOS the
+  // editor uses zero-copy CVPixelBuffer surfaces instead of CPU readback.
   me_viewport_set_size(ctx, 160, 100);
   int w = 0;
   int h = 0;
   uint64_t frame_id = 0;
   std::vector<uint8_t> pixels;
+  bool used_macos_surface = false;
   const auto render_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(45);
   while (std::chrono::steady_clock::now() < render_deadline) {
     me_step_frame(ctx);
+#if defined(__APPLE__)
+    if (void* surface =
+            me_viewport_acquire_macos_surface(ctx, 0, &w, &h, &frame_id)) {
+      CFRelease(surface);
+      used_macos_surface = true;
+      break;
+    }
+#endif
     const size_t needed =
         me_viewport_copy_pixels(ctx, 1, &w, &h, &frame_id, nullptr, 0);
     if (needed > 0) {
@@ -87,17 +101,27 @@ TEST(EditorFfiTest, OpensExampleProjectAndRendersFilamentFrame) {
   EXPECT_GT(w, 0);
   EXPECT_GT(h, 0);
   EXPECT_GT(frame_id, 0u);
-  EXPECT_EQ(pixels.size(), static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+  if (used_macos_surface) {
+    // Re-acquiring with the same frame_id skips unchanged frames.
+    int dw = 0;
+    int dh = 0;
+    uint64_t dfid = 0;
+    EXPECT_EQ(me_viewport_acquire_macos_surface(ctx, frame_id, &dw, &dh, &dfid),
+              nullptr);
+  } else {
+    EXPECT_EQ(pixels.size(),
+              static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
 
-  // Verify direct copy skips unchanged frame_id with 0 bytes copied, and fast
-  // POD polling returns matching frame_id and project flags without JSON.
-  int dw = 0;
-  int dh = 0;
-  uint64_t dfid = 0;
-  EXPECT_EQ(me_viewport_copy_pixels_direct(ctx, frame_id, 1, &dw, &dh, &dfid,
-                                           pixels.data(), pixels.size()),
-            0u);
-  EXPECT_EQ(dfid, frame_id);
+    // Verify direct copy skips unchanged frame_id with 0 bytes copied, and fast
+    // POD polling returns matching frame_id and project flags without JSON.
+    int dw = 0;
+    int dh = 0;
+    uint64_t dfid = 0;
+    EXPECT_EQ(me_viewport_copy_pixels_direct(ctx, frame_id, 1, &dw, &dh, &dfid,
+                                             pixels.data(), pixels.size()),
+              0u);
+    EXPECT_EQ(dfid, frame_id);
+  }
 
   MeFastTickState fast{};
   ASSERT_EQ(me_poll_tick_state(ctx, &fast), 1);

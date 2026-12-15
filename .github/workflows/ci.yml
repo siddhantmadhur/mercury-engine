@@ -1,0 +1,386 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/*"
+  pull_request:
+    branches:
+      - main
+      - "release/*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      cpp: ${{ steps.resolve.outputs.cpp }}
+      go: ${{ steps.resolve.outputs.go }}
+    steps:
+      - name: Detect changed paths (PR)
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            cpp:
+              - '**/*.c'
+              - '**/*.cc'
+              - '**/*.cpp'
+              - '**/*.cxx'
+              - '**/*.h'
+              - '**/*.hh'
+              - '**/*.hpp'
+              - '**/*.hxx'
+              - '**/*.inl'
+              - '**/*.m'
+              - '**/*.mm'
+              - '**/*.rs'
+              - 'CMakeLists.txt'
+              - '**/CMakeLists.txt'
+              - 'CMakePresets.json'
+              - '**/*.cmake'
+              - '**/*.cmake.in'
+              - 'cmake/**'
+              - 'cli/**'
+              - 'mercury/**'
+              - 'editor/**'
+              - 'editor_gpui/**'
+              - 'examples/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - 'third_party/**'
+              - '.gitmodules'
+              - '.github/workflows/ci.yml'
+            go:
+              - 'cli/**'
+              - 'scripts/**'
+              - '.github/workflows/ci.yml'
+
+      - name: Resolve job switches
+        id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "cpp=${{ steps.filter.outputs.cpp }}" >> "$GITHUB_OUTPUT"
+            echo "go=${{ steps.filter.outputs.go }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "cpp=true" >> "$GITHUB_OUTPUT"
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Ensure clang-format-21
+        run: |
+          if ! command -v clang-format-21 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-format-21
+          fi
+          clang-format-21 --version
+
+      - name: Check C/C++ formatting
+        run: |
+          git ls-files '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' ':!third_party/**' ':!build/**' \
+            | xargs -r clang-format-21 -i --style=file:.clang-format
+          git diff --ignore-submodules=all --exit-code
+
+      - name: Check license headers
+        run: python3 scripts/addlicenses.py --check
+
+      - name: Check Go formatting
+        run: |
+          UNFORMATTED="$(gofmt -l cli)"
+          if [ -n "$UNFORMATTED" ]; then
+            printf "Unformatted Go files:\n%s\n" "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Check shell script syntax
+        run: |
+          for script in scripts/*.sh; do
+            [ -f "$script" ] || continue
+            bash -n "$script"
+          done
+
+  go:
+    name: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    env:
+      MERCURY_DISABLE_SENTRY: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
+      - name: Install Go test system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libcurl4-openssl-dev
+
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
+          restore-keys: |
+            go-linux-
+
+      - name: Vet and test Go CLI
+        run: |
+          bash -n scripts/install.sh
+          go -C cli mod download
+          go -C cli vet ./...
+          go -C cli test -coverprofile=coverage.out ./...
+          go -C cli tool cover -func=coverage.out | tee cli/coverage-summary.txt
+          TOTAL="$(tail -n 1 cli/coverage-summary.txt)"
+          {
+            echo "## Go CLI Coverage"
+            echo ""
+            echo "\`${TOTAL}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Go coverage artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-coverage
+          path: |
+            cli/coverage.out
+            cli/coverage-summary.txt
+          retention-days: 7
+
+      - name: Save Go caches (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
+
+  build-test:
+    name: build-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
+    env:
+      CC: clang
+      CXX: clang++
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_MAXSIZE: "2G"
+      CCACHE_COMPRESSION: "true"
+      CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_ctime,include_file_mtime"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_BASEDIR: "/tmp"
+      MERCURY_AUDIO: none
+      MERCURY_DISABLE_SENTRY: "1"
+      MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
+      LP_NUM_THREADS: "1"
+      GODEBUG: "asyncpreemptoff=1"
+      MESA_SHADER_CACHE_DISABLE: "true"
+    steps:
+      - name: Configure ccache directory
+        run: echo "CCACHE_DIR=${HOME}/.ccache" >> "$GITHUB_ENV"
+
+      - name: Checkout (shallow submodules)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
+      - name: Install Linux build and Vulkan dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            llvm \
+            ninja-build \
+            ccache \
+            pkg-config \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libgl-dev \
+            libx11-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libcurl4-openssl-dev
+          clang --version
+          ld.lld --version
+          df -h /
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-
+            ccache-linux-clang-
+
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
+          restore-keys: |
+            go-linux-
+
+      - name: Restore Cargo caches
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-linux-${{ hashFiles('editor_gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-linux-
+
+      - name: Build and run tests with coverage
+        run: |
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+            export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          fi
+          mkdir -p build/release/coverage
+          rm -f build/release/coverage/*.profraw build/release/coverage/*.profdata
+          export LLVM_PROFILE_FILE="$PWD/build/release/coverage/%p-%m.profraw"
+          ccache --zero-stats
+          go -C cli mod download
+          cmake --preset release -DMERCURY_ENABLE_COVERAGE=ON
+          cmake --build --preset check
+          python3 scripts/ci_coverage.py --build-dir build/release --source-root "$PWD" --cobertura coverage-cpp.xml | tee coverage-cpp.txt
+          ccache --show-stats
+          df -h /
+
+      - name: Publish C++ coverage summary
+        if: always() && hashFiles('coverage-cpp.txt') != ''
+        run: |
+          TOTAL="$(grep -E '^C\+\+ TOTAL COVERAGE:' coverage-cpp.txt | tail -n 1 || true)"
+          TABLE_TOTAL="$(grep -E '^TOTAL[[:space:]]' coverage-cpp.txt | tail -n 1 || true)"
+          {
+            echo "## C++ Coverage"
+            echo ""
+            if [ -n "$TOTAL" ]; then
+              echo "**${TOTAL}**"
+            fi
+            if [ -n "$TABLE_TOTAL" ]; then
+              echo ""
+              echo '```'
+              echo "$TABLE_TOTAL"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload C++ coverage artifact
+        if: always() && hashFiles('coverage-cpp.xml') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpp-coverage
+          path: |
+            coverage-cpp.xml
+            coverage-cpp.txt
+          retention-days: 7
+
+      - name: Save ccache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+
+      - name: Save Go caches (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
+
+      - name: Save Cargo caches (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-linux-${{ hashFiles('editor_gpui/Cargo.lock') }}
+
+  ci-ok:
+    name: ci-ok
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, lint, go, build-test]
+    if: always()
+    steps:
+      - name: Verify required checks passed or were skipped
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint.result }}
+          GO: ${{ needs.go.result }}
+          BUILD_TEST: ${{ needs.build-test.result }}
+        run: |
+          for status in "$CHANGES" "$LINT" "$GO" "$BUILD_TEST"; do
+            if [ "$status" != "success" ] && [ "$status" != "skipped" ]; then
+              echo "CI failed: changes=$CHANGES lint=$LINT go=$GO build-test=$BUILD_TEST"
+              exit 1
+            fi
+          done
+          echo "CI passed: changes=$CHANGES lint=$LINT go=$GO build-test=$BUILD_TEST"
