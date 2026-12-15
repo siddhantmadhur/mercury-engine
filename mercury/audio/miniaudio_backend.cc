@@ -11,6 +11,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -687,7 +688,124 @@ class MiniaudioBackend final : public IAudioBackend {
     return read;
   }
 
+  AudioSourceId CreatePcmStream(uint32_t sample_rate, uint32_t channels,
+                                PcmReadCallback callback,
+                                std::string_view bus_name) override {
+    if (!engine_ || !callback || sample_rate == 0 || channels == 0) return 0;
+    auto stream = std::make_unique<PcmStream>();
+    stream->sample_rate = sample_rate;
+    stream->channels = channels;
+    stream->callback = std::move(callback);
+
+    static ma_data_source_vtable kVtable = {
+        &PcmStreamRead,
+        &PcmStreamSeek,
+        &PcmStreamGetFormat,
+        &PcmStreamGetCursor,
+        &PcmStreamGetLength,
+        nullptr,
+        0,
+    };
+    ma_data_source_config ds_cfg = ma_data_source_config_init();
+    ds_cfg.vtable = &kVtable;
+    if (ma_data_source_init(&ds_cfg, &stream->ds) != MA_SUCCESS) {
+      return 0;
+    }
+    stream->ds_ready = true;
+
+    BusNode* bus = FindBus(bus_name);
+    if (!bus) bus = FindBus("Master");
+    ma_sound_group* group = bus ? &bus->group : nullptr;
+    if (ma_sound_init_from_data_source(&engine_->engine, &stream->ds, 0, group,
+                                       &stream->sound) != MA_SUCCESS) {
+      ma_data_source_uninit(&stream->ds);
+      return 0;
+    }
+    stream->sound_ready = true;
+    ma_sound_set_spatialization_enabled(&stream->sound, MA_FALSE);
+    ma_sound_start(&stream->sound);
+
+    const AudioSourceId id = next_id_++;
+    pcm_streams_[id] = std::move(stream);
+    return id;
+  }
+
+  void DestroyPcmStream(AudioSourceId id) override {
+    auto it = pcm_streams_.find(id);
+    if (it == pcm_streams_.end()) return;
+    auto& s = *it->second;
+    if (s.sound_ready) {
+      ma_sound_stop(&s.sound);
+      ma_sound_uninit(&s.sound);
+    }
+    {
+      std::lock_guard<std::mutex> lock(s.mutex);
+      s.callback = nullptr;
+    }
+    if (s.ds_ready) ma_data_source_uninit(&s.ds);
+    pcm_streams_.erase(it);
+  }
+
  private:
+  struct PcmStream {
+    ma_data_source_base ds;
+    ma_sound sound;
+    uint32_t sample_rate = 48000;
+    uint32_t channels = 2;
+    std::mutex mutex;
+    PcmReadCallback callback;
+    bool ds_ready = false;
+    bool sound_ready = false;
+  };
+
+  static ma_result PcmStreamRead(ma_data_source* base, void* frames_out,
+                                 ma_uint64 frame_count,
+                                 ma_uint64* frames_read) {
+    auto* stream = reinterpret_cast<PcmStream*>(base);
+    auto* out = static_cast<float*>(frames_out);
+    const size_t total_samples =
+        static_cast<size_t>(frame_count) * stream->channels;
+    std::memset(out, 0, total_samples * sizeof(float));
+    {
+      std::lock_guard<std::mutex> lock(stream->mutex);
+      if (stream->callback) {
+        stream->callback(out, static_cast<uint32_t>(frame_count),
+                         stream->channels);
+      }
+    }
+    if (frames_read) *frames_read = frame_count;
+    return MA_SUCCESS;
+  }
+
+  static ma_result PcmStreamSeek(ma_data_source*, ma_uint64) {
+    return MA_SUCCESS;
+  }
+
+  static ma_result PcmStreamGetFormat(ma_data_source* base, ma_format* format,
+                                      ma_uint32* channels,
+                                      ma_uint32* sample_rate,
+                                      ma_channel* channel_map,
+                                      size_t channel_map_cap) {
+    auto* stream = reinterpret_cast<PcmStream*>(base);
+    if (format) *format = ma_format_f32;
+    if (channels) *channels = stream->channels;
+    if (sample_rate) *sample_rate = stream->sample_rate;
+    if (channel_map) {
+      ma_channel_map_init_standard(ma_standard_channel_map_default, channel_map,
+                                   channel_map_cap, stream->channels);
+    }
+    return MA_SUCCESS;
+  }
+
+  static ma_result PcmStreamGetCursor(ma_data_source*, ma_uint64* cursor) {
+    if (cursor) *cursor = 0;
+    return MA_SUCCESS;
+  }
+
+  static ma_result PcmStreamGetLength(ma_data_source*, ma_uint64* length) {
+    if (length) *length = 0;
+    return MA_NOT_IMPLEMENTED;
+  }
   struct EngineState {
     Vfs vfs;
     ma_resource_manager resource_manager;
@@ -748,6 +866,14 @@ class MiniaudioBackend final : public IAudioBackend {
   }
 
   void Shutdown() {
+    for (auto& [id, stream] : pcm_streams_) {
+      if (stream->sound_ready) {
+        ma_sound_stop(&stream->sound);
+        ma_sound_uninit(&stream->sound);
+      }
+      if (stream->ds_ready) ma_data_source_uninit(&stream->ds);
+    }
+    pcm_streams_.clear();
     for (auto& [id, source] : sources_) {
       if (source->main) ma_sound_uninit(&source->main->sound);
       for (auto& shot : source->one_shots) ma_sound_uninit(&shot->sound);
@@ -852,6 +978,7 @@ class MiniaudioBackend final : public IAudioBackend {
   std::map<std::string, std::unique_ptr<BusNode>, std::less<>> buses_;
   std::vector<std::string> bus_order_;
   std::map<AudioSourceId, std::unique_ptr<Source>> sources_;
+  std::map<AudioSourceId, std::unique_ptr<PcmStream>> pcm_streams_;
   AudioSourceId next_id_ = 1;
   bool paused_ = false;
 };

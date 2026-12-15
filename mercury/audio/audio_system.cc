@@ -652,4 +652,17 @@ uint64_t AudioSystem::ReadPcmFrames(float* out_interleaved_stereo,
                   : 0;
 }
 
+AudioSystem::SourceId AudioSystem::CreatePcmStream(uint32_t sample_rate,
+                                                   uint32_t channels,
+                                                   PcmReadCallback callback,
+                                                   std::string_view bus_name) {
+  if (!backend_ || !callback) return 0;
+  return backend_->CreatePcmStream(sample_rate, channels, std::move(callback),
+                                   bus_name);
+}
+
+void AudioSystem::DestroyPcmStream(SourceId id) {
+  if (backend_ && id != 0) backend_->DestroyPcmStream(id);
+}
+
 }  // namespace Mercury

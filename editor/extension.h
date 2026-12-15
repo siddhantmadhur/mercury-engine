@@ -55,6 +55,8 @@ class EditorExtension {
   virtual ~EditorExtension() = default;
   virtual void OnLoad(EditorContext& context) = 0;
   virtual void OnUnload() {}
+  virtual void OnMapLoaded(EditorScene& /*scene*/) {}
+  virtual void OnFrame(EditorScene& /*scene*/, float /*dt*/) {}
 };
 
 class EditorContext {

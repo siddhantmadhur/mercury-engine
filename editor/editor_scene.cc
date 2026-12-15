@@ -16,6 +16,7 @@
 #include "debugger/profiler.h"
 #include "debugger/sentry_reporting.h"
 #include "os/process.h"
+#include "project/asset_importer.h"
 #include "project_scaffold.h"
 #include "properties/camera.h"
 #include "scripting/type_registry.h"
@@ -86,6 +87,7 @@ EditorScene::EditorScene(fs::path initial_project, std::string initial_map)
 }
 
 EditorScene::~EditorScene() {
+  UnloadEditorExtensions();
   lifetime_.reset();
   rpc_.Stop();
   release_.Cancel();
@@ -155,7 +157,7 @@ void EditorScene::UpdateBackgroundTasks() {
   consent_broker_.Tick();
 }
 
-void EditorScene::OnFrame(double /*delta_t*/) {
+void EditorScene::OnFrame(double delta_t) {
   {
     MERCURY_PROFILE_SCOPE_CAT("BackgroundTasks", "editor");
     UpdateBackgroundTasks();
@@ -209,7 +211,15 @@ void EditorScene::OnFrame(double /*delta_t*/) {
           if (cb) cb(*this);
         }
       }
+      for (auto& ext : loaded_extensions_) {
+        if (ext.instance) ext.instance->OnMapLoaded(*this);
+      }
       RequestViewRedraw();
+    }
+  }
+  for (auto& ext : loaded_extensions_) {
+    if (ext.instance) {
+      ext.instance->OnFrame(*this, static_cast<float>(delta_t));
     }
   }
   UpdateEditorCamera();
@@ -282,6 +292,7 @@ bool EditorScene::OpenProject(const fs::path& mproj) {
     LoadScriptSchema();
     span.SetStatus(Sentry::SpanStatus::kOk);
   }
+  LoadEditorExtensions();
   console_.Info("Opened project " + project->GetFile().string());
 
   selected_uid_ = 0;
@@ -328,6 +339,7 @@ bool EditorScene::OpenProjectOrDirectory(const fs::path& input) {
 }
 
 void EditorScene::CloseProject() {
+  UnloadEditorExtensions();
   play_.Stop();
   release_.Cancel();
   CancelScriptReconfigure();
@@ -426,6 +438,112 @@ void EditorScene::LoadScriptSchema() {
     if (mtime_ec) script_schema_mtime_ = fs::file_time_type{};
   }
   ++schema_revision_;
+  LoadEditorExtensions();
+}
+
+void EditorScene::UnloadEditorExtensions() {
+  // Destroy extension-owned callbacks (std::function vtables/managers live in
+  // the extension shared library) BEFORE unloading any dynamic library.
+  ext_menu_items_.clear();
+  ext_project_menu_items_.clear();
+  for (auto it = loaded_extensions_.rbegin(); it != loaded_extensions_.rend();
+       ++it) {
+    if (!it->owner_id.empty()) {
+      AssetImporterRegistry::Instance().UnregisterOwner(it->owner_id);
+    }
+    if (it->instance) {
+      it->instance->OnUnload();
+      if (it->entry && it->entry->destroy) {
+        it->entry->destroy(it->instance);
+      } else {
+        delete it->instance;
+      }
+      it->instance = nullptr;
+    }
+    it->library.Unload();
+  }
+  loaded_extensions_.clear();
+}
+
+void EditorScene::LoadEditorExtensions() {
+  UnloadEditorExtensions();
+  auto project = GetProject();
+  if (!project) return;
+  if (!settings_.IsProjectTrusted(project->GetRoot())) return;
+
+  const fs::path systems_dir = project->GetRoot() / ".mercury" / "systems";
+  std::error_code ec;
+  if (!fs::is_directory(systems_dir, ec) || ec) return;
+
+  class ContextImpl final : public EditorUI::EditorContext {
+   public:
+    ContextImpl(EditorScene& scene, std::string owner)
+        : scene_(scene), owner_(std::move(owner)) {}
+    Console& GetConsole() override { return scene_.ConsoleRef(); }
+    EditorScene& GetScene() override { return scene_; }
+    EditorSettings& GetSettings() override { return scene_.Settings(); }
+    void AddMenuItem(EditorUI::EditorMenuItemInfo item) override {
+      scene_.ext_menu_items_.push_back(std::move(item));
+    }
+    void AddProjectMenuItem(EditorUI::EditorProjectMenuItemInfo item) override {
+      scene_.ext_project_menu_items_.push_back(std::move(item));
+    }
+    void AddAssetImporter(AssetImporterInfo importer) override {
+      AssetImporterRegistry::Instance().RegisterOwned(owner_,
+                                                      std::move(importer));
+    }
+
+   private:
+    EditorScene& scene_;
+    std::string owner_;
+  };
+
+  for (const auto& entry : fs::directory_iterator(systems_dir, ec)) {
+    if (ec || !entry.is_regular_file()) continue;
+    const std::string ext = entry.path().extension().string();
+    if (ext != ".so" && ext != ".dylib" && ext != ".dll") continue;
+
+    LoadedExtension mod;
+    mod.owner_id = entry.path().filename().string();
+    std::string err;
+    if (!mod.library.Load(entry.path(), &err)) {
+      console_.Warn("Failed to load editor extension " + mod.owner_id + ": " +
+                    err);
+      continue;
+    }
+    using EntryFn = const EditorUI::EditorExtensionEntry* (*)();
+    auto fn = reinterpret_cast<EntryFn>(
+        mod.library.GetSymbol("mercury_editor_extension_v1", &err));
+    if (!fn) {
+      console_.Warn("Extension " + mod.owner_id +
+                    " missing mercury_editor_extension_v1: " + err);
+      continue;
+    }
+    const EditorUI::EditorExtensionEntry* desc = fn();
+    if (!desc || desc->abi_version != EditorUI::kEditorExtensionAbiVersion ||
+        !desc->create) {
+      console_.Warn("Extension " + mod.owner_id +
+                    " ABI mismatch or null factory");
+      continue;
+    }
+    mod.entry = desc;
+    mod.instance = desc->create();
+    if (!mod.instance) continue;
+
+    ContextImpl ctx(*this, mod.owner_id);
+    mod.instance->OnLoad(ctx);
+    console_.Info("Loaded editor extension: " + mod.owner_id);
+    loaded_extensions_.push_back(std::move(mod));
+  }
+}
+
+void EditorScene::ReloadEditorExtensions() {
+  LoadEditorExtensions();
+  if (!scene_dirty_) {
+    for (auto& ext : loaded_extensions_) {
+      if (ext.instance) ext.instance->OnMapLoaded(*this);
+    }
+  }
 }
 
 void EditorScene::RefreshScriptSchemaIfChanged() {
