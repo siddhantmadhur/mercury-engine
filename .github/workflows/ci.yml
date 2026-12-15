@@ -142,6 +142,11 @@ jobs:
           go-version-file: cli/go.mod
           cache: false
 
+      - name: Install Go test system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libcurl4-openssl-dev
+
       - name: Restore Go caches
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -236,6 +241,7 @@ jobs:
             libvulkan-dev \
             mesa-vulkan-drivers \
             vulkan-tools \
+            libgl-dev \
             libx11-dev \
             libxrandr-dev \
             libxinerama-dev \
