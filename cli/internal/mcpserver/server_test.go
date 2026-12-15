@@ -8,16 +8,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"git.smadhur.dev/mercury/cli/internal/catalogue"
 	"git.smadhur.dev/mercury/cli/internal/discovery"
+	"git.smadhur.dev/mercury/cli/internal/feedback"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -122,6 +129,7 @@ func TestFullModeCatalogueAnnotationsImagesResourcesPromptsAndReconnect(t *testi
 	adapter, err := New(Config{
 		ToolsMode:    ToolsModeFull,
 		InstancesDir: instDir,
+		ConfigDir:    t.TempDir(),
 		Version:      "1.2.3",
 	})
 	if err != nil {
@@ -248,6 +256,7 @@ func TestSearchModeAndGroupFilters(t *testing.T) {
 		ToolsMode:    ToolsModeSearch,
 		ToolGroups:   []string{"scene", "docs"},
 		InstancesDir: instDir,
+		ConfigDir:    t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -469,5 +478,138 @@ func TestConfigureAllClientsMergeDryRunAndForce(t *testing.T) {
 	vscodeBytes, _ := os.ReadFile(filepath.Join(work, ".vscode", "mcp.json"))
 	if !strings.Contains(string(vscodeBytes), `"servers"`) || !strings.Contains(string(vscodeBytes), `"type": "stdio"`) {
 		t.Fatalf("unexpected vscode mcp.json: %s", string(vscodeBytes))
+	}
+}
+
+func TestSubmitFeedbackMCPVisibilityNoEditorAndMidSessionRevoke(t *testing.T) {
+	feedback.ResetRateLimitState()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+
+	ctx := context.Background()
+	emptyInstances := t.TempDir()
+
+	// 1. When feedback is OFF, submit_feedback is hidden in both full and search modes.
+	offCfgDir := t.TempDir()
+	for _, mode := range []string{ToolsModeFull, ToolsModeSearch} {
+		ad, err := New(Config{
+			ToolsMode:    mode,
+			InstancesDir: emptyInstances,
+			ConfigDir:    offCfgDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs := connectInMemory(t, ad, "claude-code", nil)
+		tools, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range tools.Tools {
+			if tl.Name == "submit_feedback" {
+				t.Fatalf("submit_feedback must be hidden when off (mode=%s)", mode)
+			}
+		}
+	}
+
+	// 2. Opt in -> listed in both full and search modes, works with NO running editor.
+	onCfgDir := t.TempDir()
+	if err := telemetry.SaveConsent(onCfgDir, telemetry.ConsentState{
+		Prompted:      true,
+		PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
+		AgentFeedback: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var hits atomic.Int32
+	var lastBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		lastBody = string(b)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	dsn := u.Scheme + "://pub@" + u.Host + "/99"
+
+	// Check search mode lists 4 tools including submit_feedback.
+	searchAd, err := New(Config{
+		ToolsMode:    ToolsModeSearch,
+		InstancesDir: emptyInstances,
+		ConfigDir:    onCfgDir,
+		FeedbackDSN:  dsn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchCS := connectInMemory(t, searchAd, "cursor-agent", nil)
+	searchTools, err := searchCS.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchTools.Tools) != 4 {
+		t.Fatalf("expected 4 tools in search mode with feedback on, got %d", len(searchTools.Tools))
+	}
+
+	// Check full mode lists catalogue + submit_feedback, succeeds with NO editor running.
+	fullAd, err := New(Config{
+		ToolsMode:    ToolsModeFull,
+		InstancesDir: emptyInstances,
+		ConfigDir:    onCfgDir,
+		FeedbackDSN:  dsn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullCS := connectInMemory(t, fullAd, "claude-code", nil)
+	fullTools, err := fullCS.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fullTools.Tools) != len(catalogue.All())+1 {
+		t.Fatalf("expected %d tools in full mode with feedback on, got %d", len(catalogue.All())+1, len(fullTools.Tools))
+	}
+
+	callRes, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
+		Name: "submit_feedback",
+		Arguments: map[string]any{
+			"category": "missing_capability",
+			"summary":  "No tool to list shader uniforms",
+			"tool":     "mcp__mercury__inspect_asset",
+			"outcome":  "blocked",
+		},
+	})
+	if err != nil || callRes.IsError {
+		t.Fatalf("submit_feedback with no editor failed: res=%+v err=%v", callRes, err)
+	}
+	txt := callRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(txt, `"sent":true`) || !strings.Contains(txt, "adds no new capability") || !strings.Contains(txt, "tell the user") {
+		t.Fatalf("unexpected submit_feedback reply: %s", txt)
+	}
+	if hits.Load() != 1 || !strings.Contains(lastBody, `"feedback.client":"claude-code"`) || !strings.Contains(lastBody, `"feedback.source":"mcp"`) {
+		t.Fatalf("expected uploaded envelope with claude-code & mcp tags, hits=%d body=%s", hits.Load(), lastBody)
+	}
+
+	// 3. Withdraw consent mid-session on disk -> next call on same session is refused without hitting server.
+	if err := os.WriteFile(telemetry.ConsentPath(onCfgDir), []byte(`{"prompted":true,"enabled":false,"policy_version":3,"agent_feedback":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	revokedRes, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
+		Name: "submit_feedback",
+		Arguments: map[string]any{
+			"category": "bug",
+			"summary":  "Should be refused after opt-out",
+		},
+	})
+	if err != nil {
+		t.Fatalf("revoked CallTool returned protocol error: %v", err)
+	}
+	revokedTxt := revokedRes.Content[0].(*mcp.TextContent).Text
+	if !revokedRes.IsError || !strings.Contains(revokedTxt, `"agent_feedback_off"`) || hits.Load() != 1 {
+		t.Fatalf("expected mid-session opt-out refusal without server hit: res=%+v hits=%d", revokedRes, hits.Load())
 	}
 }

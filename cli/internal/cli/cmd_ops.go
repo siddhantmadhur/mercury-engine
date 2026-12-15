@@ -1036,9 +1036,11 @@ func newTelemetryCmd(app *App) *cobra.Command {
 				if len(args) > 1 {
 					return &UsageError{Err: fmt.Errorf("unexpected extra arguments for `telemetry %s`", action)}
 				}
+				prev, _ := telemetry.LoadConsentFresh("")
 				st := telemetry.ConsentState{
 					Prompted:      true,
 					PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
+					AgentFeedback: prev.AgentFeedback,
 				}
 				st.SetPreferences(telemetry.AllEnabled())
 				if err := telemetry.SaveConsent("", st); err != nil {
@@ -1050,6 +1052,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 						"prompted":       true,
 						"policy_version": st.PolicyVersion,
 						"categories":     st.Preferences(),
+						"agent_feedback": st.AgentFeedback,
 					})
 				}
 				fmt.Fprintf(app.Stdout, "Mercury CLI telemetry enabled for all categories (Privacy Policy v%d).\n", st.PolicyVersion)
@@ -1061,6 +1064,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 				st := telemetry.ConsentState{
 					Prompted:      true,
 					PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
+					AgentFeedback: false,
 				}
 				st.SetPreferences(telemetry.Preferences{})
 				if err := telemetry.SaveConsent("", st); err != nil {
@@ -1072,6 +1076,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 						"prompted":       true,
 						"policy_version": st.PolicyVersion,
 						"categories":     st.Preferences(),
+						"agent_feedback": false,
 					})
 				}
 				fmt.Fprintf(app.Stdout, "Mercury CLI telemetry disabled for all categories (Privacy Policy v%d).\n", st.PolicyVersion)
@@ -1085,7 +1090,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 				if !ok {
 					return &UsageError{Err: fmt.Errorf("invalid value %q (expected on or off)", args[2])}
 				}
-				st, err := telemetry.LoadConsent("")
+				st, err := telemetry.LoadConsentFresh("")
 				if err != nil {
 					return err
 				}
@@ -1133,12 +1138,13 @@ func newTelemetryCmd(app *App) *cobra.Command {
 				if len(args) > 1 {
 					return &UsageError{Err: fmt.Errorf("unexpected extra arguments for `telemetry status`")}
 				}
-				st, err := telemetry.LoadConsent("")
+				st, err := telemetry.LoadConsentFresh("")
 				if err != nil {
 					return err
 				}
 				disabledByEnv := telemetry.IsDisabledByEnv()
 				enabledByEnv := telemetry.IsEnabledByEnv()
+				agentFeedbackAllowed := telemetry.AgentFeedbackAllowed("")
 				var effectivePrefs telemetry.Preferences
 				switch {
 				case disabledByEnv:
@@ -1159,6 +1165,8 @@ func newTelemetryCmd(app *App) *cobra.Command {
 						"needs_policy_agreement": st.NeedsPolicyAgreement(),
 						"categories":             effectivePrefs,
 						"saved_categories":       st.Preferences(),
+						"agent_feedback":         agentFeedbackAllowed,
+						"saved_agent_feedback":   st.AgentFeedback,
 						"disabled_by_env":        disabledByEnv,
 						"enabled_by_env":         enabledByEnv,
 					})
@@ -1178,6 +1186,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Stdout, "  session_health:     %v\n", effectivePrefs.SessionHealth)
 				fmt.Fprintf(app.Stdout, "  performance_traces: %v\n", effectivePrefs.PerformanceTraces)
 				fmt.Fprintf(app.Stdout, "  product_usage:      %v\n", effectivePrefs.ProductUsage)
+				fmt.Fprintf(app.Stdout, "  agent_feedback:     %v (manage with `mercury feedback on|off`)\n", agentFeedbackAllowed)
 				return nil
 			default:
 				return &UsageError{Err: fmt.Errorf("unknown telemetry action %q (expected on, off, status, or set)", action)}

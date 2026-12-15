@@ -112,6 +112,18 @@ mercury examples search "jump" --json   # search indexed official example snippe
 mercury test ./my_game --junit out.xml  # run saved .mtest gameplay tests headlessly in CI
 ```
 
+### Opt-In Agent Feedback {#cli_agent_feedback}
+
+Let coding agents report Mercury bugs, missing capabilities, or doc gaps directly to Sentry's User Feedback inbox (strictly opt-in, separate from `mercury telemetry on`, and works even when the editor is not running):
+
+```sh
+mercury feedback on                       # opt in (interactive terminal required)
+mercury feedback off                      # opt out immediately (including active `mercury mcp` sessions)
+mercury feedback status                   # inspect opt-in state and local log path
+mercury feedback list                     # view every report ever sent (~/.config/mercury/feedback.jsonl)
+mercury feedback send --category missing_capability --summary "..." --dry-run
+```
+
 While an editor is running, agents can query anything about the project, scene, schemas, or SDK on
 demand:
 

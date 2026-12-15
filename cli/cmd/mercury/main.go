@@ -43,7 +43,7 @@ func shouldPromptTelemetry(args []string) bool {
 	}
 	for _, a := range args {
 		switch a {
-		case "-h", "--help", "help", "telemetry", "completion", "__complete", "__completeNoDesc", "version":
+		case "-h", "--help", "help", "telemetry", "feedback", "mcp", "completion", "__complete", "__completeNoDesc", "version":
 			return false
 		}
 		if isTruthyFlagArg(a, "--json") ||

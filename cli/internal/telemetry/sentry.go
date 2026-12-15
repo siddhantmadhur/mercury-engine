@@ -41,7 +41,7 @@ const (
 	// CurrentPrivacyPolicyVersion matches PRIVACY.md. Increment whenever
 	// PRIVACY.md materially changes what telemetry is collected so users are
 	// prompted once to review and re-agree before telemetry resumes.
-	CurrentPrivacyPolicyVersion = 2
+	CurrentPrivacyPolicyVersion = 3
 
 	// PrivacyPolicyURL is the public link to Mercury's Privacy Policy.
 	PrivacyPolicyURL = "https://git.smadhur.dev/mercury/mercury/-/blob/main/PRIVACY.md"
@@ -85,8 +85,9 @@ func AllEnabled() Preferences {
 	}
 }
 
-// ConsentState stores the user's opt-in telemetry preferences and the Privacy
-// Policy version they last reviewed and answered.
+// ConsentState stores the user's opt-in telemetry preferences, optional AI
+// agent feedback consent (separate from the four telemetry categories), and
+// the Privacy Policy version they last reviewed and answered.
 type ConsentState struct {
 	Prompted          bool `json:"prompted"`
 	Enabled           bool `json:"enabled"`
@@ -95,6 +96,7 @@ type ConsentState struct {
 	SessionHealth     bool `json:"session_health"`
 	PerformanceTraces bool `json:"performance_traces"`
 	ProductUsage      bool `json:"product_usage"`
+	AgentFeedback     bool `json:"agent_feedback"`
 }
 
 // Preferences returns the persisted granular category choices.
@@ -249,6 +251,55 @@ func LoadConsent(configDir string) (ConsentState, error) {
 	return st, nil
 }
 
+// LoadConsentFresh reads the persisted opt-in state directly from disk without
+// consulting consentCache. Long-running processes such as `mercury mcp` use
+// this so mid-session opt-out takes effect immediately.
+func LoadConsentFresh(configDir string) (ConsentState, error) {
+	path := ConsentPath(configDir)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ConsentState{}, nil
+		}
+		return ConsentState{}, err
+	}
+	var st ConsentState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return ConsentState{}, err
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err == nil {
+		_, hasCrash := rawMap["crash_reports"]
+		_, hasSession := rawMap["session_health"]
+		_, hasTraces := rawMap["performance_traces"]
+		_, hasUsage := rawMap["product_usage"]
+		if !hasCrash && !hasSession && !hasTraces && !hasUsage {
+			st.CrashReports = st.Enabled
+			st.SessionHealth = st.Enabled
+			st.PerformanceTraces = false
+			st.ProductUsage = false
+		}
+	}
+	return st, nil
+}
+
+// AgentFeedbackAllowed reports whether AI agents are permitted to submit
+// feedback reports to Sentry. It is true only when AgentFeedback is enabled,
+// the Privacy Policy version is current, and telemetry is not disabled by
+// environment variables (MERCURY_DISABLE_SENTRY, DO_NOT_TRACK, or empty
+// MERCURY_SENTRY_DSN). MERCURY_TELEMETRY / MERCURY_ENABLE_SENTRY never enable
+// agent feedback. It always reads fresh from disk, bypassing consentCache.
+func AgentFeedbackAllowed(configDir string) bool {
+	if IsDisabledByEnv() {
+		return false
+	}
+	st, err := LoadConsentFresh(configDir)
+	if err != nil {
+		return false
+	}
+	return st.AgentFeedback && !st.NeedsPolicyAgreement()
+}
+
 // SaveConsent writes the opt-in consent state atomically and updates the
 // in-process cache.
 func SaveConsent(configDir string, state ConsentState) error {
@@ -339,6 +390,10 @@ func readLineUnbuffered(r io.Reader) (string, error) {
 }
 
 func promptYesNo(stdin io.Reader, stderr io.Writer, label string, defaultYes bool) bool {
+	return promptYesNoWithEOF(stdin, stderr, label, defaultYes, false)
+}
+
+func promptYesNoWithEOF(stdin io.Reader, stderr io.Writer, label string, defaultYes, eofValue bool) bool {
 	suffix := "[y/N]: "
 	if defaultYes {
 		suffix = "[Y/n]: "
@@ -347,7 +402,7 @@ func promptYesNo(stdin io.Reader, stderr io.Writer, label string, defaultYes boo
 		fmt.Fprintf(stderr, "  %s %s", label, suffix)
 		line, err := readLineUnbuffered(stdin)
 		if err != nil {
-			return false
+			return eofValue
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "":
@@ -390,11 +445,13 @@ func PromptConsent(configDir string, stdin io.Reader, stderr io.Writer) ConsentS
 	fmt.Fprintln(stderr, "  Change anytime with `mercury telemetry on|off|set <category> <on|off>`.")
 
 	var prefs Preferences
+	promptEOF := false
 	for {
 		fmt.Fprint(stderr, "Enable telemetry? [Y=all / c=customize / n=none]: ")
 		line, err := readLineUnbuffered(stdin)
 		if err != nil {
 			prefs = Preferences{}
+			promptEOF = true
 			break
 		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
@@ -415,9 +472,14 @@ func PromptConsent(configDir string, stdin io.Reader, stderr io.Writer) ConsentS
 		}
 		break
 	}
+	agentFeedback := prev.AgentFeedback
+	if !promptEOF {
+		agentFeedback = promptYesNoWithEOF(stdin, stderr, "Let AI agents send feedback about Mercury?", prev.AgentFeedback, prev.AgentFeedback)
+	}
 	st := ConsentState{
 		Prompted:      true,
 		PolicyVersion: CurrentPrivacyPolicyVersion,
+		AgentFeedback: agentFeedback,
 	}
 	st.SetPreferences(prefs)
 	_ = SaveConsent(configDir, st)
@@ -852,6 +914,12 @@ func isTruthyEnv(key string) bool {
 	}
 }
 
+// ResolveDSN returns the effective Sentry DSN (explicit, MERCURY_SENTRY_DSN,
+// or DefaultSentryDSN).
+func ResolveDSN(explicit string) string {
+	return resolveDSN(explicit)
+}
+
 func resolveDSN(explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
 		return strings.TrimSpace(explicit)
@@ -862,12 +930,22 @@ func resolveDSN(explicit string) string {
 	return DefaultSentryDSN
 }
 
+// DefaultRelease returns the Sentry release identifier for the Mercury CLI.
+func DefaultRelease(info version.Info) string {
+	return defaultRelease(info)
+}
+
 func defaultRelease(info version.Info) string {
 	v := strings.TrimSpace(info.Version)
 	if v == "" {
 		v = "dev"
 	}
 	return "mercury-cli@" + v
+}
+
+// ResolveEnvironment returns the effective Sentry environment name.
+func ResolveEnvironment(explicit string, info version.Info) string {
+	return resolveEnvironment(explicit, info)
 }
 
 func resolveEnvironment(explicit string, info version.Info) string {
@@ -976,6 +1054,12 @@ func scrubSecrets(s, token string) string {
 	s = urlCredsRe.ReplaceAllString(s, "${1}[REDACTED]@")
 	s = queryTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
 	return s
+}
+
+// ScrubString redacts tokens, URL credentials, query tokens, and the user's
+// home directory path from s.
+func ScrubString(s, token, home string) string {
+	return scrubString(s, token, home)
 }
 
 func scrubString(s, token, home string) string {

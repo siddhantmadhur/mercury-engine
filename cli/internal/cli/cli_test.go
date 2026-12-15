@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
+	"git.smadhur.dev/mercury/cli/internal/feedback"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
 	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"git.smadhur.dev/mercury/cli/internal/update"
@@ -1251,6 +1252,109 @@ func TestCLIExamplesSearchAndShow(t *testing.T) {
 	showOut, _, err := runCLI(t, "", "examples", "show", payload.Hits[0].ID)
 	if err != nil || !strings.Contains(showOut, payload.Hits[0].ID) {
 		t.Fatalf("examples show failed: out=%q err=%v", showOut, err)
+	}
+}
+
+func TestCLIFeedbackLifecycleAndTelemetryInteraction(t *testing.T) {
+	feedback.ResetRateLimitState()
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	telemetry.ResetConsentCache()
+	defer telemetry.ResetConsentCache()
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	dsn := strings.Replace(srv.URL, "http://", "http://pub@", 1) + "/77"
+	t.Setenv("MERCURY_SENTRY_DSN", dsn)
+
+	// 1. `telemetry on` leaves agent feedback OFF.
+	if _, _, err := runCLI(t, "", "telemetry", "on"); err != nil {
+		t.Fatalf("telemetry on: %v", err)
+	}
+	if telemetry.AgentFeedbackAllowed("") {
+		t.Fatal("telemetry on must leave agent feedback off")
+	}
+
+	// 2. `feedback send` when off exits 0 with {"sent": false, "reason": "agent_feedback_off"}.
+	offOut, _, err := runCLI(t, "", "feedback", "send", "--category", "bug", "--summary", "test off", "--json")
+	if err != nil {
+		t.Fatalf("feedback send when off should exit 0, got err=%v", err)
+	}
+	if !strings.Contains(offOut, `"sent": false`) || !strings.Contains(offOut, `"agent_feedback_off"`) {
+		t.Fatalf("unexpected off response: %s", offOut)
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 server hits when off, got %d", hits)
+	}
+
+	// 3. `feedback send --dry-run` works when off and does not upload.
+	dryOut, _, err := runCLI(t, "", "feedback", "send", "--category", "idea", "--summary", "dry run check", "--dry-run", "--json")
+	if err != nil || !strings.Contains(dryOut, `"dry_run": true`) || hits != 0 {
+		t.Fatalf("dry-run failed: out=%q hits=%d err=%v", dryOut, hits, err)
+	}
+
+	// 4. `mercury mcp configure` hints about `mercury feedback on` when off.
+	mcpCfg := filepath.Join(t.TempDir(), "claude.json")
+	mcpOut, _, err := runCLI(t, "", "mcp", "configure", "claude-code", "--config", mcpCfg)
+	if err != nil || !strings.Contains(mcpOut, "mercury feedback on") {
+		t.Fatalf("expected feedback hint from mcp configure, got out=%q err=%v", mcpOut, err)
+	}
+
+	// 5. `feedback on` refuses without an interactive terminal.
+	if _, _, err := runCLI(t, "", "feedback", "on"); err == nil {
+		t.Fatal("expected feedback on without terminal to fail")
+	}
+	if _, _, err := runCLI(t, "", "--non-interactive", "feedback", "on"); err == nil {
+		t.Fatal("expected feedback on with --non-interactive to fail")
+	}
+
+	// 6. `feedback on` succeeds in interactive mode and preserves existing telemetry prefs.
+	onOut, _, err := runCLIWithInput(t, "", "", true, "feedback", "on")
+	if err != nil || !strings.Contains(onOut, "Agent feedback enabled") {
+		t.Fatalf("interactive feedback on failed: out=%q err=%v", onOut, err)
+	}
+	if !telemetry.AgentFeedbackAllowed("") {
+		t.Fatal("expected AgentFeedbackAllowed=true after feedback on")
+	}
+
+	// `telemetry on` and `telemetry set` must preserve AgentFeedback=true.
+	if _, _, err := runCLI(t, "", "telemetry", "set", "crashes", "off"); err != nil {
+		t.Fatalf("telemetry set: %v", err)
+	}
+	if !telemetry.AgentFeedbackAllowed("") {
+		t.Fatal("telemetry set must preserve AgentFeedback=true")
+	}
+	if _, _, err := runCLI(t, "", "telemetry", "on"); err != nil {
+		t.Fatalf("telemetry on: %v", err)
+	}
+	if !telemetry.AgentFeedbackAllowed("") {
+		t.Fatal("telemetry on must preserve AgentFeedback=true")
+	}
+
+	// 7. Send a real report via CLI and verify `feedback list` shows it.
+	sendOut, _, err := runCLI(t, "", "feedback", "send", "--category", "missing_capability", "--summary", "Need terrain brush tool", "--tool", "mcp__mercury__apply_scene_operations", "--outcome", "blocked", "--json")
+	if err != nil || !strings.Contains(sendOut, `"sent": true`) || hits != 1 {
+		t.Fatalf("feedback send failed: out=%q hits=%d err=%v", sendOut, hits, err)
+	}
+	listOut, _, err := runCLI(t, "", "feedback", "list")
+	if err != nil || !strings.Contains(listOut, "Need terrain brush tool") || !strings.Contains(listOut, "tool=apply_scene_operations") {
+		t.Fatalf("feedback list failed: out=%q err=%v", listOut, err)
+	}
+
+	// 8. `telemetry off` turns agent feedback off too.
+	if _, _, err := runCLI(t, "", "telemetry", "off"); err != nil {
+		t.Fatalf("telemetry off: %v", err)
+	}
+	if telemetry.AgentFeedbackAllowed("") {
+		t.Fatal("telemetry off must turn agent feedback off")
 	}
 }
 

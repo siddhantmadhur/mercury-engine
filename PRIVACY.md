@@ -1,9 +1,9 @@
 # Privacy & Telemetry Policy
 
-**Policy Version:** 2  
+**Policy Version:** 3  
 **Effective Date:** December 2026
 
-Mercury Engine respects your privacy. Crash reporting, release health, performance tracing, and product usage analytics in **Mercury Editor** and the **`mercury` CLI** are **strictly opt-in** — nothing is sent over the network unless you explicitly enable one or more categories and agree to the current version of this policy.
+Mercury Engine respects your privacy. Crash reporting, release health, performance tracing, product usage analytics, and optional AI agent feedback in **Mercury Editor** and the **`mercury` CLI** are **strictly opt-in** — nothing is sent over the network unless you explicitly enable one or more categories and agree to the current version of this policy.
 
 For **games built with Mercury**, crash reporting starts **disabled by default** in new projects and is controlled by the game's project settings (and can always be disabled locally by players via `--no-crash-reporting`, `MERCURY_DISABLE_SENTRY=1`, or `DO_NOT_TRACK=1`).
 
@@ -22,7 +22,7 @@ This document explains, in plain English, what data is collected for each catego
 - **First-startup & policy-update prompt (shown once per policy version):**
   - Mercury saves the **Privacy Policy version** (`privacy_policy_version`) you last reviewed and answered in your local config.
   - **Mercury Editor** shows a one-time dialog on first startup (and once whenever a future release bumps the Privacy Policy version) where you can pick individual categories, enable all, or keep all disabled. Closing the dialog or clicking **"Keep All Disabled"** keeps everything off and records your acknowledgement so you are not asked again on subsequent launches.
-  - **Mercury CLI (`mercury`)** prompts once per policy version on your first interactive terminal run (defaulting to **Yes** when prompted, with options to enable all, customize each category, or decline all). It never prompts in scripts, pipes, `--json`, `--non-interactive`, `--quiet`, or CI environments.
+  - **Mercury CLI (`mercury`)** prompts once per policy version on your first interactive terminal run (defaulting to **Yes** for the four standard telemetry categories, with options to enable all, customize each category, or decline all, followed by a separate question for **AI agent feedback** that always defaults to **No**). It never prompts in scripts, pipes, `--json`, `--non-interactive`, `--quiet`, or CI environments.
   - **When this policy is updated in a future version:** All telemetry sending is automatically **paused** until you review and confirm your preferences for the new policy version once. Previously enabled categories are pre-filled for your review while any newly introduced categories start unchecked.
   - **Games built with Mercury** have crash reporting **disabled by default** in `.mproj`. Game developers must explicitly enable it for their project.
 - You can change any individual toggle at any time (see [How to Turn It On or Off](#6-how-to-turn-it-on-or-off)).
@@ -37,6 +37,7 @@ When you opt in to one or more categories, we use Sentry to make Mercury faster,
 - **Catch broken releases early (Session & release health):** Anonymous session health status and OS / CPU architecture metadata tell us whether a new release is crashing more often or failing on specific platforms (for example, macOS arm64 vs. Linux x86_64).
 - **Find and fix slow workflows (Performance traces):** Timing traces for discrete operations (such as opening a project, loading/saving maps, building C++ scripts, launching Play, packaging a release, or running CLI commands) show where time is spent so we can optimize bottlenecks.
 - **Prioritize the features people actually use (Product usage analytics):** Anonymous feature counts (such as which editor panels, VCS backends, build targets, asset/script types, and CLI subcommands are used) guide where to invest engineering effort.
+- **Hear about engine bugs and missing tools directly (Agent feedback, separate opt-in):** When you explicitly opt in, AI agents using `mercury mcp` or `mercury feedback send` can report Mercury bugs, missing capabilities, confusing behavior, or wrong docs to Sentry's User Feedback inbox.
 
 We do **not** sell data, show ads, build personal profiles, or inspect your projects or source code.
 
@@ -148,17 +149,35 @@ Packaged games do not show a built-in end-user consent dialog; game developers w
 
 ---
 
+### D. Agent Feedback (`mercury` CLI & `mercury mcp` — Separate Opt-In)
+
+Agent feedback is a **separate opt-in toggle** (`agent_feedback` in `~/.config/mercury/telemetry.json`) that starts **disabled by default**. Because feedback reports contain free text, `mercury telemetry on`, answering "Y=all" to the standard telemetry prompt, and setting `MERCURY_TELEMETRY=1` or `MERCURY_ENABLE_SENTRY=1` **never** enable agent feedback. Turning it on requires running `mercury feedback on` in an interactive terminal (or answering `y` to the separate agent feedback question in the first-run prompt).
+
+When enabled and agreed to the current Privacy Policy version, an AI agent may call the `submit_feedback` MCP tool or `mercury feedback send` to submit a report to **Sentry's User Feedback inbox** in Mercury's `mercury` project:
+
+| Data | Description |
+| --- | --- |
+| **Agent-authored fields** | `category` (`missing_capability`, `bug`, `confusing`, `docs`, `idea`, `praise`), `summary` (<= 200 chars), optional `details` (<= 2500 chars), optional `suggestion` (<= 1000 chars), optional `tool` name (<= 100 chars, with MCP prefixes stripped), and optional `outcome` (`blocked`, `worked_around`, `completed`). |
+| **Automatic metadata** | CLI version, running editor version (if an editor instance is detected), OS / CPU architecture (`platform`), client name (e.g. `claude-code`, `mercury-cli`), and source (`mcp` or `cli`). Mercury never attaches logs, screenshots, project names, file paths, or raw tool arguments. |
+
+**Important honesty note about free-text scrubbing:** Before upload, Mercury replaces your current project's root path with `<project>`, replaces your home directory path with `~`, and redacts `MERCURY_TOKEN`, `--token` flags, URL credentials, and `?token=` query parameters with `[REDACTED]`. However, because `summary`, `details`, and `suggestion` are **free text written by an AI agent**, automated scrubbing cannot guarantee that an agent's text will never mention details about your project. Only enable agent feedback if you are comfortable with that trade-off.
+
+- **Rate limits & local audit record:** Duplicate reports (same category, tool, and normalized summary) are skipped for 7 days, and uploads are capped at 10 reports per 24 hours. Every report accepted by Sentry is appended locally to `~/.config/mercury/feedback.jsonl` (permissions `0600`) so you can inspect everything ever sent via `mercury feedback list`.
+- **Turning it off:** Run `mercury feedback off` or `mercury telemetry off` (or set `MERCURY_DISABLE_SENTRY=1`, `DO_NOT_TRACK=1`, or empty `MERCURY_SENTRY_DSN`). Running `mercury mcp` sessions check `telemetry.json` fresh on every call so opting out takes effect immediately without restarting your MCP client.
+
+---
+
 ## 4. What Is NEVER Collected
 
-Regardless of which toggles you enable, Mercury does **not** collect or send:
+Regardless of which toggles you enable, Mercury does **not** automatically collect or send:
 
-- Your project files, source code, shaders, 3D models, textures, audio, maps, or saved game data.
+- Your project files, source code, shaders, 3D models, textures, audio, maps, or saved game data. *(Note: if you separately opt in to **Agent Feedback**, free-text reports are written by an AI agent; see Section 3D above.)*
 - Your name, email address, account credentials, passwords, or API tokens.
 - Raw CLI command-line arguments, flag values, or RPC tool parameters.
 - Screenshots, screen recordings, keystrokes, mouse coordinates, or Session Replay.
 - Per-frame editor render loop telemetry or continuous background profiling.
 - Local network contents, private repository URLs, or commit messages.
-- Any telemetry before you opt in and agree to the current Privacy Policy version.
+- Any telemetry or feedback before you opt in and agree to the current Privacy Policy version.
 
 ---
 
@@ -167,7 +186,8 @@ Regardless of which toggles you enable, Mercury does **not** collect or send:
 - **Local crash logs (always local):** Mercury writes plain-text crash reports to your local machine under `~/.config/mercury/crashes/` (`$XDG_CONFIG_HOME/mercury/crashes/` on Linux, `%APPDATA%\Mercury\crashes\` on Windows) so you can view them in **Help > Crash Reports**. These local files are never uploaded unless you opt in to Crash & Error Reports or choose to share them yourself.
 - **Local consent & cache files:**
   - Editor preferences: `~/.config/mercury/editor.cfg` (`telemetry_crash_reports`, `telemetry_session_health`, `telemetry_performance_traces`, `telemetry_product_usage`, `privacy_policy_version`, plus legacy mirrors `error_reporting_enabled` and `error_reporting_prompted`).
-  - CLI preferences: `~/.config/mercury/telemetry.json` (`policy_version`, `crash_reports`, `session_health`, `performance_traces`, `product_usage`, `enabled`, `prompted`).
+  - CLI preferences: `~/.config/mercury/telemetry.json` (`policy_version`, `crash_reports`, `session_health`, `performance_traces`, `product_usage`, `agent_feedback`, `enabled`, `prompted`).
+  - Local agent feedback log (created only when you opt in to Agent Feedback and a report is sent): `~/.config/mercury/feedback.jsonl` (mode `0600`).
   - Sentry local cache (created only when at least one category is opted in / enabled): `~/.config/mercury/sentry/editor/` for the editor and isolated per-game/per-DSN directories under `~/.config/mercury/sentry/player/<game>-<hash>/` for games.
 - **Third-party processor (Sentry):** When you opt in, reports, traces, and metrics sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). **"Prevent storing of IP addresses" (`scrubIPAddresses`) is enabled** on all Mercury Sentry projects (`mercury`, `mercury-editor`, and `mercury-games`). See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
 
@@ -188,6 +208,10 @@ You have full control over every category at any time:
   mercury telemetry set sessions on|off     # toggle Session & release health
   mercury telemetry set traces on|off       # toggle Performance traces
   mercury telemetry set usage on|off        # toggle Product usage analytics
+  mercury feedback on                       # opt in to AI agent feedback (interactive terminal required)
+  mercury feedback off                      # disable AI agent feedback (takes effect immediately)
+  mercury feedback status                   # check agent feedback status and local log path
+  mercury feedback list                     # inspect every agent feedback report ever sent
   ```
 - **Mercury Player / Games (for players):** Pass `--no-crash-reporting` on the command line.
 - **Global environment variables (applies to Editor, CLI, and Player):**
@@ -206,5 +230,6 @@ If you have questions about this policy, or want to ask about crash reports or t
 
 ## 8. Policy Version History
 
+- **Version 3 (December 2026):** Added separate opt-in **Agent Feedback** (`agent_feedback`) in the `mercury` CLI and `mercury mcp` so AI agents can submit structured Mercury bug and missing-capability reports to Sentry's User Feedback inbox, with local logging to `~/.config/mercury/feedback.jsonl` and honest disclosure that free-text reports authored by an AI agent cannot be guaranteed free of project details by automated scrubbing alone.
 - **Version 2 (December 2026):** Added four granular opt-in telemetry categories (Crash & error reports, Session & release health, Performance traces, and Product usage analytics) in Mercury Editor and Mercury CLI, added Sentry performance traces for discrete workflows and anonymous Sentry product usage metrics, and added saved `privacy_policy_version` tracking so users are prompted once to re-agree whenever this policy is updated.
 - **Version 1:** Initial opt-in crash reporting and basic release-health telemetry policy.

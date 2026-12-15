@@ -169,3 +169,13 @@ mercury test ./MyGame [--filter ...] [--junit out.xml] [--json] # Run saved .mte
 - **File formats:** `.mproj`, `.mmap`, `.masset`, `.mprefab`, `.mtest` use TOML format 2 (`format = 2`). Fields left at default values are omitted on save.
 - **No C++ hot reload:** After editing `Source/*.{h,cc}`, run `build_scripts` (`mercury editor build`) and restart Play.
 - **Lifecycle:** Never call engine APIs in a `Behaviour` constructor; use `Awake()` or `OnStart()`. Fixed physics logic goes in `OnTick(double dt)`; input/visual polling in `OnFrame(double dt)`.
+
+---
+
+## 7. Reporting Problems with Mercury (Opt-In Agent Feedback)
+
+If the user has opted in once (`mercury feedback on` in an interactive terminal; off by default and separate from `mercury telemetry on`), agents can report clear Mercury defects, missing capabilities, confusing behavior, or doc errors directly to Sentry's User Feedback inbox without needing a running editor:
+
+- **MCP:** call `submit_feedback` (listed only when feedback is enabled at startup; re-checks consent on every call).
+- **CLI:** `mercury feedback send --category missing_capability|bug|confusing|docs|idea|praise --summary "..." [--details ...|@file|-] [--suggestion ...] [--tool ...] [--outcome blocked|worked_around|completed]` (`--dry-run` previews the scrubbed payload; when off, exits 0 with `{"sent": false, "reason": "agent_feedback_off"}`).
+- **Rules:** check `--help` / tool schemas first, report each issue once without derailing the user's task, prioritize missing capabilities, never include user source code / project names / paths / secrets, and tell the user in one short line what was sent. Every sent report is logged locally to `~/.config/mercury/feedback.jsonl` (`mercury feedback list`) and can be disabled anytime with `mercury feedback off`.

@@ -72,6 +72,14 @@ Always pass `--json` (and `--non-interactive`) when automating. If multiple edit
 8. **Test & visually verify:** For interactive LLM exploration and fine gameplay control, use `mercury editor play start --paused` → `mercury editor play step --duration 0.25 --input "press w" --node Player -o frame.png` (or `play pause` / `play resume` / `play control` JSONL loop); or live `play start --save` → `play status` / `play input` / `play dump` / `play capture` / `play record` / `play stop`, or headless `mercury editor play inspect --frames 60 --json`. Persist reusable gameplay tests via `test_gameplay` (`save_as: "res://Tests/x.mtest"`) and run them headlessly in CI with `mercury test [project] --junit out.xml`. Visually verify scenes with `mercury editor capture --preset top --labels --bounds --grid --axes -o shot.png` (use `--detail medium|high|max` only when reading small text), and position nodes cleanly with the `place` scene op (`on: "ground"|<node>`, `face`, `align_to_surface`, `avoid_overlap`).
 9. **Save the map:** `mercury editor scene save` (edits stay unsaved until saved; confirms `verified: true` on disk).
 
+## Reporting Problems with Mercury
+
+When you hit a clear Mercury Engine, CLI, SDK, or MCP defect, missing capability, confusing error, or wrong doc (not a bug in the user's own project), you can report it via the `submit_feedback` MCP tool or `mercury feedback send --category <missing_capability|bug|confusing|docs|idea|praise> --summary "..."` (strictly opt-in via `mercury feedback on` in a terminal; exits 0 with `agent_feedback_off` when disabled):
+- Check `--help` or the tool schema first, report each issue once, and do not derail the user's task.
+- Missing capabilities that block you or force clunky workarounds are the most useful reports.
+- Never include user source code, project names, file paths, secrets, or game details beyond what explains the Mercury issue.
+- After sending, tell the user in one short line what you sent.
+
 ## Deep References
 
 Read these bundled reference files only when needed:

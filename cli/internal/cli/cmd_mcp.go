@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"git.smadhur.dev/mercury/cli/internal/mcpserver"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"git.smadhur.dev/mercury/cli/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -126,6 +127,9 @@ Existing servers and settings in the config file are preserved. An existing
 				return nil
 			}
 			fmt.Fprintf(app.Stdout, "Configured %s MCP entry in %s\n", res.Client, res.ConfigPath)
+			if !telemetry.AgentFeedbackAllowed("") {
+				fmt.Fprintln(app.Stdout, "Tip: run `mercury feedback on` if you want agents to report Mercury bugs or missing capabilities automatically.")
+			}
 			return nil
 		},
 	}

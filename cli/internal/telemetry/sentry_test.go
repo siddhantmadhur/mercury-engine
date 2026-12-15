@@ -294,7 +294,7 @@ func TestRecoverCapturesPanic(t *testing.T) {
 func TestPromptConsentPreservesBufferedStdin(t *testing.T) {
 	defer Shutdown()
 	cfgDir := t.TempDir()
-	r := strings.NewReader("y\nsecond-line\nthird-line\n")
+	r := strings.NewReader("y\nn\nsecond-line\nthird-line\n")
 	var stderr bytes.Buffer
 
 	st := PromptConsent(cfgDir, r, &stderr)
@@ -587,5 +587,95 @@ func TestIsTerminalWriterRejectsDevNullAndBuffers(t *testing.T) {
 	defer devNull.Close()
 	if isTerminalWriter(devNull) {
 		t.Fatalf("expected %s not to be treated as terminal", os.DevNull)
+	}
+}
+
+func TestAgentFeedbackConsentRulesAndFreshRead(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+
+	if CurrentPrivacyPolicyVersion < 3 {
+		t.Fatalf("expected CurrentPrivacyPolicyVersion >= 3, got %d", CurrentPrivacyPolicyVersion)
+	}
+
+	cfgDir := t.TempDir()
+
+	// Default: off.
+	if AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("expected AgentFeedbackAllowed=false by default")
+	}
+
+	// MERCURY_TELEMETRY=1 and MERCURY_ENABLE_SENTRY=1 must NOT enable agent feedback.
+	t.Setenv("MERCURY_TELEMETRY", "1")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "1")
+	if AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("env telemetry opt-in must not enable agent feedback")
+	}
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+
+	// PromptConsent "Y=all" + Enter defaults agent feedback to No.
+	var stderr bytes.Buffer
+	st := PromptConsent(cfgDir, strings.NewReader("y\n\n"), &stderr)
+	if !st.Enabled || st.AgentFeedback {
+		t.Fatalf("expected Y=all + Enter to enable telemetry but leave agent_feedback=false, got %+v", st)
+	}
+	if !strings.Contains(stderr.String(), "Let AI agents send feedback about Mercury?") {
+		t.Fatalf("expected agent feedback question in prompt, got: %q", stderr.String())
+	}
+	if AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("expected AgentFeedbackAllowed=false after Y=all + Enter")
+	}
+
+	// Outdated policy version blocks agent feedback even if agent_feedback=true on disk.
+	old := ConsentState{
+		Prompted:      true,
+		PolicyVersion: CurrentPrivacyPolicyVersion - 1,
+		AgentFeedback: true,
+	}
+	if err := SaveConsent(cfgDir, old); err != nil {
+		t.Fatal(err)
+	}
+	if AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("outdated policy version must block agent feedback")
+	}
+
+	// Current policy version + agent_feedback=true allows it.
+	cur := ConsentState{
+		Prompted:      true,
+		PolicyVersion: CurrentPrivacyPolicyVersion,
+		AgentFeedback: true,
+	}
+	if err := SaveConsent(cfgDir, cur); err != nil {
+		t.Fatal(err)
+	}
+	if !AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("expected AgentFeedbackAllowed=true when opted in at current policy version")
+	}
+
+	// Prime cache via LoadConsent, then modify disk directly (simulating another CLI
+	// process running `mercury feedback off`). AgentFeedbackAllowed must notice immediately.
+	if _, err := LoadConsent(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	offBytes := []byte(`{"prompted":true,"enabled":false,"policy_version":3,"agent_feedback":false}`)
+	if err := os.WriteFile(ConsentPath(cfgDir), offBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("AgentFeedbackAllowed must bypass consentCache and notice disk opt-out")
+	}
+
+	// Restore on, then verify DO_NOT_TRACK=1 blocks it.
+	if err := SaveConsent(cfgDir, cur); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DO_NOT_TRACK", "1")
+	if AgentFeedbackAllowed(cfgDir) {
+		t.Fatal("DO_NOT_TRACK=1 must block agent feedback")
 	}
 }

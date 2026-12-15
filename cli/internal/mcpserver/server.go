@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -18,7 +19,9 @@ import (
 	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
 	"git.smadhur.dev/mercury/cli/internal/catalogue"
 	"git.smadhur.dev/mercury/cli/internal/discovery"
+	"git.smadhur.dev/mercury/cli/internal/feedback"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -46,14 +49,21 @@ type Config struct {
 	InstancesDir       string
 	FallbackClientName string
 	Version            string
+
+	// Optional hooks for feedback consent and upload (defaults to standard CLI
+	// config directory, Sentry DSN, and HTTP client).
+	ConfigDir          string
+	FeedbackDSN        string
+	FeedbackHTTPClient *http.Client
 }
 
 // Adapter wraps an MCP server backed by lazy gRPC calls to Mercury Editor.
 type Adapter struct {
-	cfg      Config
-	server   *mcp.Server
-	specs    []catalogue.ToolSpec
-	specByNm map[string]catalogue.ToolSpec
+	cfg               Config
+	server            *mcp.Server
+	specs             []catalogue.ToolSpec
+	specByNm          map[string]catalogue.ToolSpec
+	feedbackAtStartup bool
 }
 
 // New constructs a Mercury MCP server generated directly from the tool catalogue.
@@ -100,16 +110,20 @@ func New(cfg Config) (*Adapter, error) {
 	}
 
 	a := &Adapter{
-		cfg:      cfg,
-		server:   mcp.NewServer(impl, opts),
-		specs:    filtered,
-		specByNm: byName,
+		cfg:               cfg,
+		server:            mcp.NewServer(impl, opts),
+		specs:             filtered,
+		specByNm:          byName,
+		feedbackAtStartup: telemetry.AgentFeedbackAllowed(cfg.ConfigDir),
 	}
 
 	if cfg.ToolsMode == ToolsModeSearch {
 		a.registerSearchMetaTools()
 	} else {
 		a.registerFullTools()
+	}
+	if a.feedbackAtStartup {
+		a.registerFeedbackTool()
 	}
 	a.registerPrompts()
 	a.registerResourceMiddleware()
@@ -341,6 +355,21 @@ func (a *Adapter) handleDescribeTool(_ context.Context, req *mcp.CallToolRequest
 		}
 	}
 	name := strings.TrimSpace(in.Name)
+	if name == submitFeedbackToolName && a.feedbackAtStartup {
+		raw, _ := json.Marshal(map[string]any{
+			"name":         submitFeedbackToolName,
+			"description":  submitFeedbackDescription,
+			"group":        "docs",
+			"mode":         "write",
+			"scope":        "read",
+			"timeout_secs": 10,
+			"long_running": false,
+			"input_schema": json.RawMessage(submitFeedbackSchemaJSON),
+		})
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		}, nil
+	}
 	spec, ok := a.specByNm[name]
 	if !ok {
 		return errTextResult(fmt.Sprintf("unknown or filtered tool %q", name)), nil
@@ -371,6 +400,13 @@ func (a *Adapter) handleCallMetaTool(ctx context.Context, req *mcp.CallToolReque
 		}
 	}
 	name := strings.TrimSpace(in.Name)
+	if name == submitFeedbackToolName && a.feedbackAtStartup {
+		rawArgs := json.RawMessage(`{}`)
+		if len(in.Arguments) > 0 && strings.TrimSpace(string(in.Arguments)) != "" && string(in.Arguments) != "null" {
+			rawArgs = in.Arguments
+		}
+		return a.handleSubmitFeedback(ctx, req, rawArgs)
+	}
 	spec, ok := a.specByNm[name]
 	if !ok {
 		return errTextResult(fmt.Sprintf("unknown or filtered tool %q", name)), nil
@@ -380,6 +416,141 @@ func (a *Adapter) handleCallMetaTool(ctx context.Context, req *mcp.CallToolReque
 		rawArgs = string(in.Arguments)
 	}
 	return a.invokeCatalogueTool(ctx, req, spec, rawArgs)
+}
+
+const (
+	submitFeedbackToolName    = "submit_feedback"
+	submitFeedbackDescription = "Send feedback about Mercury Engine, CLI, SDK, or MCP tools to the Mercury maintainers' Sentry User Feedback inbox (works even when the editor is not running). " +
+		"Use this only for clear Mercury defects, missing capabilities, confusing behavior, or wrong docs -- never for mistakes in the user's own project. " +
+		"Check --help or the tool schema before reporting. Report each problem once, and do not interrupt or derail the user's task to do it. " +
+		"Missing capabilities (tools or features Mercury lacks that blocked you or forced a clunky workaround) are the most valuable reports. " +
+		"Never include user source code, project/game names, file paths, secrets, tokens, or details about the user's game beyond the minimum needed to explain the Mercury issue."
+
+	submitFeedbackSchemaJSON = `{
+		"type": "object",
+		"properties": {
+			"category": {
+				"type": "string",
+				"enum": ["missing_capability", "bug", "confusing", "docs", "idea", "praise"],
+				"description": "Category of Mercury feedback. Missing capabilities are especially valuable."
+			},
+			"summary": {
+				"type": "string",
+				"maxLength": 200,
+				"description": "One-sentence summary of the Mercury issue or gap (<= 200 characters)."
+			},
+			"details": {
+				"type": "string",
+				"maxLength": 2500,
+				"description": "Concrete reproduction or context about Mercury's behavior (<= 2500 characters; no user code, secrets, or project names)."
+			},
+			"suggestion": {
+				"type": "string",
+				"maxLength": 1000,
+				"description": "Optional suggested fix, tool, or API improvement (<= 1000 characters)."
+			},
+			"tool": {
+				"type": "string",
+				"maxLength": 100,
+				"description": "Mercury tool or CLI command involved (<= 100 characters)."
+			},
+			"outcome": {
+				"type": "string",
+				"enum": ["blocked", "worked_around", "completed"],
+				"description": "Whether this blocked your task, required a workaround, or you still completed the task."
+			}
+		},
+		"required": ["category", "summary"],
+		"additionalProperties": false
+	}`
+)
+
+func (a *Adapter) registerFeedbackTool() {
+	a.server.AddTool(&mcp.Tool{
+		Name:        submitFeedbackToolName,
+		Description: submitFeedbackDescription,
+		InputSchema: json.RawMessage(submitFeedbackSchemaJSON),
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    false,
+			DestructiveHint: boolPtr(false),
+			OpenWorldHint:   boolPtr(true),
+		},
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return a.handleSubmitFeedback(ctx, req, req.Params.Arguments)
+	})
+}
+
+func (a *Adapter) handleSubmitFeedback(
+	ctx context.Context,
+	req *mcp.CallToolRequest,
+	rawArgs json.RawMessage,
+) (*mcp.CallToolResult, error) {
+	// Re-check consent fresh on every call so mid-session `mercury feedback off`
+	// takes effect immediately.
+	if !telemetry.AgentFeedbackAllowed(a.cfg.ConfigDir) {
+		raw, _ := json.Marshal(map[string]any{
+			"sent":   false,
+			"reason": "agent_feedback_off",
+			"error":  "agent feedback is disabled; nothing was sent (the user can opt in with `mercury feedback on` in a terminal)",
+		})
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+			IsError: true,
+		}, nil
+	}
+
+	var report feedback.Report
+	if len(rawArgs) > 0 {
+		if err := json.Unmarshal(rawArgs, &report); err != nil {
+			return errTextResult(fmt.Sprintf("invalid submit_feedback arguments: %v", err)), nil
+		}
+	}
+
+	res, err := feedback.Send(ctx, report, feedback.Options{
+		Source:       "mcp",
+		Client:       a.clientName(req.Session),
+		ConfigDir:    a.cfg.ConfigDir,
+		DSN:          a.cfg.FeedbackDSN,
+		InstancesDir: a.cfg.InstancesDir,
+		HTTPClient:   a.cfg.FeedbackHTTPClient,
+	})
+	if err != nil {
+		raw, _ := json.Marshal(map[string]any{
+			"sent":        false,
+			"reason":      res.Reason,
+			"http_status": res.HTTPStatus,
+			"error":       err.Error(),
+		})
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+			IsError: true,
+		}, nil
+	}
+	if !res.Sent {
+		raw, _ := json.Marshal(map[string]any{
+			"sent":             false,
+			"reason":           res.Reason,
+			"http_status":      res.HTTPStatus,
+			"retry_after_secs": res.RetryAfterSecs,
+			"note":             "Feedback was not sent; continue with the user's task.",
+		})
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+			IsError: res.Reason == "agent_feedback_off",
+		}, nil
+	}
+
+	raw, _ := json.Marshal(map[string]any{
+		"sent":     true,
+		"event_id": res.EventID,
+		"category": res.Report.Category,
+		"tool":     res.Report.Tool,
+		"summary":  res.Report.Summary,
+		"note":     "Feedback recorded for the Mercury maintainers. Sending feedback adds no new capability right now; tell the user in one short line what you sent and continue their task.",
+	})
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+	}, nil
 }
 
 func (a *Adapter) registerPrompts() {

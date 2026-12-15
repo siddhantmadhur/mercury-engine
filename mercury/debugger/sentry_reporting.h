@@ -29,7 +29,7 @@ namespace Mercury::Sentry {
 // Current Privacy Policy version (matches PRIVACY.md). Increment whenever
 // PRIVACY.md materially changes what telemetry is collected so users are
 // prompted once to review and re-agree to the updated policy.
-inline constexpr int kCurrentPrivacyPolicyVersion = 2;
+inline constexpr int kCurrentPrivacyPolicyVersion = 3;
 
 // Public URL to Mercury's Privacy Policy document.
 inline constexpr std::string_view kPrivacyPolicyUrl =
