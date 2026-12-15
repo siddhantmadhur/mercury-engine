@@ -11,4 +11,5 @@ pub mod input_actions_window;
 pub mod launcher;
 pub mod menu_bar;
 pub mod profiler_window;
+pub mod review_card;
 pub mod ui_builder_window;

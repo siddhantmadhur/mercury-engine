@@ -31,6 +31,7 @@ use crate::windows::input_actions_window::{open_or_focus_input_actions, toggle_i
 use crate::windows::launcher::{LauncherTab, open_launcher_window_on};
 use crate::windows::menu_bar::{AppMenuButton, AppMenuMode};
 use crate::windows::profiler_window::toggle_profiler;
+use crate::windows::review_card::ReviewCardOverlay;
 use crate::windows::ui_builder_window::{open_or_focus_ui_builder, toggle_ui_builder};
 use crate::OpenCommandPalette;
 use gpui::{
@@ -138,6 +139,7 @@ pub struct EditorWindowView {
     store: Entity<EditorStore>,
     app_menu: Entity<AppMenuButton>,
     palette: Entity<CommandPalette>,
+    review_card: Entity<ReviewCardOverlay>,
     dock_area: Entity<DockArea>,
     hierarchy: Entity<HierarchyPanel>,
     vcs: Entity<VcsPanel>,
@@ -245,11 +247,13 @@ impl EditorWindowView {
 
         let app_menu = AppMenuButton::new(AppMenuMode::Editor, store.clone(), cx);
         let palette = cx.new(|cx| CommandPalette::new(PaletteMode::Editor, store.clone(), window, cx));
+        let review_card = cx.new(|cx| ReviewCardOverlay::new(store.clone(), window, cx));
 
         Self {
             store,
             app_menu,
             palette,
+            review_card,
             dock_area,
             hierarchy,
             vcs,
@@ -773,6 +777,7 @@ impl Render for EditorWindowView {
                     ),
             )
             .child(self.palette.clone())
+            .child(self.review_card.clone())
     }
 }
 

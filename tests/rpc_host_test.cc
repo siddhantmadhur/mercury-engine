@@ -346,6 +346,7 @@ TEST(RpcHostTest, E2eMercuryCliAgainstLiveEditor) {
   test.scene.Settings().rpc_enabled = true;
   test.scene.Settings().rpc_ephemeral = true;
   test.scene.Settings().rpc_allow_edits = true;
+  test.scene.Settings().rpc_require_client_approval = false;
   test.scene.Rpc().ApplySettings();
   ASSERT_TRUE(test.scene.Rpc().Running());
 
@@ -539,6 +540,7 @@ TEST(RpcHostTest, ActivityJournalUndoTaggingAndRevertAgentSession) {
   test.scene.Settings().rpc_enabled = true;
   test.scene.Settings().rpc_ephemeral = true;
   test.scene.Settings().rpc_allow_edits = true;
+  test.scene.Settings().rpc_require_client_approval = false;
   test.scene.Rpc().ApplySettings();
   ASSERT_TRUE(test.scene.Rpc().Running());
 
@@ -619,6 +621,216 @@ TEST(RpcHostTest, ActivityJournalUndoTaggingAndRevertAgentSession) {
   EXPECT_EQ(reverted.client, "test-agent");
   EXPECT_EQ(test.scene.UndoDepth(), 0u);
   EXPECT_EQ(test.scene.GetMap().GetRoot()->children.size(), initial_children);
+
+  test.scene.Rpc().Stop();
+}
+
+TEST(RpcHostTest, ClientApprovalPromptTimeoutAndScopes) {
+  const Mercury::test::ScopedTempDir config("rpc_cli_consent");
+  const Mercury::test::ScopedTempDir proj_dir("rpc_cli_consent_proj");
+  TestScene test(config.Path());
+  UiQueue ui;
+
+  std::string err;
+  const fs::path mproj =
+      Templates::CreateProject(proj_dir.Path(), "ConsentGame", false, &err);
+  ASSERT_FALSE(mproj.empty()) << err;
+  ASSERT_TRUE(test.scene.OpenProject(mproj));
+
+  test.scene.Settings().rpc_enabled = true;
+  test.scene.Settings().rpc_ephemeral = true;
+  test.scene.Settings().rpc_allow_edits = true;
+  test.scene.Settings().rpc_require_client_approval = true;
+  test.scene.Settings().rpc_approval_timeout_secs = 1;
+  test.scene.Rpc().ApplySettings();
+  ASSERT_TRUE(test.scene.Rpc().Running());
+
+  // 1. Unknown client parks in pending approvals and times out cleanly.
+  {
+    os::Process proc;
+    ASSERT_TRUE(
+        proc.Start({MERCURY_CLI_PATH, "editor", "state", "--json"}, {}, &err,
+                   {"XDG_CONFIG_HOME=" + config.Path().string(),
+                    "MERCURY_CLIENT=test-agent", "MERCURY_DISABLE_SENTRY=1"}))
+        << err;
+    std::string combined;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+      ui.PumpOnce();
+      test.scene.Consent().Tick();
+      for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_FALSE(proc.IsRunning());
+    for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+    EXPECT_NE(proc.GetExitCode(), std::optional<int>(0));
+    EXPECT_NE(combined.find("waiting for the user to approve test-agent"),
+              std::string::npos)
+        << combined;
+    ASSERT_EQ(test.scene.Consent().PendingApprovals().size(), 1u);
+    EXPECT_EQ(test.scene.Consent().PendingApprovals()[0].client, "test-agent");
+  }
+
+  // 2. Approve test-agent as Read-only while a call is parked.
+  test.scene.Settings().rpc_approval_timeout_secs = 30;
+  {
+    os::Process proc;
+    ASSERT_TRUE(
+        proc.Start({MERCURY_CLI_PATH, "editor", "state", "--json"}, {}, &err,
+                   {"XDG_CONFIG_HOME=" + config.Path().string(),
+                    "MERCURY_CLIENT=test-agent", "MERCURY_DISABLE_SENTRY=1"}))
+        << err;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool resolved = false;
+    std::string combined;
+    while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+      ui.PumpOnce();
+      if (!resolved && !test.scene.Consent().PendingApprovals().empty() &&
+          test.scene.Consent().PendingApprovals()[0].waiting_calls > 0) {
+        test.scene.Settings().SetRpcClientGrant(
+            test.scene.GetProject()->GetRoot(), "test-agent",
+            RpcClientScope::kReadOnly);
+        ASSERT_TRUE(test.scene.Settings().Save());
+        test.scene.Consent().ResolveApproval("test-agent",
+                                             RpcClientScope::kReadOnly);
+        resolved = true;
+      }
+      for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(resolved);
+    ASSERT_FALSE(proc.IsRunning());
+    EXPECT_EQ(proc.GetExitCode(), std::optional<int>(0)) << combined;
+  }
+
+  // Read-only scope blocks apply_scene_operations with a clear error.
+  auto blocked_scene = RunCliPumpingUi(
+      {"editor", "--client", "test-agent", "call", "apply_scene_operations",
+       R"({"operations":[{"op":"create","name":"Blocked"}]})", "--json"},
+      config.Path(), ui);
+  EXPECT_NE(blocked_scene.exit_code, 0);
+  EXPECT_NE(blocked_scene.output.find("Read-only scope"), std::string::npos)
+      << blocked_scene.output;
+
+  // Assets & scripts scope allows asset tools but blocks
+  // apply_scene_operations.
+  test.scene.Settings().SetRpcClientGrant(test.scene.GetProject()->GetRoot(),
+                                          "test-agent",
+                                          RpcClientScope::kAssetsAndScripts);
+  auto blocked_full = RunCliPumpingUi(
+      {"editor", "--client", "test-agent", "call", "apply_scene_operations",
+       R"({"operations":[{"op":"create","name":"StillBlocked"}]})", "--json"},
+      config.Path(), ui);
+  EXPECT_NE(blocked_full.exit_code, 0);
+  EXPECT_NE(blocked_full.output.find("Assets & scripts scope"),
+            std::string::npos)
+      << blocked_full.output;
+
+  // Full scope allows apply_scene_operations, and grants persist across reload.
+  test.scene.Settings().SetRpcClientGrant(test.scene.GetProject()->GetRoot(),
+                                          "test-agent", RpcClientScope::kFull);
+  ASSERT_TRUE(test.scene.Settings().Save());
+  EditorSettings reloaded;
+  reloaded.Load();
+  auto persisted = reloaded.FindRpcClientGrant(
+      test.scene.GetProject()->GetRoot(), "test-agent");
+  ASSERT_TRUE(persisted.has_value());
+  EXPECT_EQ(persisted->scope, RpcClientScope::kFull);
+
+  auto ok_scene = RunCliPumpingUi(
+      {"editor", "--client", "test-agent", "call", "apply_scene_operations",
+       R"({"operations":[{"op":"create","name":"AllowedNode"}]})", "--json"},
+      config.Path(), ui);
+  EXPECT_EQ(ok_scene.exit_code, 0) << ok_scene.output;
+
+  test.scene.Rpc().Stop();
+}
+
+TEST(RpcHostTest, PlanReviewModeRejectAndAcceptSceneAndAssetEdits) {
+  const Mercury::test::ScopedTempDir config("rpc_cli_review");
+  const Mercury::test::ScopedTempDir proj_dir("rpc_cli_review_proj");
+  TestScene test(config.Path());
+  UiQueue ui;
+
+  std::string err;
+  const fs::path mproj =
+      Templates::CreateProject(proj_dir.Path(), "ReviewGame", false, &err);
+  ASSERT_FALSE(mproj.empty()) << err;
+  ASSERT_TRUE(test.scene.OpenProject(mproj));
+
+  test.scene.Settings().rpc_enabled = true;
+  test.scene.Settings().rpc_ephemeral = true;
+  test.scene.Settings().rpc_allow_edits = true;
+  test.scene.Settings().rpc_require_client_approval = true;
+  test.scene.Settings().rpc_review_edits = true;
+  test.scene.Settings().SetRpcClientGrant(test.scene.GetProject()->GetRoot(),
+                                          "review-agent",
+                                          RpcClientScope::kFull);
+  test.scene.Rpc().ApplySettings();
+  ASSERT_TRUE(test.scene.Rpc().Running());
+
+  const size_t initial_children =
+      test.scene.GetMap().GetRoot()->children.size();
+  const std::string op =
+      R"({"operations":[{"op":"create","name":"ReviewedBox"}]})";
+
+  auto run_and_decide = [&](const std::vector<std::string>& cli_args,
+                            bool accept,
+                            const std::string& note) -> CliRunResult {
+    os::Process proc;
+    std::string start_err;
+    std::vector<std::string> full = {MERCURY_CLI_PATH};
+    full.insert(full.end(), cli_args.begin(), cli_args.end());
+    EXPECT_TRUE(proc.Start(full, {}, &start_err,
+                           {"XDG_CONFIG_HOME=" + config.Path().string(),
+                            "MERCURY_DISABLE_SENTRY=1"}))
+        << start_err;
+    std::string combined;
+    bool decided = false;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (proc.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+      ui.PumpOnce();
+      test.scene.Consent().Tick();
+      if (!decided) {
+        auto pending = test.scene.Consent().PendingReviews();
+        if (!pending.empty()) {
+          EXPECT_FALSE(pending[0].diff_json.empty());
+          test.scene.Consent().ResolveReview(pending[0].id, accept, note);
+          decided = true;
+        }
+      }
+      for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(decided);
+    for (const std::string& line : proc.TakeOutput()) combined += line + "\n";
+    return {proc.GetExitCode().value_or(-1), combined};
+  };
+
+  // 1. Reject leaves the map untouched and returns rejected:true + note.
+  auto rejected = run_and_decide({"editor", "--client", "review-agent", "call",
+                                  "apply_scene_operations", op, "--json"},
+                                 /*accept=*/false, "rename to Crate");
+  ASSERT_EQ(rejected.exit_code, 0) << rejected.output;
+  auto rej_json = nlohmann::json::parse(rejected.output);
+  EXPECT_EQ(rej_json["rejected"], true);
+  EXPECT_EQ(rej_json["note"], "rename to Crate");
+  EXPECT_EQ(test.scene.GetMap().GetRoot()->children.size(), initial_children);
+
+  // 2. Accept applies the edit and returns the A1 post-state (nodes).
+  auto accepted = run_and_decide({"editor", "--client", "review-agent", "call",
+                                  "apply_scene_operations", op, "--json"},
+                                 /*accept=*/true, "");
+  ASSERT_EQ(accepted.exit_code, 0) << accepted.output;
+  auto acc_json = nlohmann::json::parse(accepted.output);
+  ASSERT_TRUE(acc_json.contains("nodes"));
+  EXPECT_EQ(acc_json["nodes"].size(), 1u);
+  EXPECT_EQ(acc_json["nodes"][0]["name"], "ReviewedBox");
+  EXPECT_EQ(test.scene.GetMap().GetRoot()->children.size(),
+            initial_children + 1);
 
   test.scene.Rpc().Stop();
 }

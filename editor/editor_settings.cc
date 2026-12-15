@@ -150,6 +150,13 @@ void EditorSettings::Load() {
         editor->properties.GetInt("rpc_port", 49152), 0, 65535));
     rpc_ephemeral = editor->properties.GetBool("rpc_ephemeral", true);
     rpc_allow_edits = editor->properties.GetBool("rpc_allow_edits", true);
+    rpc_require_client_approval =
+        editor->properties.GetBool("rpc_require_client_approval", true);
+    rpc_approval_timeout_secs = static_cast<int>(std::clamp<int64_t>(
+        editor->properties.GetInt("rpc_approval_timeout_secs", 30), 1, 600));
+    rpc_review_edits = editor->properties.GetBool("rpc_review_edits", false);
+    rpc_review_timeout_secs = static_cast<int>(std::clamp<int64_t>(
+        editor->properties.GetInt("rpc_review_timeout_secs", 600), 5, 3600));
     error_reporting_enabled =
         editor->properties.GetBool("error_reporting_enabled", false);
     error_reporting_prompted =
@@ -253,6 +260,20 @@ void EditorSettings::Load() {
     update_check_interval_hours = static_cast<int>(std::clamp<int64_t>(
         updates->properties.GetInt("interval_hours", 4), 1, 168));
   }
+  rpc_client_grants.clear();
+  for (const auto& sec : document.sections) {
+    if (sec.tag != "rpc_client_grant") continue;
+    RpcClientGrant g;
+    g.project_root = sec.properties.GetString("project");
+    g.client = sec.properties.GetString("client");
+    g.scope = RpcClientScopeFromName(sec.properties.GetString("scope", "read"));
+    if (sec.properties.Get("review_edits") != nullptr) {
+      g.review_edits = sec.properties.GetBool("review_edits", false);
+    }
+    if (!g.client.empty()) {
+      rpc_client_grants.push_back(std::move(g));
+    }
+  }
   if (auto trust = document.Find("trust")) {
     auto read_list = [&](const char* key, std::vector<std::string>& out) {
       const mtext::Variant* list = trust->properties.Get(key);
@@ -350,6 +371,13 @@ bool EditorSettings::Save() const {
   editor.Set("rpc_port", static_cast<int64_t>(rpc_port));
   editor.Set("rpc_ephemeral", rpc_ephemeral);
   editor.Set("rpc_allow_edits", rpc_allow_edits);
+  editor.Set("rpc_require_client_approval", rpc_require_client_approval);
+  editor.Set(
+      "rpc_approval_timeout_secs",
+      static_cast<int64_t>(std::clamp(rpc_approval_timeout_secs, 1, 600)));
+  editor.Set("rpc_review_edits", rpc_review_edits);
+  editor.Set("rpc_review_timeout_secs", static_cast<int64_t>(std::clamp(
+                                            rpc_review_timeout_secs, 5, 3600)));
   editor.Set("telemetry_crash_reports", telemetry_crash_reports);
   editor.Set("telemetry_session_health", telemetry_session_health);
   editor.Set("telemetry_performance_traces", telemetry_performance_traces);
@@ -424,6 +452,16 @@ bool EditorSettings::Save() const {
                                                 : std::string("stable"));
   updates.Set("interval_hours", static_cast<int64_t>(std::clamp(
                                     update_check_interval_hours, 1, 168)));
+  for (const auto& grant : rpc_client_grants) {
+    if (grant.client.empty()) continue;
+    auto& sec = document.Add("rpc_client_grant").properties;
+    sec.Set("project", grant.project_root);
+    sec.Set("client", grant.client);
+    sec.Set("scope", RpcClientScopeName(grant.scope));
+    if (grant.review_edits.has_value()) {
+      sec.Set("review_edits", *grant.review_edits);
+    }
+  }
   if (!mtext::SaveFile(cfg_path, document)) return false;
   trusted_projects = std::move(save_trusted);
   distrusted_projects = std::move(save_distrusted);
@@ -522,6 +560,92 @@ void EditorSettings::ClearLayoutMigrationDismissal(const fs::path& root) {
     const size_t sep = entry.find('|');
     return sep != std::string::npos && entry.substr(sep + 1) == path;
   });
+}
+
+std::string RpcClientScopeName(RpcClientScope scope) {
+  switch (scope) {
+    case RpcClientScope::kDeny:
+      return "deny";
+    case RpcClientScope::kReadOnly:
+      return "read";
+    case RpcClientScope::kAssetsAndScripts:
+      return "assets";
+    case RpcClientScope::kFull:
+      return "full";
+  }
+  return "read";
+}
+
+RpcClientScope RpcClientScopeFromName(std::string_view name) {
+  if (name == "deny") return RpcClientScope::kDeny;
+  if (name == "assets") return RpcClientScope::kAssetsAndScripts;
+  if (name == "full") return RpcClientScope::kFull;
+  return RpcClientScope::kReadOnly;
+}
+
+namespace {
+
+std::string GrantProjectKey(const fs::path& project_root) {
+  if (project_root.empty()) return "*";
+  return EditorSettings::CanonicalProjectPath(project_root);
+}
+
+}  // namespace
+
+std::optional<RpcClientGrant> EditorSettings::FindRpcClientGrant(
+    const fs::path& project_root, std::string_view client) const {
+  const std::string key = GrantProjectKey(project_root);
+  for (const auto& g : rpc_client_grants) {
+    if (g.project_root == key && g.client == client) return g;
+  }
+  return std::nullopt;
+}
+
+void EditorSettings::SetRpcClientGrant(const fs::path& project_root,
+                                       std::string client, RpcClientScope scope,
+                                       std::optional<bool> review_edits) {
+  if (client.empty()) return;
+  const std::string key = GrantProjectKey(project_root);
+  for (auto& g : rpc_client_grants) {
+    if (g.project_root == key && g.client == client) {
+      g.scope = scope;
+      if (review_edits.has_value()) g.review_edits = review_edits;
+      return;
+    }
+  }
+  RpcClientGrant g;
+  g.project_root = key;
+  g.client = std::move(client);
+  g.scope = scope;
+  g.review_edits = review_edits;
+  rpc_client_grants.push_back(std::move(g));
+}
+
+void EditorSettings::RemoveRpcClientGrant(const fs::path& project_root,
+                                          std::string_view client) {
+  const std::string key = GrantProjectKey(project_root);
+  std::erase_if(rpc_client_grants, [&](const RpcClientGrant& g) {
+    return g.project_root == key && g.client == client;
+  });
+}
+
+std::vector<RpcClientGrant> EditorSettings::ListRpcClientGrantsForProject(
+    const fs::path& project_root) const {
+  const std::string key = GrantProjectKey(project_root);
+  std::vector<RpcClientGrant> out;
+  for (const auto& g : rpc_client_grants) {
+    if (g.project_root == key) out.push_back(g);
+  }
+  return out;
+}
+
+bool EditorSettings::ShouldReviewAgentEdits(const fs::path& project_root,
+                                            std::string_view client) const {
+  if (auto g = FindRpcClientGrant(project_root, client);
+      g && g->review_edits.has_value()) {
+    return *g->review_edits;
+  }
+  return rpc_review_edits;
 }
 
 }  // namespace Mercury

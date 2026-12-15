@@ -67,6 +67,7 @@ typedef struct MeFastTickState {
   uint64_t vcs_rev;
   uint64_t activity_rev;
   uint64_t agent_edit_count;
+  uint64_t consent_rev;
   uint64_t scene_frame_id;
   uint64_t preview_frame_id;
   uint64_t ui_frame_id;
@@ -660,6 +661,20 @@ MERCURY_FFI_EXPORT char* me_create_checkpoint_json(MercuryEditorContext* ctx,
                                                    const char* label);
 MERCURY_FFI_EXPORT char* me_restore_checkpoint_json(MercuryEditorContext* ctx,
                                                     const char* ref);
+
+// --- Per-Client Consent & Edit Review (Phase B) -----------------------------
+
+MERCURY_FFI_EXPORT char* me_get_consent_json(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT int me_resolve_client_approval(MercuryEditorContext* ctx,
+                                                  const char* client,
+                                                  const char* scope);
+MERCURY_FFI_EXPORT int me_resolve_edit_review(MercuryEditorContext* ctx,
+                                              uint64_t review_id, int accepted,
+                                              const char* note);
+MERCURY_FFI_EXPORT void me_remove_client_grant(MercuryEditorContext* ctx,
+                                               const char* client);
+MERCURY_FFI_EXPORT void me_set_review_edits(MercuryEditorContext* ctx,
+                                            int enabled);
 
 #ifdef __cplusplus
 }  // extern "C"

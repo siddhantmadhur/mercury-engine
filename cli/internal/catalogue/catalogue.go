@@ -24,11 +24,21 @@ const (
 	ModeExec  Mode = "exec"
 )
 
+// Scope describes the minimum client grant scope required to invoke a tool.
+type Scope string
+
+const (
+	ScopeRead   Scope = "read"
+	ScopeAssets Scope = "assets"
+	ScopeFull   Scope = "full"
+)
+
 // ToolSpec describes one editor RPC tool.
 type ToolSpec struct {
 	Name            string
 	Description     string
 	Mode            Mode
+	Scope           Scope
 	TimeoutSecs     uint32
 	LongRunning     bool
 	InputSchemaJSON string
@@ -38,6 +48,19 @@ type ToolSpec struct {
 // read-only mode.
 func (s ToolSpec) IsReadOnly() bool {
 	return s.Mode == ModeRead
+}
+
+func scopeForTool(name string, mode Mode) Scope {
+	if mode == ModeRead {
+		return ScopeRead
+	}
+	switch name {
+	case "create_or_update_asset", "scaffold_script", "build_scripts",
+		"manage_input_actions", "manage_maps_and_settings":
+		return ScopeAssets
+	default:
+		return ScopeFull
+	}
 }
 
 func spec(name, description string, mode Mode, timeoutSecs uint32, schema map[string]any) ToolSpec {
@@ -52,6 +75,7 @@ func spec(name, description string, mode Mode, timeoutSecs uint32, schema map[st
 		Name:            name,
 		Description:     description,
 		Mode:            mode,
+		Scope:           scopeForTool(name, mode),
 		TimeoutSecs:     timeoutSecs,
 		LongRunning:     timeoutSecs > 60,
 		InputSchemaJSON: string(raw),

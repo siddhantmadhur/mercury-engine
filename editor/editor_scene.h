@@ -32,6 +32,7 @@
 #include "lore_vcs.h"
 #include "vcs_backend.h"
 #include "rpc/activity_journal.h"
+#include "rpc/consent_broker.h"
 #include "rpc/rpc_host.h"
 #include "overlay_canvas.h"
 #include "play_session.h"
@@ -362,6 +363,8 @@ class EditorScene : public MapScene {
   RpcHost& Rpc() { return rpc_; }
   rpc::ActivityJournal& Activity() { return activity_journal_; }
   const rpc::ActivityJournal& Activity() const { return activity_journal_; }
+  rpc::ConsentBroker& Consent() { return consent_broker_; }
+  const rpc::ConsentBroker& Consent() const { return consent_broker_; }
   // Expires when the editor starts shutting this scene down (the start of
   // OnDestroy, before the subsystems stop) or when the scene is destroyed.
   // Work that outlives one UI-thread callback (an async RPC tool, a timer)
@@ -548,6 +551,7 @@ class EditorScene : public MapScene {
   // valid.
   RpcHost rpc_{*this, console_};
   rpc::ActivityJournal activity_journal_;
+  rpc::ConsentBroker consent_broker_;
 
   Map map_;
   std::string map_path_;

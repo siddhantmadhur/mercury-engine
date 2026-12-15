@@ -73,7 +73,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -90,6 +92,26 @@ struct WindowGeometry {
   int height = 0;
   bool maximized = false;
 };
+
+// Local consent scope granted to an RPC client for a specific project.
+// Note: this is local user consent, not an OS security boundary (the loopback
+// bearer token file is readable by the same OS user).
+enum class RpcClientScope {
+  kDeny,
+  kReadOnly,
+  kAssetsAndScripts,
+  kFull,
+};
+
+struct RpcClientGrant {
+  std::string project_root;  // canonical project root, or "*" when no project
+  std::string client;
+  RpcClientScope scope = RpcClientScope::kReadOnly;
+  std::optional<bool> review_edits;  // overrides global rpc_review_edits
+};
+
+std::string RpcClientScopeName(RpcClientScope scope);
+RpcClientScope RpcClientScopeFromName(std::string_view name);
 
 struct EditorSettings {
   // Command used to open scripts. {file} and {project} are replaced with
@@ -165,6 +187,19 @@ struct EditorSettings {
   bool rpc_ephemeral = true;
   // Whether RPC tools may change the project, the map, or the editor.
   bool rpc_allow_edits = true;
+  // Require per-client approval on first connection per project (local
+  // consent). When false, unknown clients inherit Full scope.
+  bool rpc_require_client_approval = true;
+  // Seconds an unapproved RPC call waits before telling the agent to ask the
+  // user to approve it in Mercury Editor.
+  int rpc_approval_timeout_secs = 30;
+  // Global Plan/Review mode: when true, apply_scene_operations and
+  // create_or_update_asset show a before/after Review card before applying.
+  bool rpc_review_edits = false;
+  // Seconds a pending review waits before timing out (default 10 minutes).
+  int rpc_review_timeout_secs = 600;
+  // Per-project, per-client local consent grants.
+  std::vector<RpcClientGrant> rpc_client_grants;
   // Granular opt-in Sentry telemetry preferences for Mercury Editor. All four
   // start disabled (false) and remain paused until privacy_policy_version >=
   // Sentry::kCurrentPrivacyPolicyVersion.
@@ -215,6 +250,19 @@ struct EditorSettings {
   bool IsProjectTrusted(const std::filesystem::path& root) const;
   // Records (and replaces) the decision for a project.
   void SetProjectTrusted(const std::filesystem::path& root, bool trusted);
+
+  // Per-project RPC client grants and review settings.
+  std::optional<RpcClientGrant> FindRpcClientGrant(
+      const std::filesystem::path& project_root, std::string_view client) const;
+  void SetRpcClientGrant(const std::filesystem::path& project_root,
+                         std::string client, RpcClientScope scope,
+                         std::optional<bool> review_edits = std::nullopt);
+  void RemoveRpcClientGrant(const std::filesystem::path& project_root,
+                            std::string_view client);
+  std::vector<RpcClientGrant> ListRpcClientGrantsForProject(
+      const std::filesystem::path& project_root) const;
+  bool ShouldReviewAgentEdits(const std::filesystem::path& project_root,
+                              std::string_view client) const;
 
   // Per-project layout migration prompt dismissal ("Don't ask again").
   bool IsLayoutMigrationDismissed(const std::filesystem::path& root,

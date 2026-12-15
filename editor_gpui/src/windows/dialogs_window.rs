@@ -581,10 +581,31 @@ impl Render for PreferencesView {
                     .child(toggle_row(
                         "pref-rpc-edits",
                         "Allow Edits Over RPC",
-                        "When off, CLI tools are restricted to read-only inspection.",
+                        "Master switch. When off, CLI tools are restricted to read-only inspection.",
                         self.data.rpc_allow_edits,
                         cx.listener(|this, _, _, cx| {
                             this.data.rpc_allow_edits = !this.data.rpc_allow_edits;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_row(
+                        "pref-rpc-approval",
+                        "Require Per-Client Approval",
+                        "Prompt for Read only / Assets & scripts / Full / Deny the first time a client connects to a project (local consent, not an OS security boundary).",
+                        self.data.rpc_require_client_approval,
+                        cx.listener(|this, _, _, cx| {
+                            this.data.rpc_require_client_approval =
+                                !this.data.rpc_require_client_approval;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_row(
+                        "pref-rpc-review",
+                        "Review Agent Edits (Plan Mode)",
+                        "Show a before/after Review card before applying scene operations or writing .masset files.",
+                        self.data.rpc_review_edits,
+                        cx.listener(|this, _, _, cx| {
+                            this.data.rpc_review_edits = !this.data.rpc_review_edits;
                             cx.notify();
                         }),
                     ))

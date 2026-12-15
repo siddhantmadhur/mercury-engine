@@ -31,15 +31,27 @@ ToolResult ErrorResult(const std::string& message) {
 
 }  // namespace
 
+ToolScope ToolScopeFor(const std::string& name, ToolMode mode) {
+  if (mode == ToolMode::kRead) return ToolScope::kRead;
+  if (name == "create_or_update_asset" || name == "scaffold_script" ||
+      name == "build_scripts" || name == "manage_input_actions" ||
+      name == "manage_maps_and_settings") {
+    return ToolScope::kAssets;
+  }
+  return ToolScope::kFull;
+}
+
 void ToolRegistry::Register(std::string name, ToolMode mode,
                             ToolHandler handler) {
-  ToolEntry entry{std::move(name), mode, std::move(handler), {}};
+  const ToolScope scope = ToolScopeFor(name, mode);
+  ToolEntry entry{std::move(name), mode, scope, std::move(handler), {}};
   tools_.insert_or_assign(entry.name, std::move(entry));
 }
 
 void ToolRegistry::RegisterAsync(std::string name, ToolMode mode,
                                  AsyncToolHandler handler) {
-  ToolEntry entry{std::move(name), mode, {}, std::move(handler)};
+  const ToolScope scope = ToolScopeFor(name, mode);
+  ToolEntry entry{std::move(name), mode, scope, {}, std::move(handler)};
   tools_.insert_or_assign(entry.name, std::move(entry));
 }
 
@@ -55,13 +67,39 @@ std::vector<const ToolEntry*> ToolRegistry::Entries() const {
   return entries;
 }
 
-std::optional<ToolResult> ToolRegistry::Reject(const EditorScene& scene,
-                                               const ToolEntry* entry,
-                                               const std::string& name) const {
+std::optional<ToolResult> ToolRegistry::Reject(
+    const EditorScene& scene, const ToolEntry* entry, const std::string& name,
+    std::optional<RpcClientScope> client_scope,
+    const std::string& client_name) const {
   if (entry == nullptr) return ErrorResult("unknown tool " + name);
   if (entry->mode != ToolMode::kRead && !scene.Settings().rpc_allow_edits) {
     return ErrorResult("tool '" + name +
                        "' changes the editor and edits are not allowed");
+  }
+  if (client_scope.has_value()) {
+    const std::string who =
+        client_name.empty() ? std::string("client") : client_name;
+    switch (*client_scope) {
+      case RpcClientScope::kDeny:
+        return ErrorResult("client '" + who +
+                           "' is denied access in Mercury Editor");
+      case RpcClientScope::kReadOnly:
+        if (entry->scope != ToolScope::kRead) {
+          return ErrorResult("client '" + who +
+                             "' only has Read-only scope; tool '" + name +
+                             "' is not allowed");
+        }
+        break;
+      case RpcClientScope::kAssetsAndScripts:
+        if (entry->scope == ToolScope::kFull) {
+          return ErrorResult("client '" + who +
+                             "' only has Assets & scripts scope; tool '" +
+                             name + "' requires Full scope");
+        }
+        break;
+      case RpcClientScope::kFull:
+        break;
+    }
   }
   return std::nullopt;
 }
@@ -78,10 +116,11 @@ ToolResult ToolRegistry::Invoke(EditorScene& scene, const std::string& name,
 }
 
 void ToolRegistry::InvokeAsync(EditorScene& scene, const std::string& name,
-                               const nlohmann::json& args,
-                               ToolDone done) const {
+                               const nlohmann::json& args, ToolDone done,
+                               std::optional<RpcClientScope> client_scope,
+                               const std::string& client_name) const {
   const ToolEntry* entry = Find(name);
-  if (auto rejected = Reject(scene, entry, name)) {
+  if (auto rejected = Reject(scene, entry, name, client_scope, client_name)) {
     done(std::move(*rejected));
     return;
   }

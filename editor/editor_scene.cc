@@ -119,6 +119,7 @@ void EditorScene::OnDestroy() {
   // First: anything holding LifetimeToken() must stop using the scene before
   // the subsystems below go away.
   lifetime_.reset();
+  consent_broker_.FailAll("editor shutting down");
   // Stop serving RPC tools before the scene underneath them goes away.
   rpc_.Stop();
   play_.Stop();
@@ -151,6 +152,7 @@ bool EditorScene::OnCloseRequested() { return !HasUnsavedChanges(); }
 void EditorScene::UpdateBackgroundTasks() {
   play_.Update();
   release_.Update();
+  consent_broker_.Tick();
 }
 
 void EditorScene::OnFrame(double /*delta_t*/) {
@@ -329,6 +331,7 @@ void EditorScene::CloseProject() {
   play_.Stop();
   release_.Cancel();
   CancelScriptReconfigure();
+  consent_broker_.FailAll("project closed");
   SetProject(nullptr);
   rpc_.ApplySettings();
   ui_builder_.SetProject(nullptr);

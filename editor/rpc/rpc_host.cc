@@ -32,6 +32,7 @@
 #include "project/project.h"
 #include "rpc/json_util.h"
 #include "rpc/tool_registry.h"
+#include "rpc/tools/scene_json.h"
 #include "version.h"
 
 namespace Mercury {
@@ -104,6 +105,104 @@ void CompleteReplyRaw(std::uint64_t reply_id, bool ok,
 
 std::string SafeDumpJson(const nlohmann::json& value) {
   return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+nlohmann::json BuildSceneReviewDiff(EditorScene& scene,
+                                    const nlohmann::json& args) {
+  nlohmann::json changes = nlohmann::json::array();
+  const auto& ops = args.contains("operations") && args["operations"].is_array()
+                        ? args["operations"]
+                        : nlohmann::json::array();
+  for (const auto& op : ops) {
+    if (!op.is_object()) continue;
+    const std::string kind = op.value("op", std::string());
+    nlohmann::json item{{"op", kind}};
+    auto lookup_node = [&](const char* key) -> const MapNode* {
+      if (!op.contains(key) || !op[key].is_object()) return nullptr;
+      const auto& sel = op[key];
+      if (sel.contains("uid")) {
+        uint64_t uid = 0;
+        if (sel["uid"].is_number_unsigned()) {
+          uid = sel["uid"].get<uint64_t>();
+        } else if (sel["uid"].is_string()) {
+          try {
+            uid = std::stoull(sel["uid"].get<std::string>());
+          } catch (...) {
+          }
+        }
+        if (uid != 0) return scene.GetMap().FindByUid(uid);
+      }
+      if (sel.contains("path") && sel["path"].is_string()) {
+        std::string p = sel["path"].get<std::string>();
+        if (const MapNode* root = scene.GetMap().GetRoot()) {
+          const std::string prefix = root->name + "/";
+          if (p == root->name)
+            p = ".";
+          else if (p.starts_with(prefix))
+            p = p.substr(prefix.size());
+        }
+        return scene.GetMap().FindNode(p);
+      }
+      return nullptr;
+    };
+
+    if (kind == "create") {
+      item["target"] = op.value("name", std::string());
+      item["after"] = op;
+    } else if (kind == "instantiate_prefab") {
+      item["target"] = op.value("prefab", std::string());
+      item["after"] = op;
+    } else if (const MapNode* target = lookup_node("node")) {
+      item["target"] =
+          target->name + " (uid=" + std::to_string(target->uid) + ")";
+      if (kind == "set_property") {
+        const std::string comp_name = op.value("component", std::string());
+        const std::string field_name = op.value("field", std::string());
+        item["field"] = comp_name + "." + field_name;
+        const nlohmann::json node_json =
+            NodeToJson(scene, *target, /*include_components=*/true);
+        nlohmann::json before = nullptr;
+        if (node_json.contains("components") &&
+            node_json["components"].is_array()) {
+          for (const auto& c : node_json["components"]) {
+            if (c.value("type", std::string()) == comp_name &&
+                c.contains("props") && c["props"].contains(field_name)) {
+              before = c["props"][field_name];
+              break;
+            }
+          }
+        }
+        item["before"] = before;
+        item["after"] = op.contains("value") ? op["value"] : nlohmann::json();
+      } else if (kind == "set_transform") {
+        const nlohmann::json node_json =
+            NodeToJson(scene, *target, /*include_components=*/false);
+        if (node_json.contains("transform")) {
+          item["before"] = node_json["transform"];
+        }
+        nlohmann::json after = nlohmann::json::object();
+        for (const char* k :
+             {"position", "rotation_euler_degrees", "rotation_quat", "scale"}) {
+          if (op.contains(k)) after[k] = op[k];
+        }
+        item["after"] = std::move(after);
+      } else if (kind == "delete") {
+        item["before"] =
+            NodeToJson(scene, *target, /*include_components=*/false);
+        item["after"] = nullptr;
+      } else {
+        item["after"] = op;
+      }
+    } else {
+      item["after"] = op;
+    }
+    changes.push_back(std::move(item));
+  }
+  return nlohmann::json{
+      {"kind", "scene"},
+      {"operations", ops},
+      {"changes", std::move(changes)},
+  };
 }
 
 void CompleteError(std::uint64_t reply_id, std::string_view message) {
@@ -239,9 +338,115 @@ class ToolHostState : public std::enable_shared_from_this<ToolHostState> {
               finish_error("internal error serializing tool result");
             }
           });
-          EditorScene::ScopedEditSource edit_source(self->scene_, client);
-          ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
-                                               std::move(done));
+          auto dispatch_with_scope = [self, name, parsed, client, done,
+                                      args_summary](
+                                         std::optional<RpcClientScope> scope) {
+            if (!self->alive_->load()) {
+              done(ToolResult{false,
+                              nlohmann::json{{"error", "editor shutting down"}},
+                              {}});
+              return;
+            }
+            const ToolEntry* entry = ToolRegistry::Instance().Find(name);
+            if (auto rejected = ToolRegistry::Instance().Reject(
+                    self->scene_, entry, name, scope, client)) {
+              done(std::move(*rejected));
+              return;
+            }
+
+            const std::filesystem::path proj_root =
+                self->scene_.GetProject() ? self->scene_.GetProject()->GetRoot()
+                                          : std::filesystem::path{};
+            const bool review_tool = (name == "apply_scene_operations" ||
+                                      name == "create_or_update_asset") &&
+                                     !parsed.value("dry_run", false);
+            if (review_tool && self->scene_.Settings().ShouldReviewAgentEdits(
+                                   proj_root, client)) {
+              nlohmann::json dry_args = parsed;
+              dry_args["dry_run"] = true;
+              ToolResult dry_res =
+                  ToolRegistry::Instance().Invoke(self->scene_, name, dry_args);
+              if (!dry_res.ok) {
+                done(std::move(dry_res));
+                return;
+              }
+
+              nlohmann::json diff;
+              if (name == "apply_scene_operations") {
+                diff = BuildSceneReviewDiff(self->scene_, parsed);
+              } else {
+                diff = dry_res.result;
+                diff["kind"] = "asset";
+              }
+              const std::string summary =
+                  name + (args_summary.empty() ? std::string()
+                                               : (": " + args_summary));
+              const int review_timeout =
+                  self->scene_.Settings().rpc_review_timeout_secs;
+              self->scene_.Consent().RequestReview(
+                  client, name, summary, SafeDumpJson(diff), review_timeout,
+                  /*on_accept=*/
+                  [self, name, parsed, client, scope, done]() {
+                    if (!self->alive_->load()) {
+                      done(ToolResult{
+                          false,
+                          nlohmann::json{{"error", "editor shutting down"}},
+                          {}});
+                      return;
+                    }
+                    EditorScene::ScopedEditSource edit_source(self->scene_,
+                                                              client);
+                    ToolRegistry::Instance().InvokeAsync(
+                        self->scene_, name, parsed, done, scope, client);
+                  },
+                  /*on_reject=*/
+                  [done](std::string note) {
+                    nlohmann::json payload{{"rejected", true}};
+                    if (!note.empty()) payload["note"] = std::move(note);
+                    done(ToolResult{true, std::move(payload), {}});
+                  },
+                  /*on_timeout=*/
+                  [done](std::string msg) {
+                    done(ToolResult{
+                        false, nlohmann::json{{"error", std::move(msg)}}, {}});
+                  });
+              return;
+            }
+
+            EditorScene::ScopedEditSource edit_source(self->scene_, client);
+            ToolRegistry::Instance().InvokeAsync(self->scene_, name, parsed,
+                                                 done, scope, client);
+          };
+
+          const bool bypass_approval = name == "ping" || name.starts_with("__");
+          if (!bypass_approval &&
+              self->scene_.Settings().rpc_require_client_approval) {
+            const std::filesystem::path proj_root =
+                self->scene_.GetProject() ? self->scene_.GetProject()->GetRoot()
+                                          : std::filesystem::path{};
+            if (auto grant = self->scene_.Settings().FindRpcClientGrant(
+                    proj_root, client)) {
+              dispatch_with_scope(grant->scope);
+            } else {
+              const std::string proj_key =
+                  proj_root.empty()
+                      ? std::string("*")
+                      : EditorSettings::CanonicalProjectPath(proj_root);
+              const int timeout_secs =
+                  self->scene_.Settings().rpc_approval_timeout_secs;
+              self->scene_.Consent().RequestApproval(
+                  client, name, proj_key, timeout_secs,
+                  [dispatch_with_scope](RpcClientScope granted_scope) {
+                    dispatch_with_scope(granted_scope);
+                  },
+                  [done](std::string msg) {
+                    done(ToolResult{
+                        false, nlohmann::json{{"error", std::move(msg)}}, {}});
+                  });
+            }
+          } else {
+            dispatch_with_scope(std::nullopt);
+          }
         } catch (const std::exception& e) {
           finish_error(std::string("internal tool error: ") + e.what());
         } catch (...) {

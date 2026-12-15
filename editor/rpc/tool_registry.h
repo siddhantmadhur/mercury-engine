@@ -24,6 +24,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "editor_settings.h"
+
 namespace Mercury {
 
 class EditorScene;
@@ -36,6 +38,11 @@ namespace Mercury::rpc {
 // change the project, the map, or the editor and are rejected unless the
 // settings allow edits.
 enum class ToolMode { kRead, kWrite, kExec };
+
+// Minimum per-client scope required to run a tool (mirrors Go catalogue Scope).
+enum class ToolScope { kRead, kAssets, kFull };
+
+ToolScope ToolScopeFor(const std::string& name, ToolMode mode);
 
 // A PNG image a tool captured for its result; the label names it in the client.
 struct Png {
@@ -66,6 +73,7 @@ using AsyncToolHandler = std::function<void(
 struct ToolEntry {
   std::string name;
   ToolMode mode = ToolMode::kRead;
+  ToolScope scope = ToolScope::kRead;
   // Exactly one of the two is set.
   ToolHandler handler;
   AsyncToolHandler async_handler;
@@ -87,14 +95,17 @@ class ToolRegistry {
                     const nlohmann::json& args) const;
 
   void InvokeAsync(EditorScene& scene, const std::string& name,
-                   const nlohmann::json& args, ToolDone done) const;
+                   const nlohmann::json& args, ToolDone done,
+                   std::optional<RpcClientScope> client_scope = std::nullopt,
+                   const std::string& client_name = {}) const;
+
+  std::optional<ToolResult> Reject(
+      const EditorScene& scene, const ToolEntry* entry, const std::string& name,
+      std::optional<RpcClientScope> client_scope = std::nullopt,
+      const std::string& client_name = {}) const;
 
  private:
   ToolRegistry() = default;
-
-  std::optional<ToolResult> Reject(const EditorScene& scene,
-                                   const ToolEntry* entry,
-                                   const std::string& name) const;
 
   std::map<std::string, ToolEntry> tools_;
 };

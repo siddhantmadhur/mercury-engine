@@ -570,6 +570,7 @@ void me_step_frame(MercuryEditorContext* ctx) {
   if (!ctx || !ctx->application) return;
 
   ctx->DrainDispatchQueue();
+  if (ctx->scene) ctx->scene->Consent().Tick();
   Mercury::rpc::TickAsyncTools();
 
   const bool has_project = ctx->scene && ctx->scene->GetProject() != nullptr;
@@ -698,6 +699,7 @@ int me_poll_tick_state(MercuryEditorContext* ctx, MeFastTickState* out) {
   out->vcs_rev = s.VcsRef().StateRevision();
   out->activity_rev = s.Activity().Revision();
   out->agent_edit_count = s.Activity().AgentEditCount();
+  out->consent_rev = s.Consent().Revision();
   out->scene_frame_id = host ? host->SceneFrameId() : 0;
   out->preview_frame_id = host ? host->PreviewFrameId() : 0;
   out->ui_frame_id = host ? host->UIPreviewFrameId() : 0;
@@ -3667,6 +3669,9 @@ char* me_get_preferences_json(MercuryEditorContext* ctx) {
       {"rpc_port", st.rpc_port},
       {"rpc_ephemeral", st.rpc_ephemeral},
       {"rpc_allow_edits", st.rpc_allow_edits},
+      {"rpc_require_client_approval", st.rpc_require_client_approval},
+      {"rpc_review_edits", st.rpc_review_edits},
+      {"rpc_review_timeout_secs", st.rpc_review_timeout_secs},
       {"rpc_running", rpc.Running()},
       {"rpc_url", rpc.Url()},
       {"rpc_error", rpc.LastError()},
@@ -3739,6 +3744,14 @@ char* me_save_preferences_json(MercuryEditorContext* ctx,
     st.rpc_ephemeral = p["rpc_ephemeral"].get<bool>();
   if (p.contains("rpc_allow_edits"))
     st.rpc_allow_edits = p["rpc_allow_edits"].get<bool>();
+  if (p.contains("rpc_require_client_approval"))
+    st.rpc_require_client_approval =
+        p["rpc_require_client_approval"].get<bool>();
+  if (p.contains("rpc_review_edits"))
+    st.rpc_review_edits = p["rpc_review_edits"].get<bool>();
+  if (p.contains("rpc_review_timeout_secs"))
+    st.rpc_review_timeout_secs =
+        std::clamp(p["rpc_review_timeout_secs"].get<int>(), 5, 3600);
   if (p.contains("auto_check_updates"))
     st.auto_check_updates = p["auto_check_updates"].get<bool>();
   if (p.contains("update_channel"))
@@ -4489,6 +4502,101 @@ char* me_restore_checkpoint_json(MercuryEditorContext* ctx, const char* ref) {
       {"reloaded_map", reloaded},
       {"error", err},
   });
+}
+
+// --- Per-Client Consent & Edit Review (Phase B) -----------------------------
+
+char* me_get_consent_json(MercuryEditorContext* ctx) {
+  if (!ctx || !ctx->scene) {
+    return AllocJson(nlohmann::json{
+        {"pending_approvals", nlohmann::json::array()},
+        {"pending_reviews", nlohmann::json::array()},
+        {"grants", nlohmann::json::array()},
+    });
+  }
+  auto& s = *ctx->scene;
+  const std::filesystem::path proj_root =
+      s.GetProject() ? s.GetProject()->GetRoot() : std::filesystem::path{};
+
+  nlohmann::json approvals = nlohmann::json::array();
+  for (const auto& a : s.Consent().PendingApprovals()) {
+    approvals.push_back(nlohmann::json{
+        {"id", a.id},
+        {"client", a.client},
+        {"first_tool", a.first_tool},
+        {"project_root", a.project_root},
+        {"created_at", a.created_at},
+        {"waiting_calls", a.waiting_calls},
+    });
+  }
+
+  nlohmann::json reviews = nlohmann::json::array();
+  for (const auto& r : s.Consent().PendingReviews()) {
+    reviews.push_back(nlohmann::json{
+        {"id", r.id},
+        {"client", r.client},
+        {"tool", r.tool},
+        {"summary", r.summary},
+        {"diff_json", r.diff_json},
+        {"created_at", r.created_at},
+    });
+  }
+
+  nlohmann::json grants = nlohmann::json::array();
+  for (const auto& g : s.Settings().ListRpcClientGrantsForProject(proj_root)) {
+    nlohmann::json item{
+        {"client", g.client},
+        {"scope", Mercury::RpcClientScopeName(g.scope)},
+    };
+    if (g.review_edits.has_value()) item["review_edits"] = *g.review_edits;
+    grants.push_back(std::move(item));
+  }
+
+  return AllocJson(nlohmann::json{
+      {"revision", s.Consent().Revision()},
+      {"require_approval", s.Settings().rpc_require_client_approval},
+      {"review_edits", s.Settings().rpc_review_edits},
+      {"review_timeout_secs", s.Settings().rpc_review_timeout_secs},
+      {"pending_approvals", std::move(approvals)},
+      {"pending_reviews", std::move(reviews)},
+      {"grants", std::move(grants)},
+  });
+}
+
+int me_resolve_client_approval(MercuryEditorContext* ctx, const char* client,
+                               const char* scope) {
+  if (!ctx || !ctx->scene || !client || !scope) return 0;
+  auto& s = *ctx->scene;
+  const Mercury::RpcClientScope parsed = Mercury::RpcClientScopeFromName(scope);
+  const std::filesystem::path proj_root =
+      s.GetProject() ? s.GetProject()->GetRoot() : std::filesystem::path{};
+  s.Settings().SetRpcClientGrant(proj_root, client, parsed);
+  s.Settings().Save();
+  return s.Consent().ResolveApproval(client, parsed) ? 1 : 0;
+}
+
+int me_resolve_edit_review(MercuryEditorContext* ctx, uint64_t review_id,
+                           int accepted, const char* note) {
+  if (!ctx || !ctx->scene) return 0;
+  return ctx->scene->Consent().ResolveReview(
+             review_id, accepted != 0, note ? std::string(note) : std::string())
+             ? 1
+             : 0;
+}
+
+void me_remove_client_grant(MercuryEditorContext* ctx, const char* client) {
+  if (!ctx || !ctx->scene || !client) return;
+  auto& s = *ctx->scene;
+  const std::filesystem::path proj_root =
+      s.GetProject() ? s.GetProject()->GetRoot() : std::filesystem::path{};
+  s.Settings().RemoveRpcClientGrant(proj_root, client);
+  s.Settings().Save();
+}
+
+void me_set_review_edits(MercuryEditorContext* ctx, int enabled) {
+  if (!ctx || !ctx->scene) return;
+  ctx->scene->Settings().rpc_review_edits = (enabled != 0);
+  ctx->scene->Settings().Save();
 }
 
 }  // extern "C"

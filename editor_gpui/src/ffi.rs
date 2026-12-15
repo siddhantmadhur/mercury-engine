@@ -47,6 +47,7 @@ pub struct MeFastTickState {
     pub vcs_rev: u64,
     pub activity_rev: u64,
     pub agent_edit_count: u64,
+    pub consent_rev: u64,
     pub scene_frame_id: u64,
     pub preview_frame_id: u64,
     pub ui_frame_id: u64,
@@ -601,6 +602,21 @@ unsafe extern "C" {
         ctx: *mut MercuryEditorContext,
         ref_name: *const c_char,
     ) -> *mut c_char;
+
+    fn me_get_consent_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
+    fn me_resolve_client_approval(
+        ctx: *mut MercuryEditorContext,
+        client: *const c_char,
+        scope: *const c_char,
+    ) -> c_int;
+    fn me_resolve_edit_review(
+        ctx: *mut MercuryEditorContext,
+        review_id: u64,
+        accepted: c_int,
+        note: *const c_char,
+    ) -> c_int;
+    fn me_remove_client_grant(ctx: *mut MercuryEditorContext, client: *const c_char);
+    fn me_set_review_edits(ctx: *mut MercuryEditorContext, enabled: c_int);
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1286,6 +1302,12 @@ pub struct PreferencesData {
     pub rpc_ephemeral: bool,
     #[serde(default = "default_true")]
     pub rpc_allow_edits: bool,
+    #[serde(default = "default_true")]
+    pub rpc_require_client_approval: bool,
+    #[serde(default)]
+    pub rpc_review_edits: bool,
+    #[serde(default)]
+    pub rpc_review_timeout_secs: i32,
     #[serde(default)]
     pub rpc_running: bool,
     #[serde(default)]
@@ -3566,6 +3588,79 @@ impl MercuryEngine {
         let s = take_c_string(raw);
         serde_json::from_str(&s).unwrap_or_default()
     }
+
+    // Per-Client Consent & Edit Review
+    pub fn consent_state(&mut self) -> ConsentState {
+        let raw = unsafe { me_get_consent_json(self.raw) };
+        let s = take_c_string(raw);
+        serde_json::from_str(&s).unwrap_or_default()
+    }
+
+    pub fn resolve_client_approval(&mut self, client: &str, scope: &str) -> bool {
+        let (Ok(cc), Ok(cs)) = (CString::new(client), CString::new(scope)) else {
+            return false;
+        };
+        unsafe { me_resolve_client_approval(self.raw, cc.as_ptr(), cs.as_ptr()) != 0 }
+    }
+
+    pub fn resolve_edit_review(&mut self, review_id: u64, accepted: bool, note: &str) -> bool {
+        let c_note = CString::new(note).unwrap_or_default();
+        unsafe {
+            me_resolve_edit_review(self.raw, review_id, i32::from(accepted), c_note.as_ptr()) != 0
+        }
+    }
+
+    pub fn remove_client_grant(&mut self, client: &str) {
+        if let Ok(c) = CString::new(client) {
+            unsafe { me_remove_client_grant(self.raw, c.as_ptr()) };
+        }
+    }
+
+    pub fn set_review_edits(&mut self, enabled: bool) {
+        unsafe { me_set_review_edits(self.raw, i32::from(enabled)) };
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PendingApprovalItem {
+    pub id: u64,
+    pub client: String,
+    pub first_tool: String,
+    pub project_root: String,
+    pub created_at: String,
+    pub waiting_calls: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PendingReviewItem {
+    pub id: u64,
+    pub client: String,
+    pub tool: String,
+    pub summary: String,
+    pub diff_json: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ClientGrantItem {
+    pub client: String,
+    pub scope: String,
+    pub review_edits: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ConsentState {
+    pub revision: u64,
+    pub require_approval: bool,
+    pub review_edits: bool,
+    pub review_timeout_secs: i32,
+    pub pending_approvals: Vec<PendingApprovalItem>,
+    pub pending_reviews: Vec<PendingReviewItem>,
+    pub grants: Vec<ClientGrantItem>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

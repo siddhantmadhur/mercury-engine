@@ -9,7 +9,7 @@
 
 use crate::ffi::{
     self, ActivityState, AnimatorState, AssetInspector, AvailableComponent, CheckpointListState,
-    CheckpointOpResult, ConsoleEntry, EditorStateSnapshot, FramePixels, HierarchyNode,
+    CheckpointOpResult, ConsentState, ConsoleEntry, EditorStateSnapshot, FramePixels, HierarchyNode,
     InputActionsState, InspectorNode, ME_TICK_FLAG_CAN_REDO, ME_TICK_FLAG_CAN_UNDO,
     ME_TICK_FLAG_DIRTY, ME_TICK_FLAG_FOCUS_ANIM, ME_TICK_FLAG_FOCUS_INPUT, ME_TICK_FLAG_FOCUS_UI,
     ME_TICK_FLAG_GPU_BUSY, ME_TICK_FLAG_HAS_PROJECT, ME_TICK_FLAG_HAS_UNSAVED,
@@ -70,6 +70,7 @@ pub struct EditorStore {
     pub vcs: VcsState,
     pub activity: ActivityState,
     pub checkpoints: CheckpointListState,
+    pub consent: ConsentState,
 
     last_hierarchy_rev: u64,
     last_inspector_key: (u64, u64),
@@ -79,6 +80,7 @@ pub struct EditorStore {
     last_anim_rev: u64,
     last_vcs_rev: u64,
     last_activity_rev: u64,
+    last_consent_rev: u64,
     last_dir_poll: Instant,
     last_profiler_notify: Instant,
 
@@ -89,6 +91,7 @@ pub struct EditorStore {
     pub ui_frame_id: u64,
     pub project_entries_rev: u64,
     pub activity_rev: u64,
+    pub consent_rev: u64,
     pub agent_edit_count: u64,
     pub activity_seen_edit_count: u64,
     pub chrome_rev: u64,
@@ -174,6 +177,8 @@ impl EditorStore {
         let activity = engine.activity_state();
         let init_activity_rev = activity.revision;
         let init_agent_edits = activity.agent_edit_count;
+        let consent = engine.consent_state();
+        let init_consent_rev = consent.revision;
 
         let store = Self {
             last_hierarchy_rev: state.hierarchy_revision,
@@ -184,6 +189,7 @@ impl EditorStore {
             last_anim_rev: state.animator_rev,
             last_vcs_rev: state.vcs_rev,
             last_activity_rev: init_activity_rev,
+            last_consent_rev: init_consent_rev,
             last_dir_poll: Instant::now(),
             last_profiler_notify: Instant::now(),
             scene_frame_id: 0,
@@ -191,6 +197,7 @@ impl EditorStore {
             ui_frame_id: 0,
             project_entries_rev: 1,
             activity_rev: init_activity_rev,
+            consent_rev: init_consent_rev,
             agent_edit_count: init_agent_edits,
             activity_seen_edit_count: init_agent_edits,
             chrome_rev: 1,
@@ -217,6 +224,7 @@ impl EditorStore {
             vcs,
             activity,
             checkpoints: CheckpointListState::default(),
+            consent,
             panels: PanelVisibility::default(),
             layout_rev: 0,
             layout_reset_requested: false,
@@ -369,6 +377,44 @@ impl EditorStore {
             cx.notify();
         }
         res
+    }
+
+    pub fn resolve_client_approval(&mut self, client: &str, scope: &str, cx: &mut Context<Self>) {
+        self.engine.resolve_client_approval(client, scope);
+        self.consent = self.engine.consent_state();
+        self.last_consent_rev = self.consent.revision;
+        self.consent_rev = self.consent.revision;
+        cx.notify();
+    }
+
+    pub fn resolve_edit_review(
+        &mut self,
+        review_id: u64,
+        accepted: bool,
+        note: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine.resolve_edit_review(review_id, accepted, note);
+        self.consent = self.engine.consent_state();
+        self.last_consent_rev = self.consent.revision;
+        self.consent_rev = self.consent.revision;
+        self.force_refresh(cx);
+    }
+
+    pub fn remove_client_grant(&mut self, client: &str, cx: &mut Context<Self>) {
+        self.engine.remove_client_grant(client);
+        self.consent = self.engine.consent_state();
+        self.last_consent_rev = self.consent.revision;
+        self.consent_rev = self.consent.revision;
+        cx.notify();
+    }
+
+    pub fn set_review_edits(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.engine.set_review_edits(enabled);
+        self.consent = self.engine.consent_state();
+        self.last_consent_rev = self.consent.revision;
+        self.consent_rev = self.consent.revision;
+        cx.notify();
     }
 
     pub fn reset_window_layout(&mut self, cx: &mut Context<Self>) {
@@ -564,6 +610,12 @@ impl EditorStore {
             chrome_changed = true;
             any_changed = true;
         }
+        if fast.consent_rev != self.last_consent_rev {
+            self.consent = self.engine.consent_state();
+            self.last_consent_rev = fast.consent_rev;
+            self.consent_rev = fast.consent_rev;
+            any_changed = true;
+        }
 
         // Poll current project folder every ~2s while the viewport is idle (never
         // run synchronous directory scans on the UI thread mid-camera navigation).
@@ -675,6 +727,10 @@ impl EditorStore {
         self.last_anim_rev = u64::MAX;
         self.last_vcs_rev = u64::MAX;
         self.last_activity_rev = u64::MAX;
+        self.last_consent_rev = u64::MAX;
+        self.consent = self.engine.consent_state();
+        self.consent_rev = self.consent.revision;
+        self.last_consent_rev = self.consent.revision;
         self.refresh_cached_models();
         if self.state.has_project {
             let next_entries = self.engine.list_project_dir(&self.project_dir);

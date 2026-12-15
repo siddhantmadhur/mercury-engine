@@ -121,6 +121,21 @@ func TestModesAndTimeouts(t *testing.T) {
 		if spec.LongRunning != wantLong[spec.Name] {
 			t.Fatalf("%s LongRunning = %v, want %v", spec.Name, spec.LongRunning, wantLong[spec.Name])
 		}
+		if spec.IsReadOnly() && spec.Scope != ScopeRead {
+			t.Fatalf("%s is read-only but Scope = %q", spec.Name, spec.Scope)
+		}
+		if !spec.IsReadOnly() && spec.Scope == ScopeRead {
+			t.Fatalf("%s is %s but Scope = read", spec.Name, spec.Mode)
+		}
+	}
+	for _, name := range []string{"create_or_update_asset", "scaffold_script", "build_scripts", "manage_input_actions", "manage_maps_and_settings"} {
+		sp, ok := Find(name)
+		if !ok || sp.Scope != ScopeAssets {
+			t.Fatalf("%s scope = %q, want assets", name, sp.Scope)
+		}
+	}
+	if sp, _ := Find("apply_scene_operations"); sp.Scope != ScopeFull {
+		t.Fatalf("apply_scene_operations scope = %q, want full", sp.Scope)
 	}
 }
 

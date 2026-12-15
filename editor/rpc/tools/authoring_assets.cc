@@ -201,6 +201,13 @@ ToolResult CreateOrUpdateAssetTool(EditorScene& scene, const json& args) {
     }
     create_only = args["create_only"].get<bool>();
   }
+  bool dry_run = false;
+  if (args.contains("dry_run") && !args["dry_run"].is_null()) {
+    if (!args["dry_run"].is_boolean()) {
+      return Error("dry_run must be true or false");
+    }
+    dry_run = args["dry_run"].get<bool>();
+  }
   std::string wanted_type;
   if (args.contains("type") && !args["type"].is_null()) {
     if (!args["type"].is_string()) return Error("type must be a string");
@@ -268,8 +275,24 @@ ToolResult CreateOrUpdateAssetTool(EditorScene& scene, const json& args) {
                  best);
   }
 
+  json existing_fields = json::object();
+  if (exists) {
+    std::string before_text, before_err;
+    if (introspection::InspectAsset(*project, res_path, &before_text,
+                                    &before_err)) {
+      json inspected = json::parse(before_text, nullptr, false);
+      if (inspected.is_object() && inspected.contains("fields") &&
+          inspected["fields"].is_object()) {
+        existing_fields = std::move(inspected["fields"]);
+      }
+    }
+  }
+
   std::vector<std::string> field_names;
   for (const FieldInfo& field : info->fields) field_names.push_back(field.name);
+  json before_fields = json::object();
+  json after_fields = json::object();
+  json diff_changes = json::array();
   std::vector<std::string> written;
   for (auto it = fields.begin(); it != fields.end(); ++it) {
     const std::string& key = it.key();
@@ -281,6 +304,9 @@ ToolResult CreateOrUpdateAssetTool(EditorScene& scene, const json& args) {
                                asset.type, DidYouMean(best)),
                    best);
     }
+    json prev_val = existing_fields.contains(field->name)
+                        ? existing_fields[field->name]
+                        : json(nullptr);
     mtext::Variant value;
     std::string field_error;
     // The scene tools' converter checks the value (including res:// field
@@ -289,8 +315,28 @@ ToolResult CreateOrUpdateAssetTool(EditorScene& scene, const json& args) {
                                   project.get())) {
       return Error(field_error);
     }
+    before_fields[field->name] = prev_val;
+    after_fields[field->name] = it.value();
+    diff_changes.push_back(json{
+        {"field", field->name},
+        {"before", std::move(prev_val)},
+        {"after", it.value()},
+    });
     asset.properties.Set(field->name, std::move(value));
     written.push_back(field->name);
+  }
+
+  if (dry_run) {
+    return ToolResult{true,
+                      json{{"dry_run", true},
+                           {"path", res_path},
+                           {"type", asset.type},
+                           {"created", !exists},
+                           {"fields_written", std::move(written)},
+                           {"before", std::move(before_fields)},
+                           {"after", std::move(after_fields)},
+                           {"changes", std::move(diff_changes)}},
+                      {}};
   }
 
   std::error_code dir_error;
