@@ -169,7 +169,10 @@ bool LaunchUpdateCheck(const EditorSettings& settings, std::string* error) {
     }
     return false;
   }
-  const std::string channel = settings.update_channel == "rc" ? "rc" : "stable";
+  const std::string channel =
+      (settings.update_channel == "rc" || settings.update_channel == "nightly")
+          ? settings.update_channel
+          : std::string("stable");
   std::vector<std::string> args = {cli,   "update",    "--check", "--component",
                                    "all", "--channel", channel,   "--quiet"};
   return os::LaunchDetached(args, error);
@@ -189,7 +192,10 @@ bool LaunchEditorUpdateAndRelaunch(const EditorSettings& settings,
   }
   fs::path app_dir;
   const fs::path target = CurrentEditorInstallTarget(&app_dir);
-  const std::string channel = settings.update_channel == "rc" ? "rc" : "stable";
+  const std::string channel =
+      (settings.update_channel == "rc" || settings.update_channel == "nightly")
+          ? settings.update_channel
+          : std::string("stable");
   std::vector<std::string> args = {
       cli,         "update", "--component", "editor",
       "--channel", channel,  "--wait-pid",  std::to_string(CurrentPid()),

@@ -43,11 +43,14 @@ while [[ $# -gt 0 ]]; do
       exit 2
       ;;
     *)
-      if [[ -n "$RAW_TAG" ]]; then
+      if [[ -z "$RAW_TAG" ]]; then
+        RAW_TAG="$1"
+      elif [[ "$DIST_DIR" == "dist" ]]; then
+        DIST_DIR="$1"
+      else
         echo "error: unexpected extra argument: $1" >&2
         exit 2
       fi
-      RAW_TAG="$1"
       shift
       ;;
   esac

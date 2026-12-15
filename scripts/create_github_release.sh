@@ -7,13 +7,14 @@
 # updates) a GitHub Release as a draft, uploads all assets, then publishes it.
 #
 # Usage:
-#   scripts/create_github_release.sh [--dry-run] [--prerelease] [--tag <tag>] [--notes-file <file>] [dist_dir]
+#   scripts/create_github_release.sh [--dry-run] [--prerelease] [--tag <tag>] [--target <ref>] [--notes-file <file>] [dist_dir]
 
 set -euo pipefail
 
 DRY_RUN=0
 FORCE_PRERELEASE=0
 TAG=""
+TARGET=""
 NOTES_FILE=""
 DIST_DIR=""
 
@@ -29,6 +30,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --tag)
       TAG="${2:?missing value for --tag}"
+      shift 2
+      ;;
+    --target)
+      TARGET="${2:?missing value for --target}"
       shift 2
       ;;
     --notes-file)
@@ -153,6 +158,9 @@ else
     --title "$TAG"
     --notes-file "$TMP_NOTES"
   )
+  if [[ -n "$TARGET" ]]; then
+    CREATE_ARGS+=(--target "$TARGET")
+  fi
   if [[ "$IS_PRERELEASE" -eq 1 ]]; then
     CREATE_ARGS+=(--prerelease)
   fi

@@ -36,11 +36,15 @@ const (
 	DefaultGitLabAPI = "https://git.smadhur.dev/api/v4/projects/mercury%2Fmercury/releases"
 	DefaultGitHubAPI = "https://api.github.com/repos/siddhantmadhur/mercury-engine/releases"
 
-	ChannelStable = "stable"
-	ChannelRC     = "rc"
+	ChannelStable  = "stable"
+	ChannelRC      = "rc"
+	ChannelNightly = "nightly"
 )
 
-var errNoStableRelease = errors.New("no stable releases found")
+var (
+	errNoStableRelease = errors.New("no stable releases found")
+	errNoRCRelease     = errors.New("no rc or stable releases found")
+)
 
 // Asset describes a downloadable release file.
 type Asset struct {
@@ -191,20 +195,36 @@ func SaveState(statePath string, st State) error {
 	return os.Rename(tmpName, statePath)
 }
 
-// NormalizeChannel returns "stable" or "rc". Empty defaults to "rc" when
-// running a prerelease CLI build, otherwise "stable".
+// NormalizeChannel returns "stable", "rc", or "nightly". Empty defaults to
+// "nightly" when running a nightly CLI build, "rc" when running another
+// prerelease CLI build, otherwise "stable".
 func NormalizeChannel(ch string) string {
 	switch strings.ToLower(strings.TrimSpace(ch)) {
+	case ChannelNightly:
+		return ChannelNightly
 	case ChannelRC, "prerelease", "beta", "alpha":
 		return ChannelRC
 	case ChannelStable:
 		return ChannelStable
 	default:
+		if isNightlyTag(version.Version) {
+			return ChannelNightly
+		}
 		if isPrereleaseTag(version.Version) {
 			return ChannelRC
 		}
 		return ChannelStable
 	}
+}
+
+// IsNightlyTag reports whether tag represents a nightly build.
+func IsNightlyTag(tag string) bool {
+	return isNightlyTag(tag)
+}
+
+func isNightlyTag(tag string) bool {
+	norm := strings.ToLower(normalizeTag(tag))
+	return strings.Contains(norm, "-nightly")
 }
 
 func isPrereleaseTag(tag string) bool {
@@ -215,6 +235,7 @@ func isPrereleaseTag(tag string) bool {
 	return strings.Contains(norm, "-rc") ||
 		strings.Contains(norm, "-alpha") ||
 		strings.Contains(norm, "-beta") ||
+		strings.Contains(norm, "-nightly") ||
 		strings.Contains(norm, "-dev")
 }
 
@@ -311,7 +332,9 @@ func Run(opts Options) (Result, error) {
 	}
 
 	if !explicitChannel && strings.TrimSpace(opts.Version) != "" {
-		if rel.Prerelease || isPrereleaseTag(rel.Tag) {
+		if isNightlyTag(rel.Tag) {
+			channel = ChannelNightly
+		} else if rel.Prerelease || isPrereleaseTag(rel.Tag) {
 			channel = ChannelRC
 		} else {
 			channel = ChannelStable
@@ -537,16 +560,43 @@ func fetchReleaseConditional(source, wantedTag, channel, ifNoneMatch string) (Re
 		return Release{}, apiURL, etag, false, fmt.Errorf("release %q not found at %s", wantedTag, apiURL)
 	}
 
-	if channel == ChannelStable {
-		for _, r := range releases {
-			if !r.Prerelease && !isPrereleaseTag(r.Tag) {
-				return r, apiURL, etag, false, nil
-			}
+	switch channel {
+	case ChannelStable:
+		if best, ok := pickHighestRelease(releases, func(r Release) bool {
+			return !r.Prerelease && !isPrereleaseTag(r.Tag)
+		}); ok {
+			return best, apiURL, etag, false, nil
 		}
 		return Release{}, apiURL, etag, false, fmt.Errorf("%w at %s (try --channel rc)", errNoStableRelease, apiURL)
+	case ChannelRC:
+		if best, ok := pickHighestRelease(releases, func(r Release) bool {
+			return !isNightlyTag(r.Tag)
+		}); ok {
+			return best, apiURL, etag, false, nil
+		}
+		return Release{}, apiURL, etag, false, fmt.Errorf("%w at %s (try --channel nightly)", errNoRCRelease, apiURL)
+	case ChannelNightly:
+		if best, ok := pickHighestRelease(releases, nil); ok {
+			return best, apiURL, etag, false, nil
+		}
 	}
 
 	return releases[0], apiURL, etag, false, nil
+}
+
+func pickHighestRelease(releases []Release, accept func(Release) bool) (Release, bool) {
+	var best Release
+	found := false
+	for _, r := range releases {
+		if accept != nil && !accept(r) {
+			continue
+		}
+		if !found || compareSemver(normalizeTag(best.Tag), normalizeTag(r.Tag)) < 0 {
+			best = r
+			found = true
+		}
+	}
+	return best, found
 }
 
 type rawGitLabRelease struct {

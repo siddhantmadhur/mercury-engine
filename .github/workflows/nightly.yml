@@ -1,0 +1,362 @@
+name: Nightly
+
+on:
+  schedule:
+    # 9:07 pm Pacific (avoids top-of-the-hour load and follows DST).
+    - cron: "7 21 * * *"
+      timezone: "America/Los_Angeles"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build and publish even if main HEAD already has a published release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  XCODE_APP: /Applications/Xcode_26.6.app
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+      tag: ${{ steps.plan.outputs.tag }}
+      commit_sha: ${{ steps.plan.outputs.commit_sha }}
+    steps:
+      - name: Checkout main (with tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Determine whether to build and compute nightly tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ inputs.force || false }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+          from zoneinfo import ZoneInfo
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          force = os.environ.get("FORCE_BUILD", "false").lower() == "true"
+          head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+          # Fetch all GitHub releases (paginated).
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100"],
+              text=True,
+          ).strip()
+          releases = []
+          if raw:
+              # --paginate with JSON arrays concatenates arrays; decode sequentially.
+              dec = json.JSONDecoder()
+              idx = 0
+              while idx < len(raw):
+                  while idx < len(raw) and raw[idx].isspace():
+                      idx += 1
+                  if idx >= len(raw):
+                      break
+                  obj, idx = dec.raw_decode(raw, idx)
+                  if isinstance(obj, list):
+                      releases.extend(obj)
+
+          published = [r for r in releases if not r.get("draft", False)]
+
+          def tag_commit_sha(tag: str, fallback: str) -> str:
+              proc = subprocess.run(
+                  ["git", "rev-list", "-n", "1", f"refs/tags/{tag}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode == 0 and proc.stdout.strip():
+                  return proc.stdout.strip()
+              if re.fullmatch(r"[0-9a-f]{40}", fallback or ""):
+                  return fallback
+              return ""
+
+          existing_release_for_head = None
+          for rel in published:
+              t = rel.get("tag_name", "")
+              if not t:
+                  continue
+              sha = tag_commit_sha(t, rel.get("target_commitish", ""))
+              if sha == head_sha:
+                  existing_release_for_head = t
+                  break
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          if existing_release_for_head and not force:
+              print(f"Skipping nightly: main HEAD {head_sha[:12]} already has published release '{existing_release_for_head}'.")
+              with open(out_path, "a", encoding="utf-8") as fh:
+                  fh.write("should_run=false\n")
+                  fh.write("tag=\n")
+                  fh.write(f"commit_sha={head_sha}\n")
+              raise SystemExit(0)
+
+          # Collect all existing git tags and published release tags.
+          git_tags = set(
+              subprocess.check_output(["git", "tag", "-l"], text=True).splitlines()
+          )
+          all_tags = git_tags | {r.get("tag_name", "") for r in releases if r.get("tag_name")}
+
+          # Determine highest stable (non-prerelease) version to compute next patch.
+          ver_re = re.compile(r"^(?:release/|v)?(\d+)\.(\d+)(?:\.(\d+))?(.*)$")
+          stable_versions = []
+          any_versions = []
+          for t in all_tags:
+              low = t.lower()
+              if "-nightly" in low or "-dryrun" in low:
+                  continue
+              m = ver_re.match(t)
+              if not m:
+                  continue
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+              suffix = m.group(4) or ""
+              any_versions.append((major, minor, patch))
+              if not suffix:
+                  stable_versions.append((major, minor, patch))
+
+          if stable_versions:
+              base_major, base_minor, base_patch = max(stable_versions)
+              next_ver = f"{base_major}.{base_minor}.{base_patch + 1}"
+          elif any_versions:
+              base_major, base_minor, base_patch = max(any_versions)
+              next_ver = f"{base_major}.{base_minor}.{base_patch}"
+          else:
+              next_ver = "1.0.1"
+
+          today = datetime.datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y%m%d")
+          candidate = f"{next_ver}-nightly.{today}"
+          suffix_num = 2
+          while candidate in all_tags:
+              candidate = f"{next_ver}-nightly.{today}.{suffix_num}"
+              suffix_num += 1
+
+          print(f"Planned nightly build: tag={candidate} commit={head_sha}")
+          with open(out_path, "a", encoding="utf-8") as fh:
+              fh.write("should_run=true\n")
+              fh.write(f"tag={candidate}\n")
+              fh.write(f"commit_sha={head_sha}\n")
+          PY
+
+  test-macos:
+    name: test-macos
+    runs-on: macos-26
+    timeout-minutes: 60
+    needs: check
+    if: needs.check.outputs.should_run == 'true'
+    env:
+      MERCURY_AUDIO: none
+      MERCURY_DISABLE_SENTRY: "1"
+      MERCURY_CTEST_NESTED_BUILD_JOBS: "2"
+      CCACHE_MAXSIZE: "2G"
+      CCACHE_COMPRESSION: "true"
+      CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_ctime,include_file_mtime"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_BASEDIR: "/tmp"
+    steps:
+      - name: Pin Xcode version and ccache dir
+        run: |
+          echo "CCACHE_DIR=${HOME}/.ccache" >> "$GITHUB_ENV"
+          if [ -d "${XCODE_APP}/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="${XCODE_APP}/Contents/Developer"
+          else
+            echo "::warning::Pinned Xcode ${XCODE_APP} not found; using runner default"
+          fi
+          xcodebuild -version
+
+      - name: Checkout pinned commit (shallow submodules)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit_sha }}
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
+      - name: Install Homebrew dependencies (ccache, embree)
+        run: brew install ccache embree
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: ccache-macos26-xcode26.6-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-macos26-xcode26.6-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-
+            ccache-macos26-xcode26.6-
+
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: go-macos26-${{ hashFiles('cli/go.sum') }}
+          restore-keys: |
+            go-macos26-
+
+      - name: Run Go vet and tests
+        run: |
+          go -C cli mod download
+          go -C cli vet ./...
+          go -C cli test ./...
+
+      - name: Build and run macOS test suite
+        run: |
+          ccache --zero-stats
+          cmake --preset release
+          cmake --build --preset check
+          ccache --show-stats
+
+      - name: Save ccache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: ccache-macos26-xcode26.6-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+
+      - name: Save Go caches
+        if: steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: go-macos26-${{ hashFiles('cli/go.sum') }}
+
+  package:
+    name: package
+    needs: [check, test-macos]
+    if: needs.check.outputs.should_run == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+      ref: ${{ needs.check.outputs.commit_sha }}
+      artifact_name: macos-dist
+
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [check, package]
+    if: needs.check.outputs.should_run == 'true'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout pinned commit (with tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download macOS dist artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-dist
+          path: dist
+
+      - name: Generate nightly release notes
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          COMMIT_SHA: ${{ needs.check.outputs.commit_sha }}
+        run: |
+          SHORT_SHA="${COMMIT_SHA:0:12}"
+          PREV_TAG="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+          {
+            echo "Nightly build from \`main\` (\`${SHORT_SHA}\`)."
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              echo "### Changes since \`${PREV_TAG}\`"
+              echo ""
+              git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD" -n 30
+              echo ""
+            fi
+          } > nightly-notes.md
+          cat nightly-notes.md
+
+      - name: Publish nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          COMMIT_SHA: ${{ needs.check.outputs.commit_sha }}
+        run: |
+          bash scripts/create_github_release.sh \
+            --prerelease \
+            --tag "${TAG}" \
+            --target "${COMMIT_SHA}" \
+            --notes-file nightly-notes.md \
+            dist
+
+      - name: Prune old nightly releases (keep newest 14)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100"],
+              text=True,
+          ).strip()
+          releases = []
+          if raw:
+              dec = json.JSONDecoder()
+              idx = 0
+              while idx < len(raw):
+                  while idx < len(raw) and raw[idx].isspace():
+                      idx += 1
+                  if idx >= len(raw):
+                      break
+                  obj, idx = dec.raw_decode(raw, idx)
+                  if isinstance(obj, list):
+                      releases.extend(obj)
+
+          nightlies = [
+              r for r in releases
+              if not r.get("draft", False)
+              and "-nightly." in (r.get("tag_name") or "").lower()
+          ]
+          nightlies.sort(
+              key=lambda r: r.get("published_at") or r.get("created_at") or "",
+              reverse=True,
+          )
+          keep = 14
+          to_delete = nightlies[keep:]
+          print(f"Found {len(nightlies)} nightly release(s); keeping {min(len(nightlies), keep)}, deleting {len(to_delete)}.")
+          for rel in to_delete:
+              tag = rel["tag_name"]
+              print(f"Deleting old nightly release and tag: {tag}")
+              subprocess.run(
+                  ["gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag"],
+                  check=True,
+              )
+          PY
