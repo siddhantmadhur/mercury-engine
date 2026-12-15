@@ -225,7 +225,9 @@ Official repositories for the code:
 
 How the engine works (application structure, projects and the editor, file formats, components,
 rendering and lighting, scripting, UI Toolkit, shipping and testing) is in
-[DOCUMENTATION.md](DOCUMENTATION.md). Planned work is in [GOAL.md](GOAL.md).
+[DOCUMENTATION.md](DOCUMENTATION.md). For connecting AI coding agents (Claude Code, Codex, Cursor,
+Claude Desktop, VS Code, or CLI agents) via MCP and the `mercury` CLI, see
+[HANDOFF.md](HANDOFF.md). Planned work is in [GOAL.md](GOAL.md).
 
 The API reference and beginner guides are generated with Doxygen from the
 headers, the editor and `docs/`:

@@ -96,13 +96,20 @@ multiple editor windows are open, select one with `--project <name>`.
 
 ## Coding Agents {#cli_agents}
 
-Install the Mercury Agent Skill globally so coding agents (Claude Code, Codex, Gemini CLI,
-Antigravity, Cursor) know how to use `mercury` across every project:
+Mercury lets you bring your own coding agent (Claude Code, Codex, Cursor, Claude Desktop, Gemini
+CLI, Antigravity, VS Code) via **MCP** (`mercury mcp`), the **CLI** (`mercury editor ...`), and the
+[Agent Handoff Guide](https://git.smadhur.dev/mercury/mercury/-/blob/main/HANDOFF.md).
+
+Register Mercury's stdio MCP server in your client, or install the bundled agent skill globally:
 
 ```sh
+mercury mcp configure claude-code       # also: codex, cursor, claude-desktop, vscode (--dry-run, --tools=search)
+mercury mcp [--tools=full|search]       # run the stdio MCP server directly
 mercury skill install                   # install SKILL.md + references/ globally for detected agents
 mercury skill list                      # inspect installed agent skill locations
 mercury skill show [cpp|cli|formats]    # print embedded reference docs offline
+mercury examples search "jump" --json   # search indexed official example snippets offline
+mercury test ./my_game --junit out.xml  # run saved .mtest gameplay tests headlessly in CI
 ```
 
 While an editor is running, agents can query anything about the project, scene, schemas, or SDK on
