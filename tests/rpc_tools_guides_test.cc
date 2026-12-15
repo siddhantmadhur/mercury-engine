@@ -159,16 +159,13 @@ TEST(RpcToolsGuidesTest, AgentHeadersDiffer) {
   EXPECT_FALSE(Contains(gemini, "Claude Code"));
 }
 
-TEST(RpcToolsGuidesTest, GuidesDocumentCliAndOmitLegacyTransport) {
+TEST(RpcToolsGuidesTest, GuidesDocumentCliAndMcpAdapter) {
   RpcToolFixture fixture;
-  const std::string legacy_lower = std::string("mc") + "p";
-  const std::string legacy_upper = std::string("MC") + "P";
   for (const char* name : kGuideNames) {
     const std::string text = GuideContent(fixture, name);
     EXPECT_TRUE(Contains(text, "mercury")) << name;
+    EXPECT_TRUE(Contains(text, "mercury mcp")) << name;
     EXPECT_TRUE(Contains(text, "File > Preferences > CLI / gRPC")) << name;
-    EXPECT_EQ(text.find(legacy_lower), std::string::npos) << name;
-    EXPECT_EQ(text.find(legacy_upper), std::string::npos) << name;
   }
 }
 
@@ -210,6 +207,7 @@ TEST(RpcToolsGuidesTest, GuideListsTheRegisteredTools) {
   EXPECT_TRUE(Contains(text, "| `list_jobs` | Read |"));
   EXPECT_TRUE(Contains(text, "| `get_job` | Read |"));
   EXPECT_TRUE(Contains(text, "| `wait_job` | Read |"));
+  EXPECT_TRUE(Contains(text, "| `batch` | Write |"));
   EXPECT_TRUE(Contains(text, "| `get_agent_guides` | Read |"));
   // The reserved transport names are not tools.
   EXPECT_FALSE(Contains(text, "| `__resources"));

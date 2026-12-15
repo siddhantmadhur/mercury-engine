@@ -13,8 +13,13 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 52 {
-		t.Fatalf("expected 52 tools, got %d", len(tools))
+	if len(tools) != 53 {
+		t.Fatalf("expected 53 tools, got %d", len(tools))
+	}
+
+	validGroups := make(map[Group]bool)
+	for _, g := range AllGroups {
+		validGroups[g] = true
 	}
 
 	seen := make(map[string]bool)
@@ -31,6 +36,9 @@ func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 		}
 		if strings.Contains(strings.ToLower(spec.Description), "mcp") {
 			t.Fatalf("tool %s description still mentions mcp: %s", spec.Name, spec.Description)
+		}
+		if !validGroups[spec.Group] {
+			t.Fatalf("tool %s has invalid group %q", spec.Name, spec.Group)
 		}
 		if spec.TimeoutSecs == 0 {
 			t.Fatalf("tool %s has zero timeout", spec.Name)
@@ -67,7 +75,7 @@ func TestModesAndTimeouts(t *testing.T) {
 	}
 
 	writeOrExec := []string{
-		"apply_scene_operations", "save_map", "undo", "redo", "build_scripts",
+		"apply_scene_operations", "batch", "save_map", "undo", "redo", "build_scripts",
 		"package_project", "scaffold_script", "create_or_update_asset", "manage_input_actions",
 		"manage_maps_and_settings", "manage_checkpoints", "wire_event_callback", "create_prefab_from_node",
 		"inspect_or_edit_animator", "play_start", "play_stop", "play_input",

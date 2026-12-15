@@ -33,12 +33,39 @@ const (
 	ScopeFull   Scope = "full"
 )
 
+// Group categorizes tools for MCP search/discovery and group filtering.
+type Group string
+
+const (
+	GroupScene   Group = "scene"
+	GroupAssets  Group = "assets"
+	GroupScripts Group = "scripts"
+	GroupPlay    Group = "play"
+	GroupTest    Group = "test"
+	GroupDebug   Group = "debug"
+	GroupDocs    Group = "docs"
+	GroupPackage Group = "package"
+)
+
+// AllGroups lists every valid tool group in display order.
+var AllGroups = []Group{
+	GroupScene,
+	GroupAssets,
+	GroupScripts,
+	GroupPlay,
+	GroupTest,
+	GroupDebug,
+	GroupDocs,
+	GroupPackage,
+}
+
 // ToolSpec describes one editor RPC tool.
 type ToolSpec struct {
 	Name            string
 	Description     string
 	Mode            Mode
 	Scope           Scope
+	Group           Group
 	TimeoutSecs     uint32
 	LongRunning     bool
 	InputSchemaJSON string
@@ -63,6 +90,36 @@ func scopeForTool(name string, mode Mode) Scope {
 	}
 }
 
+func groupForTool(name string) Group {
+	switch name {
+	case "get_editor_state", "find_nodes", "get_node", "apply_scene_operations",
+		"select_node", "save_map", "undo", "redo", "query_scene_spatial",
+		"capture_viewport", "wire_event_callback", "create_prefab_from_node",
+		"manage_maps_and_settings", "manage_checkpoints", "bake_light_probes",
+		"batch":
+		return GroupScene
+	case "list_project_assets", "inspect_asset", "validate_project",
+		"create_or_update_asset", "preview_ui_document",
+		"inspect_or_edit_animator", "render_asset_preview",
+		"manage_input_actions":
+		return GroupAssets
+	case "get_component_schema", "scaffold_script", "build_scripts":
+		return GroupScripts
+	case "play_start", "play_stop", "play_status", "play_logs", "play_input",
+		"play_pause", "play_resume", "play_step", "play_dump", "play_capture",
+		"play_record":
+		return GroupPlay
+	case "inspect_runtime_entity", "test_gameplay", "profile_simulation_frame":
+		return GroupTest
+	case "get_agent_guides", "search_api", "search_examples":
+		return GroupDocs
+	case "package_project":
+		return GroupPackage
+	default:
+		return GroupDebug
+	}
+}
+
 func spec(name, description string, mode Mode, timeoutSecs uint32, schema map[string]any) ToolSpec {
 	if timeoutSecs == 0 {
 		timeoutSecs = DefaultTimeoutSecs
@@ -76,6 +133,7 @@ func spec(name, description string, mode Mode, timeoutSecs uint32, schema map[st
 		Description:     description,
 		Mode:            mode,
 		Scope:           scopeForTool(name, mode),
+		Group:           groupForTool(name),
 		TimeoutSecs:     timeoutSecs,
 		LongRunning:     timeoutSecs > 60,
 		InputSchemaJSON: string(raw),
@@ -357,6 +415,40 @@ func buildAll() []ToolSpec {
 	)
 	waitJobSpec.LongRunning = false
 	tools = append(tools, waitJobSpec)
+	tools = append(tools,
+		spec(
+			"batch",
+			"Runs an ordered pipeline of editor RPC tool calls in one request, substituting {\"$from\":\"<id>.result.<path>\"} references from earlier steps. Enforces mode, scope, and review checks per step, stops on the first error, and returns per-step results and captured images.",
+			ModeWrite,
+			60,
+			objSchema(map[string]any{
+				"steps": map[string]any{
+					"type":        "array",
+					"minItems":    1,
+					"maxItems":    100,
+					"description": "Ordered tool steps to execute.",
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"tool"},
+						"properties": map[string]any{
+							"id": map[string]any{
+								"type":        "string",
+								"description": "Optional identifier so later steps can reference outputs via {\"$from\":\"<id>.result.<path>\"}.",
+							},
+							"tool": map[string]any{
+								"type":        "string",
+								"description": "RPC tool name to invoke.",
+							},
+							"args": map[string]any{
+								"type":        "object",
+								"description": "Arguments for the tool (may contain {\"$from\": \"...\"} references).",
+							},
+						},
+					},
+				},
+			}, []string{"steps"}, nil),
+		),
+	)
 
 	// Scene Read
 	tools = append(tools,

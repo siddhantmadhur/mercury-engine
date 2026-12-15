@@ -16,6 +16,10 @@ curl -fsSL https://reocelot.com/mercury/install.sh | bash
 mercury update --component all --non-interactive
 mercury doctor --json
 
+# Connect external MCP clients (Claude Code, Codex, Cursor, Claude Desktop, VS Code)
+mercury mcp configure claude-code [--dry-run] [--tools=full|search]
+mercury mcp [--tools=full|search] [--tool-groups=scene,assets] [--max-call-secs=50]
+
 # Create, open, build, package, benchmark
 mercury new MyGame [--2d|--3d] [--dir <path>]
 mercury editor MyGame/my_game.mproj -d
@@ -57,7 +61,7 @@ Always pass `--json` (and `--non-interactive`) when automating. If multiple edit
 1. **Inspect state:** `mercury editor state --json` and `mercury editor project structure --json`.
 2. **Look up schemas & APIs:** use `mercury editor schema <Type> --json`, `mercury editor tools <name> --json`, and `mercury editor api search <Symbol>` instead of guessing field names or C++ signatures.
 3. **Read before editing:** `mercury editor scene find` / `mercury editor scene get` or `mercury editor assets inspect <res>`.
-4. **Batch edits & read stored state:** dry-run scene batches with `mercury editor scene apply --dry-run` (prefer `{"uid": n}` in dry runs) before applying. Write tools return the state they persisted (`nodes`/`deleted` from `apply_scene_operations`, `verified`/`bytes` from `save_map`, `stored` from `create_or_update_asset` and `update_settings`, reloaded descriptor from `manage_input_actions`) — inspect the reply to confirm coerced or clamped values instead of issuing redundant read calls. Pass `return_state: false` on very large scene batches.
+4. **Batch edits & read stored state:** dry-run scene batches with `mercury editor scene apply --dry-run` (prefer `{"uid": n}` in dry runs) before applying. Write tools return the state they persisted (`nodes`/`deleted` from `apply_scene_operations`, `verified`/`bytes` from `save_map`, `stored` from `create_or_update_asset` and `update_settings`, reloaded descriptor from `manage_input_actions`) — inspect the reply to confirm coerced or clamped values instead of issuing redundant read calls. Pass `return_state: false` on very large scene batches. Chain multiple tools (for example create → highlight → capture) in one call via `batch` (`mercury editor batch @pipeline.json`, supporting `{"$from": "step_id.result.nodes.0.uid"}` references).
 5. **Scaffold & compile C++:** `mercury editor script new <Name> --kind cpp_behaviour|cpp_system|cpp_editor_system --build` and `mercury editor build --json`. Note: no hot reload for game code (Play restarts the game). For calls that may exceed client timeouts (builds, packaging, gameplay tests), pass `--background` and poll with `mercury editor jobs wait <id>`.
 6. **Checkpoints & activity:** on Git-backed projects, snapshot before large edits with `mercury editor checkpoint create` (non-destructive `refs/mercury/checkpoints/<n>`). Calls are logged in `.mercury/agent-activity.jsonl` and the editor's **Agent Activity** panel under `--client` / `MERCURY_CLIENT`.
 7. **Validate every file:** `mercury editor validate --json` — fix all reported errors.

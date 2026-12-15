@@ -251,6 +251,7 @@ With no subcommand, launches Mercury Editor (optionally opening a .mproj and
 		newInfoCmd(app),
 		newToolsCmd(app),
 		newCallCmd(app),
+		newBatchCmd(app),
 		newJobsCmd(app),
 		newCheckpointCmd(app),
 		newStateCmd(app),

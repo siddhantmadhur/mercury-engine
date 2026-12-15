@@ -1154,6 +1154,82 @@ func TestCheckpointCLICommands(t *testing.T) {
 	}
 }
 
+func TestCLIBatchCommand(t *testing.T) {
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
+	host := &mockFuncHost{
+		fn: func(tool, args string, replyCh chan<- rpcserver.Reply) {
+			switch tool {
+			case "apply_scene_operations":
+				replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"nodes":[{"uid":99,"name":"Box"}]}`}
+			case "capture_viewport":
+				if !strings.Contains(args, `"uid":99`) {
+					replyCh <- rpcserver.Reply{OK: false, ResultJSON: `{"error":"missing uid 99"}`}
+					return
+				}
+				replyCh <- rpcserver.Reply{
+					OK:         true,
+					ResultJSON: `{"width":320,"height":180}`,
+					Images:     []rpcserver.ImagePng{{Data: pngBytes, Label: "vp"}},
+				}
+			default:
+				replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"ok":true}`}
+			}
+		},
+	}
+	srv, err := rpcserver.Start(rpcserver.Config{Token: "tok", PID: uint32(os.Getpid())}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	instBytes, _ := json.Marshal(discovery.Instance{PID: os.Getpid(), Endpoint: srv.Endpoint(), Token: "tok"})
+	if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	batchFile := filepath.Join(t.TempDir(), "pipeline.json")
+	spec := `{"steps":[{"id":"a","tool":"apply_scene_operations","args":{"operations":[{"op":"create","name":"Box"}]}},{"id":"b","tool":"capture_viewport","args":{"highlight":[{"uid":{"$from":"a.result.nodes.0.uid"}}]}}],"return_images":true}`
+	if err := os.WriteFile(batchFile, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	imgDir := filepath.Join(t.TempDir(), "imgs")
+	out, _, err := runCLI(t, instDir, "editor", "batch", "@"+batchFile, "--output-dir", imgDir)
+	if err != nil {
+		t.Fatalf("editor batch failed: out=%q err=%v", out, err)
+	}
+	if !strings.Contains(out, "Batch succeeded (2 steps, 1 images)") {
+		t.Fatalf("unexpected batch output: %q", out)
+	}
+	saved, err := os.ReadFile(filepath.Join(imgDir, "b_vp.png"))
+	if err != nil || !bytes.Equal(saved, pngBytes) {
+		t.Fatalf("expected saved PNG b_vp.png, err=%v len=%d", err, len(saved))
+	}
+}
+
+func TestCLIMCPConfigureCommand(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "claude.json")
+	out, _, err := runCLI(t, "", "mcp", "configure", "claude-code", "--config", cfgPath, "--tools=search", "--dry-run")
+	if err != nil {
+		t.Fatalf("mcp configure dry-run failed: out=%q err=%v", out, err)
+	}
+	if !strings.Contains(out, "[dry-run]") || !strings.Contains(out, `"--tools=search"`) {
+		t.Fatalf("unexpected dry-run output: %q", out)
+	}
+	if _, err := os.Stat(cfgPath); err == nil {
+		t.Fatal("dry-run should not create file")
+	}
+
+	out, _, err = runCLI(t, "", "mcp", "configure", "claude-code", "--config", cfgPath, "--tools=search")
+	if err != nil || !strings.Contains(out, "Configured claude-code") {
+		t.Fatalf("mcp configure write failed: out=%q err=%v", out, err)
+	}
+	if _, _, err := runCLI(t, "", "mcp", "configure", "claude-code", "--config", cfgPath); err == nil {
+		t.Fatal("expected overwrite refusal without --force")
+	}
+}
+
 type mockFuncHost struct {
 	fn func(tool, args string, replyCh chan<- rpcserver.Reply)
 }

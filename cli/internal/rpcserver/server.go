@@ -398,6 +398,8 @@ func (s *Server) InvokeTool(ctx context.Context, req *rpcv1.InvokeToolRequest) (
 		return s.handleGetJob(argsJSON), nil
 	case "wait_job":
 		return s.handleWaitJob(ctx, argsJSON)
+	case "batch":
+		return s.handleBatch(ctx, incomingClient(ctx), argsJSON, req.GetBackground())
 	}
 
 	spec, ok := catalogue.Find(name)
