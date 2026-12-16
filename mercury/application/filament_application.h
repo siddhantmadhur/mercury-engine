@@ -30,6 +30,7 @@
 #include "filament/filament_ui.h"
 #include "filament/metal_surface.h"
 #include "filament/vulkan_platform_glfw.h"
+#include "lighting/auto_exposure.h"
 #include "video_recorder.h"
 
 namespace Mercury {
@@ -161,8 +162,17 @@ class FilamentApplication : public Application {
                              bool swap_rb, int& width, int& height,
                              uint64_t* frame_id, uint8_t* dst, size_t dst_cap);
   uint64_t OffscreenFrameId(const Offscreen& target) const;
-  // Points `camera` at what `render` sees, with its sky color.
-  void SetupCamera(filament::Camera* camera, const RenderCamera& render);
+  // Points `camera` at what `render` sees, with its sky color and optional
+  // pre-bloom eye-adaptation EV offset.
+  void SetupCamera(filament::Camera* camera, const RenderCamera& render,
+                   float adaptation_ev = 0.0f);
+  // Schedules a lightweight non-blocking centered luminance readback on
+  // windowed views (or ingests existing offscreen pixels) for auto-exposure.
+  void UpdateAutoExposureFromOffscreen(const Offscreen& target,
+                                       const RenderSettings& settings);
+  void ScheduleWindowAutoExposureReadback(uint32_t width, uint32_t height,
+                                          float captured_ev);
+  void RebuildColorGradingIfNeeded(const RenderSettings& settings);
   // Applies RenderSettings (tonemap, exposure, bloom, vignette, GTAO, FXAA or
   // TAA). `main_view` is true only for the main scene views, which honour TAA
   // and the FSR 1 upscaling options; every other view renders at native
@@ -241,8 +251,35 @@ class FilamentApplication : public Application {
   float cached_contrast_ = -1.0f;
   float cached_saturation_ = -1.0f;
   float cached_temperature_ = 0.0f;
+  float cached_tint_ = 0.0f;
+  float cached_vibrance_ = -1.0f;
+  bool cached_luminance_scaling_ = false;
+  bool cached_gamut_mapping_ = false;
+  glm::vec4 cached_shadows_ = glm::vec4(0.0f);
+  glm::vec4 cached_midtones_ = glm::vec4(0.0f);
+  glm::vec4 cached_highlights_ = glm::vec4(0.0f);
+  std::string cached_lut_path_;
   std::vector<std::pair<uint64_t, filament::ColorGrading*>>
       garbage_color_gradings_;
+
+  // Pre-bloom eye adaptation (histogram auto-exposure).
+  AutoExposureController auto_exposure_;
+  float adapted_ev_ = 0.0f;
+  uint64_t last_ae_offscreen_frame_ = 0;
+  std::chrono::steady_clock::time_point last_ae_time_{};
+  bool has_ae_time_ = false;
+  struct WindowExposureProbe {
+    mutable std::mutex mutex;
+    std::vector<uint8_t> staging;
+    std::vector<uint8_t> pixels;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    float captured_ev = 0.0f;
+    float pending_ev = 0.0f;
+    bool pending = false;
+    bool ready = false;
+  };
+  WindowExposureProbe window_ae_probe_;
 
   // MERCURY_CAPTURE=<file.png> saves a frame of the window.
   std::string capture_path_;

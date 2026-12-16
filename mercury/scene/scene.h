@@ -207,6 +207,39 @@ struct PointLightData {
   int shadows = 0;            // 0 none, 1 hard, 2 soft (PCSS edge)
   float radius = 0.05f;       // PCSS softness scales with it
   float shadow_bias = 0.02f;  // PCF only
+  float flicker_intensity = 0.0f;  // [0..1] firelight modulation amplitude
+  float flicker_speed = 6.0f;      // Hz-like animation speed
+  float flicker_seed = 0.0f;       // deterministic per-light phase offset
+};
+
+/**
+ * @brief A local parallax-corrected reflection probe (room / zone capture)
+ */
+struct ReflectionProbeData {
+  glm::vec3 position = glm::vec3(0.0f);
+  glm::vec3 bounds_min = glm::vec3(-5.0f);
+  glm::vec3 bounds_max = glm::vec3(5.0f);
+  float blend_distance = 1.5f;
+  float intensity = 1.0f;
+  int capture_size = 128;
+  bool box_projection = true;
+  int priority = 0;
+  bool enabled = true;
+};
+
+/**
+ * @brief A procedural HDR fire / flame billboard or crossed-quad emitter
+ */
+struct FlameEffectData {
+  glm::vec3 position = glm::vec3(0.0f);
+  glm::vec3 size = glm::vec3(0.65f, 1.1f, 0.65f);
+  float intensity = 6.0f;
+  glm::vec3 color_core = glm::vec3(1.0f, 0.92f, 0.62f);
+  glm::vec3 color_edge = glm::vec3(1.0f, 0.28f, 0.04f);
+  float speed = 1.0f;
+  float ember_density = 0.6f;
+  float seed = 0.0f;
+  bool billboard = false;
 };
 
 /**
@@ -261,8 +294,12 @@ struct SceneLighting {
   float shadow_bias = 0.0015f;        // PCF only
   float shadow_normal_bias = 0.035f;  // PCF only
   float shadow_distance = 120.0f;
-  std::vector<PointLightData> point_lights;  // the renderer uses the first 16
+  // Physical/artistic sun angular radius in degrees (drives PCSS penumbra).
+  float sun_angular_radius = 1.25f;
+  std::vector<PointLightData> point_lights;  // distance-prioritized in renderer
   std::vector<AreaLightData> area_lights;    // the renderer uses the first 4
+  std::vector<ReflectionProbeData> reflection_probes;  // up to 8 local probes
+  std::vector<FlameEffectData> flames;
   ProbeVolumeData probes;
 };
 
@@ -274,11 +311,29 @@ struct RenderSettings {
   // Off: the scene renders as before post-processing existed (tonemapped in
   // the lit shader).
   bool post_processing = false;
-  int tonemap = 1;  // 0 none, 1 neutral, 2 ACES, 3 AgX, 4 AgX Punchy
+  int tonemap = 2;  // 0 none, 1 neutral, 2 ACES, 3 AgX, 4 AgX Punchy
   float exposure = 1.0f;
-  float color_contrast = 1.0f;
+  float color_contrast = 1.05f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
+  float color_tint = 0.0f;
+  float color_vibrance = 1.06f;
+  // Filmic luminance-preserving roll-off & gamut mapping (prevents yellow/white
+  // highlight clipping).
+  bool color_luminance_scaling = true;
+  bool color_gamut_mapping = true;
+  // Subtle filmic cool-shadow / warm-highlight 3-zone grading.
+  glm::vec4 color_shadows = glm::vec4(0.96f, 0.985f, 1.03f, 0.0f);
+  glm::vec4 color_midtones = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_highlights = glm::vec4(1.03f, 1.00f, 0.96f, 0.0f);
+  std::string color_lut_path;
+  // Pre-bloom eye adaptation (histogram auto-exposure via Camera::setExposure).
+  bool auto_exposure = true;
+  float auto_exposure_min_ev = -1.5f;
+  float auto_exposure_max_ev = 1.0f;
+  float auto_exposure_speed_up = 1.6f;
+  float auto_exposure_speed_down = 2.8f;
+  float auto_exposure_key_value = 0.155f;
   float bloom_intensity = 0.0f;
   // > 0 enables Filament's threshold, which is fixed at 1.0; the number
   // itself has no further effect.
@@ -287,39 +342,54 @@ struct RenderSettings {
   // The View clamps it to >= 10; lower values compress highlights and
   // reduce bloom.
   float bloom_highlight = 1000.0f;
-  float bloom_scatter = 0.7f;
+  float bloom_scatter = 0.72f;
+  bool bloom_high_quality = true;
+  bool bloom_interpolate = true;
+  bool bloom_lens_flare = false;
   float vignette_intensity = 0.0f;
   float vignette_smoothness = 0.2f;
   glm::vec2 vignette_center = glm::vec2(0.5f);
   // Ambient occlusion (on indirect light only) and anti-aliasing run with or
   // without post_processing.
-  float ssao_intensity = 0.8f;
-  float ssao_radius = 0.5f;
+  float ssao_intensity = 0.85f;
+  float ssao_radius = 0.55f;
+  float ao_power = 1.15f;
   int ssao_samples = 12;
-  bool ao_bent_normals = false;
-  // Native-only lighting upgrades (macOS Metal / desktop Vulkan; opt-in so
-  // games run fast by default, and always skipped on WebGL2).
-  bool contact_shadows = false;
-  bool ssct_enabled = false;
-  float ssct_intensity = 0.7f;
-  bool high_quality_ao = false;
+  bool ao_bent_normals = true;
+  // Native-only lighting upgrades (macOS Metal / desktop Vulkan; skipped
+  // automatically on WebGL2 and in editor fast mode).
+  bool contact_shadows = true;
+  bool ssct_enabled = true;
+  float ssct_intensity = 0.65f;
+  bool high_quality_ao = true;
   // Atmospheric height fog (cross-platform via Filament FogOptions).
-  bool fog_enabled = false;
-  float fog_distance = 25.0f;
-  float fog_density = 0.015f;
+  // Gentle distant defaults keep interiors crisp while adding aerial haze.
+  bool fog_enabled = true;
+  float fog_distance = 35.0f;
+  float fog_density = 0.0045f;
   float fog_height = 0.0f;
-  float fog_height_falloff = 0.25f;
-  glm::vec4 fog_color = glm::vec4(0.72f, 0.78f, 0.88f, 1.0f);
+  float fog_height_falloff = 0.08f;
+  glm::vec4 fog_color = glm::vec4(0.76f, 0.82f, 0.90f, 1.0f);
   bool fog_color_from_ibl = true;
-  float fog_in_scattering_start = 12.0f;
+  float fog_in_scattering_start = 18.0f;
   float fog_in_scattering_size = 24.0f;
-  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
-  // Pre-baked .mgi grids work on Metal, Vulkan, and WebGL2; native builds can
-  // also auto-bake and cache on first load when no .mgi exists.
+  float fog_max_opacity = 0.65f;
+  // 3D volumetric sun light shafts (god rays) raymarched from baked sun volume.
+  bool light_shafts_enabled = true;
+  float light_shafts_intensity = 0.28f;
+  float light_shafts_density = 0.25f;
+  float light_shafts_anisotropy = 0.68f;
+  float light_shafts_max_distance = 45.0f;
+  glm::vec4 light_shafts_color = glm::vec4(1.0f, 0.90f, 0.72f, 1.0f);
+  // Multi-bounce 3D Directional L1 SH GI probe grid + raytraced sky visibility
+  // + baked crevice AO. Pre-baked .mgi grids work on Metal, Vulkan, and WebGL2.
   bool gi_enabled = true;
   bool gi_auto_bake = true;
-  float gi_intensity = 1.25f;
-  float gi_sky_occlusion = 0.62f;
+  float gi_intensity = 1.0f;
+  float gi_sky_occlusion = 0.95f;
+  // Auto-place parallax-corrected room reflection probes from the GI BVH when
+  // a map has no manual ReflectionProbe / LightProbeVolume.
+  bool auto_reflection_probes = true;
   // Physical Rayleigh+Mie procedural sky (opt-in) when a camera clears with
   // skybox and no panorama texture is set, plus Y-axis IBL rotation in degrees.
   bool procedural_sky = false;
@@ -328,6 +398,7 @@ struct RenderSettings {
   // profile.
   enum class AntiAliasing { kNone, kFxaa, kTaa };
   AntiAliasing anti_aliasing = AntiAliasing::kTaa;
+  float taa_sharpness = 0.15f;
   // AMD FSR 1 (Filament's EASU + RCAS): the window's scene is rendered at
   // render_scale of its size and upscaled. Works best with TAA.
   enum class FsrQuality { kHigh, kUltra };
@@ -336,11 +407,24 @@ struct RenderSettings {
   float render_scale = 0.75f;  // 0.5 to 1
   float fsr_sharpness = 0.9f;  // RCAS, 0 to 1
   // Filament screen-space reflections for mirrors and glossy surfaces.
-  bool screen_space_reflections = false;
-  float reflection_distance = 5.0f;
-  float reflection_thickness = 0.1f;
-  // Filament's PCSS soft shadows for point and area lights.
+  bool screen_space_reflections = true;
+  float reflection_distance = 14.0f;
+  float reflection_thickness = 0.18f;
+  float reflection_stride = 1.5f;
+  float reflection_bias = 0.015f;
+  // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
+  bool vsm_high_precision = true;
+  float vsm_light_bleed_reduction = 0.45f;
+  float shadow_penumbra_scale = 1.0f;
+  float shadow_penumbra_ratio_scale = 1.15f;
+  float shadow_max_penumbra_ratio = 6.0f;
+  float shadow_max_search_radius = 0.85f;
+  int max_shadowed_point_lights = 8;
+  // Automatically promote bright/wide point lights (even when authored with
+  // shadows="none") to cast soft shadows within the shadow budget so indoor
+  // point lights do not bleed through walls or opaque fixtures.
+  bool auto_point_light_shadows = true;
   // Linework's wide outline around objects on these rendering layers.
   uint32_t outline_layers = 0;
   glm::vec4 outline_color = glm::vec4(1.0f);

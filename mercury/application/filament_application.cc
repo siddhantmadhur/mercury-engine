@@ -30,6 +30,7 @@
 #include "debugger/profiler.h"
 #include "filament/metal_layer.h"
 #include "filament/vulkan_platform_glfw.h"
+#include "lighting/color_lut.h"
 #include "os/filesystem.h"
 #include "properties/camera.h"
 #include "properties/transform.h"
@@ -312,7 +313,8 @@ std::vector<RenderCamera> FilamentApplication::FrameCameras(float width,
 }
 
 void FilamentApplication::SetupCamera(filament::Camera* camera,
-                                      const RenderCamera& render) {
+                                      const RenderCamera& render,
+                                      float adaptation_ev) {
   // Mercury builds projections for Vulkan (NDC z in [0, 1]); Filament's
   // post-processing, SSR and refraction reconstruct depth assuming the GL
   // convention (z in [-1, 1]). Remap only the clip-space z, leaving x/y/w
@@ -326,6 +328,188 @@ void FilamentApplication::SetupCamera(filament::Camera* camera,
       ToFilament(projection), std::max(render.near_clip, 1e-4f),
       std::max(render.far_clip, render.near_clip * 2.0f + 1.0f));
   camera->setModelMatrix(ToFilament(glm::inverse(render.view)));
+  // Pre-bloom camera exposure: at adaptation_ev == 0 matches Filament's
+  // default Sunny-16 exposure (f/16, 1/125s, ISO 100); positive EV boosts ISO
+  // smoothly indoors so dark rooms become legible while windows bloom.
+  const float iso = std::clamp(100.0f * std::exp2(adaptation_ev), 10.0f,
+                               204800.0f);
+  camera->setExposure(16.0f, 1.0f / 125.0f, iso);
+}
+
+void FilamentApplication::UpdateAutoExposureFromOffscreen(
+    const Offscreen& target, const RenderSettings& settings) {
+  if (!settings.auto_exposure) return;
+  std::vector<uint8_t> copy;
+  uint32_t w = 0, h = 0;
+  uint64_t fid = 0;
+  {
+    std::lock_guard<std::mutex> lock(target.mutex);
+    if (!target.has_pixels || target.frame_id == last_ae_offscreen_frame_ ||
+        target.width == 0 || target.height == 0) {
+      return;
+    }
+    copy = target.pixels;
+    w = target.width;
+    h = target.height;
+    fid = target.frame_id;
+  }
+  last_ae_offscreen_frame_ = fid;
+  AutoExposureParams params;
+  params.enabled = settings.auto_exposure;
+  params.min_ev = settings.auto_exposure_min_ev;
+  params.max_ev = settings.auto_exposure_max_ev;
+  params.speed_up = settings.auto_exposure_speed_up;
+  params.speed_down = settings.auto_exposure_speed_down;
+  params.key_value = settings.auto_exposure_key_value;
+  auto_exposure_.MeasureRgba8(copy.data(), w, h, adapted_ev_, params);
+}
+
+void FilamentApplication::ScheduleWindowAutoExposureReadback(
+    uint32_t width, uint32_t height, float captured_ev) {
+#if defined(__EMSCRIPTEN__)
+  (void)width;
+  (void)height;
+  (void)captured_ev;
+  return;
+#else
+  if (!renderer_ || width < 64 || height < 64) return;
+  // Throttle to every 6 frames with a tiny centered 64x64 patch (16 KB) so
+  // GPU->CPU transfer stays completely non-blocking and negligible.
+  if (frame_counter_ % 6 != 0) return;
+  constexpr uint32_t kProbeDim = 64;
+  const uint32_t pw = std::min(width, kProbeDim);
+  const uint32_t ph = std::min(height, kProbeDim);
+  const uint32_t px = (width - pw) / 2;
+  const uint32_t py = (height - ph) / 2;
+  const size_t bytes = size_t(pw) * ph * 4;
+  uint8_t* dst = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(window_ae_probe_.mutex);
+    if (window_ae_probe_.pending) return;
+    if (window_ae_probe_.staging.size() != bytes) {
+      window_ae_probe_.staging.resize(bytes);
+    }
+    if (window_ae_probe_.pixels.size() != bytes) {
+      window_ae_probe_.pixels.resize(bytes);
+    }
+    window_ae_probe_.width = pw;
+    window_ae_probe_.height = ph;
+    window_ae_probe_.pending_ev = captured_ev;
+    window_ae_probe_.pending = true;
+    dst = window_ae_probe_.staging.data();
+  }
+  renderer_->readPixels(
+      px, py, pw, ph,
+      filament::backend::PixelBufferDescriptor(
+          dst, bytes, filament::backend::PixelDataFormat::RGBA,
+          filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
+          [](void* buffer, size_t size, void* user) {
+            auto* probe = static_cast<WindowExposureProbe*>(user);
+            std::lock_guard<std::mutex> lock(probe->mutex);
+            if (probe->staging.data() == buffer &&
+                probe->staging.size() == size) {
+              probe->pixels.swap(probe->staging);
+              probe->captured_ev = probe->pending_ev;
+              probe->ready = true;
+            }
+            probe->pending = false;
+          },
+          &window_ae_probe_));
+#endif
+}
+
+void FilamentApplication::RebuildColorGradingIfNeeded(
+    const RenderSettings& settings) {
+  const float contrast = std::clamp(settings.color_contrast, 0.5f, 2.0f);
+  const float saturation = std::clamp(settings.color_saturation, 0.0f, 2.0f);
+  const float temperature = std::clamp(settings.color_temperature, -1.0f, 1.0f);
+  const float tint = std::clamp(settings.color_tint, -1.0f, 1.0f);
+  const float vibrance = std::clamp(settings.color_vibrance, 0.0f, 2.0f);
+  const bool dirty = !color_grading_ || settings.tonemap != cached_tonemap_ ||
+                     settings.exposure != cached_exposure_ ||
+                     contrast != cached_contrast_ ||
+                     saturation != cached_saturation_ ||
+                     temperature != cached_temperature_ ||
+                     tint != cached_tint_ || vibrance != cached_vibrance_ ||
+                     settings.color_luminance_scaling !=
+                         cached_luminance_scaling_ ||
+                     settings.color_gamut_mapping != cached_gamut_mapping_ ||
+                     settings.color_shadows != cached_shadows_ ||
+                     settings.color_midtones != cached_midtones_ ||
+                     settings.color_highlights != cached_highlights_ ||
+                     settings.color_lut_path != cached_lut_path_;
+  if (!dirty) return;
+
+  std::unique_ptr<filament::ToneMapper> tone_mapper;
+  if (settings.tonemap == 0) {
+    tone_mapper = std::make_unique<filament::LinearToneMapper>();
+  } else if (settings.tonemap == 2) {
+    tone_mapper = std::make_unique<filament::ACESToneMapper>();
+  } else if (settings.tonemap == 3) {
+    tone_mapper = std::make_unique<filament::AgxToneMapper>();
+  } else if (settings.tonemap == 4) {
+    tone_mapper = std::make_unique<filament::AgxToneMapper>(
+        filament::AgxToneMapper::AgxLook::PUNCHY);
+  } else {
+    tone_mapper = std::make_unique<filament::PBRNeutralToneMapper>();
+  }
+
+  const float ev = std::log2(std::max(settings.exposure, 1e-4f));
+  filament::ColorGrading::Builder builder;
+  builder.toneMapper(tone_mapper.get())
+      .exposure(ev)
+      .contrast(contrast)
+      .saturation(saturation)
+      .vibrance(vibrance)
+      .whiteBalance(temperature, tint)
+      .luminanceScaling(settings.color_luminance_scaling)
+      .gamutMapping(settings.color_gamut_mapping);
+
+  const bool has_zone_grade =
+      settings.color_shadows != glm::vec4(1.0f, 1.0f, 1.0f, 0.0f) ||
+      settings.color_midtones != glm::vec4(1.0f, 1.0f, 1.0f, 0.0f) ||
+      settings.color_highlights != glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  if (has_zone_grade) {
+    builder.shadowsMidtonesHighlights(
+        ToFilament(settings.color_shadows),
+        ToFilament(settings.color_midtones),
+        ToFilament(settings.color_highlights),
+        filament::math::float4{0.0f, 0.333f, 0.55f, 1.0f});
+  }
+
+  if (!settings.color_lut_path.empty()) {
+    ColorLut3D lut;
+    std::string lut_err;
+    if (LoadCubeLut(settings.color_lut_path, &lut, &lut_err) && lut.Valid()) {
+      utils::FixedCapacityVector<filament::math::float3> lut_vec(
+          lut.data.size());
+      for (size_t i = 0; i < lut.data.size(); i++) {
+        lut_vec[i] = {lut.data[i].r, lut.data[i].g, lut.data[i].b};
+      }
+      builder.customLut(std::move(lut_vec), lut.dimension);
+    } else if (!lut_err.empty()) {
+      PDebug::warn("ColorGrading: {}", lut_err);
+    }
+  }
+
+  filament::ColorGrading* next = builder.build(*engine_);
+  if (color_grading_) {
+    garbage_color_gradings_.emplace_back(frame_counter_, color_grading_);
+  }
+  color_grading_ = next;
+  cached_tonemap_ = settings.tonemap;
+  cached_exposure_ = settings.exposure;
+  cached_contrast_ = contrast;
+  cached_saturation_ = saturation;
+  cached_temperature_ = temperature;
+  cached_tint_ = tint;
+  cached_vibrance_ = vibrance;
+  cached_luminance_scaling_ = settings.color_luminance_scaling;
+  cached_gamut_mapping_ = settings.color_gamut_mapping;
+  cached_shadows_ = settings.color_shadows;
+  cached_midtones_ = settings.color_midtones;
+  cached_highlights_ = settings.color_highlights;
+  cached_lut_path_ = settings.color_lut_path;
 }
 
 void FilamentApplication::ApplyPostProcess(filament::View* view,
@@ -345,6 +529,15 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
                              : filament::View::AntiAliasing::NONE);
   filament::TemporalAntiAliasingOptions taa_options;
   taa_options.enabled = taa;
+  if (taa) {
+    taa_options.useYCoCg = true;
+    taa_options.boxType =
+        filament::TemporalAntiAliasingOptions::BoxType::AABB_VARIANCE;
+    taa_options.preventFlickering = true;
+    taa_options.motionAdaptiveHistory = true;
+    taa_options.depthDisocclusion = true;
+    taa_options.sharpness = std::clamp(settings.taa_sharpness, 0.0f, 1.0f);
+  }
   view->setTemporalAntiAliasingOptions(taa_options);
   filament::MotionVectorsOptions motion_vectors;
   motion_vectors.enabled = taa;
@@ -370,6 +563,7 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   ao.enabled = settings.ssao_intensity > 0.0f;
   ao.intensity = std::max(0.0f, settings.ssao_intensity);
   ao.radius = std::max(0.05f, settings.ssao_radius);
+  ao.power = std::clamp(settings.ao_power, 0.25f, 4.0f);
   ao.resolution = 0.5f;
   ao.bentNormals = settings.ao_bent_normals;
 #if !defined(__EMSCRIPTEN__)
@@ -420,6 +614,7 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
     fog.color = {settings.fog_color.r, settings.fog_color.g,
                  settings.fog_color.b};
     fog.fogColorFromIbl = settings.fog_color_from_ibl;
+    fog.maximumOpacity = std::clamp(settings.fog_max_opacity, 0.0f, 1.0f);
     if (settings.fog_in_scattering_size > 0.0f) {
       fog.inScatteringStart = std::max(0.0f, settings.fog_in_scattering_start);
       fog.inScatteringSize = settings.fog_in_scattering_size;
@@ -432,10 +627,41 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   const bool pp_active = settings.post_processing && camera.post_processing;
   view->setShadowType(settings.soft_shadows ? filament::ShadowType::PCSS
                                             : filament::ShadowType::PCF);
+  filament::VsmShadowOptions vsm;
+#if !defined(__EMSCRIPTEN__)
+  vsm.highPrecision = settings.vsm_high_precision;
+  vsm.anisotropy = 2;
+  vsm.mipmapping = true;
+#else
+  vsm.highPrecision = false;
+  vsm.anisotropy = 0;
+  vsm.mipmapping = false;
+#endif
+  vsm.lightBleedReduction =
+      std::clamp(settings.vsm_light_bleed_reduction, 0.0f, 0.95f);
+  view->setVsmShadowOptions(vsm);
+
+  filament::SoftShadowOptions soft_shadow;
+  soft_shadow.penumbraScale =
+      std::clamp(settings.shadow_penumbra_scale, 0.0f, 4.0f);
+  soft_shadow.penumbraRatioScale =
+      std::clamp(settings.shadow_penumbra_ratio_scale, 0.1f, 4.0f);
+  soft_shadow.maxPenumbraRatio =
+      std::clamp(settings.shadow_max_penumbra_ratio, 1.0f, 16.0f);
+  soft_shadow.maxSearchRadius =
+      std::clamp(settings.shadow_max_search_radius, 0.05f, 4.0f);
+  view->setSoftShadowOptions(soft_shadow);
+
   filament::ScreenSpaceReflectionsOptions reflections;
+#if defined(__EMSCRIPTEN__)
+  reflections.enabled = false;
+#else
   reflections.enabled = pp_active && settings.screen_space_reflections;
+#endif
   reflections.maxDistance = std::max(0.1f, settings.reflection_distance);
   reflections.thickness = std::max(0.001f, settings.reflection_thickness);
+  reflections.stride = std::clamp(settings.reflection_stride, 1.0f, 8.0f);
+  reflections.bias = std::clamp(settings.reflection_bias, 0.001f, 0.25f);
   view->setScreenSpaceReflectionsOptions(reflections);
   if (!pp_active) {
     filament::BloomOptions bloom;
@@ -448,43 +674,7 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
     return;
   }
 
-  const float contrast = std::clamp(settings.color_contrast, 0.5f, 2.0f);
-  const float saturation = std::clamp(settings.color_saturation, 0.0f, 2.0f);
-  const float temperature = std::clamp(settings.color_temperature, -1.0f, 1.0f);
-  if (!color_grading_ || settings.tonemap != cached_tonemap_ ||
-      settings.exposure != cached_exposure_ || contrast != cached_contrast_ ||
-      saturation != cached_saturation_ || temperature != cached_temperature_) {
-    std::unique_ptr<filament::ToneMapper> tone_mapper;
-    if (settings.tonemap == 0) {
-      tone_mapper = std::make_unique<filament::LinearToneMapper>();
-    } else if (settings.tonemap == 2) {
-      tone_mapper = std::make_unique<filament::ACESToneMapper>();
-    } else if (settings.tonemap == 3) {
-      tone_mapper = std::make_unique<filament::AgxToneMapper>();
-    } else if (settings.tonemap == 4) {
-      tone_mapper = std::make_unique<filament::AgxToneMapper>(
-          filament::AgxToneMapper::AgxLook::PUNCHY);
-    } else {
-      tone_mapper = std::make_unique<filament::PBRNeutralToneMapper>();
-    }
-    const float ev = std::log2(std::max(settings.exposure, 1e-4f));
-    filament::ColorGrading* next = filament::ColorGrading::Builder()
-                                       .toneMapper(tone_mapper.get())
-                                       .exposure(ev)
-                                       .contrast(contrast)
-                                       .saturation(saturation)
-                                       .whiteBalance(temperature, 0.0f)
-                                       .build(*engine_);
-    if (color_grading_) {
-      garbage_color_gradings_.emplace_back(frame_counter_, color_grading_);
-    }
-    color_grading_ = next;
-    cached_tonemap_ = settings.tonemap;
-    cached_exposure_ = settings.exposure;
-    cached_contrast_ = contrast;
-    cached_saturation_ = saturation;
-    cached_temperature_ = temperature;
-  }
+  RebuildColorGradingIfNeeded(settings);
   view->setColorGrading(color_grading_);
 
   filament::BloomOptions bloom;
@@ -500,6 +690,12 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   bloom.levels = static_cast<uint8_t>(std::clamp(
       static_cast<int>(std::lround(3.0f + settings.bloom_scatter * 6.0f)), 3,
       11));
+  bloom.quality = settings.bloom_high_quality ? filament::QualityLevel::HIGH
+                                              : filament::QualityLevel::MEDIUM;
+  bloom.blendMode = settings.bloom_interpolate
+                        ? filament::BloomOptions::BlendMode::INTERPOLATE
+                        : filament::BloomOptions::BlendMode::ADD;
+  bloom.lensFlare = settings.bloom_lens_flare;
   view->setBloomOptions(bloom);
 
   filament::VignetteOptions vignette;
@@ -558,6 +754,7 @@ void FilamentApplication::ApplyEditorFastPostProcess(
     fog.color = {settings.fog_color.r, settings.fog_color.g,
                  settings.fog_color.b};
     fog.fogColorFromIbl = settings.fog_color_from_ibl;
+    fog.maximumOpacity = std::clamp(settings.fog_max_opacity, 0.0f, 1.0f);
     if (settings.fog_in_scattering_size > 0.0f) {
       fog.inScatteringStart = std::max(0.0f, settings.fog_in_scattering_start);
       fog.inScatteringSize = settings.fog_in_scattering_size;
@@ -571,43 +768,7 @@ void FilamentApplication::ApplyEditorFastPostProcess(
     view->setColorGrading(nullptr);
     return;
   }
-  const float contrast = std::clamp(settings.color_contrast, 0.5f, 2.0f);
-  const float saturation = std::clamp(settings.color_saturation, 0.0f, 2.0f);
-  const float temperature = std::clamp(settings.color_temperature, -1.0f, 1.0f);
-  if (!color_grading_ || settings.tonemap != cached_tonemap_ ||
-      settings.exposure != cached_exposure_ || contrast != cached_contrast_ ||
-      saturation != cached_saturation_ || temperature != cached_temperature_) {
-    std::unique_ptr<filament::ToneMapper> tone_mapper;
-    if (settings.tonemap == 0) {
-      tone_mapper = std::make_unique<filament::LinearToneMapper>();
-    } else if (settings.tonemap == 2) {
-      tone_mapper = std::make_unique<filament::ACESToneMapper>();
-    } else if (settings.tonemap == 3) {
-      tone_mapper = std::make_unique<filament::AgxToneMapper>();
-    } else if (settings.tonemap == 4) {
-      tone_mapper = std::make_unique<filament::AgxToneMapper>(
-          filament::AgxToneMapper::AgxLook::PUNCHY);
-    } else {
-      tone_mapper = std::make_unique<filament::PBRNeutralToneMapper>();
-    }
-    const float ev = std::log2(std::max(settings.exposure, 1e-4f));
-    filament::ColorGrading* next = filament::ColorGrading::Builder()
-                                       .toneMapper(tone_mapper.get())
-                                       .exposure(ev)
-                                       .contrast(contrast)
-                                       .saturation(saturation)
-                                       .whiteBalance(temperature, 0.0f)
-                                       .build(*engine_);
-    if (color_grading_) {
-      garbage_color_gradings_.emplace_back(frame_counter_, color_grading_);
-    }
-    color_grading_ = next;
-    cached_tonemap_ = settings.tonemap;
-    cached_exposure_ = settings.exposure;
-    cached_contrast_ = contrast;
-    cached_saturation_ = saturation;
-    cached_temperature_ = temperature;
-  }
+  RebuildColorGradingIfNeeded(settings);
   view->setColorGrading(color_grading_);
 }
 
@@ -956,6 +1117,16 @@ void FilamentApplication::Render() {
     return true;
   });
 
+  const RenderCamera* main = nullptr;
+  for (const RenderCamera& camera : cameras) {
+    if (camera.target_texture.empty() && !camera.overlay) {
+      main = &camera;
+      break;
+    }
+  }
+  if (main) {
+    scene_renderer_.SetCameraPosition(main->position);
+  }
   {
     MERCURY_PROFILE_SCOPE_CAT("sync_scene", "render");
     scene_renderer_.SyncScene(*game_scene_);
@@ -966,6 +1137,53 @@ void FilamentApplication::Render() {
     return true;
   });
   const RenderSettings render_settings = game_scene_->GetRenderSettings();
+
+  // Step pre-bloom eye adaptation (ingest latest non-blocking measurement).
+  const auto now_ae = std::chrono::steady_clock::now();
+  const float ae_dt =
+      has_ae_time_
+          ? std::chrono::duration<float>(now_ae - last_ae_time_).count()
+          : (1.0f / 60.0f);
+  last_ae_time_ = now_ae;
+  has_ae_time_ = true;
+  const bool ae_enabled = !editor_fast_mode_ && render_settings.post_processing &&
+                          render_settings.auto_exposure && main &&
+                          main->post_processing;
+  AutoExposureParams ae_params;
+  ae_params.enabled = ae_enabled;
+  ae_params.min_ev = render_settings.auto_exposure_min_ev;
+  ae_params.max_ev = render_settings.auto_exposure_max_ev;
+  ae_params.speed_up = render_settings.auto_exposure_speed_up;
+  ae_params.speed_down = render_settings.auto_exposure_speed_down;
+  ae_params.key_value = render_settings.auto_exposure_key_value;
+  if (ae_enabled) {
+    std::vector<uint8_t> win_px;
+    uint32_t win_w = 0, win_h = 0;
+    float win_ev = 0.0f;
+    bool has_win = false;
+    {
+      std::lock_guard<std::mutex> lock(window_ae_probe_.mutex);
+      if (window_ae_probe_.ready) {
+        win_px = window_ae_probe_.pixels;
+        win_w = window_ae_probe_.width;
+        win_h = window_ae_probe_.height;
+        win_ev = window_ae_probe_.captured_ev;
+        window_ae_probe_.ready = false;
+        has_win = true;
+      }
+    }
+    if (has_win && !win_px.empty()) {
+      auto_exposure_.MeasureRgba8(win_px.data(), win_w, win_h, win_ev,
+                                  ae_params);
+    } else if (scene_texture_enabled_ && scene_target_.target) {
+      UpdateAutoExposureFromOffscreen(scene_target_, render_settings);
+    } else if (record_target_.target) {
+      UpdateAutoExposureFromOffscreen(record_target_, render_settings);
+    } else if (capture_target_.target) {
+      UpdateAutoExposureFromOffscreen(capture_target_, render_settings);
+    }
+  }
+  adapted_ev_ = auto_exposure_.Step(ae_dt, ae_params);
 
   const UI::UIDrawData* game_ui = nullptr;
   if ((!IsHeadless() || recording_due || capture_due) &&
@@ -1014,14 +1232,6 @@ void FilamentApplication::Render() {
     renderer_->render(rt.view);
   }
 
-  const RenderCamera* main = nullptr;
-  for (const RenderCamera& camera : cameras) {
-    if (camera.target_texture.empty() && !camera.overlay) {
-      main = &camera;
-      break;
-    }
-  }
-
   if (main) scene_renderer_.SetProbeBackground(main->background);
 
   // The window (when there is one) shows the main camera, with the game's
@@ -1032,7 +1242,7 @@ void FilamentApplication::Render() {
       const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
       scene_sky_->setColor(
           ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
-      SetupCamera(scene_camera_, *main);
+      SetupCamera(scene_camera_, *main, ae_enabled ? adapted_ev_ : 0.0f);
       ApplyPostProcess(scene_view_, render_settings, *main, true);
       scene_view_->setViewport(
           filament::Viewport(0, 0, window_width, window_height));
@@ -1045,6 +1255,10 @@ void FilamentApplication::Render() {
     {
       MERCURY_PROFILE_SCOPE_CAT("render_scene", "render");
       renderer_->render(scene_view_);
+      if (ae_enabled) {
+        ScheduleWindowAutoExposureReadback(window_width, window_height,
+                                           adapted_ev_);
+      }
     }
     if (game_ui) {
       MERCURY_PROFILE_SCOPE_CAT("render_ui", "ui");
@@ -1078,12 +1292,15 @@ void FilamentApplication::Render() {
     const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
     scene_sky_->setColor(
         ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
-    SetupCamera(capture_target_.camera, *main);
+    SetupCamera(capture_target_.camera, *main, ae_enabled ? adapted_ev_ : 0.0f);
     ApplyPostProcess(capture_target_.view, render_settings, *main, true);
     scene_renderer_.SetSkyboxForClear(main->clear ==
                                       static_cast<int>(CameraClear::kSkybox));
     capture_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
     renderer_->render(capture_target_.view);
+    if (ae_enabled && !offscreen_capturing) {
+      ReadOffscreen(capture_target_);
+    }
     if (offscreen_capturing) {
       if (game_ui) {
         ui_renderer_.scene()->setSkybox(nullptr);
@@ -1107,7 +1324,7 @@ void FilamentApplication::Render() {
     const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
     scene_sky_->setColor(
         ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
-    SetupCamera(record_target_.camera, *main);
+    SetupCamera(record_target_.camera, *main, ae_enabled ? adapted_ev_ : 0.0f);
     ApplyPostProcess(record_target_.view, render_settings, *main, true);
     scene_renderer_.SetSkyboxForClear(main->clear ==
                                       static_cast<int>(CameraClear::kSkybox));
@@ -1129,7 +1346,7 @@ void FilamentApplication::Render() {
       const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
       scene_sky_->setColor(
           ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
-      SetupCamera(scene_target_.camera, *main);
+      SetupCamera(scene_target_.camera, *main, ae_enabled ? adapted_ev_ : 0.0f);
       if (editor_fast_mode_) {
         ApplyEditorFastPostProcess(scene_target_.view, render_settings, *main);
       } else {

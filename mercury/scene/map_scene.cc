@@ -547,6 +547,8 @@ void MapScene::ApplyEnvironment() {
     lighting_.shadow_bias = light->shadow_bias;
     lighting_.shadow_normal_bias = light->shadow_normal_bias;
     lighting_.shadow_distance = light->shadow_distance;
+    lighting_.sun_angular_radius =
+        std::clamp(light->angular_radius, 0.1f, 10.0f);
     break;
   }
   GatherPointLights();
@@ -567,6 +569,10 @@ void MapScene::GatherPointLights() {
     data.shadows = static_cast<int>(light.shadows);
     data.radius = light.radius;
     data.shadow_bias = light.shadow_bias;
+    data.flicker_intensity = std::clamp(light.flicker_intensity, 0.0f, 1.0f);
+    data.flicker_speed = std::max(light.flicker_speed, 0.0f);
+    data.flicker_seed =
+        static_cast<float>(static_cast<uint32_t>(entity) * 1.6180339f);
     lighting_.point_lights.push_back(data);
   }
   lighting_.area_lights.clear();
@@ -613,6 +619,44 @@ void MapScene::GatherPointLights() {
     data.include_emission = volume.include_emission;
     data.probes_per_frame = volume.probes_per_frame;
     break;
+  }
+  lighting_.reflection_probes.clear();
+  for (auto [entity, probe, transform] :
+       registry.view<ReflectionProbe, Transform>().each()) {
+    if (!probe.enabled || !IsActiveInHierarchy(entity)) continue;
+    ReflectionProbeData data;
+    const glm::vec3 center = transform.GetInterpolatedPosition();
+    const glm::vec3 half =
+        glm::max(glm::abs(probe.size * transform.GetScale()) * 0.5f,
+                 glm::vec3(0.25f));
+    data.position = center;
+    data.bounds_min = center - half;
+    data.bounds_max = center + half;
+    data.blend_distance = std::max(probe.blend_distance, 0.05f);
+    data.intensity = std::max(probe.intensity, 0.0f);
+    data.capture_size = std::clamp(probe.capture_size, 64, 512);
+    data.box_projection = probe.box_projection;
+    data.priority = probe.priority;
+    data.enabled = true;
+    lighting_.reflection_probes.push_back(data);
+  }
+  lighting_.flames.clear();
+  for (auto [entity, flame, transform] :
+       registry.view<FlameEffect, Transform>().each()) {
+    if (flame.intensity <= 0.0f || !IsActiveInHierarchy(entity)) continue;
+    FlameEffectData data;
+    data.position = transform.GetInterpolatedPosition();
+    data.size =
+        glm::max(glm::abs(flame.size * transform.GetScale()), glm::vec3(0.05f));
+    data.intensity = flame.intensity;
+    data.color_core = glm::vec3(flame.color_core);
+    data.color_edge = glm::vec3(flame.color_edge);
+    data.speed = std::max(flame.speed, 0.0f);
+    data.ember_density = std::clamp(flame.ember_density, 0.0f, 1.0f);
+    data.seed =
+        static_cast<float>(static_cast<uint32_t>(entity) * 2.7182818f);
+    data.billboard = flame.billboard;
+    lighting_.flames.push_back(data);
   }
 }
 
@@ -1433,6 +1477,8 @@ RenderSettings MapScene::GetRenderSettings() const {
         p.GetFloat("ssao_intensity", settings.ssao_intensity));
     settings.ssao_radius =
         static_cast<float>(p.GetFloat("ssao_radius", settings.ssao_radius));
+    settings.ao_power =
+        static_cast<float>(p.GetFloat("ao_power", settings.ao_power));
     settings.ssao_samples =
         static_cast<int>(p.GetInt("ssao_samples", settings.ssao_samples));
     settings.ao_bent_normals = project_->GetRenderAoBentNormals();
@@ -1447,6 +1493,8 @@ RenderSettings MapScene::GetRenderSettings() const {
         static_cast<float>(p.GetFloat("gi_intensity", settings.gi_intensity));
     settings.gi_sky_occlusion = static_cast<float>(
         p.GetFloat("gi_sky_occlusion", settings.gi_sky_occlusion));
+    settings.auto_reflection_probes =
+        p.GetBool("auto_reflection_probes", settings.auto_reflection_probes);
     settings.procedural_sky = project_->GetRenderProceduralSky();
     settings.skybox_rotation = static_cast<float>(
         p.GetFloat("skybox_rotation", settings.skybox_rotation));
@@ -1465,15 +1513,45 @@ RenderSettings MapScene::GetRenderSettings() const {
         "fog_in_scattering_start", settings.fog_in_scattering_start));
     settings.fog_in_scattering_size = static_cast<float>(
         p.GetFloat("fog_in_scattering_size", settings.fog_in_scattering_size));
+    settings.fog_max_opacity = static_cast<float>(
+        p.GetFloat("fog_max_opacity", settings.fog_max_opacity));
     if (auto color = p.Get("fog_color")) {
       if (auto c = color->Get<mtext::Color>()) settings.fog_color = c->rgba;
     }
+    settings.light_shafts_enabled =
+        p.GetBool("light_shafts_enabled", settings.light_shafts_enabled);
+    settings.light_shafts_intensity = static_cast<float>(
+        p.GetFloat("light_shafts_intensity", settings.light_shafts_intensity));
+    settings.light_shafts_density = static_cast<float>(
+        p.GetFloat("light_shafts_density", settings.light_shafts_density));
+    settings.light_shafts_anisotropy = static_cast<float>(p.GetFloat(
+        "light_shafts_anisotropy", settings.light_shafts_anisotropy));
+    settings.light_shafts_max_distance = static_cast<float>(p.GetFloat(
+        "light_shafts_max_distance", settings.light_shafts_max_distance));
+    if (auto color = p.Get("light_shafts_color")) {
+      if (auto c = color->Get<mtext::Color>())
+        settings.light_shafts_color = c->rgba;
+    }
+    settings.auto_exposure =
+        p.GetBool("auto_exposure", settings.auto_exposure);
+    settings.auto_exposure_min_ev = static_cast<float>(
+        p.GetFloat("auto_exposure_min_ev", settings.auto_exposure_min_ev));
+    settings.auto_exposure_max_ev = static_cast<float>(
+        p.GetFloat("auto_exposure_max_ev", settings.auto_exposure_max_ev));
+    settings.auto_exposure_speed_up = static_cast<float>(
+        p.GetFloat("auto_exposure_speed_up", settings.auto_exposure_speed_up));
+    settings.auto_exposure_speed_down = static_cast<float>(p.GetFloat(
+        "auto_exposure_speed_down", settings.auto_exposure_speed_down));
+    settings.auto_exposure_key_value = static_cast<float>(p.GetFloat(
+        "auto_exposure_key_value", settings.auto_exposure_key_value));
     // Rendering options the project owns (the editor's Build Game dialog).
     const std::string aa = project_->GetRenderAntiAliasing();
     settings.anti_aliasing = aa == "none" ? RenderSettings::AntiAliasing::kNone
                              : aa == "fxaa"
                                  ? RenderSettings::AntiAliasing::kFxaa
                                  : RenderSettings::AntiAliasing::kTaa;
+    settings.taa_sharpness = static_cast<float>(
+        p.GetFloat("taa_sharpness", settings.taa_sharpness));
     settings.fsr = project_->GetRenderFsr();
     settings.fsr_quality = project_->GetRenderFsrQuality() == "high"
                                ? RenderSettings::FsrQuality::kHigh
@@ -1486,7 +1564,27 @@ RenderSettings MapScene::GetRenderSettings() const {
         p.GetFloat("reflection_distance", settings.reflection_distance));
     settings.reflection_thickness = static_cast<float>(
         p.GetFloat("reflection_thickness", settings.reflection_thickness));
+    settings.reflection_stride = static_cast<float>(
+        p.GetFloat("reflection_stride", settings.reflection_stride));
+    settings.reflection_bias = static_cast<float>(
+        p.GetFloat("reflection_bias", settings.reflection_bias));
     settings.soft_shadows = p.GetBool("soft_shadows", settings.soft_shadows);
+    settings.vsm_high_precision =
+        p.GetBool("vsm_high_precision", settings.vsm_high_precision);
+    settings.vsm_light_bleed_reduction = static_cast<float>(p.GetFloat(
+        "vsm_light_bleed_reduction", settings.vsm_light_bleed_reduction));
+    settings.shadow_penumbra_scale = static_cast<float>(
+        p.GetFloat("shadow_penumbra_scale", settings.shadow_penumbra_scale));
+    settings.shadow_penumbra_ratio_scale = static_cast<float>(p.GetFloat(
+        "shadow_penumbra_ratio_scale", settings.shadow_penumbra_ratio_scale));
+    settings.shadow_max_penumbra_ratio = static_cast<float>(p.GetFloat(
+        "shadow_max_penumbra_ratio", settings.shadow_max_penumbra_ratio));
+    settings.shadow_max_search_radius = static_cast<float>(p.GetFloat(
+        "shadow_max_search_radius", settings.shadow_max_search_radius));
+    settings.max_shadowed_point_lights = static_cast<int>(p.GetInt(
+        "max_shadowed_point_lights", settings.max_shadowed_point_lights));
+    settings.auto_point_light_shadows = p.GetBool(
+        "auto_point_light_shadows", settings.auto_point_light_shadows);
     settings.outline_layers =
         static_cast<uint32_t>(p.GetInt("outline_layers", 0));
     settings.outline_width =
@@ -1516,32 +1614,55 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.color_contrast = profile.color_contrast;
     settings.color_saturation = profile.color_saturation;
     settings.color_temperature = profile.color_temperature;
+    settings.color_tint = profile.color_tint;
+    settings.color_vibrance = profile.color_vibrance;
+    settings.color_luminance_scaling = profile.color_luminance_scaling;
+    settings.color_gamut_mapping = profile.color_gamut_mapping;
+    settings.color_shadows = profile.color_shadows;
+    settings.color_midtones = profile.color_midtones;
+    settings.color_highlights = profile.color_highlights;
+    settings.color_lut_path =
+        profile.color_lut.IsSet()
+            ? project_->Resolve(profile.color_lut.path).string()
+            : std::string{};
+    settings.auto_exposure = settings.auto_exposure && profile.auto_exposure;
+    settings.auto_exposure_min_ev = profile.auto_exposure_min_ev;
+    settings.auto_exposure_max_ev = profile.auto_exposure_max_ev;
+    settings.auto_exposure_speed_up = profile.auto_exposure_speed_up;
+    settings.auto_exposure_speed_down = profile.auto_exposure_speed_down;
+    settings.auto_exposure_key_value = profile.auto_exposure_key_value;
     settings.bloom_intensity = profile.bloom_intensity;
     settings.bloom_threshold = profile.bloom_threshold;
     settings.bloom_highlight = profile.bloom_highlight;
     settings.bloom_scatter = profile.bloom_scatter;
+    settings.bloom_high_quality = profile.bloom_high_quality;
+    settings.bloom_interpolate = profile.bloom_interpolate;
+    settings.bloom_lens_flare = profile.bloom_lens_flare;
     settings.vignette_intensity = profile.vignette_intensity;
     settings.vignette_smoothness = profile.vignette_smoothness;
     settings.vignette_center = profile.vignette_center;
     settings.ssao_intensity = profile.ambient_occlusion;
     settings.ssao_radius = profile.ao_radius;
-    // Project-level opt-in switches enable features even when an older
-    // PostProcessProfile leaves them at their false defaults; GI acts as an
-    // opt-out master gate.
+    settings.ao_power = profile.ao_power;
+    // Project-level switches act as master gates so either the project or
+    // the profile can explicitly opt out while inheriting out-of-the-box
+    // defaults when omitted.
     settings.ao_bent_normals =
-        settings.ao_bent_normals || profile.ao_bent_normals;
+        settings.ao_bent_normals && profile.ao_bent_normals;
     settings.contact_shadows =
-        settings.contact_shadows || profile.contact_shadows;
-    settings.ssct_enabled = settings.ssct_enabled || profile.ssct_enabled;
+        settings.contact_shadows && profile.contact_shadows;
+    settings.ssct_enabled = settings.ssct_enabled && profile.ssct_enabled;
     settings.ssct_intensity = profile.ssct_intensity;
     settings.high_quality_ao =
-        settings.high_quality_ao || profile.high_quality_ao;
+        settings.high_quality_ao && profile.high_quality_ao;
     settings.gi_enabled = settings.gi_enabled && profile.gi_enabled;
     settings.gi_intensity = profile.gi_intensity;
     settings.gi_sky_occlusion = profile.gi_sky_occlusion;
+    settings.auto_reflection_probes =
+        settings.auto_reflection_probes && profile.auto_reflection_probes;
     settings.procedural_sky = settings.procedural_sky || profile.procedural_sky;
     settings.skybox_rotation = profile.skybox_rotation;
-    settings.fog_enabled = profile.fog_enabled;
+    settings.fog_enabled = settings.fog_enabled && profile.fog_enabled;
     settings.fog_distance = profile.fog_distance;
     settings.fog_density = profile.fog_density;
     settings.fog_height = profile.fog_height;
@@ -1550,10 +1671,31 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.fog_color_from_ibl = profile.fog_color_from_ibl;
     settings.fog_in_scattering_start = profile.fog_in_scattering_start;
     settings.fog_in_scattering_size = profile.fog_in_scattering_size;
-    settings.screen_space_reflections = profile.screen_space_reflections;
+    settings.fog_max_opacity = profile.fog_max_opacity;
+    settings.light_shafts_enabled =
+        settings.light_shafts_enabled && profile.light_shafts_enabled;
+    settings.light_shafts_intensity = profile.light_shafts_intensity;
+    settings.light_shafts_density = profile.light_shafts_density;
+    settings.light_shafts_anisotropy = profile.light_shafts_anisotropy;
+    settings.light_shafts_max_distance = profile.light_shafts_max_distance;
+    settings.light_shafts_color = profile.light_shafts_color;
+    settings.screen_space_reflections =
+        settings.screen_space_reflections && profile.screen_space_reflections;
     settings.reflection_distance = profile.reflection_distance;
     settings.reflection_thickness = profile.reflection_thickness;
+    settings.reflection_stride = profile.reflection_stride;
+    settings.reflection_bias = profile.reflection_bias;
     settings.soft_shadows = profile.soft_shadows;
+    settings.vsm_high_precision = profile.vsm_high_precision;
+    settings.vsm_light_bleed_reduction = profile.vsm_light_bleed_reduction;
+    settings.shadow_penumbra_scale = profile.shadow_penumbra_scale;
+    settings.shadow_penumbra_ratio_scale = profile.shadow_penumbra_ratio_scale;
+    settings.shadow_max_penumbra_ratio = profile.shadow_max_penumbra_ratio;
+    settings.shadow_max_search_radius = profile.shadow_max_search_radius;
+    settings.max_shadowed_point_lights = profile.max_shadowed_point_lights;
+    settings.auto_point_light_shadows =
+        settings.auto_point_light_shadows && profile.auto_point_light_shadows;
+    settings.taa_sharpness = profile.taa_sharpness;
   }
   if (has_render_settings_override_) {
     RenderSettings out = render_settings_override_;
@@ -2036,6 +2178,10 @@ void MapScene::RemoveComponent(GameObject object, std::string_view type) {
     registry.remove<AreaLight>(entity);
   } else if (type == "LightProbeVolume") {
     registry.remove<LightProbeVolume>(entity);
+  } else if (type == "ReflectionProbe") {
+    registry.remove<ReflectionProbe>(entity);
+  } else if (type == "FlameEffect") {
+    registry.remove<FlameEffect>(entity);
   } else if (type == "Rigidbody") {
     registry.remove<Rigidbody>(entity);
     CreatePhysicsBody(entity);

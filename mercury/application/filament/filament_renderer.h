@@ -62,6 +62,9 @@ class FilamentRenderer {
   // Enables editor fast viewport mode (disables heavy shadow cascades,
   // point/area light shadows, contact shadows, and automatic probe recaptures).
   void SetEditorFastMode(bool enabled) { editor_fast_mode_ = enabled; }
+  // Updates the active camera world position for distance-prioritized point
+  // light shadows and billboard flames.
+  void SetCameraPosition(const glm::vec3& pos) { camera_position_ = pos; }
 
   // Brings the Filament world in step with the game's registry and lighting:
   // creates/removes renderables, updates transforms, bones and visibility,
@@ -176,6 +179,18 @@ class FilamentRenderer {
   void ClearGIGrid();
   void ApplyGIParameters(filament::MaterialInstance* instance) const;
   void RefreshAllGIMaterials();
+  // Multi-room parallax-corrected local reflection probes (explicit
+  // ReflectionProbe components or auto-discovered from GI BVH).
+  void SyncReflectionProbes(filament::Engine* engine, GameScene& game);
+  bool CaptureReflectionProbes(
+      filament::Engine* engine,
+      const std::vector<ReflectionProbeData>& probes, bool soft_shadows);
+  bool EnsureOctBlitResources(filament::Engine* engine);
+  void DestroyOctBlitResources(filament::Engine* engine);
+  void ClearReflectionProbes();
+  // Procedural HDR flames (FlameEffect components).
+  void SyncFlames(filament::Engine* engine, GameScene& game);
+  void DestroyFlames(filament::Engine* engine);
   // The room probe: a LightProbeVolume is captured into a cubemap, filtered
   // into reflections and irradiance, and becomes the scene's IndirectLight.
   void SyncProbe(filament::Engine* engine, GameScene& game);
@@ -203,10 +218,14 @@ class FilamentRenderer {
   filament::Material* unlit_ = nullptr;
   filament::Material* unlit_transparent_ = nullptr;
   filament::Material* unlit_additive_ = nullptr;
+  filament::Material* unlit_flame_ = nullptr;
+  filament::Material* octahedral_blit_ = nullptr;
   filament::Material* sdf_ = nullptr;
   filament::Texture* white_ = nullptr;        // 1x1 white fallback
   filament::Texture* flat_normal_ = nullptr;  // 1x1 (0,0,1) normal fallback
-  filament::Texture* gi_dummy_3d_ = nullptr;  // 1x1x1 dummy 3D GI fallback
+  filament::Texture* gi_dummy_3d_ = nullptr;  // 1x1x4 dummy 3D GI fallback
+  filament::Texture* sun_vol_dummy_3d_ = nullptr;  // 1x1x1 R8 sun vol fallback
+  filament::Texture* probe_array_dummy_ = nullptr;  // 1x1x1 RGBA16F 2DArray
 
   std::unordered_map<uint64_t, MeshEntry> meshes_;
   std::unordered_map<uint64_t, TextureEntry> textures_;
@@ -215,6 +234,7 @@ class FilamentRenderer {
 
   utils::Entity sun_ = {};
   std::vector<utils::Entity> points_;
+  std::vector<bool> point_shadow_flags_;
   std::vector<utils::Entity> areas_;
   filament::IndirectLight* ambient_ = nullptr;
   filament::Skybox* fallback_sky_ = nullptr;
@@ -249,6 +269,8 @@ class FilamentRenderer {
   float shadow_distance_ = 0.0f;
   float shadow_bias_ = 0.0f;
   float shadow_normal_bias_ = 0.0f;
+  float sun_angular_radius_ = 0.0f;
+  int max_shadowed_point_lights_ = 8;
   std::vector<PointLightData> point_values_;
   std::vector<AreaLightData> area_values_;
   glm::vec3 ambient_sky_ = glm::vec3(-1.0f);
@@ -277,18 +299,60 @@ class FilamentRenderer {
   uint64_t probe_change_frame_ = 0;  // when the revision last changed
   uint64_t probe_capture_frame_ = 0;
 
-  // Single 3D RGBA16F GI probe grid texture (rgb = indirect bounce, a = sky
-  // visibility). Synced once per map load (never re-baked during gameplay).
+  // 4-slab RGBA16F 3D Directional L1 SH GI probe grid + R8 3D volumetric
+  // sun-visibility grid. Synced once per map load (never re-baked in play).
   filament::Texture* gi_tex_ = nullptr;
+  filament::Texture* sun_vol_tex_ = nullptr;
+  uint32_t gi_nz_ = 1;
   glm::vec3 gi_bounds_min_ = glm::vec3(0.0f);
   glm::vec3 gi_bounds_inv_size_ = glm::vec3(1.0f);
-  float gi_intensity_ = 1.25f;
-  float gi_sky_occlusion_ = 0.62f;
+  float gi_intensity_ = 1.35f;
+  float gi_sky_occlusion_ = 0.94f;
   bool gi_active_ = false;
   bool gi_synced_for_map_ = false;
   std::string gi_map_key_;
   uint64_t gi_baked_hash_ = 0;
+  std::vector<AutoReflectionProbe> gi_auto_probes_;
 
+  // Volumetric sun shafts & SSR shader state (pushed to lit materials).
+  glm::vec3 shafts_sun_dir_ = glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f));
+  glm::vec4 shafts_color_dist_ = glm::vec4(1.0f, 0.90f, 0.72f, 45.0f);
+  glm::vec4 shafts_params_ = glm::vec4(0.0f, 0.25f, 0.68f, 0.0f);
+
+  // Multi-room parallax-corrected local reflection probes (octahedral 2DArray).
+  static constexpr uint32_t kMaxLocalReflectionProbes = 8;
+  static constexpr uint32_t kOctProbeSize = 128;
+  static constexpr uint32_t kOctProbeMipLevels = 6;  // 128..4
+  filament::Texture* reflection_probe_array_ = nullptr;
+  uint32_t reflection_probe_array_layers_ = 0;
+  std::vector<ReflectionProbeData> active_reflection_probes_;
+  std::vector<ReflectionProbeData> captured_reflection_probes_;
+  uint64_t reflection_probes_revision_ = 0;
+  uint64_t reflection_probes_seen_revision_ = 0;
+  uint64_t reflection_probes_change_frame_ = 0;
+  uint64_t reflection_probes_capture_frame_ = 0;
+  // GPU fullscreen-quad resources for cubemap -> octahedral 2DArray blit.
+  filament::Scene* oct_blit_scene_ = nullptr;
+  filament::View* oct_blit_view_ = nullptr;
+  filament::Camera* oct_blit_camera_ = nullptr;
+  utils::Entity oct_blit_camera_entity_ = {};
+  utils::Entity oct_blit_quad_entity_ = {};
+  filament::VertexBuffer* oct_blit_vb_ = nullptr;
+  filament::IndexBuffer* oct_blit_ib_ = nullptr;
+  filament::MaterialInstance* oct_blit_mi_ = nullptr;
+
+  // Procedural HDR flames (FlameEffect).
+  struct FlameRecord {
+    utils::Entity renderable = {};
+    filament::MaterialInstance* material = nullptr;
+    bool in_scene = false;
+  };
+  filament::VertexBuffer* flame_vb_ = nullptr;
+  filament::IndexBuffer* flame_ib_ = nullptr;
+  std::vector<FlameRecord> flame_records_;
+  std::vector<FlameEffectData> flame_values_;
+
+  glm::vec3 camera_position_ = glm::vec3(0.0f);
   uint64_t frame_ = 0;
   bool editor_fast_mode_ = false;
 };

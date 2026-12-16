@@ -1,0 +1,110 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Procedural animated HDR fire and rising embers for braziers and torches.
+// Outputs additive pre-exposed HDR radiance so flames naturally drive Bloom
+// and appear in Screen-Space Reflections.
+
+material {
+    name: MercuryUnlitFlame,
+    shadingModel: unlit,
+    blending: add,
+    culling: none,
+    depthWrite: false,
+    flipUV: false,
+    variantFilter: [stereo],
+    requires: [
+        uv0
+    ],
+    parameters: [
+        { type: float4, name: colorCore },
+        { type: float4, name: colorEdge },
+        { type: float4, name: flameParams }
+    ]
+}
+
+fragment {
+    float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+    }
+
+    float noise2(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+
+    float fbm(vec2 p) {
+        float v = 0.0;
+        float amp = 0.5;
+        for (int i = 0; i < 4; i++) {
+            v += amp * noise2(p);
+            p = p * 2.03 + vec2(17.1, 31.7);
+            amp *= 0.5;
+        }
+        return v;
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        // flameParams: x = time, y = intensity (HDR scale), z = emberDensity, w = seed
+        float t = materialParams.flameParams.x;
+        float hdrScale = materialParams.flameParams.y;
+        float emberDensity = materialParams.flameParams.z;
+        float seed = materialParams.flameParams.w;
+
+        vec2 uv = getUV0();
+        // Flip Y so uv.y = 0 at base of flame, 1 at top tip.
+        float y = 1.0 - uv.y;
+        float x = (uv.x - 0.5) * 2.0;
+
+        // Rising turbulent domain warp.
+        vec2 nCoord = vec2(x * 2.2 + seed * 3.1, y * 3.2 - t * 3.4);
+        float n1 = fbm(nCoord);
+        float n2 = fbm(vec2(x * 4.5 - seed * 1.7, y * 5.0 - t * 5.6));
+        float sway = (n1 - 0.5) * 0.55 * smoothstep(0.0, 0.8, y);
+        float wx = x + sway;
+
+        // Teardrop flame width envelope tapering to a flickering tip.
+        float width = mix(0.85, 0.06, pow(clamp(y, 0.0, 1.0), 0.72));
+        float radial = abs(wx) / max(width, 0.02);
+        float baseFade = smoothstep(0.0, 0.14, y);
+        float topFade = 1.0 - smoothstep(0.45, 0.98, y + (n1 - 0.45) * 0.45);
+        float flameMask = clamp((1.0 - radial * radial) * baseFade * topFade, 0.0, 1.0);
+        flameMask = smoothstep(0.08, 0.78, flameMask + (n2 - 0.5) * 0.35 * flameMask);
+
+        float coreMask = clamp(flameMask * (1.0 - y * 0.85) * (1.0 - radial * 0.7), 0.0, 1.0);
+        vec3 col = mix(materialParams.colorEdge.rgb, materialParams.colorCore.rgb,
+                       smoothstep(0.15, 0.75, coreMask));
+        float alpha = flameMask;
+
+        // Rising glowing embers above the flame body.
+        if (emberDensity > 0.01) {
+            vec2 eGrid = vec2(uv.x * 7.0 + seed, y * 6.0 - t * 2.4);
+            vec2 eCell = floor(eGrid);
+            vec2 eLocal = fract(eGrid) - 0.5;
+            float rnd = hash21(eCell + vec2(seed * 13.7, 0.0));
+            if (rnd > (1.0 - emberDensity * 0.32)) {
+                vec2 offset = vec2(sin(t * 3.0 + rnd * 25.0) * 0.25,
+                                   (hash21(eCell + 5.1) - 0.5) * 0.3);
+                float d = length(eLocal - offset);
+                float spark = smoothstep(0.14, 0.02, d) *
+                              smoothstep(0.12, 0.35, y) *
+                              (1.0 - smoothstep(0.75, 1.0, y)) *
+                              (1.0 - smoothstep(0.65, 1.0, abs(x)));
+                col += materialParams.colorCore.rgb * spark * 2.2;
+                alpha = max(alpha, spark);
+            }
+        }
+
+        material.baseColor = vec4(col * alpha * hdrScale, alpha);
+    }
+}

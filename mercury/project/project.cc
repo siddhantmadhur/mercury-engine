@@ -39,6 +39,7 @@ const mtext::KeySpec kRenderKeys{"render",
                                  {},
                                  {"anti_aliasing",
                                   "fxaa",
+                                  "taa_sharpness",
                                   "fsr",
                                   "fsr_quality",
                                   "render_scale",
@@ -46,6 +47,7 @@ const mtext::KeySpec kRenderKeys{"render",
                                   "post_processing",
                                   "ssao_intensity",
                                   "ssao_radius",
+                                  "ao_power",
                                   "ssao_samples",
                                   "ao_bent_normals",
                                   "contact_shadows",
@@ -56,6 +58,7 @@ const mtext::KeySpec kRenderKeys{"render",
                                   "gi_auto_bake",
                                   "gi_intensity",
                                   "gi_sky_occlusion",
+                                  "auto_reflection_probes",
                                   "procedural_sky",
                                   "skybox_rotation",
                                   "fog_enabled",
@@ -67,10 +70,33 @@ const mtext::KeySpec kRenderKeys{"render",
                                   "fog_color_from_ibl",
                                   "fog_in_scattering_start",
                                   "fog_in_scattering_size",
+                                  "fog_max_opacity",
+                                  "light_shafts_enabled",
+                                  "light_shafts_intensity",
+                                  "light_shafts_density",
+                                  "light_shafts_anisotropy",
+                                  "light_shafts_max_distance",
+                                  "light_shafts_color",
+                                  "auto_exposure",
+                                  "auto_exposure_min_ev",
+                                  "auto_exposure_max_ev",
+                                  "auto_exposure_speed_up",
+                                  "auto_exposure_speed_down",
+                                  "auto_exposure_key_value",
                                   "screen_space_reflections",
                                   "reflection_distance",
                                   "reflection_thickness",
+                                  "reflection_stride",
+                                  "reflection_bias",
                                   "soft_shadows",
+                                  "vsm_high_precision",
+                                  "vsm_light_bleed_reduction",
+                                  "shadow_penumbra_scale",
+                                  "shadow_penumbra_ratio_scale",
+                                  "shadow_max_penumbra_ratio",
+                                  "shadow_max_search_radius",
+                                  "max_shadowed_point_lights",
+                                  "auto_point_light_shadows",
                                   "outline_layers",
                                   "outline_width",
                                   "outline_color",
@@ -705,7 +731,7 @@ void Project::SetRenderFsrSharpness(float sharpness) {
 
 bool Project::GetRenderAoBentNormals() const {
   auto section = document_.Find("render");
-  return section && section->properties.GetBool("ao_bent_normals", false);
+  return !section || section->properties.GetBool("ao_bent_normals", true);
 }
 
 void Project::SetRenderAoBentNormals(bool enabled) {
@@ -714,7 +740,7 @@ void Project::SetRenderAoBentNormals(bool enabled) {
 
 bool Project::GetRenderContactShadows() const {
   auto section = document_.Find("render");
-  return section && section->properties.GetBool("contact_shadows", false);
+  return !section || section->properties.GetBool("contact_shadows", true);
 }
 
 void Project::SetRenderContactShadows(bool enabled) {
@@ -723,7 +749,7 @@ void Project::SetRenderContactShadows(bool enabled) {
 
 bool Project::GetRenderSsct() const {
   auto section = document_.Find("render");
-  return section && section->properties.GetBool("ssct_enabled", false);
+  return !section || section->properties.GetBool("ssct_enabled", true);
 }
 
 void Project::SetRenderSsct(bool enabled) {
@@ -732,7 +758,7 @@ void Project::SetRenderSsct(bool enabled) {
 
 bool Project::GetRenderHighQualityAo() const {
   auto section = document_.Find("render");
-  return section && section->properties.GetBool("high_quality_ao", false);
+  return !section || section->properties.GetBool("high_quality_ao", true);
 }
 
 void Project::SetRenderHighQualityAo(bool enabled) {

@@ -11,6 +11,8 @@
 #include <iterator>
 #include <string>
 
+#include "lighting/auto_exposure.h"
+#include "lighting/color_lut.h"
 #include "lighting/gi_baker.h"
 #include "lighting/procedural_sky.h"
 #include "project/project.h"
@@ -54,6 +56,18 @@ TEST(RenderSettings, DefaultsToTaaWithoutFsr) {
   EXPECT_EQ(s.fsr_quality, RenderSettings::FsrQuality::kUltra);
   EXPECT_FLOAT_EQ(s.render_scale, 0.75f);
   EXPECT_FLOAT_EQ(s.fsr_sharpness, 0.9f);
+  // Out-of-the-box lighting engine defaults (zero manual scene setup needed).
+  EXPECT_EQ(s.tonemap, 2);
+  EXPECT_TRUE(s.auto_exposure);
+  EXPECT_TRUE(s.gi_enabled);
+  EXPECT_FLOAT_EQ(s.gi_intensity, 1.0f);
+  EXPECT_FLOAT_EQ(s.gi_sky_occlusion, 0.95f);
+  EXPECT_TRUE(s.auto_reflection_probes);
+  EXPECT_TRUE(s.screen_space_reflections);
+  EXPECT_TRUE(s.light_shafts_enabled);
+  EXPECT_TRUE(s.soft_shadows);
+  EXPECT_TRUE(s.auto_point_light_shadows);
+  EXPECT_EQ(s.max_shadowed_point_lights, 8);
 }
 
 TEST(RenderSettings, ParsesEachAntiAliasingMode) {
@@ -120,27 +134,27 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   EXPECT_EQ(reloaded->GetRenderFsrQuality(), "high");
   EXPECT_FLOAT_EQ(reloaded->GetRenderScale(), 0.5f);
   EXPECT_FLOAT_EQ(reloaded->GetRenderFsrSharpness(), 0.4f);
-  EXPECT_FALSE(reloaded->GetRenderAoBentNormals());
-  EXPECT_FALSE(reloaded->GetRenderContactShadows());
-  EXPECT_FALSE(reloaded->GetRenderSsct());
-  EXPECT_FALSE(reloaded->GetRenderHighQualityAo());
+  EXPECT_TRUE(reloaded->GetRenderAoBentNormals());
+  EXPECT_TRUE(reloaded->GetRenderContactShadows());
+  EXPECT_TRUE(reloaded->GetRenderSsct());
+  EXPECT_TRUE(reloaded->GetRenderHighQualityAo());
   EXPECT_TRUE(reloaded->GetRenderGiEnabled());
   EXPECT_FALSE(reloaded->GetRenderProceduralSky());
 
-  reloaded->SetRenderAoBentNormals(true);
-  reloaded->SetRenderContactShadows(true);
-  reloaded->SetRenderSsct(true);
-  reloaded->SetRenderHighQualityAo(true);
+  reloaded->SetRenderAoBentNormals(false);
+  reloaded->SetRenderContactShadows(false);
+  reloaded->SetRenderSsct(false);
+  reloaded->SetRenderHighQualityAo(false);
   reloaded->SetRenderGiEnabled(false);
   reloaded->SetRenderProceduralSky(true);
   ASSERT_TRUE(reloaded->Save());
 
   auto reloaded2 = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(reloaded2) << error;
-  EXPECT_TRUE(reloaded2->GetRenderAoBentNormals());
-  EXPECT_TRUE(reloaded2->GetRenderContactShadows());
-  EXPECT_TRUE(reloaded2->GetRenderSsct());
-  EXPECT_TRUE(reloaded2->GetRenderHighQualityAo());
+  EXPECT_FALSE(reloaded2->GetRenderAoBentNormals());
+  EXPECT_FALSE(reloaded2->GetRenderContactShadows());
+  EXPECT_FALSE(reloaded2->GetRenderSsct());
+  EXPECT_FALSE(reloaded2->GetRenderHighQualityAo());
   EXPECT_FALSE(reloaded2->GetRenderGiEnabled());
   EXPECT_TRUE(reloaded2->GetRenderProceduralSky());
 }
@@ -213,29 +227,45 @@ TEST(LightingTest, GIBakerAndRoundTripComputeSkyOcclusionAndBounce) {
   settings.min_probes_per_axis = 4;
   settings.rays_per_probe = 64;
   settings.bounces = 2;
+  settings.max_sun_vol_per_axis = 24;
 
   GIGridData grid;
   std::string err;
   ASSERT_TRUE(BakeSceneGI(scene, settings, &grid, &err)) << err;
   ASSERT_TRUE(grid.Valid());
+  ASSERT_TRUE(grid.HasSunVolume());
 
   // Probe near the open sunlit side (+X) should see more sky than under roof.
   auto probe_sky = [&](uint32_t x, uint32_t y, uint32_t z) {
-    return grid.probes[(size_t(z) * grid.ny + y) * grid.nx + x].a;
+    return grid.meta[(size_t(z) * grid.ny + y) * grid.nx + x].x;
   };
   const uint32_t mid_y = grid.ny / 2;
   const uint32_t mid_z = grid.nz / 2;
   EXPECT_GT(probe_sky(grid.nx - 2, mid_y, mid_z),
             probe_sky(1, mid_y, mid_z) + 0.15f);
 
-  // Verify non-zero warm bounce irradiance from the sunlit orange floor.
+  // Verify non-zero warm directional bounce irradiance from the sunlit orange
+  // floor (negative Y L1 component indicates light coming from below!).
   float max_bounce_r = 0.0f;
-  for (const glm::vec4& v : grid.probes) {
-    max_bounce_r = std::max(max_bounce_r, v.r);
+  float min_l1_y = 0.0f;
+  for (const glm::vec4& v : grid.sh_r) {
+    max_bounce_r = std::max(max_bounce_r, v.x);
+    min_l1_y = std::min(min_l1_y, v.z);
   }
   EXPECT_GT(max_bounce_r, 100.0f);
+  EXPECT_LT(min_l1_y, -10.0f);
 
-  // Binary .mgi save/load round-trip.
+  // Verify sun_volume distinguishes shaded roof interior from open sunlit air.
+  uint8_t min_sun = 255u;
+  uint8_t max_sun = 0u;
+  for (uint8_t v : grid.sun_volume) {
+    min_sun = std::min(min_sun, v);
+    max_sun = std::max(max_sun, v);
+  }
+  EXPECT_LT(min_sun, 32u);
+  EXPECT_GT(max_sun, 220u);
+
+  // Binary .mgi v4 save/load round-trip.
   const Mercury::test::ScopedTempDir temp("mercury_gi_roundtrip_test");
   const auto path = temp.Path() / "mercury_gi_roundtrip_test.mgi";
   ASSERT_TRUE(SaveGIGrid(path.string(), grid, &err)) << err;
@@ -244,9 +274,135 @@ TEST(LightingTest, GIBakerAndRoundTripComputeSkyOcclusionAndBounce) {
   EXPECT_EQ(loaded.nx, grid.nx);
   EXPECT_EQ(loaded.ny, grid.ny);
   EXPECT_EQ(loaded.nz, grid.nz);
+  EXPECT_EQ(loaded.sun_nx, grid.sun_nx);
+  EXPECT_EQ(loaded.sun_ny, grid.sun_ny);
+  EXPECT_EQ(loaded.sun_nz, grid.sun_nz);
   EXPECT_EQ(loaded.scene_hash, grid.scene_hash);
-  ASSERT_EQ(loaded.probes.size(), grid.probes.size());
-  EXPECT_FLOAT_EQ(loaded.probes[0].a, grid.probes[0].a);
+  ASSERT_EQ(loaded.sh_r.size(), grid.sh_r.size());
+  ASSERT_EQ(loaded.sun_volume.size(), grid.sun_volume.size());
+  EXPECT_FLOAT_EQ(loaded.meta[0].x, grid.meta[0].x);
+  EXPECT_FLOAT_EQ(loaded.sh_r[0].x, grid.sh_r[0].x);
+  EXPECT_EQ(loaded.auto_probes.size(), grid.auto_probes.size());
+}
+
+TEST(LightingTest, GIBakerBlocksPointLightBounceThroughSolidWall) {
+  SimpleGIScene scene;
+  scene.GetLighting().direction = glm::normalize(glm::vec3(0.0f, -1.0f, 0.0f));
+  scene.GetLighting().color = glm::vec3(0.0f);  // point light only
+  scene.GetLighting().ambient = glm::vec3(0.0f);
+  scene.GetLighting().environment_intensity = 0.0f;
+
+  // Bright orange point light on the +X side of a tall solid wall at x = 0.
+  PointLightData pl;
+  pl.position = {3.0f, 1.5f, 0.0f};
+  pl.color = {10.0f, 5.0f, 1.0f};
+  pl.range = 12.0f;
+  scene.GetLighting().point_lights.push_back(pl);
+
+  auto add_box_quad = [&](glm::vec3 p0, glm::vec3 p1, glm::vec3 p2,
+                          glm::vec3 p3, glm::vec3 normal) {
+    auto e = scene.GetRegistry().create();
+    scene.GetRegistry().emplace<Transform>(e, Transform(glm::vec3(0.0f)));
+    std::vector<ModelVertex> verts(4);
+    verts[0].position = p0;
+    verts[1].position = p1;
+    verts[2].position = p2;
+    verts[3].position = p3;
+    for (auto& v : verts) v.normal = normal;
+    RenderMesh mesh;
+    RenderMaterial mat;
+    mat.color = {0.85f, 0.85f, 0.85f, 1.0f};
+    mat.double_sided = true;
+    mesh.materials.push_back(mat);
+    RenderDraw draw;
+    draw.geometry = MeshGeometry::Create(std::move(verts), {0, 1, 2, 0, 2, 3});
+    draw.material = 0;
+    mesh.draws.push_back(draw);
+    scene.GetRegistry().emplace<RenderMesh>(e, std::move(mesh));
+  };
+  // Floor from x=-6..+6, z=-4..+4
+  add_box_quad({-6, 0, -4}, {6, 0, -4}, {6, 0, 4}, {-6, 0, 4}, {0, 1, 0});
+  // Solid dividing wall at x=0, y=0..6, z=-4..+4
+  add_box_quad({0, 0, -4}, {0, 6, -4}, {0, 6, 4}, {0, 0, 4}, {1, 0, 0});
+
+  GIBakeSettings settings;
+  settings.max_probes_per_axis = 10;
+  settings.min_probes_per_axis = 6;
+  settings.rays_per_probe = 64;
+  settings.bounces = 1;
+  settings.max_sun_vol_per_axis = 16;
+
+  GIGridData grid;
+  std::string err;
+  ASSERT_TRUE(BakeSceneGI(scene, settings, &grid, &err)) << err;
+  ASSERT_TRUE(grid.Valid());
+
+  const uint32_t mid_y = grid.ny / 2;
+  const uint32_t mid_z = grid.nz / 2;
+  auto irr_r = [&](uint32_t x) {
+    return grid.sh_r[(size_t(mid_z) * grid.ny + mid_y) * grid.nx + x].x;
+  };
+  // Lit room (+X) should be dramatically brighter than dark room (-X).
+  EXPECT_GT(irr_r(grid.nx - 2), 500.0f);
+  EXPECT_LT(irr_r(1), irr_r(grid.nx - 2) * 0.05f);
+}
+
+TEST(LightingTest, AutoExposureAdaptsAsymmetricallyAndClamps) {
+  AutoExposureController ae;
+  AutoExposureParams params;
+  params.enabled = true;
+  params.min_ev = -1.5f;
+  params.max_ev = 1.8f;
+  params.speed_up = 2.0f;
+  params.speed_down = 4.0f;
+  params.key_value = 0.18f;
+
+  // Feed a dark interior frame (RGBA8 ~18/255).
+  std::vector<uint8_t> dark(64 * 64 * 4, 18u);
+  for (size_t i = 3; i < dark.size(); i += 4) dark[i] = 255u;
+  ae.MeasureRgba8(dark.data(), 64, 64, 0.0f, params);
+  ASSERT_TRUE(ae.HasMeasurement());
+  EXPECT_GT(ae.TargetEv(), 1.0f);
+  EXPECT_LE(ae.TargetEv(), params.max_ev);
+  float ev1 = ae.Step(0.2f, params);
+  EXPECT_GT(ev1, 0.0f);
+  EXPECT_LT(ev1, ae.TargetEv());
+
+  // Now step into a bright sunlit exterior (RGBA8 ~235/255) and verify
+  // exposure adapts downward and respects min_ev.
+  std::vector<uint8_t> bright(64 * 64 * 4, 235u);
+  for (size_t i = 3; i < bright.size(); i += 4) bright[i] = 255u;
+  ae.MeasureRgba8(bright.data(), 64, 64, ev1, params);
+  EXPECT_LT(ae.TargetEv(), 0.0f);
+  EXPECT_GE(ae.TargetEv(), params.min_ev);
+  float ev2 = ae.Step(0.2f, params);
+  EXPECT_LT(ev2, ev1);
+}
+
+TEST(LightingTest, ParseCubeLutLoadsValidAndRejectsInvalid) {
+  std::string cube =
+      "# Test 2x2x2 identity LUT\n"
+      "TITLE \"Identity\"\n"
+      "LUT_3D_SIZE 2\n"
+      "0.0 0.0 0.0\n"
+      "1.0 0.0 0.0\n"
+      "0.0 1.0 0.0\n"
+      "1.0 1.0 0.0\n"
+      "0.0 0.0 1.0\n"
+      "1.0 0.0 1.0\n"
+      "0.0 1.0 1.0\n"
+      "1.0 1.0 1.0\n";
+  ColorLut3D lut;
+  std::string err;
+  ASSERT_TRUE(ParseCubeLut(cube, &lut, &err)) << err;
+  ASSERT_TRUE(lut.Valid());
+  EXPECT_EQ(lut.dimension, 2u);
+  EXPECT_EQ(lut.data.size(), 8u);
+  EXPECT_FLOAT_EQ(lut.data[7].r, 1.0f);
+  EXPECT_FLOAT_EQ(lut.data[7].b, 1.0f);
+
+  ColorLut3D bad;
+  EXPECT_FALSE(ParseCubeLut("LUT_3D_SIZE 2\n0 0 0\n", &bad, &err));
 }
 
 TEST(LightingTest, ProceduralSkyProducesSunAlignedHdrPanorama) {
