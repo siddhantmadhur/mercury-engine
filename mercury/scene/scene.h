@@ -590,7 +590,7 @@ struct RenderSettings {
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;
   float shadow_max_search_radius = 0.85f;
-  int max_shadowed_point_lights = 4;
+  int max_shadowed_point_lights = 10;
   // Automatically promote bright/wide point lights (even when authored with
   // shadows="none") to cast soft shadows within the shadow budget so indoor
   // point lights do not bleed through walls or opaque fixtures.

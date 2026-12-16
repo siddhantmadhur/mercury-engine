@@ -390,9 +390,9 @@ void FilamentApplication::RenderAutoExposureMeteringPass(
   return;
 #else
   if (!renderer_ || !engine_) return;
-  // Throttle to every 12 frames (~5–10 Hz, plenty for 1–2s eye adaptation) and
-  // skip if an async readback is still pending.
-  if (frame_counter_ % 12 != 0) return;
+  // Throttle to every 24 frames (~5–7 Hz at 120–168 fps, well above 1–2s eye
+  // adaptation) and skip if an async readback is still pending.
+  if (frame_counter_ % 24 != 0) return;
   {
     std::lock_guard<std::mutex> lock(ae_target_.mutex);
     if (ae_target_.readback_pending) return;

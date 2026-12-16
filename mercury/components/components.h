@@ -1194,7 +1194,7 @@ struct PostProcessProfile {
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;
   float shadow_max_search_radius = 0.85f;
-  int max_shadowed_point_lights = 4;
+  int max_shadowed_point_lights = 10;
   bool auto_point_light_shadows = true;
   float taa_sharpness = 0.15f;
 

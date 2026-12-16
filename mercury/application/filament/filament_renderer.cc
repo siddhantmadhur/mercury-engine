@@ -1996,15 +1996,14 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
   std::vector<uint32_t> point_shadow_size(lighting.point_lights.size(), 256u);
   uint32_t shadowed_point_count = 0;
   if (max_shadowed_points > 0 && !lighting.point_lights.empty()) {
-    struct RankedPoint {
+    struct CandidatePoint {
       size_t index;
       float score;
       bool soft;
+      bool behind_camera;
     };
-    std::vector<RankedPoint> ranked;
-    ranked.reserve(lighting.point_lights.size());
-    const float sun_map_size = editor_fast_mode_ ? 1024.0f : 2048.0f;
-    (void)sun_map_size;
+    std::vector<CandidatePoint> all_candidates;
+    all_candidates.reserve(lighting.point_lights.size());
     for (size_t i = 0; i < lighting.point_lights.size(); i++) {
       const PointLightData& pl = lighting.point_lights[i];
       const float lum = std::max({pl.color.r, pl.color.g, pl.color.b});
@@ -2016,12 +2015,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
       const float dist = glm::length(d);
       const float forward_proj = glm::dot(d, camera_forward_);
       const float eff_range = std::max(pl.range, 1.0f);
-      // Skip point lights whose influence sphere is completely behind the
-      // camera (their bounce is already captured in baked GI).
-      if (forward_proj + eff_range < -0.5f) continue;
-      // Favor lights in front of the camera over lights behind/to the side,
-      // with hysteresis for already-shadowed lights so walking doesn't thrash
-      // light rebuilds on ties.
+      const bool behind = (forward_proj + eff_range < -0.5f);
       float score = dist;
       if (forward_proj < 0.0f) score += 8.0f;
       if (i < point_shadow_flags_.size() && point_shadow_flags_[i]) {
@@ -2029,23 +2023,48 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
       }
       const bool soft = auto_promote ||
                         pl.shadows == static_cast<int>(LightShadows::kSoft);
-      ranked.push_back({i, score, soft});
+      all_candidates.push_back({i, score, soft, behind});
     }
-    std::sort(ranked.begin(), ranked.end(),
-              [](const RankedPoint& a, const RankedPoint& b) {
-                return a.score < b.score;
-              });
-    const size_t take =
-        std::min<size_t>(ranked.size(), static_cast<size_t>(max_shadowed_points));
-    for (size_t r = 0; r < take; r++) {
-      const size_t idx = ranked[r].index;
-      want_point_shadow[idx] = true;
-      point_shadow_soft[idx] = ranked[r].soft;
-      // 2 nearest visible lights at 512px (12 faces) + next 2 at 256px (12
-      // faces) pack into a single 2048x2048 shadow atlas layer under
-      // engine.shadows.use_shadow_atlas.
-      point_shadow_size[idx] = (r < 2) ? 512u : 256u;
-      shadowed_point_count++;
+
+    // When all shadow-eligible point lights fit within the budget (up to 10
+    // lights = 60 faces at 256px packing into a single 2048x2048 atlas layer),
+    // shadow every one unconditionally so distant lights behind walls never
+    // bleed and walking never pops shadows on/off.
+    if (static_cast<int>(all_candidates.size()) <= max_shadowed_points) {
+      const bool use_512_top2 = all_candidates.size() <= 4;
+      if (use_512_top2) {
+        std::sort(all_candidates.begin(), all_candidates.end(),
+                  [](const CandidatePoint& a, const CandidatePoint& b) {
+                    return a.score < b.score;
+                  });
+      }
+      for (size_t r = 0; r < all_candidates.size(); r++) {
+        const size_t idx = all_candidates[r].index;
+        want_point_shadow[idx] = true;
+        point_shadow_soft[idx] = all_candidates[r].soft;
+        point_shadow_size[idx] = (use_512_top2 && r < 2) ? 512u : 256u;
+        shadowed_point_count++;
+      }
+    } else {
+      std::vector<CandidatePoint> visible;
+      visible.reserve(all_candidates.size());
+      for (const CandidatePoint& c : all_candidates) {
+        if (!c.behind_camera) visible.push_back(c);
+      }
+      std::sort(visible.begin(), visible.end(),
+                [](const CandidatePoint& a, const CandidatePoint& b) {
+                  return a.score < b.score;
+                });
+      const size_t take = std::min<size_t>(
+          visible.size(), static_cast<size_t>(max_shadowed_points));
+      const bool use_512_top2 = take <= 4;
+      for (size_t r = 0; r < take; r++) {
+        const size_t idx = visible[r].index;
+        want_point_shadow[idx] = true;
+        point_shadow_soft[idx] = visible[r].soft;
+        point_shadow_size[idx] = (use_512_top2 && r < 2) ? 512u : 256u;
+        shadowed_point_count++;
+      }
     }
   }
   active_shadowed_point_lights_ = shadowed_point_count;
@@ -2055,25 +2074,26 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
   const uint32_t pt_layers =
       shadowed_point_count == 0
           ? 0u
-          : (using_atlas ? ((shadowed_point_count + 3u) / 4u)
+          : (using_atlas ? ((shadowed_point_count + 9u) / 10u)
                          : shadowed_point_count * 6u);
   active_shadow_layers_ =
       dir_layers + pt_layers + static_cast<uint32_t>(area_shadow_layers);
 
-  bool points_changed =
-      lighting.point_lights.size() != points_.size() ||
-      want_point_shadow != point_shadow_flags_ ||
-      max_shadowed_points != max_shadowed_point_lights_;
-  for (size_t i = 0; !points_changed && i < point_values_.size(); i++) {
+  bool points_geometry_changed = lighting.point_lights.size() != points_.size();
+  for (size_t i = 0; !points_geometry_changed && i < point_values_.size(); i++) {
     const PointLightData& a = lighting.point_lights[i];
     const PointLightData& b = point_values_[i];
     if (a.position != b.position || a.color != b.color || a.range != b.range ||
         a.radius != b.radius || a.shadows != b.shadows ||
         a.shadow_bias != b.shadow_bias) {
-      points_changed = true;
+      points_geometry_changed = true;
     }
   }
-  if (points_changed) {
+  const bool point_shadows_changed =
+      want_point_shadow != point_shadow_flags_ ||
+      point_shadow_size != point_shadow_sizes_ ||
+      max_shadowed_points != max_shadowed_point_lights_;
+  if (points_geometry_changed) {
     scene_revision_++;
     for (utils::Entity point : points_) {
       scene_->remove(point);
@@ -2105,6 +2125,32 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     }
     point_values_ = lighting.point_lights;
     point_shadow_flags_ = want_point_shadow;
+    point_shadow_sizes_ = point_shadow_size;
+    max_shadowed_point_lights_ = max_shadowed_points;
+  } else if (point_shadows_changed) {
+    // Update shadow caster state & resolution in place without destroying
+    // entities or bumping scene_revision_ (which would otherwise trigger a
+    // full reflection-probe recapture stall while walking).
+    auto& lm = engine->getLightManager();
+    for (size_t i = 0; i < points_.size() && i < lighting.point_lights.size();
+         i++) {
+      const auto inst = lm.getInstance(points_[i]);
+      if (!inst) continue;
+      const PointLightData& light = lighting.point_lights[i];
+      const float shadow_radius =
+          (light.shadows == 0 && want_point_shadow[i])
+              ? std::max(light.radius, 0.14f)
+              : light.radius;
+      lm.setShadowCaster(inst, want_point_shadow[i]);
+      if (want_point_shadow[i]) {
+        lm.setShadowOptions(
+            inst, MakeShadowOptions(light.shadow_bias, shadow_radius,
+                                    point_shadow_soft[i],
+                                    point_shadow_size[i]));
+      }
+    }
+    point_shadow_flags_ = want_point_shadow;
+    point_shadow_sizes_ = point_shadow_size;
     max_shadowed_point_lights_ = max_shadowed_points;
   }
 
@@ -3228,8 +3274,11 @@ bool FilamentRenderer::CaptureProbe(filament::Engine* engine,
   };
   if (!probe.include_emission) set_emission(false);
 
-  probe_view_->setShadowType(soft_shadows ? filament::ShadowType::PCSS
-                                          : filament::ShadowType::PCF);
+  // Use PCF (16-bit hardware depth, zero EVSM Gaussian mipmap passes) for the
+  // 128x128 prefiltered room reflection probes so probe capture is fast and
+  // stall-free.
+  (void)soft_shadows;
+  probe_view_->setShadowType(filament::ShadowType::PCF);
   probe_camera_->setProjection(90.0, 1.0, 0.02, 200.0);
 
   // The faces are the usual cubemap ones: +X, -X, +Y, -Y, +Z, -Z, each seen
@@ -3518,8 +3567,11 @@ bool FilamentRenderer::CaptureReflectionProbes(
   scene_->setSkybox(panorama_sky_ ? panorama_sky_ : fallback_sky_);
   if (fallback_sky_) fallback_sky_->setColor(probe_background_);
 
-  probe_view_->setShadowType(soft_shadows ? filament::ShadowType::PCSS
-                                          : filament::ShadowType::PCF);
+  // Use PCF (16-bit hardware depth, zero EVSM Gaussian mipmap passes) for the
+  // 128x128 prefiltered room reflection probes so probe capture is fast and
+  // stall-free.
+  (void)soft_shadows;
+  probe_view_->setShadowType(filament::ShadowType::PCF);
   probe_camera_->setProjection(90.0, 1.0, 0.05, 200.0);
 
   struct Face {
@@ -3878,6 +3930,7 @@ void FilamentRenderer::DestroyLights(filament::Engine* engine) {
   points_.clear();
   point_values_.clear();
   point_shadow_flags_.clear();
+  point_shadow_sizes_.clear();
   for (utils::Entity area : areas_) {
     if (scene_) scene_->remove(area);
     engine->destroy(area);

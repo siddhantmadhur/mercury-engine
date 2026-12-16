@@ -68,7 +68,7 @@ TEST(RenderSettings, DefaultsToTaaWithoutFsr) {
   EXPECT_TRUE(s.light_shafts_enabled);
   EXPECT_TRUE(s.soft_shadows);
   EXPECT_TRUE(s.auto_point_light_shadows);
-  EXPECT_EQ(s.max_shadowed_point_lights, 4);
+  EXPECT_EQ(s.max_shadowed_point_lights, 10);
   EXPECT_FALSE(s.vsm_high_precision);
 }
 

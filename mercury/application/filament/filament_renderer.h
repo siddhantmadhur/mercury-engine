@@ -253,6 +253,7 @@ class FilamentRenderer {
   utils::Entity sun_ = {};
   std::vector<utils::Entity> points_;
   std::vector<bool> point_shadow_flags_;
+  std::vector<uint32_t> point_shadow_sizes_;
   std::vector<utils::Entity> areas_;
   filament::IndirectLight* ambient_ = nullptr;
   filament::Skybox* fallback_sky_ = nullptr;
@@ -292,7 +293,7 @@ class FilamentRenderer {
   float shadow_bias_ = 0.0f;
   float shadow_normal_bias_ = 0.0f;
   float sun_angular_radius_ = 0.0f;
-  int max_shadowed_point_lights_ = 4;
+  int max_shadowed_point_lights_ = 10;
   uint32_t active_shadowed_point_lights_ = 0;
   uint32_t active_shadow_layers_ = 0;
   uint32_t perf_disable_flags_ = 0;
