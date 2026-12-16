@@ -212,6 +212,10 @@ class RenderHost {
   virtual DebugViewMode GetDebugViewMode() const { return DebugViewMode::kLit; }
   virtual void SetDebugShadowLayer(int layer) {}
   virtual int GetDebugShadowLayer() const { return 0; }
+  // Runtime subsystem-isolation bitmask (MERCURY_PERF_DISABLE / --perf-disable)
+  // for A/B GPU/CPU bottleneck ablation without modifying maps.
+  virtual void SetPerfDisableFlags(uint32_t flags) {}
+  virtual uint32_t GetPerfDisableFlags() const { return 0; }
   // Returns a CFRetain'd CVPixelBufferRef for the latest zero-copy macOS scene
   // viewport frame (caller owns the retain), or nullptr when unavailable.
   virtual void* AcquireSceneSurfaceMacOS(int& width, int& height,
@@ -349,6 +353,11 @@ class RenderHost {
     uint32_t textures = 0;
     uint32_t ui_renderables = 0;
     uint32_t probe_captures = 0;
+    uint32_t shadowed_point_lights = 0;
+    uint32_t shadow_layers = 0;
+    uint32_t ssr_materials = 0;
+    uint32_t reflection_probes = 0;
+    uint32_t gi_probes = 0;
     bool has_probe = false;
   };
   virtual RenderStats GetRenderStats() const { return {}; }
@@ -569,19 +578,19 @@ struct RenderSettings {
   float fsr_sharpness = 0.9f;  // RCAS, 0 to 1
   // Filament screen-space reflections for mirrors and glossy surfaces.
   bool screen_space_reflections = true;
-  float reflection_distance = 14.0f;
+  float reflection_distance = 8.0f;
   float reflection_thickness = 0.18f;
-  float reflection_stride = 1.5f;
+  float reflection_stride = 3.0f;
   float reflection_bias = 0.015f;
   // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
-  bool vsm_high_precision = true;
+  bool vsm_high_precision = false;
   float vsm_light_bleed_reduction = 0.28f;
   float shadow_penumbra_scale = 1.0f;
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;
   float shadow_max_search_radius = 0.85f;
-  int max_shadowed_point_lights = 8;
+  int max_shadowed_point_lights = 4;
   // Automatically promote bright/wide point lights (even when authored with
   // shadows="none") to cast soft shadows within the shadow budget so indoor
   // point lights do not bleed through walls or opaque fixtures.
@@ -591,6 +600,90 @@ struct RenderSettings {
   glm::vec4 outline_color = glm::vec4(1.0f);
   float outline_width = 3.0f;
 };
+
+// Runtime subsystem-isolation flags (MERCURY_PERF_DISABLE / --perf-disable)
+// allowing objective A/B profiling of individual render features on unmodified
+// maps.
+enum PerfDisableBit : uint32_t {
+  kPerfDisableNone = 0,
+  kPerfDisableShadows = 1u << 0,
+  kPerfDisablePointShadows = 1u << 1,
+  kPerfDisableSoftShadows = 1u << 2,
+  kPerfDisableVsmHighPrecision = 1u << 3,
+  kPerfDisableShadowAtlas = 1u << 4,
+  kPerfDisableSsr = 1u << 5,
+  kPerfDisableAo = 1u << 6,
+  kPerfDisableSsct = 1u << 7,
+  kPerfDisableTaa = 1u << 8,
+  kPerfDisableBloom = 1u << 9,
+  kPerfDisableFog = 1u << 10,
+  kPerfDisableLightShafts = 1u << 11,
+  kPerfDisableAutoExposure = 1u << 12,
+  kPerfDisableGi = 1u << 13,
+  kPerfDisableProbes = 1u << 14,
+};
+
+inline uint32_t ParsePerfDisableFlags(std::string_view csv) {
+  uint32_t flags = kPerfDisableNone;
+  size_t pos = 0;
+  while (pos < csv.size()) {
+    size_t comma = csv.find(',', pos);
+    if (comma == std::string_view::npos) comma = csv.size();
+    std::string tok;
+    tok.reserve(comma - pos);
+    for (size_t i = pos; i < comma; ++i) {
+      char c = csv[i];
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+      if (c == '-') c = '_';
+      if (c != ' ' && c != '\t') tok.push_back(c);
+    }
+    if (tok == "shadows") flags |= kPerfDisableShadows;
+    else if (tok == "point_shadows" || tok == "point") flags |= kPerfDisablePointShadows;
+    else if (tok == "soft_shadows" || tok == "pcss") flags |= kPerfDisableSoftShadows;
+    else if (tok == "vsm_high_precision" || tok == "vsm32") flags |= kPerfDisableVsmHighPrecision;
+    else if (tok == "shadow_atlas" || tok == "atlas") flags |= kPerfDisableShadowAtlas;
+    else if (tok == "ssr") flags |= kPerfDisableSsr;
+    else if (tok == "ao" || tok == "ssao" || tok == "gtao") flags |= kPerfDisableAo;
+    else if (tok == "ssct") flags |= kPerfDisableSsct;
+    else if (tok == "taa") flags |= kPerfDisableTaa;
+    else if (tok == "bloom") flags |= kPerfDisableBloom;
+    else if (tok == "fog") flags |= kPerfDisableFog;
+    else if (tok == "light_shafts" || tok == "shafts" || tok == "volumetrics") flags |= kPerfDisableLightShafts;
+    else if (tok == "auto_exposure" || tok == "ae") flags |= kPerfDisableAutoExposure;
+    else if (tok == "gi") flags |= kPerfDisableGi;
+    else if (tok == "probes" || tok == "reflection_probes") flags |= kPerfDisableProbes;
+    pos = comma + 1;
+  }
+  return flags;
+}
+
+inline RenderSettings ApplyPerfDisableFlags(RenderSettings s, uint32_t flags) {
+  if (flags == kPerfDisableNone) return s;
+  if (flags & kPerfDisablePointShadows) {
+    s.max_shadowed_point_lights = 0;
+    s.auto_point_light_shadows = false;
+  }
+  if (flags & kPerfDisableSoftShadows) s.soft_shadows = false;
+  if (flags & kPerfDisableVsmHighPrecision) s.vsm_high_precision = false;
+  if (flags & kPerfDisableSsr) s.screen_space_reflections = false;
+  if (flags & kPerfDisableAo) {
+    s.ssao_intensity = 0.0f;
+    s.ssct_enabled = false;
+  }
+  if (flags & kPerfDisableSsct) s.ssct_enabled = false;
+  if (flags & kPerfDisableTaa) {
+    if (s.anti_aliasing == RenderSettings::AntiAliasing::kTaa) {
+      s.anti_aliasing = RenderSettings::AntiAliasing::kFxaa;
+    }
+  }
+  if (flags & kPerfDisableBloom) s.bloom_intensity = 0.0f;
+  if (flags & kPerfDisableFog) s.fog_enabled = false;
+  if (flags & kPerfDisableLightShafts) s.light_shafts_enabled = false;
+  if (flags & kPerfDisableAutoExposure) s.auto_exposure = false;
+  if (flags & kPerfDisableGi) s.gi_enabled = false;
+  if (flags & kPerfDisableProbes) s.auto_reflection_probes = false;
+  return s;
+}
 
 /**
  * @brief A camera the renderer draws this frame, in drawing order

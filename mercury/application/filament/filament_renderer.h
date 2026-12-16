@@ -70,9 +70,16 @@ class FilamentRenderer {
     }
   }
   DebugViewMode GetDebugViewMode() const { return debug_view_mode_; }
-  // Updates the active camera world position for distance-prioritized point
-  // light shadows and billboard flames.
+  // Updates the active camera world position and forward direction for
+  // frustum-prioritized point light shadows and billboard flames.
   void SetCameraPosition(const glm::vec3& pos) { camera_position_ = pos; }
+  void SetCameraPose(const glm::vec3& pos, const glm::vec3& forward) {
+    camera_position_ = pos;
+    const float len = glm::length(forward);
+    if (len > 1e-4f) camera_forward_ = forward / len;
+  }
+  void SetPerfDisableFlags(uint32_t flags) { perf_disable_flags_ = flags; }
+  uint32_t GetPerfDisableFlags() const { return perf_disable_flags_; }
 
   // Brings the Filament world in step with the game's registry and lighting:
   // creates/removes renderables, updates transforms, bones and visibility,
@@ -221,6 +228,9 @@ class FilamentRenderer {
 
   // [0=opaque, 1=transparent, 2=transmissive, 3=masked][double_sided]
   filament::Material* lit_[4][2] = {};
+  // Opaque materials with screen-space reflections enabled (bound only to
+  // smooth/metallic surfaces so matte geometry skips Filament's SSR raymarch).
+  filament::Material* lit_opaque_ssr_[2] = {};
   // Transmissive materials that refract the probe's cubemap: [double_sided]
   filament::Material* lit_cubemap_[2] = {};
   filament::Material* unlit_ = nullptr;
@@ -282,7 +292,12 @@ class FilamentRenderer {
   float shadow_bias_ = 0.0f;
   float shadow_normal_bias_ = 0.0f;
   float sun_angular_radius_ = 0.0f;
-  int max_shadowed_point_lights_ = 8;
+  int max_shadowed_point_lights_ = 4;
+  uint32_t active_shadowed_point_lights_ = 0;
+  uint32_t active_shadow_layers_ = 0;
+  uint32_t perf_disable_flags_ = 0;
+  glm::vec3 camera_forward_ = glm::vec3(0.0f, 0.0f, -1.0f);
+  std::unordered_map<uint64_t, bool> orm_glossy_cache_;
   std::vector<PointLightData> point_values_;
   std::vector<AreaLightData> area_values_;
   glm::vec3 ambient_sky_ = glm::vec3(-1.0f);

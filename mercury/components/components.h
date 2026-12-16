@@ -1182,19 +1182,19 @@ struct PostProcessProfile {
   // Mirror and glossy surfaces reflect the rendered scene. Filament marches
   // the depth buffer; whatever is off screen comes from local probes / IBL.
   bool screen_space_reflections = true;
-  float reflection_distance = 14.0f;
+  float reflection_distance = 8.0f;
   float reflection_thickness = 0.18f;
-  float reflection_stride = 1.5f;
+  float reflection_stride = 3.0f;
   float reflection_bias = 0.015f;
   // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
-  bool vsm_high_precision = true;
+  bool vsm_high_precision = false;
   float vsm_light_bleed_reduction = 0.28f;
   float shadow_penumbra_scale = 1.0f;
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;
   float shadow_max_search_radius = 0.85f;
-  int max_shadowed_point_lights = 8;
+  int max_shadowed_point_lights = 4;
   bool auto_point_light_shadows = true;
   float taa_sharpness = 0.15f;
 

@@ -57,6 +57,11 @@ class FilamentApplication : public Application {
   DebugViewMode GetDebugViewMode() const override { return debug_view_mode_; }
   void SetDebugShadowLayer(int layer) override;
   int GetDebugShadowLayer() const override { return debug_shadow_layer_; }
+  void SetPerfDisableFlags(uint32_t flags) override {
+    perf_disable_flags_ = flags;
+    scene_renderer_.SetPerfDisableFlags(flags);
+  }
+  uint32_t GetPerfDisableFlags() const override { return perf_disable_flags_; }
   void* AcquireSceneSurfaceMacOS(int& width, int& height,
                                  uint64_t* frame_id) override;
   bool LastRenderSkipped() const override { return last_render_skipped_; }
@@ -280,6 +285,10 @@ class FilamentApplication : public Application {
   std::chrono::steady_clock::time_point last_ae_time_{};
   bool has_ae_time_ = false;
   Offscreen ae_target_;  // 64x36 full-FOV offscreen metering pass for windowed play
+  // Headless GPU benchmark target (used when --headless + MERCURY_BENCH_FRAMES
+  // so headless benchmarks actually render full GPU frames without VSync).
+  Offscreen bench_target_;
+  uint32_t perf_disable_flags_ = 0;
 
   // MERCURY_CAPTURE=<file.png> saves a frame of the window.
   std::string capture_path_;

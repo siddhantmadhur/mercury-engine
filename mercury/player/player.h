@@ -52,6 +52,8 @@ struct PlayerArgs {
   // --debug-view <mode> & --debug-shadow-layer <0..3>
   std::string debug_view;
   int debug_shadow_layer = -1;
+  // --perf-disable <csv> (comma-separated subsystem toggles for A/B profiling)
+  std::string perf_disable;
   bool project_given = false;
   bool validate = false;
   // --json, alongside --validate.

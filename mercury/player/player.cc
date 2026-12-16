@@ -184,6 +184,13 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
           args.debug_shadow_layer = layer;
         }
       }
+    } else if (arg == "--perf-disable") {
+      if (auto value = next()) {
+        args.perf_disable = value;
+      } else {
+        args.option_error =
+            "--perf-disable needs a comma-separated feature list (e.g. ssr,soft_shadows)";
+      }
     } else if (arg == "--validate") {
       args.validate = true;
     } else if (arg == "--json") {
@@ -428,6 +435,9 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   }
   if (parsed.debug_shadow_layer >= 0) {
     application->SetDebugShadowLayer(parsed.debug_shadow_layer);
+  }
+  if (!parsed.perf_disable.empty()) {
+    application->SetPerfDisableFlags(ParsePerfDisableFlags(parsed.perf_disable));
   }
   auto scene = std::make_unique<MapScene>(project, MapScene::Mode::kPlay);
 

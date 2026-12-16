@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 
+#include "debugger/profiler.h"
 #include "lighting/auto_exposure.h"
 #include "lighting/color_lut.h"
 #include "lighting/gi_baker.h"
@@ -67,7 +68,50 @@ TEST(RenderSettings, DefaultsToTaaWithoutFsr) {
   EXPECT_TRUE(s.light_shafts_enabled);
   EXPECT_TRUE(s.soft_shadows);
   EXPECT_TRUE(s.auto_point_light_shadows);
-  EXPECT_EQ(s.max_shadowed_point_lights, 8);
+  EXPECT_EQ(s.max_shadowed_point_lights, 4);
+  EXPECT_FALSE(s.vsm_high_precision);
+}
+
+TEST(RenderSettings, PerfDisableFlagsParseAndApply) {
+  const uint32_t flags =
+      ParsePerfDisableFlags("ssr, soft_shadows, point-shadows, light_shafts, gi");
+  EXPECT_NE(flags & kPerfDisableSsr, 0u);
+  EXPECT_NE(flags & kPerfDisableSoftShadows, 0u);
+  EXPECT_NE(flags & kPerfDisablePointShadows, 0u);
+  EXPECT_NE(flags & kPerfDisableLightShafts, 0u);
+  EXPECT_NE(flags & kPerfDisableGi, 0u);
+  EXPECT_EQ(flags & kPerfDisableAo, 0u);
+
+  RenderSettings base;
+  const RenderSettings stripped = ApplyPerfDisableFlags(base, flags);
+  EXPECT_FALSE(stripped.screen_space_reflections);
+  EXPECT_FALSE(stripped.soft_shadows);
+  EXPECT_EQ(stripped.max_shadowed_point_lights, 0);
+  EXPECT_FALSE(stripped.auto_point_light_shadows);
+  EXPECT_FALSE(stripped.light_shafts_enabled);
+  EXPECT_FALSE(stripped.gi_enabled);
+  EXPECT_GT(stripped.ssao_intensity, 0.0f);
+}
+
+TEST(RenderSettings, ProfilerExportsChromeTraceAndFoldedStacks) {
+  Profiler::FrameRecord fr;
+  fr.frame_index = 1;
+  fr.total_ms = 5.0;
+  fr.spans.push_back({"render", "render", 0.0, 4000.0, 0, -1});
+  fr.spans.push_back({"sync_scene", "render", 100.0, 1500.0, 1, 0});
+  fr.spans.push_back({"sync_lights", "render", 200.0, 500.0, 2, 1});
+  fr.counters["draw_calls"] = 150.0;
+
+  const std::string trace = Profiler::ExportChromeTraceJson({fr});
+  EXPECT_NE(trace.find("\"traceEvents\""), std::string::npos);
+  EXPECT_NE(trace.find("\"sync_lights\""), std::string::npos);
+  EXPECT_NE(trace.find("\"draw_calls\""), std::string::npos);
+
+  const std::string folded = Profiler::ExportFoldedStacks({fr});
+  EXPECT_NE(folded.find("Frame;render 2500\n"), std::string::npos);
+  EXPECT_NE(folded.find("Frame;render;sync_scene 1000\n"), std::string::npos);
+  EXPECT_NE(folded.find("Frame;render;sync_scene;sync_lights 500\n"),
+            std::string::npos);
 }
 
 TEST(RenderSettings, ParsesEachAntiAliasingMode) {

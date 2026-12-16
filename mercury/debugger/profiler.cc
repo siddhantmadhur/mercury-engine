@@ -47,6 +47,8 @@ struct Config {
   uint64_t bench_warmup = 300;
   std::string bench_out;
   std::string bench_json_out;
+  std::string trace_out;
+  std::string flamegraph_out;
 };
 
 uint64_t EnvNumber(const char* name, uint64_t fallback) {
@@ -64,6 +66,9 @@ const Config& GetConfig() {
     if (const char* out = std::getenv("MERCURY_BENCH_OUT")) c.bench_out = out;
     if (const char* jout = std::getenv("MERCURY_BENCH_JSON_OUT"))
       c.bench_json_out = jout;
+    if (const char* tout = std::getenv("MERCURY_TRACE_OUT")) c.trace_out = tout;
+    if (const char* fout = std::getenv("MERCURY_FLAMEGRAPH_OUT"))
+      c.flamegraph_out = fout;
     return c;
   }();
   return config;
@@ -94,6 +99,7 @@ struct State {
   std::atomic<bool> recording{true};
   std::vector<Span> active_spans;
   std::deque<FrameRecord> history;
+  std::vector<FrameRecord> bench_history;
   FrameRecord bench_slowest_frame;
   FrameRecord bench_latest_frame;
 };
@@ -261,6 +267,16 @@ void ReportBench(State& s) {
     };
     os::WriteFileAtomic(jout_path, root.dump() + "\n");
   }
+  if (const auto tout_path =
+          resolve_bench_path(config.trace_out, "MERCURY_TRACE_OUT");
+      !tout_path.empty()) {
+    os::WriteFileAtomic(tout_path, ExportChromeTraceJson(s.bench_history));
+  }
+  if (const auto fout_path =
+          resolve_bench_path(config.flamegraph_out, "MERCURY_FLAMEGRAPH_OUT");
+      !fout_path.empty()) {
+    os::WriteFileAtomic(fout_path, ExportFoldedStacks(s.bench_history));
+  }
 }
 
 }  // namespace
@@ -332,6 +348,11 @@ void EndFrame() {
       s.bench_latest_frame = rec;
       if (rec.total_ms >= s.bench_slowest_frame.total_ms) {
         s.bench_slowest_frame = rec;
+      }
+      const Config& config = GetConfig();
+      if ((!config.trace_out.empty() || !config.flamegraph_out.empty()) &&
+          s.bench_history.size() < kMaxHistoryFrames) {
+        s.bench_history.push_back(rec);
       }
     }
     if (s.recording.load(std::memory_order_relaxed)) {
@@ -500,5 +521,87 @@ std::optional<FrameRecord> GetSlowestFrame() {
 }
 
 const char* CurrentBreadcrumb() { return g_main_breadcrumb.data(); }
+
+std::string ExportChromeTraceJson(const std::vector<FrameRecord>& frames) {
+  nlohmann::json events = nlohmann::json::array();
+  events.push_back({{"name", "thread_name"},
+                    {"ph", "M"},
+                    {"pid", 1},
+                    {"tid", 1},
+                    {"args", {{"name", "Main Thread"}}}});
+  double cursor_us = 0.0;
+  for (const FrameRecord& fr : frames) {
+    const double frame_dur_us = std::max(fr.total_ms * 1000.0, 1.0);
+    events.push_back({{"name", std::format("Frame {}", fr.frame_index)},
+                      {"cat", "frame"},
+                      {"ph", "X"},
+                      {"ts", cursor_us},
+                      {"dur", frame_dur_us},
+                      {"pid", 1},
+                      {"tid", 1}});
+    for (const Span& sp : fr.spans) {
+      events.push_back({{"name", sp.name},
+                        {"cat", sp.category},
+                        {"ph", "X"},
+                        {"ts", cursor_us + sp.start_us},
+                        {"dur", std::max(sp.duration_us, 0.0)},
+                        {"pid", 1},
+                        {"tid", 1}});
+    }
+    if (!fr.counters.empty()) {
+      nlohmann::json args = nlohmann::json::object();
+      for (const auto& [k, v] : fr.counters) args[k] = v;
+      events.push_back({{"name", "Counters"},
+                        {"ph", "C"},
+                        {"ts", cursor_us},
+                        {"pid", 1},
+                        {"args", std::move(args)}});
+    }
+    cursor_us += frame_dur_us;
+  }
+  nlohmann::json root = {{"traceEvents", std::move(events)},
+                         {"displayTimeUnit", "ms"}};
+  return root.dump() + "\n";
+}
+
+std::string ExportFoldedStacks(const std::vector<FrameRecord>& frames) {
+  std::map<std::string, double> totals_us;
+  for (const FrameRecord& fr : frames) {
+    const size_t n = fr.spans.size();
+    std::vector<double> child_sum_us(n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+      const int p = fr.spans[i].parent;
+      if (p >= 0 && static_cast<size_t>(p) < n) {
+        child_sum_us[static_cast<size_t>(p)] += fr.spans[i].duration_us;
+      }
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const double self_us =
+          std::max(0.0, fr.spans[i].duration_us - child_sum_us[i]);
+      if (self_us <= 0.0) continue;
+      std::vector<std::string_view> chain;
+      int cur = static_cast<int>(i);
+      int guard = 0;
+      while (cur >= 0 && static_cast<size_t>(cur) < n && guard++ < 64) {
+        chain.push_back(fr.spans[static_cast<size_t>(cur)].name);
+        cur = fr.spans[static_cast<size_t>(cur)].parent;
+      }
+      std::string key = "Frame";
+      for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        key.push_back(';');
+        key.append(*it);
+      }
+      totals_us[key] += self_us;
+    }
+  }
+  std::ostringstream out;
+  for (const auto& [stack, us] : totals_us) {
+    const uint64_t rounded = static_cast<uint64_t>(us + 0.5);
+    if (rounded > 0) {
+      out << stack << ' ' << rounded << '\n';
+    }
+  }
+  return out.str();
+}
 
 }  // namespace Mercury::Profiler

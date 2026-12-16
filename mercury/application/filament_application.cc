@@ -104,6 +104,7 @@ FilamentApplication::~FilamentApplication() {
     DestroyOffscreen(capture_target_);
     DestroyOffscreen(record_target_);
     DestroyOffscreen(ae_target_);
+    DestroyOffscreen(bench_target_);
     if (scene_view_) scene_view_->setColorGrading(nullptr);
     if (color_grading_) {
       engine_->destroy(color_grading_);
@@ -148,6 +149,11 @@ FilamentApplication::~FilamentApplication() {
 
 bool FilamentApplication::Initialize() {
   if (!Application::Initialize()) return false;
+
+  if (const char* env_perf = std::getenv("MERCURY_PERF_DISABLE")) {
+    perf_disable_flags_ |= ParsePerfDisableFlags(env_perf);
+  }
+  scene_renderer_.SetPerfDisableFlags(perf_disable_flags_);
 
 #if defined(__EMSCRIPTEN__)
   filament::Engine::Config engine_config;
@@ -194,6 +200,9 @@ bool FilamentApplication::Initialize() {
     PDebug::error("Filament: could not create the Metal backend");
     return false;
   }
+  if (!(perf_disable_flags_ & kPerfDisableShadowAtlas)) {
+    engine_->setFeatureFlag("engine.shadows.use_shadow_atlas", true);
+  }
 #else
   if (!IsHeadless()) {
     vulkan_platform_ = fil::CreateGlfwVulkanPlatform(GetWindow());
@@ -206,6 +215,9 @@ bool FilamentApplication::Initialize() {
   if (!engine_) {
     PDebug::error("Filament: could not create the Vulkan backend");
     return false;
+  }
+  if (!(perf_disable_flags_ & kPerfDisableShadowAtlas)) {
+    engine_->setFeatureFlag("engine.shadows.use_shadow_atlas", true);
   }
 #endif
   renderer_ = engine_->createRenderer();
@@ -378,21 +390,25 @@ void FilamentApplication::RenderAutoExposureMeteringPass(
   return;
 #else
   if (!renderer_ || !engine_) return;
-  // Throttle to every 8 frames and skip if an async readback is still pending.
-  if (frame_counter_ % 8 != 0) return;
+  // Throttle to every 12 frames (~5–10 Hz, plenty for 1–2s eye adaptation) and
+  // skip if an async readback is still pending.
+  if (frame_counter_ % 12 != 0) return;
   {
     std::lock_guard<std::mutex> lock(ae_target_.mutex);
     if (ae_target_.readback_pending) return;
   }
+  MERCURY_PROFILE_SCOPE_CAT("auto_exposure_meter", "render");
   constexpr uint32_t kMeterW = 64;
   constexpr uint32_t kMeterH = 36;
   EnsureOffscreen(ae_target_, kMeterW, kMeterH, scene_renderer_.scene(), false);
   if (!ae_target_.target || !ae_target_.view || !ae_target_.camera) return;
 
-  // Full-FOV low-res luminance pass: matches camera projection, shadows, and
-  // tonemapping without TAA/SSAO/SSR/Bloom/UI or swapchain readPixels hazards.
+  // Full-FOV low-res luminance pass: uses PCF (16-bit hardware depth, ZERO
+  // EVSM Gaussian mipmap passes) so metering preserves indoor/outdoor shadow
+  // accuracy without triggering a 2x EVSM spike every metering frame.
   SetupCamera(ae_target_.camera, main, captured_ev);
-  ae_target_.view->setShadowingEnabled(true);
+  ae_target_.view->setShadowingEnabled(
+      !(perf_disable_flags_ & kPerfDisableShadows));
   ae_target_.view->setAntiAliasing(filament::View::AntiAliasing::NONE);
   ae_target_.view->setDithering(filament::View::Dithering::NONE);
   filament::TemporalAntiAliasingOptions taa_off;
@@ -413,9 +429,7 @@ void FilamentApplication::RenderAutoExposureMeteringPass(
   filament::VignetteOptions vig_off;
   vig_off.enabled = false;
   ae_target_.view->setVignetteOptions(vig_off);
-  ae_target_.view->setShadowType(settings.soft_shadows
-                                     ? filament::ShadowType::PCSS
-                                     : filament::ShadowType::PCF);
+  ae_target_.view->setShadowType(filament::ShadowType::PCF);
   RebuildColorGradingIfNeeded(settings);
   ae_target_.view->setColorGrading(color_grading_);
   ae_target_.view->setViewport(filament::Viewport(0, 0, kMeterW, kMeterH));
@@ -649,6 +663,7 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
 
   const bool pp_active =
       settings.post_processing && camera.post_processing && !unlit_debug;
+  view->setShadowingEnabled(!(perf_disable_flags_ & kPerfDisableShadows));
   view->setShadowType(settings.soft_shadows ? filament::ShadowType::PCSS
                                             : filament::ShadowType::PCF);
   filament::VsmShadowOptions vsm;
@@ -1183,7 +1198,10 @@ void FilamentApplication::Render() {
     }
   }
   if (main) {
-    scene_renderer_.SetCameraPosition(main->position);
+    // Column-major view matrix row 2 is the camera's +Z (back) axis in world space.
+    const glm::vec3 cam_forward(
+        -main->view[0][2], -main->view[1][2], -main->view[2][2]);
+    scene_renderer_.SetCameraPose(main->position, cam_forward);
   }
   {
     MERCURY_PROFILE_SCOPE_CAT("sync_scene", "render");
@@ -1194,7 +1212,8 @@ void FilamentApplication::Render() {
     engine_->destroy(item.second);
     return true;
   });
-  const RenderSettings render_settings = game_scene_->GetRenderSettings();
+  const RenderSettings render_settings = ApplyPerfDisableFlags(
+      game_scene_->GetRenderSettings(), perf_disable_flags_);
 
   // Step pre-bloom eye adaptation (ingest latest non-blocking measurement).
   const auto now_ae = std::chrono::steady_clock::now();
@@ -1209,25 +1228,28 @@ void FilamentApplication::Render() {
                           render_settings.post_processing &&
                           render_settings.auto_exposure && main &&
                           main->post_processing;
-  AutoExposureParams ae_params;
-  ae_params.enabled = ae_enabled;
-  ae_params.min_ev = render_settings.auto_exposure_min_ev;
-  ae_params.max_ev = render_settings.auto_exposure_max_ev;
-  ae_params.speed_up = render_settings.auto_exposure_speed_up;
-  ae_params.speed_down = render_settings.auto_exposure_speed_down;
-  ae_params.key_value = render_settings.auto_exposure_key_value;
-  if (ae_enabled) {
-    if (ae_target_.target) {
-      UpdateAutoExposureFromOffscreen(ae_target_, render_settings);
-    } else if (scene_texture_enabled_ && scene_target_.target) {
-      UpdateAutoExposureFromOffscreen(scene_target_, render_settings);
-    } else if (record_target_.target) {
-      UpdateAutoExposureFromOffscreen(record_target_, render_settings);
-    } else if (capture_target_.target) {
-      UpdateAutoExposureFromOffscreen(capture_target_, render_settings);
+  {
+    MERCURY_PROFILE_SCOPE_CAT("auto_exposure_step", "render");
+    AutoExposureParams ae_params;
+    ae_params.enabled = ae_enabled;
+    ae_params.min_ev = render_settings.auto_exposure_min_ev;
+    ae_params.max_ev = render_settings.auto_exposure_max_ev;
+    ae_params.speed_up = render_settings.auto_exposure_speed_up;
+    ae_params.speed_down = render_settings.auto_exposure_speed_down;
+    ae_params.key_value = render_settings.auto_exposure_key_value;
+    if (ae_enabled) {
+      if (ae_target_.target) {
+        UpdateAutoExposureFromOffscreen(ae_target_, render_settings);
+      } else if (scene_texture_enabled_ && scene_target_.target) {
+        UpdateAutoExposureFromOffscreen(scene_target_, render_settings);
+      } else if (record_target_.target) {
+        UpdateAutoExposureFromOffscreen(record_target_, render_settings);
+      } else if (capture_target_.target) {
+        UpdateAutoExposureFromOffscreen(capture_target_, render_settings);
+      }
     }
+    adapted_ev_ = auto_exposure_.Step(ae_dt, ae_params);
   }
-  adapted_ev_ = auto_exposure_.Step(ae_dt, ae_params);
 
   const UI::UIDrawData* game_ui = nullptr;
   if ((!IsHeadless() || recording_due || capture_due) &&
@@ -1246,6 +1268,15 @@ void FilamentApplication::Render() {
     Profiler::SetCounter("textures", static_cast<double>(rs.textures));
     Profiler::SetCounter("ui_renderables",
                          static_cast<double>(rs.ui_renderables));
+    Profiler::SetCounter("shadowed_point_lights",
+                         static_cast<double>(rs.shadowed_point_lights));
+    Profiler::SetCounter("shadow_layers",
+                         static_cast<double>(rs.shadow_layers));
+    Profiler::SetCounter("ssr_materials",
+                         static_cast<double>(rs.ssr_materials));
+    Profiler::SetCounter("reflection_probes",
+                         static_cast<double>(rs.reflection_probes));
+    Profiler::SetCounter("gi_probes", static_cast<double>(rs.gi_probes));
   }
 
   {
@@ -1310,6 +1341,45 @@ void FilamentApplication::Render() {
       ui_renderer_.scene()->setSkybox(nullptr);
       ui_view_->setViewport(scene_view_->getViewport());
       renderer_->render(ui_view_);
+    }
+  } else if (IsHeadless() && Profiler::BenchActive() && main &&
+             !scene_texture_enabled_) {
+    // Headless GPU benchmark mode: render full-pipeline offscreen frames so
+    // --headless + MERCURY_BENCH_FRAMES measures real GPU & backend performance
+    // without requiring a desktop window or hitting VSync caps.
+    static const uint32_t kBenchW = [] {
+      const char* s = std::getenv("MERCURY_BENCH_WIDTH");
+      const unsigned long v = s ? std::strtoul(s, nullptr, 10) : 1280ul;
+      return static_cast<uint32_t>(std::clamp(v, 64ul, 3840ul));
+    }();
+    static const uint32_t kBenchH = [] {
+      const char* s = std::getenv("MERCURY_BENCH_HEIGHT");
+      const unsigned long v = s ? std::strtoul(s, nullptr, 10) : 720ul;
+      return static_cast<uint32_t>(std::clamp(v, 64ul, 2160ul));
+    }();
+    EnsureOffscreen(bench_target_, kBenchW, kBenchH, scene_renderer_.scene(),
+                    false);
+    if (bench_target_.target) {
+      {
+        MERCURY_PROFILE_SCOPE_CAT("apply_post_process", "render");
+        const glm::vec4 bg = glm::clamp(main->background, 0.0f, 1.0f);
+        scene_sky_->setColor(
+            ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
+        SetupCamera(bench_target_.camera, *main,
+                    ae_enabled ? adapted_ev_ : 0.0f);
+        ApplyPostProcess(bench_target_.view, render_settings, *main, true);
+        scene_renderer_.SetSkyboxForClear(
+            main->clear == static_cast<int>(CameraClear::kSkybox));
+        bench_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
+        hook_view = bench_target_.view;
+      }
+      {
+        MERCURY_PROFILE_SCOPE_CAT("render_scene", "render");
+        renderer_->render(bench_target_.view);
+        if (ae_enabled) {
+          RenderAutoExposureMeteringPass(*main, render_settings, adapted_ev_);
+        }
+      }
     }
   }
 

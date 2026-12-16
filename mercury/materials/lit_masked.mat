@@ -7,7 +7,6 @@ material {
     shadingModel: lit,
     blending: masked,
     maskThreshold: 0.5,
-    reflections: screenspace,
     culling: back,
     flipUV: false,
     specularAntiAliasing: true,
@@ -161,7 +160,7 @@ fragment {
 
         float jitter = fract(52.9829189 *
                              fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        const int kSteps = 10;
+        const int kSteps = 6;
         float stepLen = marchDist / float(kSteps);
         float scatter = 0.0;
         for (int i = 0; i < kSteps; i++) {
