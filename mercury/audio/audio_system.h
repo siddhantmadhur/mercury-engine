@@ -140,6 +140,13 @@ class AudioSystem {
   // Headless offline PCM mix readback (when initialized with no_device=true).
   uint64_t ReadPcmFrames(float* out_interleaved_stereo, uint64_t frame_count);
 
+  // Real-time procedural float32 PCM stream routed through a mix bus.
+  using PcmReadCallback = IAudioBackend::PcmReadCallback;
+  SourceId CreatePcmStream(uint32_t sample_rate, uint32_t channels,
+                           PcmReadCallback callback,
+                           std::string_view bus_name = "Music");
+  void DestroyPcmStream(SourceId id);
+
  private:
   struct BusFade {
     float start_volume = 1.0f;

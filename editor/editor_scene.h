@@ -27,6 +27,8 @@
 #include "animator_window.h"
 #include "console.h"
 #include "editor_settings.h"
+#include "extension.h"
+#include "os/dynamic_library.h"
 #include "git_vcs.h"
 #include "input_actions_window.h"
 #include "lore_vcs.h"
@@ -351,6 +353,18 @@ class EditorScene : public MapScene {
   bool BuildGame(const std::string& output_str,
                  const ReleaseBuild::Options& options);
 
+  // Editor extensions (Extensions/ C++ modules)
+  void LoadEditorExtensions();
+  void UnloadEditorExtensions();
+  void ReloadEditorExtensions();
+  const std::vector<EditorUI::EditorMenuItemInfo>& ExtensionMenuItems() const {
+    return ext_menu_items_;
+  }
+  const std::vector<EditorUI::EditorProjectMenuItemInfo>&
+  ExtensionProjectMenuItems() const {
+    return ext_project_menu_items_;
+  }
+
   // Subsystem accessors
   EditorSettings& Settings() { return settings_; }
   const EditorSettings& Settings() const { return settings_; }
@@ -622,6 +636,16 @@ class EditorScene : public MapScene {
   glm::vec2 drag_start_mouse_ = {0.0f, 0.0f};
   int hovered_handle_ = -1;
   float game_aspect_ = 16.0f / 9.0f;
+  struct LoadedExtension {
+    std::string owner_id;
+    os::DynamicLibrary library;
+    const EditorUI::EditorExtensionEntry* entry = nullptr;
+    EditorUI::EditorExtension* instance = nullptr;
+  };
+  std::vector<LoadedExtension> loaded_extensions_;
+  std::vector<EditorUI::EditorMenuItemInfo> ext_menu_items_;
+  std::vector<EditorUI::EditorProjectMenuItemInfo> ext_project_menu_items_;
+
   PanelListFn panel_list_fn_;
   PanelCaptureFn panel_capture_fn_;
   uint64_t next_scene_synced_id_ = 1;

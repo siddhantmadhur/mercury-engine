@@ -40,6 +40,8 @@ namespace Mercury {
 class IAudioBackend {
  public:
   using Resolver = std::function<std::string(std::string_view)>;
+  using PcmReadCallback = std::function<void(
+      float* out_interleaved, uint32_t frame_count, uint32_t channels)>;
 
   virtual ~IAudioBackend() = default;
 
@@ -99,6 +101,14 @@ class IAudioBackend {
                                  uint64_t /*frame_count*/) {
     return 0;
   }
+
+  // Procedural float32 PCM stream routed through `bus_name`.
+  virtual AudioSourceId CreatePcmStream(
+      uint32_t /*sample_rate*/, uint32_t /*channels*/,
+      PcmReadCallback /*callback*/, std::string_view /*bus_name*/ = "Music") {
+    return 0;
+  }
+  virtual void DestroyPcmStream(AudioSourceId /*id*/) {}
 };
 
 class AudioBackendRegistry {

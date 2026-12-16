@@ -988,10 +988,36 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
       material.emission = glm::vec3(emissive.r, emissive.g, emissive.b);
 
       std::string reference = texture_of(source, aiTextureType_BASE_COLOR);
-      if (reference.empty())
+      aiTextureType tex_slot = aiTextureType_BASE_COLOR;
+      if (reference.empty()) {
         reference = texture_of(source, aiTextureType_DIFFUSE);
+        tex_slot = aiTextureType_DIFFUSE;
+      }
       material.texture = load_texture(reference, TextureUse::kColor, 1.0f);
       sources.texture = {reference, TextureUse::kColor, 1.0f};
+      // Read glTF/Assimp texture wrap modes (repeat=0, clamp=1, mirror=2) and
+      // KHR_materials_unlit so N64/glTF tiling and unlit shading import
+      // natively.
+      auto to_wrap = [](int mode) -> int {
+        if (mode == aiTextureMapMode_Clamp) return 1;
+        if (mode == aiTextureMapMode_Mirror) return 2;
+        return 0;
+      };
+      int map_u = aiTextureMapMode_Wrap;
+      int map_v = aiTextureMapMode_Wrap;
+      if (source->Get(AI_MATKEY_MAPPINGMODE_U(tex_slot, 0), map_u) ==
+          AI_SUCCESS) {
+        material.wrap_s = to_wrap(map_u);
+      }
+      if (source->Get(AI_MATKEY_MAPPINGMODE_V(tex_slot, 0), map_v) ==
+          AI_SUCCESS) {
+        material.wrap_t = to_wrap(map_v);
+      }
+      int shading_model = 0;
+      if (source->Get(AI_MATKEY_SHADING_MODEL, shading_model) == AI_SUCCESS &&
+          shading_model == aiShadingMode_Unlit) {
+        material.unlit = true;
+      }
       // OBJ exporters often write Kd 0 next to map_Kd, meaning "the texture
       // alone" rather than black.
       if (is_obj && material.texture &&
