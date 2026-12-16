@@ -34,6 +34,7 @@
 #include "debugger/profiler.h"
 #include "glm/ext/matrix_transform.hpp"
 #include "lighting/procedural_sky.h"
+#include "math/time.h"
 #include "meshoptimizer/src/meshoptimizer.h"
 #include "os/filesystem.h"
 #include "properties/transform.h"
@@ -226,6 +227,8 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
   engine_ = engine;
   lit_[0][0] = LoadMaterial("lit_opaque");
   lit_[0][1] = LoadMaterial("lit_opaque_double_sided");
+  lit_opaque_ssr_[0] = LoadMaterial("lit_opaque_ssr");
+  lit_opaque_ssr_[1] = LoadMaterial("lit_opaque_ssr_double_sided");
   lit_[1][0] = LoadMaterial("lit_transparent");
   lit_[1][1] = LoadMaterial("lit_transparent_double_sided");
   lit_[2][0] = LoadMaterial("lit_transmissive");
@@ -237,14 +240,20 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
   unlit_ = LoadMaterial("unlit");
   unlit_transparent_ = LoadMaterial("unlit_transparent");
   unlit_additive_ = LoadMaterial("unlit_additive");
+  unlit_flame_ = LoadMaterial("unlit_flame");
+  octahedral_blit_ = LoadMaterial("octahedral_blit");
   sdf_ = LoadMaterial("text_sdf");
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 2; j++) {
       if (!lit_[i][j]) return false;
     }
   }
+  if (!lit_opaque_ssr_[0] || !lit_opaque_ssr_[1]) return false;
   if (!lit_cubemap_[0] || !lit_cubemap_[1]) return false;
-  if (!unlit_ || !unlit_transparent_ || !unlit_additive_ || !sdf_) return false;
+  if (!unlit_ || !unlit_transparent_ || !unlit_additive_ || !unlit_flame_ ||
+      !octahedral_blit_ || !sdf_) {
+    return false;
+  }
   scene_ = engine_->createScene();
 
   // The texture shown when a material has no image: 1x1 white, plus a 1x1
@@ -279,7 +288,7 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
   gi_dummy_3d_ = filament::Texture::Builder()
                      .width(1)
                      .height(1)
-                     .depth(1)
+                     .depth(4)
                      .levels(1)
                      .usage(filament::Texture::Usage::SAMPLEABLE |
                             filament::Texture::Usage::UPLOADABLE)
@@ -287,18 +296,66 @@ bool FilamentRenderer::Init(filament::Engine* engine) {
                      .sampler(filament::Texture::Sampler::SAMPLER_3D)
                      .build(*engine_);
   if (gi_dummy_3d_) {
-    const filament::math::half dummy_px[4] = {
+    // 4 slabs: sh_r=0, sh_g=0, sh_b=0, meta=(skyVis=1, sunVis=1, ao=1, valid=1)
+    const filament::math::half dummy_px[16] = {
         filament::math::half(0.0f), filament::math::half(0.0f),
-        filament::math::half(0.0f), filament::math::half(1.0f)};
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(1.0f), filament::math::half(1.0f),
+        filament::math::half(1.0f), filament::math::half(1.0f)};
     gi_dummy_3d_->setImage(
-        *engine_, 0, 0, 0, 0, 1, 1, 1,
+        *engine_, 0, 0, 0, 0, 1, 1, 4,
         filament::Texture::PixelBufferDescriptor(
             CopyToHeap(dummy_px, sizeof(dummy_px)), sizeof(dummy_px),
             filament::backend::PixelDataFormat::RGBA,
             filament::backend::PixelDataType::HALF, 1, 0, 0, 0, DeleteUpload));
   }
+  sun_vol_dummy_3d_ = filament::Texture::Builder()
+                          .width(1)
+                          .height(1)
+                          .depth(1)
+                          .levels(1)
+                          .usage(filament::Texture::Usage::SAMPLEABLE |
+                                 filament::Texture::Usage::UPLOADABLE)
+                          .format(filament::Texture::InternalFormat::R8)
+                          .sampler(filament::Texture::Sampler::SAMPLER_3D)
+                          .build(*engine_);
+  if (sun_vol_dummy_3d_) {
+    const uint8_t sun_px = 255u;
+    sun_vol_dummy_3d_->setImage(
+        *engine_, 0, 0, 0, 0, 1, 1, 1,
+        filament::Texture::PixelBufferDescriptor(
+            CopyToHeap(&sun_px, 1), 1, filament::backend::PixelDataFormat::R,
+            filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0, DeleteUpload));
+  }
+  probe_array_dummy_ =
+      filament::Texture::Builder()
+          .width(1)
+          .height(1)
+          .depth(1)
+          .levels(1)
+          .usage(filament::Texture::Usage::SAMPLEABLE |
+                 filament::Texture::Usage::UPLOADABLE)
+          .format(filament::Texture::InternalFormat::RGBA16F)
+          .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
+          .build(*engine_);
+  if (probe_array_dummy_) {
+    const filament::math::half zero_px[4] = {
+        filament::math::half(0.0f), filament::math::half(0.0f),
+        filament::math::half(0.0f), filament::math::half(1.0f)};
+    probe_array_dummy_->setImage(
+        *engine_, 0, 0, 0, 0, 1, 1, 1,
+        filament::Texture::PixelBufferDescriptor(
+            CopyToHeap(zero_px, sizeof(zero_px)), sizeof(zero_px),
+            filament::backend::PixelDataFormat::RGBA,
+            filament::backend::PixelDataType::HALF, 1, 0, 0, 0, DeleteUpload));
+  }
   return scene_ != nullptr && white_ != nullptr && flat_normal_ != nullptr &&
-         gi_dummy_3d_ != nullptr;
+         gi_dummy_3d_ != nullptr && sun_vol_dummy_3d_ != nullptr &&
+         probe_array_dummy_ != nullptr;
 }
 
 filament::Material* FilamentRenderer::LoadMaterial(const char* name) {
@@ -327,8 +384,18 @@ void FilamentRenderer::SetFallbackSkybox(filament::Skybox* skybox) {
 
 void FilamentRenderer::SetSkyboxForClear(bool show_panorama) {
   if (!scene_) return;
-  scene_->setSkybox(show_panorama && panorama_sky_ ? panorama_sky_
-                                                   : fallback_sky_);
+  const bool suppress_sky =
+      debug_view_mode_ == DebugViewMode::kShadowsOnly ||
+      debug_view_mode_ == DebugViewMode::kDirectOnly ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kAmbientOcclusion ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+  scene_->setSkybox(!suppress_sky && show_panorama && panorama_sky_
+                        ? panorama_sky_
+                        : fallback_sky_);
 }
 
 void FilamentRenderer::SetRenderTextures(
@@ -407,7 +474,15 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
   }
   proxies_.clear();
   render_textures_.clear();
+  DestroyFlames(engine);
+  ClearReflectionProbes();
+  DestroyOctBlitResources(engine);
   DestroyLights(engine);
+  if (debug_ao_ibl_) {
+    if (scene_) scene_->setIndirectLight(nullptr);
+    engine->destroy(debug_ao_ibl_);
+    debug_ao_ibl_ = nullptr;
+  }
   RetireProbeLight();
   DestroyProbeTargets(engine);
   SweepGarbage(engine, true);
@@ -434,14 +509,27 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
     engine->destroy(gi_tex_);
     gi_tex_ = nullptr;
   }
+  if (sun_vol_tex_) {
+    engine->destroy(sun_vol_tex_);
+    sun_vol_tex_ = nullptr;
+  }
   if (gi_dummy_3d_) {
     engine->destroy(gi_dummy_3d_);
     gi_dummy_3d_ = nullptr;
+  }
+  if (sun_vol_dummy_3d_) {
+    engine->destroy(sun_vol_dummy_3d_);
+    sun_vol_dummy_3d_ = nullptr;
+  }
+  if (probe_array_dummy_) {
+    engine->destroy(probe_array_dummy_);
+    probe_array_dummy_ = nullptr;
   }
   gi_active_ = false;
   gi_synced_for_map_ = false;
   gi_map_key_.clear();
   gi_baked_hash_ = 0;
+  gi_auto_probes_.clear();
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 2; j++) {
       if (lit_[i][j]) {
@@ -449,6 +537,10 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
         lit_[i][j] = nullptr;
       }
     }
+  }
+  for (filament::Material*& ssr_mat : lit_opaque_ssr_) {
+    if (ssr_mat) engine->destroy(ssr_mat);
+    ssr_mat = nullptr;
   }
   for (filament::Material*& cubemap : lit_cubemap_) {
     if (cubemap) engine->destroy(cubemap);
@@ -465,6 +557,14 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
   if (unlit_additive_) {
     engine->destroy(unlit_additive_);
     unlit_additive_ = nullptr;
+  }
+  if (unlit_flame_) {
+    engine->destroy(unlit_flame_);
+    unlit_flame_ = nullptr;
+  }
+  if (octahedral_blit_) {
+    engine->destroy(octahedral_blit_);
+    octahedral_blit_ = nullptr;
   }
   if (sdf_) {
     engine->destroy(sdf_);
@@ -785,10 +885,66 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
                         : unlit_));
   if (!is_unlit) {
     const int side = material.double_sided ? 1 : 0;
-    base = is_transmissive && probe_refraction_ && !slab &&
-                   material.ior > kCubemapRefractionMinIor
-               ? lit_cubemap_[side]
-               : lit_[surface][side];
+    if (is_transmissive && probe_refraction_ && !slab &&
+        material.ior > kCubemapRefractionMinIor) {
+      base = lit_cubemap_[side];
+    } else if (surface == 0) {
+      // Only bind the screenSpace reflection shader variant to opaque surfaces
+      // that have enough glossy/metallic texels to show visible SSR; rough
+      // matte surfaces skip Filament's full-screen SSR raymarch pass and rely
+      // on local parallax-corrected reflection probes + sky IBL instead.
+      const float base_rough =
+          std::clamp(1.0f - material.smoothness, 0.05f, 1.0f);
+      const float base_metal = std::clamp(material.metallic, 0.0f, 1.0f);
+      constexpr float kRoughCutoff = 0.58f;
+      constexpr float kMetalCutoff = 0.35f;
+      bool needs_ssr = false;
+      if (!material.orm_texture || material.orm_texture->pixels.size() < 4 ||
+          material.orm_texture->width <= 0 ||
+          material.orm_texture->height <= 0) {
+        needs_ssr = base_rough <= kRoughCutoff || base_metal >= kMetalCutoff;
+      } else {
+        const auto& img = *material.orm_texture;
+        // Cache per (orm id, quantized roughness/metallic) to avoid rescanning
+        // shared ORM textures across submeshes.
+        const uint64_t q_r =
+            static_cast<uint64_t>(std::lround(base_rough * 100.0f));
+        const uint64_t q_m =
+            static_cast<uint64_t>(std::lround(base_metal * 100.0f));
+        const uint64_t cache_key =
+            img.id ^ (q_r * 0x9e3779b97f4a7c15ULL) ^
+            (q_m * 0xbf58476d1ce4e5b9ULL);
+        auto it = orm_glossy_cache_.find(cache_key);
+        if (it != orm_glossy_cache_.end()) {
+          needs_ssr = it->second;
+        } else {
+          const int sx = std::max(1, img.width / 16);
+          const int sy = std::max(1, img.height / 16);
+          int glossy = 0;
+          int total = 0;
+          for (int y = 0; y < img.height; y += sy) {
+            for (int x = 0; x < img.width; x += sx) {
+              const size_t idx =
+                  (static_cast<size_t>(y) * static_cast<size_t>(img.width) +
+                   static_cast<size_t>(x)) *
+                  4u;
+              if (idx + 2 >= img.pixels.size()) continue;
+              const float r = base_rough * (img.pixels[idx + 1] / 255.0f);
+              const float met = base_metal * (img.pixels[idx + 2] / 255.0f);
+              if (r <= kRoughCutoff || (met >= kMetalCutoff && r <= 0.60f)) {
+                glossy++;
+              }
+              total++;
+            }
+          }
+          needs_ssr = total > 0 && (glossy * 20 >= total);
+          orm_glossy_cache_[cache_key] = needs_ssr;
+        }
+      }
+      base = needs_ssr ? lit_opaque_ssr_[side] : lit_[0][side];
+    } else {
+      base = lit_[surface][side];
+    }
   }
 
   auto to_wrap = [](int w) {
@@ -1201,6 +1357,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
                 .culling(true)
                 .castShadows(mesh.cast_shadows && !material.additive &&
                              !material.transparent)
+                .screenSpaceContactShadows(!material.additive &&
+                                           !material.transparent)
                 .layerMask(0xff, 1u << (layer & 7))
                 .blendOrder(0, mesh.blend_order)
                 .globalBlendOrderEnabled(0, true);
@@ -1325,6 +1483,8 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
                 .culling(true)
                 .castShadows(mesh.cast_shadows && !material.additive &&
                              !material.transparent)
+                .screenSpaceContactShadows(!material.additive &&
+                                           !material.transparent)
                 .layerMask(0xff, 1u << (layer & 7))
                 .blendOrder(0, mesh.blend_order)
                 .globalBlendOrderEnabled(0, true);
@@ -1406,6 +1566,7 @@ void FilamentRenderer::BuildProxy(filament::Engine* engine, GameScene& game,
         .culling(true)
         .castShadows(mesh.cast_shadows && !material.additive &&
                      !material.transparent)
+        .screenSpaceContactShadows(!material.additive && !material.transparent)
         .layerMask(0xff, 1u << (layer & 7))
         .blendOrder(0, mesh.blend_order)
         .globalBlendOrderEnabled(0, true);
@@ -1705,6 +1866,18 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     MERCURY_PROFILE_SCOPE_CAT("sync_probe", "render");
     SyncProbe(engine, game);
   }
+  {
+    MERCURY_PROFILE_SCOPE_CAT("sync_reflection_probes", "render");
+    SyncReflectionProbes(engine, game);
+  }
+  {
+    MERCURY_PROFILE_SCOPE_CAT("sync_flames", "render");
+    SyncFlames(engine, game);
+  }
+  if (debug_view_dirty_) {
+    RefreshAllGIMaterials();
+    debug_view_dirty_ = false;
+  }
 }
 
 void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
@@ -1715,8 +1888,19 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
           ? glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f))
           : glm::normalize(lighting.direction);
   const glm::vec3 color = glm::max(lighting.color, glm::vec3(0.0f));
-  const float shadow_distance = std::max(lighting.shadow_distance, 1.0f);
-  const RenderSettings& render_settings = game.GetRenderSettings();
+  const float raw_shadow_distance = std::max(lighting.shadow_distance, 1.0f);
+  float shadow_distance = raw_shadow_distance;
+  if (gi_active_) {
+    const glm::vec3 gi_extent =
+        glm::vec3(1.0f) / glm::max(gi_bounds_inv_size_, glm::vec3(1e-4f));
+    const float scene_diag = glm::length(gi_extent);
+    if (scene_diag > 1.0f) {
+      shadow_distance = std::max(raw_shadow_distance,
+                                 std::min(scene_diag * 1.15f, 160.0f));
+    }
+  }
+  const RenderSettings render_settings =
+      ApplyPerfDisableFlags(game.GetRenderSettings(), perf_disable_flags_);
   const bool soft_shadows = !editor_fast_mode_ && render_settings.soft_shadows;
 #if defined(__EMSCRIPTEN__)
   const bool contact_shadows = false;
@@ -1724,6 +1908,8 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
   const bool contact_shadows =
       !editor_fast_mode_ && render_settings.contact_shadows;
 #endif
+  const float sun_angular_radius =
+      std::clamp(lighting.sun_angular_radius, 0.1f, 10.0f);
   const bool sun_changed = direction != sun_direction_ || color != sun_color_ ||
                            lighting.cast_shadows != sun_shadows_ ||
                            soft_shadows != sun_soft_shadows_ ||
@@ -1731,6 +1917,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
                            shadow_distance != shadow_distance_ ||
                            lighting.shadow_bias != shadow_bias_ ||
                            lighting.shadow_normal_bias != shadow_normal_bias_ ||
+                           sun_angular_radius != sun_angular_radius_ ||
                            !sun_.getId();
   if (sun_changed) {
     scene_revision_++;
@@ -1746,28 +1933,28 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     shadow.shadowCascades = editor_fast_mode_ ? 1 : 4;
     if (shadow.shadowCascades > 1) {
       filament::LightManager::ShadowCascades::computePracticalSplits(
-          shadow.cascadeSplitPositions, shadow.shadowCascades, 0.1f,
-          shadow_distance, 0.5f);
+          shadow.cascadeSplitPositions, shadow.shadowCascades, 0.5f,
+          shadow_distance, 0.62f);
     }
     shadow.shadowFar = shadow_distance;
-    shadow.shadowNearHint = 0.5f;
+    shadow.shadowNearHint = 1.0f;
     shadow.shadowFarHint = shadow_distance;
     shadow.constantBias = std::clamp(lighting.shadow_bias, 0.0f, 0.05f);
     shadow.normalBias =
         std::clamp(lighting.shadow_normal_bias * 25.0f, 0.25f, 2.5f);
-    shadow.shadowBulbRadius = std::tan(glm::radians(kSunAngularRadiusDegrees));
+    shadow.shadowBulbRadius = std::tan(glm::radians(sun_angular_radius));
     // LiSPSM improves shadow-map resolution but distorts the PCSS blur
     // kernel, so only use it with the crisp PCF path.
     shadow.lispsm = !soft_shadows;
     shadow.screenSpaceContactShadows = contact_shadows;
-    shadow.stepCount = 6;
-    shadow.maxShadowDistance = 0.45f;
+    shadow.stepCount = 8;
+    shadow.maxShadowDistance = 0.35f;
     sun_ = utils::EntityManager::get().create();
     filament::LightManager::Builder(filament::LightManager::Type::SUN)
         .color(ToFilament(color / intensity))
         .intensity(intensity * kSunLuxPerIntensity)
         .direction(ToFilament(direction))
-        .sunAngularRadius(kSunAngularRadiusDegrees)
+        .sunAngularRadius(sun_angular_radius)
         .sunHaloSize(10.0f)
         .sunHaloFalloff(80.0f)
         .castShadows(lighting.cast_shadows)
@@ -1782,19 +1969,128 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     shadow_distance_ = shadow_distance;
     shadow_bias_ = lighting.shadow_bias;
     shadow_normal_bias_ = lighting.shadow_normal_bias;
+    sun_angular_radius_ = sun_angular_radius;
   }
 
-  bool points_changed = lighting.point_lights.size() != points_.size();
-  for (size_t i = 0; !points_changed && i < point_values_.size(); i++) {
+  // Compute Filament's remaining shadow layer budget (64 total layers minus 4
+  // directional cascades and active shadowed area light spots) and prioritize
+  // the closest shadow-requesting point lights to the active camera.
+  const size_t area_count_budget = std::min<size_t>(lighting.area_lights.size(), 4);
+  int area_shadow_layers = 0;
+  if (!editor_fast_mode_) {
+    for (size_t i = 0; i < area_count_budget; i++) {
+      if (lighting.area_lights[i].shadows != 0) {
+        area_shadow_layers += lighting.area_lights[i].two_sided ? 2 : 1;
+      }
+    }
+  }
+  const int remaining_layers = std::max(0, 64 - 4 - area_shadow_layers);
+  const int max_shadowed_points =
+      editor_fast_mode_
+          ? 0
+          : std::clamp(render_settings.max_shadowed_point_lights, 0,
+                       remaining_layers / 6);
+
+  std::vector<bool> want_point_shadow(lighting.point_lights.size(), false);
+  std::vector<bool> point_shadow_soft(lighting.point_lights.size(), true);
+  std::vector<uint32_t> point_shadow_size(lighting.point_lights.size(), 256u);
+  uint32_t shadowed_point_count = 0;
+  if (max_shadowed_points > 0 && !lighting.point_lights.empty()) {
+    struct CandidatePoint {
+      size_t index;
+      float score;
+      bool soft;
+      bool behind_camera;
+    };
+    std::vector<CandidatePoint> all_candidates;
+    all_candidates.reserve(lighting.point_lights.size());
+    for (size_t i = 0; i < lighting.point_lights.size(); i++) {
+      const PointLightData& pl = lighting.point_lights[i];
+      const float lum = std::max({pl.color.r, pl.color.g, pl.color.b});
+      const bool auto_promote = render_settings.auto_point_light_shadows &&
+                                pl.shadows == 0 && lum >= 1.0f &&
+                                pl.range >= 4.0f;
+      if (pl.shadows == 0 && !auto_promote) continue;
+      const glm::vec3 d = pl.position - camera_position_;
+      const float dist = glm::length(d);
+      const float forward_proj = glm::dot(d, camera_forward_);
+      const float eff_range = std::max(pl.range, 1.0f);
+      const bool behind = (forward_proj + eff_range < -0.5f);
+      float score = dist;
+      if (forward_proj < 0.0f) score += 8.0f;
+      if (i < point_shadow_flags_.size() && point_shadow_flags_[i]) {
+        score = std::max(0.0f, score - 0.75f);
+      }
+      const bool soft = auto_promote ||
+                        pl.shadows == static_cast<int>(LightShadows::kSoft);
+      all_candidates.push_back({i, score, soft, behind});
+    }
+
+    // When all shadow-eligible point lights fit within the budget, shadow every
+    // one unconditionally so distant lights behind walls never bleed and
+    // walking never pops shadows on/off. Give the 2 closest visible hero lights
+    // crisp 512px faces and the remaining lights 256px faces (packs 8–10 lights
+    // into just 1–2 shadow atlas layers under engine.shadows.use_shadow_atlas).
+    if (static_cast<int>(all_candidates.size()) <= max_shadowed_points) {
+      std::sort(all_candidates.begin(), all_candidates.end(),
+                [](const CandidatePoint& a, const CandidatePoint& b) {
+                  return a.score < b.score;
+                });
+      for (size_t r = 0; r < all_candidates.size(); r++) {
+        const size_t idx = all_candidates[r].index;
+        want_point_shadow[idx] = true;
+        point_shadow_soft[idx] = all_candidates[r].soft;
+        point_shadow_size[idx] = (r < 2) ? 512u : 256u;
+        shadowed_point_count++;
+      }
+    } else {
+      std::vector<CandidatePoint> visible;
+      visible.reserve(all_candidates.size());
+      for (const CandidatePoint& c : all_candidates) {
+        if (!c.behind_camera) visible.push_back(c);
+      }
+      std::sort(visible.begin(), visible.end(),
+                [](const CandidatePoint& a, const CandidatePoint& b) {
+                  return a.score < b.score;
+                });
+      const size_t take = std::min<size_t>(
+          visible.size(), static_cast<size_t>(max_shadowed_points));
+      for (size_t r = 0; r < take; r++) {
+        const size_t idx = visible[r].index;
+        want_point_shadow[idx] = true;
+        point_shadow_soft[idx] = visible[r].soft;
+        point_shadow_size[idx] = (r < 2) ? 512u : 256u;
+        shadowed_point_count++;
+      }
+    }
+  }
+  active_shadowed_point_lights_ = shadowed_point_count;
+  const uint32_t dir_layers =
+      lighting.cast_shadows ? (editor_fast_mode_ ? 1u : 4u) : 0u;
+  const bool using_atlas = !(perf_disable_flags_ & kPerfDisableShadowAtlas);
+  const uint32_t pt_layers =
+      shadowed_point_count == 0
+          ? 0u
+          : (using_atlas ? (shadowed_point_count <= 4u ? 1u : 2u)
+                         : shadowed_point_count * 6u);
+  active_shadow_layers_ =
+      dir_layers + pt_layers + static_cast<uint32_t>(area_shadow_layers);
+
+  bool points_geometry_changed = lighting.point_lights.size() != points_.size();
+  for (size_t i = 0; !points_geometry_changed && i < point_values_.size(); i++) {
     const PointLightData& a = lighting.point_lights[i];
     const PointLightData& b = point_values_[i];
     if (a.position != b.position || a.color != b.color || a.range != b.range ||
         a.radius != b.radius || a.shadows != b.shadows ||
         a.shadow_bias != b.shadow_bias) {
-      points_changed = true;
+      points_geometry_changed = true;
     }
   }
-  if (points_changed) {
+  const bool point_shadows_changed =
+      want_point_shadow != point_shadow_flags_ ||
+      point_shadow_size != point_shadow_sizes_ ||
+      max_shadowed_points != max_shadowed_point_lights_;
+  if (points_geometry_changed) {
     scene_revision_++;
     for (utils::Entity point : points_) {
       scene_->remove(point);
@@ -1802,24 +2098,84 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
       utils::EntityManager::get().destroy(point);
     }
     points_.clear();
-    for (const PointLightData& light : lighting.point_lights) {
+    for (size_t i = 0; i < lighting.point_lights.size(); i++) {
+      const PointLightData& light = lighting.point_lights[i];
       const float intensity =
           std::max({light.color.r, light.color.g, light.color.b, 1e-6f});
       utils::Entity entity = utils::EntityManager::get().create();
+      const float shadow_radius =
+          (light.shadows == 0 && want_point_shadow[i])
+              ? std::max(light.radius, 0.14f)
+              : light.radius;
       filament::LightManager::Builder(filament::LightManager::Type::POINT)
           .position(ToFilament(light.position))
           .color(ToFilament(light.color / intensity))
           .intensity(intensity * kPointLumensPerIntensity)
           .falloff(std::max(light.range, 0.1f))
-          .castShadows(!editor_fast_mode_ && light.shadows != 0)
+          .castShadows(want_point_shadow[i])
           .shadowOptions(MakeShadowOptions(
-              light.shadow_bias, light.radius,
-              light.shadows == static_cast<int>(LightShadows::kSoft), 512))
+              light.shadow_bias, shadow_radius, point_shadow_soft[i],
+              point_shadow_size[i]))
           .build(*engine, entity);
       scene_->addEntity(entity);
       points_.push_back(entity);
     }
     point_values_ = lighting.point_lights;
+    point_shadow_flags_ = want_point_shadow;
+    point_shadow_sizes_ = point_shadow_size;
+    max_shadowed_point_lights_ = max_shadowed_points;
+  } else if (point_shadows_changed) {
+    // Update shadow caster state & resolution in place without destroying
+    // entities or bumping scene_revision_ (which would otherwise trigger a
+    // full reflection-probe recapture stall while walking).
+    auto& lm = engine->getLightManager();
+    for (size_t i = 0; i < points_.size() && i < lighting.point_lights.size();
+         i++) {
+      const auto inst = lm.getInstance(points_[i]);
+      if (!inst) continue;
+      const PointLightData& light = lighting.point_lights[i];
+      const float shadow_radius =
+          (light.shadows == 0 && want_point_shadow[i])
+              ? std::max(light.radius, 0.14f)
+              : light.radius;
+      lm.setShadowCaster(inst, want_point_shadow[i]);
+      if (want_point_shadow[i]) {
+        lm.setShadowOptions(
+            inst, MakeShadowOptions(light.shadow_bias, shadow_radius,
+                                    point_shadow_soft[i],
+                                    point_shadow_size[i]));
+      }
+    }
+    point_shadow_flags_ = want_point_shadow;
+    point_shadow_sizes_ = point_shadow_size;
+    max_shadowed_point_lights_ = max_shadowed_points;
+  }
+
+  // Smooth in-place firelight flicker (no light rebuilds or probe invalidation).
+  if (!points_.empty()) {
+    auto& lm = engine->getLightManager();
+    const float t = static_cast<float>(Time::GetTime());
+    for (size_t i = 0; i < points_.size() && i < lighting.point_lights.size();
+         i++) {
+      const PointLightData& light = lighting.point_lights[i];
+      if (light.flicker_intensity <= 1e-4f) continue;
+      const auto inst = lm.getInstance(points_[i]);
+      if (!inst) continue;
+      const float base_int =
+          std::max({light.color.r, light.color.g, light.color.b, 1e-6f});
+      const float phase = t * light.flicker_speed + light.flicker_seed;
+      const float wave = 0.55f * std::sin(phase * 1.37f) +
+                         0.30f * std::sin(phase * 2.93f + 1.1f) +
+                         0.15f * std::sin(phase * 5.71f + 2.4f);
+      const float mul =
+          std::max(0.25f, 1.0f + wave * light.flicker_intensity);
+      lm.setIntensity(inst, base_int * mul * kPointLumensPerIntensity);
+      const glm::vec3 jitter(
+          std::sin(phase * 2.1f) * 0.015f * light.flicker_intensity,
+          std::sin(phase * 3.3f + 0.7f) * 0.02f * light.flicker_intensity,
+          std::cos(phase * 1.9f + 1.3f) * 0.015f * light.flicker_intensity);
+      lm.setPosition(inst, ToFilament(light.position + jitter));
+    }
   }
 
   const size_t area_count = std::min<size_t>(lighting.area_lights.size(), 4);
@@ -1974,6 +2330,75 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     } else {
       ambient_->setRotation(filament::math::mat3f{});
     }
+  }
+
+  // Diagnostic view mode lighting isolation (restored automatically in kLit).
+  const bool suppress_ibl =
+      debug_view_mode_ == DebugViewMode::kShadowsOnly ||
+      debug_view_mode_ == DebugViewMode::kDirectOnly ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+  const bool ao_white_ibl = debug_view_mode_ == DebugViewMode::kAmbientOcclusion;
+  const bool suppress_direct =
+      ao_white_ibl || debug_view_mode_ == DebugViewMode::kReflections ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+
+  if (ao_white_ibl) {
+    if (!debug_ao_ibl_) {
+      const filament::math::float3 white_sh[4] = {
+          {1.0f, 1.0f, 1.0f},
+          {0.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 0.0f},
+      };
+      debug_ao_ibl_ = filament::IndirectLight::Builder()
+                          .irradiance(2, white_sh)
+                          .intensity(9500.0f)
+                          .build(*engine);
+    }
+    scene_->setIndirectLight(debug_ao_ibl_);
+  } else if (suppress_ibl) {
+    scene_->setIndirectLight(nullptr);
+  } else {
+    scene_->setIndirectLight(probe_light_ ? probe_light_ : ambient_);
+  }
+
+  if (suppress_direct != debug_direct_suppressed_ || suppress_direct) {
+    auto& lm = engine->getLightManager();
+    if (sun_.getId()) {
+      auto inst = lm.getInstance(sun_);
+      if (inst) {
+        const float intensity = std::max({color.r, color.g, color.b, 1e-6f});
+        lm.setIntensity(
+            inst, suppress_direct ? 0.0f : intensity * kSunLuxPerIntensity);
+      }
+    }
+    for (size_t i = 0; i < points_.size(); i++) {
+      auto inst = lm.getInstance(points_[i]);
+      if (!inst || i >= point_values_.size()) continue;
+      const glm::vec3 pc = glm::max(point_values_[i].color, glm::vec3(0.0f));
+      const float pi = std::max({pc.r, pc.g, pc.b, 1e-6f});
+      lm.setIntensity(inst,
+                      suppress_direct ? 0.0f : pi * kPointLumensPerIntensity);
+    }
+    if (suppress_direct) {
+      for (const utils::Entity e : areas_) {
+        if (!e.getId()) continue;
+        auto inst = lm.getInstance(e);
+        if (inst) lm.setIntensity(inst, 0.0f);
+      }
+    } else if (debug_direct_suppressed_) {
+      // Force area lights to restore their authored intensities next sync.
+      area_values_.clear();
+    }
+    debug_direct_suppressed_ = suppress_direct;
   }
 }
 
@@ -2248,12 +2673,16 @@ void FilamentRenderer::SyncProceduralSky(filament::Engine* engine,
 
 void FilamentRenderer::ApplyGIParameters(
     filament::MaterialInstance* instance) const {
-  if (!instance || !gi_dummy_3d_) return;
+  if (!instance || !gi_dummy_3d_ || !sun_vol_dummy_3d_ || !probe_array_dummy_) {
+    return;
+  }
   const filament::TextureSampler gi_sampler(
       filament::TextureSampler::MinFilter::LINEAR,
       filament::TextureSampler::MagFilter::LINEAR,
       filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
   filament::Texture* tex = (gi_active_ && gi_tex_) ? gi_tex_ : gi_dummy_3d_;
+  filament::Texture* sun_tex =
+      (gi_active_ && sun_vol_tex_) ? sun_vol_tex_ : sun_vol_dummy_3d_;
   instance->setParameter("giGrid", tex, gi_sampler);
   instance->setParameter("giBoundsMin", ToFilament(gi_bounds_min_));
   instance->setParameter("giBoundsInvSize", ToFilament(gi_bounds_inv_size_));
@@ -2262,6 +2691,56 @@ void FilamentRenderer::ApplyGIParameters(
   instance->setParameter(
       "giSkyOcclusion",
       gi_active_ ? std::clamp(gi_sky_occlusion_, 0.0f, 1.0f) : 0.0f);
+  instance->setParameter("giHalfTexelZ",
+                         0.5f / static_cast<float>(std::max(gi_nz_, 1u)));
+  instance->setParameter("sunVolGrid", sun_tex, gi_sampler);
+  instance->setParameter("sunDir", ToFilament(shafts_sun_dir_));
+  instance->setParameter("lightShaftsColor", ToFilament(shafts_color_dist_));
+  instance->setParameter(
+      "lightShaftsParams",
+      ToFilament(glm::vec4(gi_active_ && sun_vol_tex_ ? shafts_params_.x : 0.0f,
+                           shafts_params_.y, shafts_params_.z,
+                           shafts_params_.w)));
+
+  const bool has_local_probes =
+      reflection_probe_array_ != nullptr && !captured_reflection_probes_.empty();
+  const filament::TextureSampler probe_sampler(
+      has_local_probes
+          ? filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR
+          : filament::TextureSampler::MinFilter::LINEAR,
+      filament::TextureSampler::MagFilter::LINEAR,
+      filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+  instance->setParameter(
+      "reflectionProbes",
+      has_local_probes ? reflection_probe_array_ : probe_array_dummy_,
+      probe_sampler);
+  const uint32_t probe_count =
+      has_local_probes
+          ? std::min<uint32_t>(
+                static_cast<uint32_t>(captured_reflection_probes_.size()),
+                kMaxLocalReflectionProbes)
+          : 0u;
+  instance->setParameter(
+      "probeMeta",
+      filament::math::float4{
+          static_cast<float>(probe_count),
+          static_cast<float>(kOctProbeMipLevels - 1),
+          static_cast<float>(static_cast<int>(debug_view_mode_)), 0.0f});
+  filament::math::float4 bmin[kMaxLocalReflectionProbes] = {};
+  filament::math::float4 bmax[kMaxLocalReflectionProbes] = {};
+  filament::math::float4 ppos[kMaxLocalReflectionProbes] = {};
+  for (uint32_t i = 0; i < probe_count; i++) {
+    const ReflectionProbeData& rp = captured_reflection_probes_[i];
+    bmin[i] = {rp.bounds_min.x, rp.bounds_min.y, rp.bounds_min.z,
+               std::max(rp.blend_distance, 0.1f)};
+    bmax[i] = {rp.bounds_max.x, rp.bounds_max.y, rp.bounds_max.z,
+               std::max(rp.intensity, 0.0f)};
+    ppos[i] = {rp.position.x, rp.position.y, rp.position.z,
+               rp.box_projection ? 1.0f : 0.0f};
+  }
+  instance->setParameter("probeBoundsMin", bmin, kMaxLocalReflectionProbes);
+  instance->setParameter("probeBoundsMax", bmax, kMaxLocalReflectionProbes);
+  instance->setParameter("probePos", ppos, kMaxLocalReflectionProbes);
 }
 
 void FilamentRenderer::RefreshAllGIMaterials() {
@@ -2281,9 +2760,15 @@ void FilamentRenderer::ClearGIGrid() {
   const bool was_active = gi_active_;
   gi_active_ = false;
   gi_baked_hash_ = 0;
+  gi_nz_ = 1;
+  gi_auto_probes_.clear();
   if (gi_tex_) {
     garbage_textures_.emplace_back(frame_, gi_tex_);
     gi_tex_ = nullptr;
+  }
+  if (sun_vol_tex_) {
+    garbage_textures_.emplace_back(frame_, sun_vol_tex_);
+    sun_vol_tex_ = nullptr;
   }
   if (was_active) RefreshAllGIMaterials();
 }
@@ -2295,11 +2780,17 @@ bool FilamentRenderer::UploadGIGrid(filament::Engine* engine,
     garbage_textures_.emplace_back(frame_, gi_tex_);
     gi_tex_ = nullptr;
   }
+  if (sun_vol_tex_) {
+    garbage_textures_.emplace_back(frame_, sun_vol_tex_);
+    sun_vol_tex_ = nullptr;
+  }
+  // Pack 4 Z-slabs (sh_r, sh_g, sh_b, meta) into one RGBA16F 3D texture of
+  // depth 4 * nz so lit_*.mat pays only 1 3D sampler across Metal/Vulkan/WebGL2.
   filament::Texture* tex =
       filament::Texture::Builder()
           .width(grid.nx)
           .height(grid.ny)
-          .depth(grid.nz)
+          .depth(grid.nz * 4u)
           .levels(1)
           .usage(filament::Texture::Usage::SAMPLEABLE |
                  filament::Texture::Usage::UPLOADABLE)
@@ -2310,44 +2801,116 @@ bool FilamentRenderer::UploadGIGrid(filament::Engine* engine,
     ClearGIGrid();
     return false;
   }
-  // Convert probes to RGBA16F half-floats on the CPU so hostFormat matches
-  // deviceFormat (VK_FORMAT_R16G16B16A16_SFLOAT). Uploading FLOAT into an
-  // RGBA16F 3D texture triggers Filament Vulkan's updateImageWithBlit path
-  // using a VK_IMAGE_TILING_LINEAR 2D staging image whose rowPitch padding is
-  // ignored by adjustedMemcpy, shearing non-aligned 3D grids horizontally.
-  const size_t probe_count = grid.probes.size();
-  auto* half_probes = new filament::math::half[probe_count * 4];
-  for (size_t i = 0; i < probe_count; i++) {
-    const glm::vec4& p = grid.probes[i];
-    half_probes[i * 4 + 0] = ToHalfClamped(p.r);
-    half_probes[i * 4 + 1] = ToHalfClamped(p.g);
-    half_probes[i * 4 + 2] = ToHalfClamped(p.b);
-    half_probes[i * 4 + 3] = ToHalfClamped(p.a);
-  }
-  const size_t bytes = probe_count * 4 * sizeof(filament::math::half);
+  const size_t n = size_t(grid.nx) * grid.ny * grid.nz;
+  const size_t total_vox = n * 4u;
+  auto* half_probes = new filament::math::half[total_vox * 4u];
+  auto copy_slab = [&](size_t slab, const std::vector<glm::vec4>& src) {
+    const size_t base = slab * n;
+    for (size_t i = 0; i < n; i++) {
+      const glm::vec4& p = src[i];
+      const size_t o = (base + i) * 4u;
+      half_probes[o + 0] = ToHalfClamped(p.r);
+      half_probes[o + 1] = ToHalfClamped(p.g);
+      half_probes[o + 2] = ToHalfClamped(p.b);
+      half_probes[o + 3] = ToHalfClamped(p.a);
+    }
+  };
+  copy_slab(0, grid.sh_r);
+  copy_slab(1, grid.sh_g);
+  copy_slab(2, grid.sh_b);
+  copy_slab(3, grid.meta);
+  const size_t bytes = total_vox * 4u * sizeof(filament::math::half);
   tex->setImage(
-      *engine, 0, 0, 0, 0, grid.nx, grid.ny, grid.nz,
+      *engine, 0, 0, 0, 0, grid.nx, grid.ny, grid.nz * 4u,
       filament::Texture::PixelBufferDescriptor(
           half_probes, bytes, filament::backend::PixelDataFormat::RGBA,
           filament::backend::PixelDataType::HALF, 1, 0, 0, 0,
           [](void* buffer, size_t, void*) {
             delete[] static_cast<filament::math::half*>(buffer);
           }));
+
+  if (grid.HasSunVolume()) {
+    filament::Texture* stex =
+        filament::Texture::Builder()
+            .width(grid.sun_nx)
+            .height(grid.sun_ny)
+            .depth(grid.sun_nz)
+            .levels(1)
+            .usage(filament::Texture::Usage::SAMPLEABLE |
+                   filament::Texture::Usage::UPLOADABLE)
+            .format(filament::Texture::InternalFormat::R8)
+            .sampler(filament::Texture::Sampler::SAMPLER_3D)
+            .build(*engine);
+    if (stex) {
+      const size_t sb = grid.sun_volume.size();
+      stex->setImage(
+          *engine, 0, 0, 0, 0, grid.sun_nx, grid.sun_ny, grid.sun_nz,
+          filament::Texture::PixelBufferDescriptor(
+              CopyToHeap(grid.sun_volume.data(), sb), sb,
+              filament::backend::PixelDataFormat::R,
+              filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
+              DeleteUpload));
+      sun_vol_tex_ = stex;
+    }
+  }
+
   gi_tex_ = tex;
+  gi_nz_ = std::max(grid.nz, 1u);
   gi_bounds_min_ = grid.bounds_min;
   const glm::vec3 ext =
       glm::max(grid.bounds_max - grid.bounds_min, glm::vec3(1e-3f));
   gi_bounds_inv_size_ = glm::vec3(1.0f) / ext;
   gi_baked_hash_ = grid.scene_hash;
+  gi_auto_probes_ = grid.auto_probes;
   gi_active_ = true;
   RefreshAllGIMaterials();
   return true;
 }
 
 void FilamentRenderer::SyncGI(filament::Engine* engine, GameScene& game) {
-  const RenderSettings& settings = game.GetRenderSettings();
-  const ProbeVolumeData& probe = game.GetLighting().probes;
+  const RenderSettings settings =
+      ApplyPerfDisableFlags(game.GetRenderSettings(), perf_disable_flags_);
+  const SceneLighting& lighting = game.GetLighting();
+  const ProbeVolumeData& probe = lighting.probes;
   const bool probe_override = probe.placed && probe.enabled;
+
+  // Keep volumetric sun shafts, sun direction, and SSR hint in sync with lit
+  // shaders even when GI is already uploaded.
+  const glm::vec3 sun_dir =
+      glm::length(lighting.direction) < 1e-4f
+          ? glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f))
+          : glm::normalize(lighting.direction);
+  const float sun_scale =
+      std::max({lighting.color.r, lighting.color.g, lighting.color.b, 0.25f});
+  const glm::vec3 shaft_tint =
+      SrgbToLinear(glm::vec3(settings.light_shafts_color)) *
+      glm::max(lighting.color / sun_scale, glm::vec3(0.2f)) *
+      (sun_scale * kLuminancePerIntensity * 0.14f);
+  const glm::vec4 target_shaft_color(
+      shaft_tint, std::max(settings.light_shafts_max_distance, 1.0f));
+  const bool shafts_on =
+      !editor_fast_mode_ && settings.light_shafts_enabled &&
+      settings.light_shafts_intensity > 0.0f && lighting.cast_shadows;
+#if defined(__EMSCRIPTEN__)
+  const float ssr_flag = 0.0f;
+#else
+  const float ssr_flag =
+      (!editor_fast_mode_ && settings.post_processing &&
+       settings.screen_space_reflections)
+          ? 1.0f
+          : 0.0f;
+#endif
+  const glm::vec4 target_shaft_params(
+      shafts_on ? std::max(0.0f, settings.light_shafts_intensity) : 0.0f,
+      std::max(0.0f, settings.light_shafts_density),
+      std::clamp(settings.light_shafts_anisotropy, 0.0f, 0.92f), ssr_flag);
+  const bool shafts_changed = sun_dir != shafts_sun_dir_ ||
+                              target_shaft_color != shafts_color_dist_ ||
+                              target_shaft_params != shafts_params_;
+  shafts_sun_dir_ = sun_dir;
+  shafts_color_dist_ = target_shaft_color;
+  shafts_params_ = target_shaft_params;
+
   if (!settings.gi_enabled || probe_override) {
     if (gi_active_) ClearGIGrid();
     gi_synced_for_map_ = false;
@@ -2358,7 +2921,7 @@ void FilamentRenderer::SyncGI(filament::Engine* engine, GameScene& game) {
   const float target_sky_occ =
       std::clamp(settings.gi_sky_occlusion, 0.0f, 1.0f);
   if (gi_active_ && (target_intensity != gi_intensity_ ||
-                     target_sky_occ != gi_sky_occlusion_)) {
+                     target_sky_occ != gi_sky_occlusion_ || shafts_changed)) {
     gi_intensity_ = target_intensity;
     gi_sky_occlusion_ = target_sky_occ;
     RefreshAllGIMaterials();
@@ -2535,7 +3098,10 @@ void FilamentRenderer::SyncProbe(filament::Engine* engine, GameScene& game) {
   // retries after a failed allocation) wait out the minimum interval.
   const bool rested = probe_capture_frame_ == 0 ||
                       frame_ >= probe_capture_frame_ + kProbeMinInterval;
-  if (stale && settled && rested) {
+  // Never capture room reflection probes while direct lights are suppressed by
+  // a diagnostic view pass (e.g. --debug-view reflections from frame 0), or
+  // the probes would bake a pitch-black scene.
+  if (stale && settled && rested && debug_view_mode_ == DebugViewMode::kLit) {
     const uint64_t revision = scene_revision_;
     probe_capture_frame_ = frame_;
     // Only a capture that happened counts as seeing this revision.
@@ -2708,8 +3274,11 @@ bool FilamentRenderer::CaptureProbe(filament::Engine* engine,
   };
   if (!probe.include_emission) set_emission(false);
 
-  probe_view_->setShadowType(soft_shadows ? filament::ShadowType::PCSS
-                                          : filament::ShadowType::PCF);
+  // Use PCF (16-bit hardware depth, zero EVSM Gaussian mipmap passes) for the
+  // 128x128 prefiltered room reflection probes so probe capture is fast and
+  // stall-free.
+  (void)soft_shadows;
+  probe_view_->setShadowType(filament::ShadowType::PCF);
   probe_camera_->setProjection(90.0, 1.0, 0.02, 200.0);
 
   // The faces are the usual cubemap ones: +X, -X, +Y, -Y, +Z, -Z, each seen
@@ -2835,18 +3404,517 @@ bool FilamentRenderer::BakeProbesNow(filament::Engine* engine, GameScene& game,
   return true;
 }
 
+bool FilamentRenderer::EnsureOctBlitResources(filament::Engine* engine) {
+  if (oct_blit_view_ && oct_blit_mi_) return true;
+  if (!octahedral_blit_) return false;
+
+  oct_blit_scene_ = engine->createScene();
+  oct_blit_camera_entity_ = utils::EntityManager::get().create();
+  oct_blit_camera_ = engine->createCamera(oct_blit_camera_entity_);
+  oct_blit_view_ = engine->createView();
+  oct_blit_view_->setScene(oct_blit_scene_);
+  oct_blit_view_->setCamera(oct_blit_camera_);
+  oct_blit_view_->setPostProcessingEnabled(false);
+  oct_blit_view_->setScreenSpaceRefractionEnabled(false);
+  oct_blit_view_->setShadowingEnabled(false);
+  oct_blit_view_->setFrustumCullingEnabled(false);
+  oct_blit_view_->setAntiAliasing(filament::View::AntiAliasing::NONE);
+  oct_blit_view_->setDithering(filament::View::Dithering::NONE);
+  oct_blit_view_->setBlendMode(filament::View::BlendMode::OPAQUE);
+
+  struct BlitVert {
+    filament::math::float4 pos;
+    filament::math::float2 uv;
+  };
+  // Reversed-Z near plane (z = 1.0, w = 1.0) matching Filament's IBLPrefilterContext.
+  static const BlitVert kVerts[4] = {
+      {{-1.0f, -1.0f, 1.0f, 1.0f}, {0.0f, 0.0f}},
+      {{1.0f, -1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
+      {{1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+      {{-1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f}},
+  };
+  static const uint16_t kIdx[6] = {0, 1, 2, 0, 2, 3};
+
+  oct_blit_vb_ =
+      filament::VertexBuffer::Builder()
+          .vertexCount(4)
+          .bufferCount(1)
+          .attribute(filament::VertexAttribute::POSITION, 0,
+                     filament::VertexBuffer::AttributeType::FLOAT4,
+                     offsetof(BlitVert, pos), sizeof(BlitVert))
+          .attribute(filament::VertexAttribute::UV0, 0,
+                     filament::VertexBuffer::AttributeType::FLOAT2,
+                     offsetof(BlitVert, uv), sizeof(BlitVert))
+          .build(*engine);
+  oct_blit_ib_ = filament::IndexBuffer::Builder()
+                     .indexCount(6)
+                     .bufferType(filament::IndexBuffer::IndexType::USHORT)
+                     .build(*engine);
+  if (!oct_blit_vb_ || !oct_blit_ib_) {
+    DestroyOctBlitResources(engine);
+    return false;
+  }
+  oct_blit_vb_->setBufferAt(
+      *engine, 0, {CopyToHeap(kVerts, sizeof(kVerts)), sizeof(kVerts), DeleteUpload});
+  oct_blit_ib_->setBuffer(
+      *engine, {CopyToHeap(kIdx, sizeof(kIdx)), sizeof(kIdx), DeleteUpload});
+
+  oct_blit_mi_ = octahedral_blit_->createInstance();
+  oct_blit_quad_entity_ = utils::EntityManager::get().create();
+  filament::RenderableManager::Builder(1)
+      .boundingBox({{0, 0, 0}, {1, 1, 1}})
+      .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                oct_blit_vb_, oct_blit_ib_)
+      .material(0, oct_blit_mi_)
+      .culling(false)
+      .castShadows(false)
+      .receiveShadows(false)
+      .build(*engine, oct_blit_quad_entity_);
+  oct_blit_scene_->addEntity(oct_blit_quad_entity_);
+  return true;
+}
+
+void FilamentRenderer::DestroyOctBlitResources(filament::Engine* engine) {
+  if (!engine) return;
+  if (oct_blit_scene_ && oct_blit_quad_entity_.getId()) {
+    oct_blit_scene_->remove(oct_blit_quad_entity_);
+  }
+  if (oct_blit_quad_entity_.getId()) {
+    engine->destroy(oct_blit_quad_entity_);
+    utils::EntityManager::get().destroy(oct_blit_quad_entity_);
+    oct_blit_quad_entity_ = {};
+  }
+  if (oct_blit_mi_) {
+    engine->destroy(oct_blit_mi_);
+    oct_blit_mi_ = nullptr;
+  }
+  if (oct_blit_vb_) {
+    engine->destroy(oct_blit_vb_);
+    oct_blit_vb_ = nullptr;
+  }
+  if (oct_blit_ib_) {
+    engine->destroy(oct_blit_ib_);
+    oct_blit_ib_ = nullptr;
+  }
+  if (oct_blit_view_) {
+    engine->destroy(oct_blit_view_);
+    oct_blit_view_ = nullptr;
+  }
+  if (oct_blit_camera_entity_.getId()) {
+    engine->destroyCameraComponent(oct_blit_camera_entity_);
+    utils::EntityManager::get().destroy(oct_blit_camera_entity_);
+    oct_blit_camera_entity_ = {};
+    oct_blit_camera_ = nullptr;
+  }
+  if (oct_blit_scene_) {
+    engine->destroy(oct_blit_scene_);
+    oct_blit_scene_ = nullptr;
+  }
+}
+
+void FilamentRenderer::ClearReflectionProbes() {
+  const bool had_probes =
+      reflection_probe_array_ != nullptr || !captured_reflection_probes_.empty();
+  captured_reflection_probes_.clear();
+  active_reflection_probes_.clear();
+  reflection_probes_revision_ = 0;
+  reflection_probe_array_layers_ = 0;
+  if (reflection_probe_array_) {
+    garbage_textures_.emplace_back(frame_, reflection_probe_array_);
+    reflection_probe_array_ = nullptr;
+  }
+  if (had_probes) RefreshAllGIMaterials();
+}
+
+bool FilamentRenderer::CaptureReflectionProbes(
+    filament::Engine* engine, const std::vector<ReflectionProbeData>& probes,
+    bool soft_shadows) {
+  if (!engine || !scene_ || probes.empty()) return false;
+  const uint32_t count = std::min<uint32_t>(
+      static_cast<uint32_t>(probes.size()), kMaxLocalReflectionProbes);
+  const uint32_t capture_size = 128;
+  if (!EnsureProbeTargets(engine, capture_size) ||
+      !EnsureOctBlitResources(engine)) {
+    return false;
+  }
+
+  // Temporarily unbind local reflection probes from lit materials so we never
+  // read from the array while rendering into it (and avoid feedback loops).
+  captured_reflection_probes_.clear();
+  RefreshAllGIMaterials();
+
+  if (!reflection_probe_array_ || reflection_probe_array_layers_ != count) {
+    if (reflection_probe_array_) {
+      garbage_textures_.emplace_back(frame_, reflection_probe_array_);
+      reflection_probe_array_ = nullptr;
+    }
+    reflection_probe_array_ =
+        filament::Texture::Builder()
+            .width(kOctProbeSize)
+            .height(kOctProbeSize)
+            .depth(count)
+            .levels(kOctProbeMipLevels)
+            .usage(filament::Texture::Usage::COLOR_ATTACHMENT |
+                   filament::Texture::Usage::SAMPLEABLE)
+            .format(filament::Texture::InternalFormat::RGBA16F)
+            .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
+            .build(*engine);
+    if (!reflection_probe_array_) {
+      reflection_probe_array_layers_ = 0;
+      return false;
+    }
+    reflection_probe_array_layers_ = count;
+  }
+
+  filament::Skybox* sky_before = scene_->getSkybox();
+  scene_->setSkybox(panorama_sky_ ? panorama_sky_ : fallback_sky_);
+  if (fallback_sky_) fallback_sky_->setColor(probe_background_);
+
+  // Use PCF (16-bit hardware depth, zero EVSM Gaussian mipmap passes) for the
+  // 128x128 prefiltered room reflection probes so probe capture is fast and
+  // stall-free.
+  (void)soft_shadows;
+  probe_view_->setShadowType(filament::ShadowType::PCF);
+  probe_camera_->setProjection(90.0, 1.0, 0.05, 200.0);
+
+  struct Face {
+    filament::math::double3 forward;
+    filament::math::double3 up;
+  };
+  static const Face kFaces[6] = {
+      {{1, 0, 0}, {0, -1, 0}}, {{-1, 0, 0}, {0, -1, 0}},
+      {{0, 1, 0}, {0, 0, 1}},  {{0, -1, 0}, {0, 0, -1}},
+      {{0, 0, 1}, {0, -1, 0}}, {{0, 0, -1}, {0, -1, 0}},
+  };
+  const float probe_exposure =
+      std::max(filament::Exposure::exposure(*probe_camera_), 1e-9f);
+  const float inv_exposure = 1.0f / probe_exposure;
+  Prefilter& filters = EnsurePrefilter(engine);
+
+  const filament::TextureSampler cube_sampler(
+      filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
+      filament::TextureSampler::MagFilter::LINEAR,
+      filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+
+  std::vector<filament::RenderTarget*> temp_targets;
+  std::vector<filament::Texture*> temp_cubes;
+  temp_targets.reserve(size_t(count) * kOctProbeMipLevels);
+  temp_cubes.reserve(count);
+
+  for (uint32_t pi = 0; pi < count; pi++) {
+    const ReflectionProbeData& rp = probes[pi];
+    const filament::math::double3 eye{rp.position.x, rp.position.y,
+                                      rp.position.z};
+    for (int face = 0; face < 6; face++) {
+      probe_camera_->lookAt(eye, eye + kFaces[face].forward, kFaces[face].up);
+      probe_view_->setRenderTarget(probe_faces_[face]);
+      probe_renderer_->renderStandaloneView(probe_view_);
+    }
+    filament::Texture* spec_cube = filters.specular(probe_cube_);
+    if (!spec_cube) continue;
+    temp_cubes.push_back(spec_cube);
+
+    // Blit each prefiltered roughness mip (0..kOctProbeMipLevels-1) into layer
+    // `pi` of the octahedral 2D texture array.
+    const uint32_t spec_levels = std::max<uint32_t>(spec_cube->getLevels(), 1u);
+    for (uint32_t mip = 0; mip < kOctProbeMipLevels; mip++) {
+      const uint32_t dim = std::max(1u, kOctProbeSize >> mip);
+      filament::RenderTarget* rt =
+          filament::RenderTarget::Builder()
+              .texture(filament::RenderTarget::AttachmentPoint::COLOR0,
+                       reflection_probe_array_)
+              .layer(filament::RenderTarget::AttachmentPoint::COLOR0, pi)
+              .mipLevel(filament::RenderTarget::AttachmentPoint::COLOR0,
+                        static_cast<uint8_t>(mip))
+              .build(*engine);
+      if (!rt) continue;
+      temp_targets.push_back(rt);
+
+      const float src_mip =
+          (static_cast<float>(mip) /
+           static_cast<float>(std::max(kOctProbeMipLevels - 1u, 1u))) *
+          static_cast<float>(std::min(spec_levels - 1u, 6u));
+      oct_blit_mi_->setParameter("srcCube", spec_cube, cube_sampler);
+      oct_blit_mi_->setParameter("mipLevel", src_mip);
+      oct_blit_mi_->setParameter("radianceScale", inv_exposure);
+      oct_blit_mi_->commit(*engine);
+      oct_blit_view_->setViewport(filament::Viewport(0, 0, dim, dim));
+      oct_blit_view_->setRenderTarget(rt);
+      probe_renderer_->renderStandaloneView(oct_blit_view_);
+    }
+  }
+  probe_view_->setRenderTarget(nullptr);
+  oct_blit_view_->setRenderTarget(nullptr);
+  scene_->setSkybox(sky_before);
+
+  // Rebind oct_blit_mi_ to the persistent probe_cube_ AFTER draining the
+  // standalone blit commands, then destroy temporary targets/cubes.
+  engine->flushAndWait();
+  if (oct_blit_mi_ && probe_cube_) {
+    oct_blit_mi_->setParameter("srcCube", probe_cube_, cube_sampler);
+    oct_blit_mi_->commit(*engine);
+  }
+  for (filament::RenderTarget* rt : temp_targets) engine->destroy(rt);
+  for (filament::Texture* cube : temp_cubes) engine->destroy(cube);
+
+  captured_reflection_probes_.assign(probes.begin(), probes.begin() + count);
+  RefreshAllGIMaterials();
+  return true;
+}
+
+void FilamentRenderer::SyncReflectionProbes(filament::Engine* engine,
+                                            GameScene& game) {
+  if (editor_fast_mode_) return;
+  const SceneLighting& lighting = game.GetLighting();
+  const RenderSettings settings =
+      ApplyPerfDisableFlags(game.GetRenderSettings(), perf_disable_flags_);
+  // Legacy LightProbeVolume replaces the whole scene's IBL; skip local probes
+  // when a legacy LightProbeVolume is active so they don't double-count.
+  if (lighting.probes.placed && lighting.probes.enabled) {
+    if (!captured_reflection_probes_.empty()) ClearReflectionProbes();
+    return;
+  }
+
+  std::vector<ReflectionProbeData> desired;
+  if (!lighting.reflection_probes.empty()) {
+    desired = lighting.reflection_probes;
+  } else if (settings.auto_reflection_probes && gi_active_ &&
+             !gi_auto_probes_.empty()) {
+    desired.reserve(gi_auto_probes_.size());
+    for (const AutoReflectionProbe& ap : gi_auto_probes_) {
+      ReflectionProbeData rp;
+      rp.position = ap.position;
+      rp.bounds_min = ap.bounds_min;
+      rp.bounds_max = ap.bounds_max;
+      rp.blend_distance = ap.blend_distance;
+      rp.intensity = 0.72f;
+      rp.capture_size = 128;
+      rp.box_projection = true;
+      rp.priority = 0;
+      rp.enabled = true;
+      desired.push_back(rp);
+    }
+  }
+
+  if (desired.empty() || proxies_.empty()) {
+    if (!captured_reflection_probes_.empty()) ClearReflectionProbes();
+    return;
+  }
+
+  if (desired.size() > kMaxLocalReflectionProbes) {
+    std::sort(desired.begin(), desired.end(),
+              [&](const ReflectionProbeData& a, const ReflectionProbeData& b) {
+                if (a.priority != b.priority) return a.priority > b.priority;
+                const glm::vec3 da = a.position - camera_position_;
+                const glm::vec3 db = b.position - camera_position_;
+                return glm::dot(da, da) < glm::dot(db, db);
+              });
+    desired.resize(kMaxLocalReflectionProbes);
+  }
+
+  bool list_changed = desired.size() != active_reflection_probes_.size();
+  for (size_t i = 0; !list_changed && i < desired.size(); i++) {
+    const auto& a = desired[i];
+    const auto& b = active_reflection_probes_[i];
+    if (a.position != b.position || a.bounds_min != b.bounds_min ||
+        a.bounds_max != b.bounds_max || a.blend_distance != b.blend_distance ||
+        a.intensity != b.intensity || a.box_projection != b.box_projection) {
+      list_changed = true;
+    }
+  }
+  if (list_changed) {
+    active_reflection_probes_ = desired;
+    scene_revision_++;
+  }
+  if (scene_revision_ != reflection_probes_seen_revision_) {
+    reflection_probes_seen_revision_ = scene_revision_;
+    reflection_probes_change_frame_ = frame_;
+  }
+
+  const bool stale = captured_reflection_probes_.empty() ||
+                     reflection_probes_revision_ != scene_revision_;
+  const bool settled =
+      frame_ >= reflection_probes_change_frame_ + kProbeQuietFrames;
+  const bool rested =
+      reflection_probes_capture_frame_ == 0 ||
+      frame_ >= reflection_probes_capture_frame_ + kProbeMinInterval;
+  // Never capture room reflection probes while direct lights are suppressed by
+  // a diagnostic view pass (e.g. --debug-view reflections from frame 0), or
+  // the probes would bake a pitch-black scene.
+  if (stale && settled && rested && debug_view_mode_ == DebugViewMode::kLit) {
+    const uint64_t rev = scene_revision_;
+    reflection_probes_capture_frame_ = frame_;
+    if (CaptureReflectionProbes(engine, active_reflection_probes_,
+                                settings.soft_shadows)) {
+      reflection_probes_revision_ = rev;
+    }
+  }
+}
+
+void FilamentRenderer::DestroyFlames(filament::Engine* engine) {
+  if (!engine) return;
+  for (FlameRecord& rec : flame_records_) {
+    if (scene_ && rec.in_scene) scene_->remove(rec.renderable);
+    if (rec.renderable.getId()) {
+      engine->destroy(rec.renderable);
+      utils::EntityManager::get().destroy(rec.renderable);
+    }
+    if (rec.material) {
+      garbage_materials_.emplace_back(frame_, rec.material);
+    }
+  }
+  flame_records_.clear();
+  flame_values_.clear();
+  if (flame_vb_) {
+    engine->destroy(flame_vb_);
+    flame_vb_ = nullptr;
+  }
+  if (flame_ib_) {
+    engine->destroy(flame_ib_);
+    flame_ib_ = nullptr;
+  }
+}
+
+void FilamentRenderer::SyncFlames(filament::Engine* engine, GameScene& game) {
+  const auto& flames = game.GetLighting().flames;
+  if (flames.empty()) {
+    if (!flame_records_.empty()) {
+      for (FlameRecord& rec : flame_records_) {
+        if (scene_ && rec.in_scene) scene_->remove(rec.renderable);
+        engine->destroy(rec.renderable);
+        utils::EntityManager::get().destroy(rec.renderable);
+        if (rec.material) garbage_materials_.emplace_back(frame_, rec.material);
+      }
+      flame_records_.clear();
+      flame_values_.clear();
+    }
+    return;
+  }
+  if (!unlit_flame_) return;
+
+  // Build shared crossed-quad flame geometry once (2 orthogonal vertical
+  // quads spanning x/z in [-0.5, 0.5], y in [0, 1]).
+  if (!flame_vb_ || !flame_ib_) {
+    struct FlameVert {
+      filament::math::float3 pos;
+      filament::math::float2 uv;
+    };
+    static const FlameVert kVerts[8] = {
+        {{-0.5f, 0.0f, 0.0f}, {0.0f, 1.0f}},
+        {{0.5f, 0.0f, 0.0f}, {1.0f, 1.0f}},
+        {{0.5f, 1.0f, 0.0f}, {1.0f, 0.0f}},
+        {{-0.5f, 1.0f, 0.0f}, {0.0f, 0.0f}},
+        {{0.0f, 0.0f, -0.5f}, {0.0f, 1.0f}},
+        {{0.0f, 0.0f, 0.5f}, {1.0f, 1.0f}},
+        {{0.0f, 1.0f, 0.5f}, {1.0f, 0.0f}},
+        {{0.0f, 1.0f, -0.5f}, {0.0f, 0.0f}},
+    };
+    static const uint16_t kIdx[12] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    flame_vb_ =
+        filament::VertexBuffer::Builder()
+            .vertexCount(8)
+            .bufferCount(1)
+            .attribute(filament::VertexAttribute::POSITION, 0,
+                       filament::VertexBuffer::AttributeType::FLOAT3,
+                       offsetof(FlameVert, pos), sizeof(FlameVert))
+            .attribute(filament::VertexAttribute::UV0, 0,
+                       filament::VertexBuffer::AttributeType::FLOAT2,
+                       offsetof(FlameVert, uv), sizeof(FlameVert))
+            .build(*engine);
+    flame_ib_ = filament::IndexBuffer::Builder()
+                    .indexCount(12)
+                    .bufferType(filament::IndexBuffer::IndexType::USHORT)
+                    .build(*engine);
+    if (!flame_vb_ || !flame_ib_) return;
+    flame_vb_->setBufferAt(
+        *engine, 0,
+        {CopyToHeap(kVerts, sizeof(kVerts)), sizeof(kVerts), DeleteUpload});
+    flame_ib_->setBuffer(
+        *engine, {CopyToHeap(kIdx, sizeof(kIdx)), sizeof(kIdx), DeleteUpload});
+  }
+
+  // Resize flame renderable pool to match active FlameEffect count.
+  while (flame_records_.size() > flames.size()) {
+    FlameRecord rec = flame_records_.back();
+    flame_records_.pop_back();
+    if (scene_ && rec.in_scene) scene_->remove(rec.renderable);
+    engine->destroy(rec.renderable);
+    utils::EntityManager::get().destroy(rec.renderable);
+    if (rec.material) garbage_materials_.emplace_back(frame_, rec.material);
+  }
+  while (flame_records_.size() < flames.size()) {
+    FlameRecord rec;
+    rec.material = unlit_flame_->createInstance();
+    rec.renderable = utils::EntityManager::get().create();
+    filament::RenderableManager::Builder(1)
+        .boundingBox({{0.0f, 0.5f, 0.0f}, {0.6f, 0.6f, 0.6f}})
+        .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                  flame_vb_, flame_ib_)
+        .material(0, rec.material)
+        .culling(true)
+        .castShadows(false)
+        .receiveShadows(false)
+        .build(*engine, rec.renderable);
+    scene_->addEntity(rec.renderable);
+    rec.in_scene = true;
+    flame_records_.push_back(rec);
+  }
+
+  auto& transforms = engine->getTransformManager();
+  const float elapsed = static_cast<float>(Time::GetTime());
+  for (size_t i = 0; i < flames.size(); i++) {
+    const FlameEffectData& f = flames[i];
+    FlameRecord& rec = flame_records_[i];
+    glm::mat4 world = glm::translate(glm::mat4(1.0f), f.position);
+    if (f.billboard) {
+      const glm::vec3 to_cam = camera_position_ - f.position;
+      const float yaw = std::atan2(to_cam.x, to_cam.z);
+      world = glm::rotate(world, yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+    }
+    world = glm::scale(world, f.size);
+    transforms.setTransform(transforms.getInstance(rec.renderable),
+                            ToFilament(world));
+    const glm::vec3 core_lin = SrgbToLinear(f.color_core);
+    const glm::vec3 edge_lin = SrgbToLinear(f.color_edge);
+    rec.material->setParameter(
+        "colorCore", filament::math::float4{core_lin.r, core_lin.g, core_lin.b, 1.0f});
+    rec.material->setParameter(
+        "colorEdge", filament::math::float4{edge_lin.r, edge_lin.g, edge_lin.b, 1.0f});
+    // Unlit additive writes direct pre-exposed HDR luminance (calibrated near
+    // Filament's Sunny-16 camera exposure so intensity ~6 glows naturally in
+    // bloom without saturating to pure white everywhere).
+    rec.material->setParameter(
+        "flameParams",
+        filament::math::float4{elapsed * f.speed, f.intensity, f.ember_density,
+                               f.seed});
+  }
+  flame_values_ = flames;
+}
+
 RenderHost::RenderStats FilamentRenderer::GetStats() const {
   RenderHost::RenderStats stats;
   stats.proxies = static_cast<uint32_t>(proxies_.size());
   stats.meshes = static_cast<uint32_t>(meshes_.size());
   stats.textures = static_cast<uint32_t>(textures_.size());
   stats.probe_captures = probe_captures_;
+  stats.shadowed_point_lights = active_shadowed_point_lights_;
+  stats.shadow_layers = active_shadow_layers_;
+  stats.reflection_probes =
+      static_cast<uint32_t>(active_reflection_probes_.size());
+  stats.gi_probes = gi_active_ ? gi_nz_ : 0u;
   stats.has_probe = probe_light_ != nullptr;
   for (const auto& [entity, record] : proxies_) {
     stats.meshes += static_cast<uint32_t>(record.owned_vertex_buffers.size());
     if (!record.visible) continue;
     for (const auto& draw : record.draws) {
-      if (draw.in_scene) stats.draw_calls++;
+      if (draw.in_scene) {
+        stats.draw_calls++;
+        if (draw.material &&
+            (draw.material->getMaterial() == lit_opaque_ssr_[0] ||
+             draw.material->getMaterial() == lit_opaque_ssr_[1])) {
+          stats.ssr_materials++;
+        }
+      }
     }
   }
   return stats;
@@ -2866,6 +3934,8 @@ void FilamentRenderer::DestroyLights(filament::Engine* engine) {
   }
   points_.clear();
   point_values_.clear();
+  point_shadow_flags_.clear();
+  point_shadow_sizes_.clear();
   for (utils::Entity area : areas_) {
     if (scene_) scene_->remove(area);
     engine->destroy(area);

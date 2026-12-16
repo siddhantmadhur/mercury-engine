@@ -20,6 +20,8 @@
  *   MERCURY_BENCH_WARMUP=N      frames skipped after map load (default 300)
  *   MERCURY_BENCH_OUT=path      write plain-text benchmark summary there
  *   MERCURY_BENCH_JSON_OUT=path write structured JSON benchmark & flamegraph
+ *   MERCURY_TRACE_OUT=path      write Chrome Trace JSON (chrome://tracing / Perfetto)
+ *   MERCURY_FLAMEGRAPH_OUT=path write folded stacks for SVG flamegraph generation
  *   MERCURY_BENCH_CAPTURE=path  screenshot after the last measured frame
  */
 #ifndef MERCURY_DEBUGGER_PROFILER_H
@@ -91,6 +93,13 @@ void ClearHistory();
 std::vector<FrameRecord> GetHistory();
 std::optional<FrameRecord> GetLatestFrame();
 std::optional<FrameRecord> GetSlowestFrame();
+
+// Serializes recorded FrameRecords to Chrome Trace Event Format JSON
+// (loadable in chrome://tracing, Perfetto, or Speedscope) or Brendan Gregg
+// folded stacks (exclusive microseconds per stack path, suitable for SVG
+// flamegraph generation).
+std::string ExportChromeTraceJson(const std::vector<FrameRecord>& frames);
+std::string ExportFoldedStacks(const std::vector<FrameRecord>& frames);
 
 // Signal-safe snapshot of the current active scope breadcrumb on the main
 // thread (e.g. "EditorTick > StepFrame > render > SyncScene").

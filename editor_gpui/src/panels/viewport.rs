@@ -21,6 +21,7 @@ use gpui::{
     ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled,
     TextRun, Window, canvas, div, point, px, size,
 };
+use gpui::prelude::FluentBuilder;
 use gpui_component::dock::{Panel, PanelEvent};
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -42,6 +43,25 @@ const NAV_UP: i32 = 1 << 6;
 const NAV_DOWN: i32 = 1 << 7;
 const NAV_LEFT: i32 = 1 << 8;
 const NAV_RIGHT: i32 = 1 << 9;
+
+fn debug_view_label(mode: i32) -> &'static str {
+    match mode {
+        1 => "Shadows Only",
+        2 => "Cascades",
+        3 => "Shadow Atlas",
+        4 => "Direct Light",
+        5 => "Indirect GI",
+        6 => "Sky Vis",
+        7 => "AO",
+        8 => "Reflections",
+        9 => "Normals",
+        10 => "Albedo",
+        11 => "ORM",
+        12 => "TAA Disocc",
+        13 => "Motion Vec",
+        _ => "Lit",
+    }
+}
 
 fn nav_bit_for_key(key: &str) -> i32 {
     match key {
@@ -478,6 +498,16 @@ impl SceneViewportPanel {
                 "e" | "E" | "2" => self.store.update(cx, |s, cx| s.set_tool(1, cx)),
                 "r" | "R" | "3" => self.store.update(cx, |s, cx| s.set_tool(2, cx)),
                 "g" | "G" | "x" | "X" => self.store.update(cx, |s, cx| s.toggle_handle_space(cx)),
+                "f9" | "F9" => {
+                    let shift = self.shift_down;
+                    self.store.update(cx, |s, cx| {
+                        if shift {
+                            s.set_debug_view_mode(0, cx);
+                        } else {
+                            s.cycle_debug_view_mode(false, cx);
+                        }
+                    });
+                }
                 "delete" | "backspace" => self.store.update(cx, |s, cx| s.delete_selected(cx)),
                 _ => {}
             }
@@ -711,6 +741,8 @@ impl Render for SceneViewportPanel {
         let image_arc = self.image.clone();
         let bounds_cell = self.canvas_bounds.clone();
         let store_for_popout = self.store.clone();
+        let debug_mode = self.store.read(cx).debug_view_mode();
+        let debug_layer = self.store.read(cx).debug_shadow_layer();
 
         // Clear stuck navigation keys if the viewport lost keyboard focus.
         if self.nav_mask != 0 && !self.focus_handle.is_focused(window) {
@@ -831,7 +863,40 @@ impl Render for SceneViewportPanel {
                                             }),
                                         ),
                                     ),
-                            ),
+                            )
+                            .child(vdivider())
+                            .child(
+                                ghost_btn(
+                                    "view-debug-mode",
+                                    None,
+                                    debug_view_label(debug_mode),
+                                    debug_mode != 0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let shift = this.shift_down;
+                                    this.store.update(cx, |s, cx| {
+                                        if shift {
+                                            s.set_debug_view_mode(0, cx);
+                                        } else {
+                                            s.cycle_debug_view_mode(false, cx);
+                                        }
+                                    });
+                                })),
+                            )
+                            .when(debug_mode == 3, |el| {
+                                el.child(
+                                    ghost_btn(
+                                        "view-debug-shadow-layer",
+                                        None,
+                                        format!("L{}", debug_layer),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.store
+                                            .update(cx, |s, cx| s.cycle_debug_shadow_layer(cx));
+                                    })),
+                                )
+                            }),
                     )
                     .child(
                         div()

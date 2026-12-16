@@ -297,6 +297,13 @@ MERCURY_FFI_EXPORT void me_reveal_in_os(MercuryEditorContext* ctx,
 
 MERCURY_FFI_EXPORT void me_viewport_set_size(MercuryEditorContext* ctx,
                                              int width, int height);
+MERCURY_FFI_EXPORT void me_viewport_set_debug_view(MercuryEditorContext* ctx,
+                                                   int mode);
+MERCURY_FFI_EXPORT int me_viewport_get_debug_view(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT void me_viewport_set_debug_shadow_layer(
+    MercuryEditorContext* ctx, int layer);
+MERCURY_FFI_EXPORT int me_viewport_get_debug_shadow_layer(
+    MercuryEditorContext* ctx);
 MERCURY_FFI_EXPORT size_t me_viewport_copy_pixels(MercuryEditorContext* ctx,
                                                   int swap_rb, int* out_w,
                                                   int* out_h,

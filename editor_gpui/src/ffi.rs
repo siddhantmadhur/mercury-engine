@@ -210,6 +210,10 @@ unsafe extern "C" {
     fn me_list_project_dir_json(ctx: *mut MercuryEditorContext, rel_dir: *const c_char) -> *mut c_char;
 
     fn me_viewport_set_size(ctx: *mut MercuryEditorContext, width: c_int, height: c_int);
+    fn me_viewport_set_debug_view(ctx: *mut MercuryEditorContext, mode: c_int);
+    fn me_viewport_get_debug_view(ctx: *mut MercuryEditorContext) -> c_int;
+    fn me_viewport_set_debug_shadow_layer(ctx: *mut MercuryEditorContext, layer: c_int);
+    fn me_viewport_get_debug_shadow_layer(ctx: *mut MercuryEditorContext) -> c_int;
     fn me_viewport_copy_pixels(
         ctx: *mut MercuryEditorContext,
         swap_rb: c_int,
@@ -2145,6 +2149,22 @@ impl MercuryEngine {
 
     pub fn viewport_set_size(&mut self, width: i32, height: i32) {
         unsafe { me_viewport_set_size(self.raw, width, height) };
+    }
+
+    pub fn viewport_set_debug_view(&mut self, mode: i32) {
+        unsafe { me_viewport_set_debug_view(self.raw, mode) };
+    }
+
+    pub fn viewport_get_debug_view(&self) -> i32 {
+        unsafe { me_viewport_get_debug_view(self.raw) }
+    }
+
+    pub fn viewport_set_debug_shadow_layer(&mut self, layer: i32) {
+        unsafe { me_viewport_set_debug_shadow_layer(self.raw, layer) };
+    }
+
+    pub fn viewport_get_debug_shadow_layer(&self) -> i32 {
+        unsafe { me_viewport_get_debug_shadow_layer(self.raw) }
     }
 
     #[cfg(target_os = "macos")]

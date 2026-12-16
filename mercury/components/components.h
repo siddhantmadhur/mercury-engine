@@ -265,6 +265,8 @@ struct DirectionalLight {
   float shadow_bias = 0.0015f;
   float shadow_normal_bias = 0.035f;
   float shadow_distance = 120.0f;
+  // Sun disc angular radius in degrees (drives PCSS contact-hardening penumbra).
+  float angular_radius = 1.25f;
 
   void Reflect(Reflector& r) {
     r.Field("color", color);
@@ -282,6 +284,10 @@ struct DirectionalLight {
             "off)");
     r.Field("shadow_distance", shadow_distance)
         .Tooltip("Shadow coverage distance");
+    r.Field("angular_radius", angular_radius)
+        .Tooltip(
+            "Sun angular radius in degrees; larger values produce softer "
+            "distance-dependent penumbrae under PCSS");
   }
 };
 
@@ -295,8 +301,9 @@ enum class LightShadows { kNone, kHard, kSoft };
  * @brief Light given off in every direction from the node's position
  *
  * Like Unity's point light: brightness falls off with the square of the
- * distance and reaches 0 at `range`. The renderer uses the first 16 active
- * point lights of a map; up to 4 point and area lights in all cast shadows.
+ * distance and reaches 0 at `range`. Shadow-casting point lights are
+ * automatically prioritized by distance to the camera up to the active
+ * shadow budget (default 8).
  */
 struct PointLight {
   glm::vec4 color = glm::vec4(1.0f);
@@ -304,8 +311,11 @@ struct PointLight {
   float range = 10.0f;
   LightShadows shadows = LightShadows::kSoft;
   // Size of the bulb: soft shadows widen with it.
-  float radius = 0.05f;
+  float radius = 0.08f;
   float shadow_bias = 0.02f;
+  // Optional firelight / torch flicker modulation.
+  float flicker_intensity = 0.0f;
+  float flicker_speed = 6.0f;
 
   void Reflect(Reflector& r) {
     r.Field("color", color);
@@ -319,6 +329,10 @@ struct PointLight {
             "Distance bias against shadow acne; PCF only (soft shadows off). "
             "Under PCSS the radius sets the softness and shadows selects the "
             "edge");
+    r.Field("flicker_intensity", flicker_intensity)
+        .Tooltip("Firelight intensity modulation [0 = steady, 0.25 = torch]");
+    r.Field("flicker_speed", flicker_speed)
+        .Tooltip("Animation speed of firelight flicker");
   }
 };
 
@@ -412,6 +426,68 @@ struct LightProbeVolume {
             "them");
     r.Field("probes_per_frame", probes_per_frame)
         .Tooltip("Update budget; 0 picks one from the scene's size");
+  }
+};
+
+/**
+ * @brief A local parallax-corrected reflection probe for a room or zone
+ *
+ * Captures and GGX-prefilters the surrounding environment into a shared
+ * octahedral reflection probe array (up to 8 probes per map) with box
+ * parallax correction and smooth edge blending, without disabling 3D GI.
+ */
+struct ReflectionProbe {
+  glm::vec3 size = glm::vec3(12.0f, 8.0f, 12.0f);
+  float blend_distance = 1.5f;
+  float intensity = 1.0f;
+  int capture_size = 128;
+  bool box_projection = true;
+  int priority = 0;
+  bool enabled = true;
+
+  void Reflect(Reflector& r) {
+    r.Field("size", size)
+        .Tooltip("World-space influence & parallax box dimensions (meters)");
+    r.Field("blend_distance", blend_distance)
+        .Tooltip("Smooth transition distance along the box edges (meters)");
+    r.Field("intensity", intensity)
+        .Tooltip("Multiplier on the captured local reflections");
+    r.Field("capture_size", capture_size)
+        .Tooltip("Cubemap capture resolution per face (64 to 512)");
+    r.Field("box_projection", box_projection)
+        .Tooltip("Enable parallax correction against the influence box");
+    r.Field("priority", priority)
+        .Tooltip("Higher priority probes win when more than 8 are active");
+    r.Field("enabled", enabled).Tooltip("Enable or disable this probe");
+  }
+};
+
+/**
+ * @brief Procedural animated HDR flame and rising embers VFX
+ *
+ * Renders crossed quads (or a camera-facing billboard) with an animated
+ * procedural HDR fire shader that naturally feeds bloom and SSR.
+ */
+struct FlameEffect {
+  glm::vec3 size = glm::vec3(0.65f, 1.1f, 0.65f);
+  float intensity = 6.0f;
+  glm::vec4 color_core = glm::vec4(1.0f, 0.92f, 0.62f, 1.0f);
+  glm::vec4 color_edge = glm::vec4(1.0f, 0.28f, 0.04f, 1.0f);
+  float speed = 1.0f;
+  float ember_density = 0.6f;
+  bool billboard = false;
+
+  void Reflect(Reflector& r) {
+    r.Field("size", size).Tooltip("Width, height, and depth of the flame");
+    r.Field("intensity", intensity)
+        .Tooltip("HDR emissive radiance multiplier (drives bloom & SSR)");
+    r.Field("color_core", color_core).Tooltip("Hot inner flame color");
+    r.Field("color_edge", color_edge).Tooltip("Outer flame tip & ember color");
+    r.Field("speed", speed).Tooltip("Flame animation speed multiplier");
+    r.Field("ember_density", ember_density)
+        .Tooltip("Amount of rising glowing embers [0..1]");
+    r.Field("billboard", billboard)
+        .Tooltip("Face camera around Y instead of crossed vertical quads");
   }
 };
 
@@ -1036,53 +1112,91 @@ enum class TonemapMode { kNone, kNeutral, kAces, kAgx, kAgxPunchy };
  * @brief Post-processing values (a URP Volume Profile's overrides)
  */
 struct PostProcessProfile {
-  TonemapMode tonemap = TonemapMode::kNone;
+  TonemapMode tonemap = TonemapMode::kAces;
   float exposure = 1.0f;
-  float color_contrast = 1.0f;
+  float color_contrast = 1.05f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
+  float color_tint = 0.0f;
+  float color_vibrance = 1.06f;
+  bool color_luminance_scaling = true;
+  bool color_gamut_mapping = true;
+  glm::vec4 color_shadows = glm::vec4(0.96f, 0.985f, 1.03f, 0.0f);
+  glm::vec4 color_midtones = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_highlights = glm::vec4(1.03f, 1.00f, 0.96f, 0.0f);
+  AssetRef color_lut;
+  // Pre-bloom eye adaptation (histogram auto-exposure).
+  bool auto_exposure = true;
+  float auto_exposure_min_ev = -1.5f;
+  float auto_exposure_max_ev = 1.0f;
+  float auto_exposure_speed_up = 1.0f;
+  float auto_exposure_speed_down = 1.8f;
+  float auto_exposure_key_value = 0.155f;
   float bloom_intensity = 0.0f;
   float bloom_threshold = 1.0f;
   float bloom_highlight = 1000.0f;
-  float bloom_scatter = 0.7f;
+  float bloom_scatter = 0.72f;
+  bool bloom_high_quality = true;
+  bool bloom_interpolate = true;
+  bool bloom_lens_flare = false;
   float vignette_intensity = 0.0f;
   float vignette_smoothness = 0.2f;
   glm::vec2 vignette_center = glm::vec2(0.5f);
   // Screen-space ambient occlusion, darkening only indirect light.
-  float ambient_occlusion = 0.8f;
-  float ao_radius = 0.5f;
-  bool ao_bent_normals = false;
-  // Native-only lighting upgrades (opt-in; skipped automatically on WebGL2).
-  bool contact_shadows = false;
-  bool ssct_enabled = false;
-  float ssct_intensity = 0.7f;
-  bool high_quality_ao = false;
+  float ambient_occlusion = 0.85f;
+  float ao_radius = 0.55f;
+  float ao_power = 1.15f;
+  bool ao_bent_normals = true;
+  // Native-only lighting upgrades (skipped automatically on WebGL2).
+  bool contact_shadows = true;
+  bool ssct_enabled = true;
+  float ssct_intensity = 0.65f;
+  bool high_quality_ao = true;
   // Atmospheric height fog (works on Metal, Vulkan, and WebGL2).
-  bool fog_enabled = false;
-  float fog_distance = 25.0f;
-  float fog_density = 0.015f;
+  bool fog_enabled = true;
+  float fog_distance = 35.0f;
+  float fog_density = 0.0045f;
   float fog_height = 0.0f;
-  float fog_height_falloff = 0.25f;
-  glm::vec4 fog_color = glm::vec4(0.72f, 0.78f, 0.88f, 1.0f);
+  float fog_height_falloff = 0.08f;
+  glm::vec4 fog_color = glm::vec4(0.76f, 0.82f, 0.90f, 1.0f);
   bool fog_color_from_ibl = true;
-  float fog_in_scattering_start = 12.0f;
+  float fog_in_scattering_start = 18.0f;
   float fog_in_scattering_size = 24.0f;
-  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
+  float fog_max_opacity = 0.65f;
+  // 3D volumetric sun light shafts (god rays).
+  bool light_shafts_enabled = true;
+  float light_shafts_intensity = 0.28f;
+  float light_shafts_density = 0.25f;
+  float light_shafts_anisotropy = 0.68f;
+  float light_shafts_max_distance = 45.0f;
+  glm::vec4 light_shafts_color = glm::vec4(1.0f, 0.90f, 0.72f, 1.0f);
+  // Multi-bounce 3D Directional L1 SH GI probe grid + raytraced sky visibility.
   bool gi_enabled = true;
-  float gi_intensity = 1.25f;
-  float gi_sky_occlusion = 0.62f;
+  float gi_intensity = 1.30f;
+  float gi_sky_occlusion = 0.95f;
+  bool auto_reflection_probes = true;
   // Procedural physical sky (opt-in) & skybox IBL yaw alignment (degrees around
   // Y).
   bool procedural_sky = false;
   float skybox_rotation = 0.0f;
   // Mirror and glossy surfaces reflect the rendered scene. Filament marches
-  // the depth buffer; whatever is off screen comes from the IBL.
-  bool screen_space_reflections = false;
-  float reflection_distance = 5.0f;
-  float reflection_thickness = 0.1f;
-  // Filament's PCSS shadows: point and area lights get penumbrae from their
-  // physical size instead of a fixed blur.
+  // the depth buffer; whatever is off screen comes from local probes / IBL.
+  bool screen_space_reflections = true;
+  float reflection_distance = 12.0f;
+  float reflection_thickness = 0.18f;
+  float reflection_stride = 2.0f;
+  float reflection_bias = 0.015f;
+  // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
+  bool vsm_high_precision = true;
+  float vsm_light_bleed_reduction = 0.35f;
+  float shadow_penumbra_scale = 1.0f;
+  float shadow_penumbra_ratio_scale = 1.15f;
+  float shadow_max_penumbra_ratio = 6.0f;
+  float shadow_max_search_radius = 0.85f;
+  int max_shadowed_point_lights = 10;
+  bool auto_point_light_shadows = true;
+  float taa_sharpness = 0.15f;
 
   void Reflect(Reflector& r) {
     r.Enum("tonemap", tonemap,
@@ -1095,6 +1209,34 @@ struct PostProcessProfile {
         .Tooltip("Color saturation multiplier (1.0 = neutral)");
     r.Field("color_temperature", color_temperature)
         .Tooltip("White-balance shift [-1 = cool, 0 = neutral, +1 = warm]");
+    r.Field("color_tint", color_tint)
+        .Tooltip("Green/magenta tint [-1 = green, 0 = neutral, +1 = magenta]");
+    r.Field("color_vibrance", color_vibrance)
+        .Tooltip("Chroma boost favoring desaturated colors (1.0 = neutral)");
+    r.Field("color_luminance_scaling", color_luminance_scaling)
+        .Tooltip("Smoothly desaturate extreme HDR highlights toward white");
+    r.Field("color_gamut_mapping", color_gamut_mapping)
+        .Tooltip("Map out-of-gamut highlights cleanly without hue skew");
+    r.Field("color_shadows", color_shadows)
+        .Tooltip("Shadow zone tint (.rgb) and lift weight (.a)");
+    r.Field("color_midtones", color_midtones)
+        .Tooltip("Midtone zone tint (.rgb) and weight (.a)");
+    r.Field("color_highlights", color_highlights)
+        .Tooltip("Highlight zone tint (.rgb) and weight (.a)");
+    r.Field("color_lut", color_lut, "LUT")
+        .Tooltip("Optional Adobe .cube 3D color grading LUT");
+    r.Field("auto_exposure", auto_exposure)
+        .Tooltip("Enable pre-bloom histogram eye adaptation");
+    r.Field("auto_exposure_min_ev", auto_exposure_min_ev)
+        .Tooltip("Minimum EV adaptation offset (bright outdoor cap)");
+    r.Field("auto_exposure_max_ev", auto_exposure_max_ev)
+        .Tooltip("Maximum EV adaptation offset (dark interior boost)");
+    r.Field("auto_exposure_speed_up", auto_exposure_speed_up)
+        .Tooltip("Adaptation speed when brightening into dark areas (EV/s)");
+    r.Field("auto_exposure_speed_down", auto_exposure_speed_down)
+        .Tooltip("Adaptation speed when darkening into bright areas (EV/s)");
+    r.Field("auto_exposure_key_value", auto_exposure_key_value)
+        .Tooltip("Target middle-gray luminance for eye adaptation (~0.18)");
     r.Field("bloom_intensity", bloom_intensity).Tooltip("0 turns bloom off");
     r.Field("bloom_threshold", bloom_threshold)
         .Tooltip(
@@ -1106,6 +1248,12 @@ struct PostProcessProfile {
             "lower values compress highlights and reduce bloom");
     r.Field("bloom_scatter", bloom_scatter)
         .Tooltip("How far the glow spreads, 0 to 1");
+    r.Field("bloom_high_quality", bloom_high_quality)
+        .Tooltip("Use high-resolution Filament bloom pyramid");
+    r.Field("bloom_interpolate", bloom_interpolate)
+        .Tooltip("Energy-conserving interpolate blend mode for smooth glow");
+    r.Field("bloom_lens_flare", bloom_lens_flare)
+        .Tooltip("Enable screen-space lens flare & halo on bright highlights");
     r.Field("vignette_intensity", vignette_intensity)
         .Tooltip("0 turns the vignette off");
     r.Field("vignette_smoothness", vignette_smoothness);
@@ -1116,6 +1264,8 @@ struct PostProcessProfile {
             "off");
     r.Field("ao_radius", ao_radius)
         .Tooltip("World-space reach of the occlusion");
+    r.Field("ao_power", ao_power)
+        .Tooltip("Contrast exponent of GTAO crevice darkening");
     r.Field("ao_bent_normals", ao_bent_normals)
         .Tooltip(
             "Computes GTAO bent normals for directional indirect lighting "
@@ -1123,7 +1273,7 @@ struct PostProcessProfile {
     r.Field("contact_shadows", contact_shadows)
         .Tooltip(
             "(Native only; skipped on Web) Screen-space contact shadows for "
-            "fine detail like cobblestones, bollards, and foliage");
+            "fine detail and leak-free wall/floor seams");
     r.Field("ssct_enabled", ssct_enabled)
         .Tooltip(
             "(Native only; skipped on Web) Screen-space cone-traced "
@@ -1157,16 +1307,34 @@ struct PostProcessProfile {
         .Tooltip(
             "Size of directional sun haze in fog (0 = off, ~10-40 = natural "
             "aerial glow)");
+    r.Field("fog_max_opacity", fog_max_opacity)
+        .Tooltip("Maximum fog opacity [0..1] for distant vistas");
+    r.Field("light_shafts_enabled", light_shafts_enabled)
+        .Tooltip("Enable 3D volumetric sun light shafts (god rays)");
+    r.Field("light_shafts_intensity", light_shafts_intensity)
+        .Tooltip("Brightness of volumetric sun shafts");
+    r.Field("light_shafts_density", light_shafts_density)
+        .Tooltip("Atmospheric scattering density for sun shafts");
+    r.Field("light_shafts_anisotropy", light_shafts_anisotropy)
+        .Tooltip("Henyey-Greenstein forward scattering [0..0.95]");
+    r.Field("light_shafts_max_distance", light_shafts_max_distance)
+        .Tooltip("Maximum raymarch distance for volumetric shafts (meters)");
+    r.Field("light_shafts_color", light_shafts_color)
+        .Tooltip("Tint color for volumetric sun shafts");
     r.Field("gi_enabled", gi_enabled)
         .Tooltip(
-            "Enable 3D multi-bounce SH indirect lighting & raytraced sky "
-            "occlusion");
+            "Enable 3D multi-bounce Directional L1 SH indirect lighting & "
+            "raytraced sky occlusion");
     r.Field("gi_intensity", gi_intensity)
         .Tooltip("Strength multiplier for indirect multi-bounce GI");
     r.Field("gi_sky_occlusion", gi_sky_occlusion)
         .Tooltip(
             "How strongly overhangs and interiors block global sky ambient "
             "[0..1]");
+    r.Field("auto_reflection_probes", auto_reflection_probes)
+        .Tooltip(
+            "Automatically place parallax-corrected room reflection probes "
+            "from the scene BVH when no manual ReflectionProbe is placed");
     r.Field("procedural_sky", procedural_sky)
         .Tooltip(
             "Generate a sun-aligned physical Rayleigh+Mie sky when no skybox "
@@ -1176,15 +1344,39 @@ struct PostProcessProfile {
     r.Field("screen_space_reflections", screen_space_reflections)
         .Tooltip(
             "Mirror and glossy surfaces reflect the rendered scene; what is "
-            "off screen comes from the skybox IBL");
+            "off screen comes from local reflection probes / IBL");
     r.Field("reflection_distance", reflection_distance)
         .Tooltip("World-space reach of the reflection rays");
     r.Field("reflection_thickness", reflection_thickness)
         .Tooltip("Ray thickness; raise it for thicker geometry");
+    r.Field("reflection_stride", reflection_stride)
+        .Tooltip("Texel stride for SSR raymarch (lower = sharper, slower)");
+    r.Field("reflection_bias", reflection_bias)
+        .Tooltip("World-space self-intersection bias for SSR");
     r.Field("soft_shadows", soft_shadows)
         .Tooltip(
-            "Area and point lights cast soft shadows sized by the light "
-            "(Filament's PCSS)");
+            "Sun, area, and point lights cast contact-hardening soft shadows "
+            "(Filament PCSS)");
+    r.Field("vsm_high_precision", vsm_high_precision)
+        .Tooltip("Use 32-bit precision EVSM shadow maps to prevent light leaks");
+    r.Field("vsm_light_bleed_reduction", vsm_light_bleed_reduction)
+        .Tooltip("EVSM variance light-bleeding suppression [0..0.95]");
+    r.Field("shadow_penumbra_scale", shadow_penumbra_scale)
+        .Tooltip("Global PCSS penumbra size multiplier");
+    r.Field("shadow_penumbra_ratio_scale", shadow_penumbra_ratio_scale)
+        .Tooltip("Global PCSS distance-softening acceleration");
+    r.Field("shadow_max_penumbra_ratio", shadow_max_penumbra_ratio)
+        .Tooltip("Upper bound on PCSS geometric ratio to prevent ghosting");
+    r.Field("shadow_max_search_radius", shadow_max_search_radius)
+        .Tooltip("Maximum world-space PCSS blocker search radius (meters)");
+    r.Field("max_shadowed_point_lights", max_shadowed_point_lights)
+        .Tooltip("Maximum simultaneous shadow-casting point lights (up to 10)");
+    r.Field("auto_point_light_shadows", auto_point_light_shadows)
+        .Tooltip(
+            "Automatically cast soft shadows on bright/wide point lights "
+            "within the shadow budget to prevent light bleeding through walls");
+    r.Field("taa_sharpness", taa_sharpness)
+        .Tooltip("Post-TAA sharpening [0..1]");
   }
 };
 

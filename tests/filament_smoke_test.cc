@@ -1111,3 +1111,124 @@ TEST(FilamentSmokeTest, MeshRendererSetModelRebuildsFilamentProxyAcrossSwaps) {
   const auto c2 = sample_center();
   EXPECT_GT(c2[0], c2[1] + 80);
 }
+
+TEST(FilamentSmokeTest, LightingOverhaulPipelineRendersProbesFlamesAndGI) {
+  RegisterBuiltinTypes();
+  ScopedTempDir tmp("mercury_lighting_overhaul_smoke");
+  const std::filesystem::path proj_dir = tmp.path() / "proj";
+  std::filesystem::create_directories(proj_dir / "maps");
+
+  auto project = Project::Create(proj_dir / "lit.mproj", "LitTest");
+  ASSERT_NE(project, nullptr);
+  ASSERT_TRUE(project->Save());
+
+  const std::filesystem::path main_map_path =
+      project->Resolve(project->GetMainMap());
+  std::filesystem::create_directories(main_map_path.parent_path());
+  {
+    std::ofstream mmap(main_map_path);
+    ASSERT_TRUE(mmap);
+    mmap << "[mmap]\nformat = 2\n\n"
+         << "[[node]]\nname = \"Root\"\n\n"
+         << "[[node]]\nname = \"Camera\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"Sun\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"Floor\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"Roof\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"MetalSphere\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"BrazierLight\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"BrazierFlame\"\nparent = \".\"\n\n"
+         << "[[node]]\nname = \"RoomProbe\"\nparent = \".\"\n\n"
+         << "[[component]]\nnode = \".\"\ntype = \"Transform\"\n\n"
+         << "[[component]]\nnode = \"Camera\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [0.0, 2.0, 6.0] }\n\n"
+         << "[[component]]\nnode = \"Camera\"\ntype = \"Camera\"\n\n"
+         << "[[component]]\nnode = \"Sun\"\ntype = \"Transform\"\n"
+         << "[component.props]\nrotation = { vec3 = [-35.0, -45.0, 0.0] }\n\n"
+         << "[[component]]\nnode = \"Sun\"\ntype = \"DirectionalLight\"\n"
+         << "[component.props]\nintensity = 3.0\nangular_radius = 1.5\n\n"
+         << "[[component]]\nnode = \"Floor\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [0.0, -0.5, 0.0] }\n"
+         << "scale = { vec3 = [12.0, 0.5, 12.0] }\n\n"
+         << "[[component]]\nnode = \"Floor\"\ntype = \"MeshRenderer\"\n"
+         << "[component.props]\nmesh = \"cube\"\n\n"
+         << "[[component]]\nnode = \"Roof\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [0.0, 4.5, 0.0] }\n"
+         << "scale = { vec3 = [12.0, 0.5, 12.0] }\n\n"
+         << "[[component]]\nnode = \"Roof\"\ntype = \"MeshRenderer\"\n"
+         << "[component.props]\nmesh = \"cube\"\n\n"
+         << "[[component]]\nnode = \"MetalSphere\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [0.0, 1.5, 0.0] }\n\n"
+         << "[[component]]\nnode = \"MetalSphere\"\ntype = \"MeshRenderer\"\n"
+         << "[component.props]\nmesh = \"sphere\"\nmetallic = 0.95\n"
+         << "smoothness = 0.85\n\n"
+         << "[[component]]\nnode = \"BrazierLight\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [-2.0, 1.5, 1.0] }\n\n"
+         << "[[component]]\nnode = \"BrazierLight\"\ntype = \"PointLight\"\n"
+         << "[component.props]\ncolor = { color = [1.0, 0.55, 0.2, 1.0] }\n"
+         << "intensity = 4.0\nrange = 10.0\nshadows = \"soft\"\n"
+         << "flicker_intensity = 0.2\nflicker_speed = 6.0\n\n"
+         << "[[component]]\nnode = \"BrazierFlame\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [-2.0, 1.2, 1.0] }\n\n"
+         << "[[component]]\nnode = \"BrazierFlame\"\ntype = \"FlameEffect\"\n"
+         << "[component.props]\nintensity = 5.0\n\n"
+         << "[[component]]\nnode = \"RoomProbe\"\ntype = \"Transform\"\n"
+         << "[component.props]\nposition = { vec3 = [0.0, 2.0, 0.0] }\n\n"
+         << "[[component]]\nnode = \"RoomProbe\"\ntype = \"ReflectionProbe\"\n"
+         << "[component.props]\nsize = { vec3 = [12.0, 6.0, 12.0] }\n";
+  }
+
+  Map map;
+  std::string load_error;
+  ASSERT_TRUE(map.Load(main_map_path, &load_error)) << load_error;
+  auto scene = std::make_unique<MapScene>(project, MapScene::Mode::kPlay);
+  scene->Instantiate(map);
+  DefaultApplication app("Lighting Overhaul Smoke", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  app.SetGameScene(std::move(scene));
+  ASSERT_TRUE(app.StartHosted());
+  app.EnableSceneTexture(true);
+  app.SetSceneViewportSize(kWidth, kHeight);
+
+  // Step enough frames for GI bake + local reflection probe settle & capture +
+  // flame/flicker animation + auto-exposure updates.
+  for (int i = 0; i < 12; i++) app.StepFrame();
+
+  std::vector<uint8_t> rgba;
+  int w = 0, h = 0;
+  std::string why;
+  ASSERT_TRUE(app.RenderScenePixelsNow(&rgba, &w, &h, &why)) << why;
+  ASSERT_EQ(w, kWidth);
+  ASSERT_EQ(h, kHeight);
+
+  // Verify the rendered frame is non-uniform and non-black.
+  uint8_t min_l = 255, max_l = 0;
+  for (size_t i = 0; i + 2 < rgba.size(); i += 4) {
+    const uint8_t l = static_cast<uint8_t>(
+        (int(rgba[i]) + int(rgba[i + 1]) + int(rgba[i + 2])) / 3);
+    min_l = std::min(min_l, l);
+    max_l = std::max(max_l, l);
+  }
+  EXPECT_GT(int(max_l) - int(min_l), 20);
+
+  // Exercise diagnostic view passes (Shadows Only, Cascades, Indirect GI,
+  // World Normals) and confirm each renders cleanly without errors and
+  // restores kLit.
+  const DebugViewMode modes[] = {
+      DebugViewMode::kShadowsOnly, DebugViewMode::kShadowCascades,
+      DebugViewMode::kIndirectGi, DebugViewMode::kNormals,
+      DebugViewMode::kLit,
+  };
+  std::vector<uint8_t> shadows_px, normals_px;
+  for (DebugViewMode mode : modes) {
+    app.SetDebugViewMode(mode);
+    EXPECT_EQ(app.GetDebugViewMode(), mode);
+    app.StepFrame();
+    std::vector<uint8_t> dbg_rgba;
+    ASSERT_TRUE(app.RenderScenePixelsNow(&dbg_rgba, &w, &h, &why))
+        << DebugViewModeName(mode) << ": " << why;
+    ASSERT_EQ(dbg_rgba.size(), size_t(kWidth) * kHeight * 4);
+    if (mode == DebugViewMode::kShadowsOnly) shadows_px = dbg_rgba;
+    if (mode == DebugViewMode::kNormals) normals_px = dbg_rgba;
+  }
+  EXPECT_NE(shadows_px, normals_px);
+}

@@ -2133,6 +2133,34 @@ void me_viewport_set_size(MercuryEditorContext* ctx, int width, int height) {
       {static_cast<float>(width), static_cast<float>(height)});
 }
 
+void me_viewport_set_debug_view(MercuryEditorContext* ctx, int mode) {
+  if (!ctx || !ctx->scene) return;
+  auto* host = ctx->scene->GetRenderHost();
+  if (!host) return;
+  if (mode < 0 || mode >= static_cast<int>(Mercury::DebugViewMode::kCount)) {
+    mode = 0;
+  }
+  host->SetDebugViewMode(static_cast<Mercury::DebugViewMode>(mode));
+}
+
+int me_viewport_get_debug_view(MercuryEditorContext* ctx) {
+  if (!ctx || !ctx->scene) return 0;
+  auto* host = ctx->scene->GetRenderHost();
+  return host ? static_cast<int>(host->GetDebugViewMode()) : 0;
+}
+
+void me_viewport_set_debug_shadow_layer(MercuryEditorContext* ctx, int layer) {
+  if (!ctx || !ctx->scene) return;
+  auto* host = ctx->scene->GetRenderHost();
+  if (host) host->SetDebugShadowLayer(layer);
+}
+
+int me_viewport_get_debug_shadow_layer(MercuryEditorContext* ctx) {
+  if (!ctx || !ctx->scene) return 0;
+  auto* host = ctx->scene->GetRenderHost();
+  return host ? host->GetDebugShadowLayer() : 0;
+}
+
 size_t me_viewport_copy_pixels(MercuryEditorContext* ctx, int swap_rb,
                                int* out_w, int* out_h, uint64_t* out_frame_id,
                                uint8_t* dst, size_t dst_cap) {

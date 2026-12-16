@@ -907,6 +907,20 @@ void RegisterBuiltinTypes() {
       registry.RegisterComponent(std::move(info));
     }
     {
+      auto info = MakeInfo<ReflectionProbe>(
+          "ReflectionProbe", "Rendering",
+          "Local parallax-corrected reflection probe for a room or zone");
+      info.attach = StoreAsProperty<ReflectionProbe>("ReflectionProbe");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<FlameEffect>(
+          "FlameEffect", "Rendering",
+          "Procedural animated HDR fire and rising embers VFX");
+      info.attach = StoreAsProperty<FlameEffect>("FlameEffect");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
       auto info = MakeInfo<Rigidbody>(
           "Rigidbody", "Physics",
           "Lets the node's collider move under physics or by its velocity");

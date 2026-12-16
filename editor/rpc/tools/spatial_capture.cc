@@ -950,7 +950,15 @@ struct CapturePlan {
       ActiveCaptureFlag() = false;
       // A deferred capture may outlive the editor scene. Never touch a dead
       // scene, not even to restore the camera.
-      if (!lifetime.expired()) scene.SetViewState(saved);
+      if (!lifetime.expired()) {
+        scene.SetViewState(saved);
+        if (debug_view_changed) {
+          if (RenderHost* host = scene.GetRenderHost()) {
+            host->SetDebugViewMode(saved_debug_view);
+            host->SetDebugShadowLayer(saved_debug_shadow_layer);
+          }
+        }
+      }
     }
   }
 
@@ -971,6 +979,11 @@ struct CapturePlan {
   CaptureAnnotations annotations;
   bool camera_changed = false;
   bool offscreen_only = false;
+  bool debug_view_changed = false;
+  DebugViewMode saved_debug_view = DebugViewMode::kLit;
+  int saved_debug_shadow_layer = 0;
+  std::optional<DebugViewMode> desired_debug_view;
+  std::optional<int> desired_debug_shadow_layer;
   // Output image size, the size the scene is rendered at, and the detail level
   // that produced them (or "custom" for explicit width/height).
   int output_width = 0;
@@ -1487,6 +1500,23 @@ bool ParsePreset(const json& args, CapturePlan* plan, std::string* error,
       plan->highlights.push_back(plan->scene.GetEntityForNode(node->uid));
     }
   }
+  if (args.contains("debug_view") && args["debug_view"].is_string()) {
+    DebugViewMode parsed = DebugViewMode::kLit;
+    const std::string raw = args["debug_view"].get<std::string>();
+    if (!ParseDebugViewMode(raw, &parsed)) {
+      *error = "unknown debug_view \"" + raw +
+               "\": expected lit, shadows, cascades, shadow_atlas, direct, gi, "
+               "sky_vis, ao, reflections, normals, albedo, orm, "
+               "taa_disocclusion or motion_vectors";
+      return false;
+    }
+    plan->desired_debug_view = parsed;
+  }
+  if (args.contains("debug_shadow_layer") &&
+      args["debug_shadow_layer"].is_number_integer()) {
+    plan->desired_debug_shadow_layer =
+        std::clamp(args["debug_shadow_layer"].get<int>(), 0, 63);
+  }
   plan->desired = desired;
   return true;
 }
@@ -1520,6 +1550,19 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
 
   CapturePlan::ActiveCaptureFlag() = true;
   plan->camera_changed = true;
+  if (host &&
+      (plan->desired_debug_view.has_value() ||
+       plan->desired_debug_shadow_layer.has_value())) {
+    plan->saved_debug_view = host->GetDebugViewMode();
+    plan->saved_debug_shadow_layer = host->GetDebugShadowLayer();
+    plan->debug_view_changed = true;
+    if (plan->desired_debug_view.has_value()) {
+      host->SetDebugViewMode(*plan->desired_debug_view);
+    }
+    if (plan->desired_debug_shadow_layer.has_value()) {
+      host->SetDebugShadowLayer(*plan->desired_debug_shadow_layer);
+    }
+  }
   scene.SetViewState(plan->desired);
 
   auto finish = [plan](ToolDone done) {
