@@ -80,7 +80,7 @@ struct GIBakeSettings {
   uint32_t rays_per_probe = 128;
   int bounces = 3;
   uint32_t max_sun_vol_per_axis = 96;
-  uint32_t max_auto_probes = 6;
+  uint32_t max_auto_probes = 8;
 };
 
 // Computes a stable hash of the scene's static geometry and sun/light setup

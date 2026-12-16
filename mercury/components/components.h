@@ -1172,7 +1172,7 @@ struct PostProcessProfile {
   glm::vec4 light_shafts_color = glm::vec4(1.0f, 0.90f, 0.72f, 1.0f);
   // Multi-bounce 3D Directional L1 SH GI probe grid + raytraced sky visibility.
   bool gi_enabled = true;
-  float gi_intensity = 1.0f;
+  float gi_intensity = 1.30f;
   float gi_sky_occlusion = 0.95f;
   bool auto_reflection_probes = true;
   // Procedural physical sky (opt-in) & skybox IBL yaw alignment (degrees around
@@ -1182,14 +1182,14 @@ struct PostProcessProfile {
   // Mirror and glossy surfaces reflect the rendered scene. Filament marches
   // the depth buffer; whatever is off screen comes from local probes / IBL.
   bool screen_space_reflections = true;
-  float reflection_distance = 8.0f;
+  float reflection_distance = 12.0f;
   float reflection_thickness = 0.18f;
-  float reflection_stride = 3.0f;
+  float reflection_stride = 2.0f;
   float reflection_bias = 0.015f;
   // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
-  bool vsm_high_precision = false;
-  float vsm_light_bleed_reduction = 0.28f;
+  bool vsm_high_precision = true;
+  float vsm_light_bleed_reduction = 0.35f;
   float shadow_penumbra_scale = 1.0f;
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;

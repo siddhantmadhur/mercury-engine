@@ -555,7 +555,7 @@ struct RenderSettings {
   // + baked crevice AO. Pre-baked .mgi grids work on Metal, Vulkan, and WebGL2.
   bool gi_enabled = true;
   bool gi_auto_bake = true;
-  float gi_intensity = 1.0f;
+  float gi_intensity = 1.30f;
   float gi_sky_occlusion = 0.95f;
   // Auto-place parallax-corrected room reflection probes from the GI BVH when
   // a map has no manual ReflectionProbe / LightProbeVolume.
@@ -578,14 +578,14 @@ struct RenderSettings {
   float fsr_sharpness = 0.9f;  // RCAS, 0 to 1
   // Filament screen-space reflections for mirrors and glossy surfaces.
   bool screen_space_reflections = true;
-  float reflection_distance = 8.0f;
+  float reflection_distance = 12.0f;
   float reflection_thickness = 0.18f;
-  float reflection_stride = 3.0f;
+  float reflection_stride = 2.0f;
   float reflection_bias = 0.015f;
   // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
-  bool vsm_high_precision = false;
-  float vsm_light_bleed_reduction = 0.28f;
+  bool vsm_high_precision = true;
+  float vsm_light_bleed_reduction = 0.35f;
   float shadow_penumbra_scale = 1.0f;
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;

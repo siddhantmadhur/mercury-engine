@@ -39,6 +39,6 @@ fragment {
         prepareMaterial(material);
         vec3 dir = octDecode(getUV0());
         vec3 hdr = textureLod(materialParams_srcCube, dir, materialParams.mipLevel).rgb;
-        material.baseColor = vec4(max(hdr * materialParams.radianceScale, vec3(0.0)), 1.0);
+        material.baseColor = vec4(clamp(hdr * materialParams.radianceScale, vec3(0.0), vec3(60000.0)), 1.0);
     }
 }

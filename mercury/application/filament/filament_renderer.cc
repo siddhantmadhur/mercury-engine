@@ -896,8 +896,8 @@ filament::MaterialInstance* FilamentRenderer::CreateMaterialInstance(
       const float base_rough =
           std::clamp(1.0f - material.smoothness, 0.05f, 1.0f);
       const float base_metal = std::clamp(material.metallic, 0.0f, 1.0f);
-      constexpr float kRoughCutoff = 0.42f;
-      constexpr float kMetalCutoff = 0.40f;
+      constexpr float kRoughCutoff = 0.58f;
+      constexpr float kMetalCutoff = 0.35f;
       bool needs_ssr = false;
       if (!material.orm_texture || material.orm_texture->pixels.size() < 4 ||
           material.orm_texture->width <= 0 ||
@@ -2026,23 +2026,21 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
       all_candidates.push_back({i, score, soft, behind});
     }
 
-    // When all shadow-eligible point lights fit within the budget (up to 10
-    // lights = 60 faces at 256px packing into a single 2048x2048 atlas layer),
-    // shadow every one unconditionally so distant lights behind walls never
-    // bleed and walking never pops shadows on/off.
+    // When all shadow-eligible point lights fit within the budget, shadow every
+    // one unconditionally so distant lights behind walls never bleed and
+    // walking never pops shadows on/off. Give the 2 closest visible hero lights
+    // crisp 512px faces and the remaining lights 256px faces (packs 8–10 lights
+    // into just 1–2 shadow atlas layers under engine.shadows.use_shadow_atlas).
     if (static_cast<int>(all_candidates.size()) <= max_shadowed_points) {
-      const bool use_512_top2 = all_candidates.size() <= 4;
-      if (use_512_top2) {
-        std::sort(all_candidates.begin(), all_candidates.end(),
-                  [](const CandidatePoint& a, const CandidatePoint& b) {
-                    return a.score < b.score;
-                  });
-      }
+      std::sort(all_candidates.begin(), all_candidates.end(),
+                [](const CandidatePoint& a, const CandidatePoint& b) {
+                  return a.score < b.score;
+                });
       for (size_t r = 0; r < all_candidates.size(); r++) {
         const size_t idx = all_candidates[r].index;
         want_point_shadow[idx] = true;
         point_shadow_soft[idx] = all_candidates[r].soft;
-        point_shadow_size[idx] = (use_512_top2 && r < 2) ? 512u : 256u;
+        point_shadow_size[idx] = (r < 2) ? 512u : 256u;
         shadowed_point_count++;
       }
     } else {
@@ -2057,12 +2055,11 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
                 });
       const size_t take = std::min<size_t>(
           visible.size(), static_cast<size_t>(max_shadowed_points));
-      const bool use_512_top2 = take <= 4;
       for (size_t r = 0; r < take; r++) {
         const size_t idx = visible[r].index;
         want_point_shadow[idx] = true;
         point_shadow_soft[idx] = visible[r].soft;
-        point_shadow_size[idx] = (use_512_top2 && r < 2) ? 512u : 256u;
+        point_shadow_size[idx] = (r < 2) ? 512u : 256u;
         shadowed_point_count++;
       }
     }
@@ -2074,7 +2071,7 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
   const uint32_t pt_layers =
       shadowed_point_count == 0
           ? 0u
-          : (using_atlas ? ((shadowed_point_count + 9u) / 10u)
+          : (using_atlas ? (shadowed_point_count <= 4u ? 1u : 2u)
                          : shadowed_point_count * 6u);
   active_shadow_layers_ =
       dir_layers + pt_layers + static_cast<uint32_t>(area_shadow_layers);
@@ -3101,7 +3098,10 @@ void FilamentRenderer::SyncProbe(filament::Engine* engine, GameScene& game) {
   // retries after a failed allocation) wait out the minimum interval.
   const bool rested = probe_capture_frame_ == 0 ||
                       frame_ >= probe_capture_frame_ + kProbeMinInterval;
-  if (stale && settled && rested) {
+  // Never capture room reflection probes while direct lights are suppressed by
+  // a diagnostic view pass (e.g. --debug-view reflections from frame 0), or
+  // the probes would bake a pitch-black scene.
+  if (stale && settled && rested && debug_view_mode_ == DebugViewMode::kLit) {
     const uint64_t revision = scene_revision_;
     probe_capture_frame_ = frame_;
     // Only a capture that happened counts as seeing this revision.
@@ -3415,20 +3415,23 @@ bool FilamentRenderer::EnsureOctBlitResources(filament::Engine* engine) {
   oct_blit_view_->setScene(oct_blit_scene_);
   oct_blit_view_->setCamera(oct_blit_camera_);
   oct_blit_view_->setPostProcessingEnabled(false);
+  oct_blit_view_->setScreenSpaceRefractionEnabled(false);
   oct_blit_view_->setShadowingEnabled(false);
+  oct_blit_view_->setFrustumCullingEnabled(false);
   oct_blit_view_->setAntiAliasing(filament::View::AntiAliasing::NONE);
   oct_blit_view_->setDithering(filament::View::Dithering::NONE);
   oct_blit_view_->setBlendMode(filament::View::BlendMode::OPAQUE);
 
   struct BlitVert {
-    filament::math::float3 pos;
+    filament::math::float4 pos;
     filament::math::float2 uv;
   };
+  // Reversed-Z near plane (z = 1.0, w = 1.0) matching Filament's IBLPrefilterContext.
   static const BlitVert kVerts[4] = {
-      {{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f}},
-      {{1.0f, -1.0f, 0.0f}, {1.0f, 0.0f}},
-      {{1.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
-      {{-1.0f, 1.0f, 0.0f}, {0.0f, 1.0f}},
+      {{-1.0f, -1.0f, 1.0f, 1.0f}, {0.0f, 0.0f}},
+      {{1.0f, -1.0f, 1.0f, 1.0f}, {1.0f, 0.0f}},
+      {{1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+      {{-1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f}},
   };
   static const uint16_t kIdx[6] = {0, 1, 2, 0, 2, 3};
 
@@ -3437,7 +3440,7 @@ bool FilamentRenderer::EnsureOctBlitResources(filament::Engine* engine) {
           .vertexCount(4)
           .bufferCount(1)
           .attribute(filament::VertexAttribute::POSITION, 0,
-                     filament::VertexBuffer::AttributeType::FLOAT3,
+                     filament::VertexBuffer::AttributeType::FLOAT4,
                      offsetof(BlitVert, pos), sizeof(BlitVert))
           .attribute(filament::VertexAttribute::UV0, 0,
                      filament::VertexBuffer::AttributeType::FLOAT2,
@@ -3634,6 +3637,7 @@ bool FilamentRenderer::CaptureReflectionProbes(
       oct_blit_mi_->setParameter("srcCube", spec_cube, cube_sampler);
       oct_blit_mi_->setParameter("mipLevel", src_mip);
       oct_blit_mi_->setParameter("radianceScale", inv_exposure);
+      oct_blit_mi_->commit(*engine);
       oct_blit_view_->setViewport(filament::Viewport(0, 0, dim, dim));
       oct_blit_view_->setRenderTarget(rt);
       probe_renderer_->renderStandaloneView(oct_blit_view_);
@@ -3643,15 +3647,13 @@ bool FilamentRenderer::CaptureReflectionProbes(
   oct_blit_view_->setRenderTarget(nullptr);
   scene_->setSkybox(sky_before);
 
-  // Rebind oct_blit_mi_ to the persistent probe_cube_ BEFORE destroying
-  // temporary prefiltered cubemaps so FEngine::prepare() never sees a
-  // destroyed Texture bound to oct_blit_mi_.
+  // Rebind oct_blit_mi_ to the persistent probe_cube_ AFTER draining the
+  // standalone blit commands, then destroy temporary targets/cubes.
+  engine->flushAndWait();
   if (oct_blit_mi_ && probe_cube_) {
     oct_blit_mi_->setParameter("srcCube", probe_cube_, cube_sampler);
+    oct_blit_mi_->commit(*engine);
   }
-
-  // Drain standalone blit commands before destroying temporary targets/cubes.
-  engine->flushAndWait();
   for (filament::RenderTarget* rt : temp_targets) engine->destroy(rt);
   for (filament::Texture* cube : temp_cubes) engine->destroy(cube);
 
@@ -3685,7 +3687,7 @@ void FilamentRenderer::SyncReflectionProbes(filament::Engine* engine,
       rp.bounds_min = ap.bounds_min;
       rp.bounds_max = ap.bounds_max;
       rp.blend_distance = ap.blend_distance;
-      rp.intensity = 1.0f;
+      rp.intensity = 0.72f;
       rp.capture_size = 128;
       rp.box_projection = true;
       rp.priority = 0;
@@ -3736,7 +3738,10 @@ void FilamentRenderer::SyncReflectionProbes(filament::Engine* engine,
   const bool rested =
       reflection_probes_capture_frame_ == 0 ||
       frame_ >= reflection_probes_capture_frame_ + kProbeMinInterval;
-  if (stale && settled && rested) {
+  // Never capture room reflection probes while direct lights are suppressed by
+  // a diagnostic view pass (e.g. --debug-view reflections from frame 0), or
+  // the probes would bake a pitch-black scene.
+  if (stale && settled && rested && debug_view_mode_ == DebugViewMode::kLit) {
     const uint64_t rev = scene_revision_;
     reflection_probes_capture_frame_ = frame_;
     if (CaptureReflectionProbes(engine, active_reflection_probes_,

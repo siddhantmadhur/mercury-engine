@@ -61,7 +61,7 @@ TEST(RenderSettings, DefaultsToTaaWithoutFsr) {
   EXPECT_EQ(s.tonemap, 2);
   EXPECT_TRUE(s.auto_exposure);
   EXPECT_TRUE(s.gi_enabled);
-  EXPECT_FLOAT_EQ(s.gi_intensity, 1.0f);
+  EXPECT_FLOAT_EQ(s.gi_intensity, 1.30f);
   EXPECT_FLOAT_EQ(s.gi_sky_occlusion, 0.95f);
   EXPECT_TRUE(s.auto_reflection_probes);
   EXPECT_TRUE(s.screen_space_reflections);
@@ -69,7 +69,7 @@ TEST(RenderSettings, DefaultsToTaaWithoutFsr) {
   EXPECT_TRUE(s.soft_shadows);
   EXPECT_TRUE(s.auto_point_light_shadows);
   EXPECT_EQ(s.max_shadowed_point_lights, 10);
-  EXPECT_FALSE(s.vsm_high_precision);
+  EXPECT_TRUE(s.vsm_high_precision);
 }
 
 TEST(RenderSettings, PerfDisableFlagsParseAndApply) {

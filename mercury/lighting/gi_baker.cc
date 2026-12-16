@@ -602,6 +602,7 @@ void WallSafeDilateAndSmooth(GIGridData& grid, const Raytracer& rt,
 // Discovers well-separated interior/atrium reflection probe centers and fits
 // 6-axis raycast parallax-corrected room bounding boxes around each probe.
 void DiscoverAutoReflectionProbes(
+    const BakeScene& bake, const SceneLighting& lighting,
     const GIGridData& grid, const Raytracer& rt,
     const std::vector<glm::vec3>& probe_positions,
     const std::vector<uint8_t>& orig_valid,
@@ -613,25 +614,132 @@ void DiscoverAutoReflectionProbes(
   const glm::vec3 extent =
       glm::max(grid.bounds_max - grid.bounds_min, glm::vec3(1.0f));
   const float max_ext = std::max({extent.x, extent.y, extent.z});
-  const float min_sep = std::clamp(max_ext * 0.16f, 4.0f, 16.0f);
+  const float min_sep = std::clamp(max_ext * 0.08f, 3.5f, 8.5f);
+
+  auto is_backface_hit = [&](const RayHit& h, const glm::vec3& dir) -> bool {
+    if (!h.hit || h.tri_id >= bake.triangles.size()) return false;
+    const BakeTriangle& tri = bake.triangles[h.tri_id];
+    const BakeMaterial& mat = bake.materials[tri.material];
+    return !mat.double_sided && glm::dot(dir, tri.n) > 0.0f;
+  };
+
+  auto hit_normal = [&](const RayHit& h, const glm::vec3& dir) -> glm::vec3 {
+    const BakeTriangle& tri = bake.triangles[h.tri_id];
+    glm::vec3 n = tri.n;
+    if (glm::dot(dir, n) > 0.0f) n = -n;
+    return n;
+  };
+
+  // Validate that a point sits inside a real habitable architectural space
+  // (above a front-facing floor and NOT inside a hollow wall or underneath
+  // single-sided terrain/cliffs).
+  static constexpr glm::vec3 kHoriz[4] = {
+      {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1},
+  };
+  auto validate_room_point = [&](const glm::vec3& p, float* out_floor_t,
+                                 float* out_ceil_t,
+                                 float* out_min_horiz) -> bool {
+    const RayHit floor_hit = rt.Intersect(p, glm::vec3(0, -1, 0), 0.05f, 12.0f);
+    if (!floor_hit.hit || floor_hit.tri_id >= bake.triangles.size()) {
+      return false;
+    }
+    if (is_backface_hit(floor_hit, glm::vec3(0, -1, 0))) return false;
+    if (floor_hit.t < 0.35f) return false;
+    if (hit_normal(floor_hit, glm::vec3(0, -1, 0)).y < 0.45f) return false;
+
+    const RayHit ceil_hit = rt.Intersect(p, glm::vec3(0, 1, 0), 0.05f, 40.0f);
+    if (is_backface_hit(ceil_hit, glm::vec3(0, 1, 0))) return false;
+
+    int horiz_backfaces = 0;
+    int horiz_hits = 0;
+    float min_h = 26.0f;
+    for (int k = 0; k < 4; k++) {
+      const RayHit hh = rt.Intersect(p, kHoriz[k], 0.05f, 32.0f);
+      if (!hh.hit) continue;
+      if (is_backface_hit(hh, kHoriz[k])) {
+        horiz_backfaces++;
+        if (hh.t < 8.0f) return false;
+      } else {
+        horiz_hits++;
+        min_h = std::min(min_h, hh.t);
+      }
+    }
+    if (horiz_backfaces >= 2) return false;
+    // Require at least two surrounding walls/structures within 32m so outdoor
+    // cliff ledges facing open sky/ocean don't steal interior probe slots.
+    if (horiz_hits < 2) return false;
+    if (out_floor_t) *out_floor_t = floor_hit.t;
+    if (out_ceil_t) *out_ceil_t = ceil_hit.hit ? ceil_hit.t : 16.0f;
+    if (out_min_horiz) *out_min_horiz = min_h;
+    return true;
+  };
 
   struct Candidate {
-    size_t idx;
+    glm::vec3 pos;
     float score;
   };
   std::vector<Candidate> candidates;
-  candidates.reserve(probe_positions.size() / 4);
+  candidates.reserve(probe_positions.size() / 4 + lighting.point_lights.size());
+
+  // 1) GI grid interior voxels above valid front-facing floors.
   for (size_t i = 0; i < probe_positions.size(); i++) {
     if (!orig_valid[i]) continue;
     const float sky_vis = grid.meta[i].x;
     const float clearance = probe_clearance[i];
-    // Favor interior / semi-enclosed architectural spaces (sky_vis < 0.78)
-    // with enough clearance from walls to capture clean room cubemaps.
-    if (sky_vis > 0.78f || clearance < 0.85f) continue;
-    const float enclosure = 1.0f - sky_vis;
-    const float score = enclosure * std::min(clearance, 5.0f);
-    candidates.push_back({i, score});
+    if (sky_vis > 0.78f || clearance < 0.70f) continue;
+
+    float floor_t = 0.0f, ceil_t = 16.0f, min_h = 0.0f;
+    if (!validate_room_point(probe_positions[i], &floor_t, &ceil_t, &min_h)) {
+      continue;
+    }
+    if (min_h < 0.65f) continue;
+
+    const float gi_lum =
+        0.2126f * std::max(0.0f, grid.sh_r[i].x) +
+        0.7152f * std::max(0.0f, grid.sh_g[i].x) +
+        0.0722f * std::max(0.0f, grid.sh_b[i].x);
+    const float lit_factor =
+        gi_lum > 1.0f ? (1.0f + 0.45f * std::log2(1.0f + gi_lum / 80.0f))
+                      : 0.15f;
+    const float enclosure = 0.25f + 0.75f * (1.0f - sky_vis);
+    const float height_w =
+        std::clamp(1.0f - std::abs(floor_t - 2.6f) / 8.0f, 0.35f, 1.0f);
+    const float score =
+        enclosure * std::min(clearance, 4.5f) * lit_factor * height_w;
+    candidates.push_back({probe_positions[i], score});
   }
+
+  // 2) Interior point-light rooms: even when a large outdoor backdrop (cliffs,
+  // ocean, skyline) makes the GI grid spacing coarse relative to corridors,
+  // rooms with local lights are guaranteed playable interior spaces.
+  for (const PointLightData& pl : lighting.point_lights) {
+    glm::vec3 seed = pl.position + glm::vec3(0.0f, 0.85f, 0.0f);
+    float floor_t = 0.0f, ceil_t = 16.0f, min_h = 0.0f;
+    if (!validate_room_point(seed, &floor_t, &ceil_t, &min_h)) {
+      seed = pl.position + glm::vec3(0.0f, 0.25f, 0.0f);
+      if (!validate_room_point(seed, &floor_t, &ceil_t, &min_h)) continue;
+    }
+    if (min_h < 0.65f) continue;
+    // Estimate upper-hemisphere sky occlusion at this room seed so purely
+    // outdoor streetlamps don't crowd out indoor halls.
+    static constexpr glm::vec3 kUpDirs[5] = {
+        {0.0f, 1.0f, 0.0f},
+        {0.55f, 0.835f, 0.0f},
+        {-0.55f, 0.835f, 0.0f},
+        {0.0f, 0.835f, 0.55f},
+        {0.0f, 0.835f, -0.55f},
+    };
+    int sky_hits = 0;
+    for (int k = 0; k < 5; k++) {
+      if (!rt.Occluded(seed, kUpDirs[k], 0.05f, 60.0f)) sky_hits++;
+    }
+    const float sky_vis = static_cast<float>(sky_hits) / 5.0f;
+    if (sky_vis > 0.80f) continue;
+    const float enclosure = 0.30f + 0.70f * (1.0f - sky_vis);
+    const float score = enclosure * std::min(min_h, 4.5f) * 3.8f;
+    candidates.push_back({seed, score});
+  }
+
   if (candidates.empty()) return;
 
   std::sort(candidates.begin(), candidates.end(),
@@ -644,7 +752,7 @@ void DiscoverAutoReflectionProbes(
   chosen.reserve(max_probes);
   for (const Candidate& c : candidates) {
     if (chosen.size() >= max_probes) break;
-    const glm::vec3 p = probe_positions[c.idx];
+    const glm::vec3 p = c.pos;
     bool too_close = false;
     for (const glm::vec3& other : chosen) {
       if (glm::distance(p, other) < min_sep) {
@@ -659,14 +767,34 @@ void DiscoverAutoReflectionProbes(
   static constexpr glm::vec3 kAxes[6] = {
       {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1},
   };
-  for (const glm::vec3& center : chosen) {
+  for (glm::vec3 center : chosen) {
+    // Snap probe vertically to a clean architectural eye/mid-room height above
+    // the floor when unobstructed so reflections match eye-level perspective.
+    const RayHit fh = rt.Intersect(center, glm::vec3(0, -1, 0), 0.05f, 12.0f);
+    const RayHit ch = rt.Intersect(center, glm::vec3(0, 1, 0), 0.05f, 26.0f);
+    if (fh.hit) {
+      const float floor_y = center.y - fh.t;
+      const float ceil_y = ch.hit ? (center.y + ch.t) : (floor_y + 10.0f);
+      const float room_h = std::max(ceil_y - floor_y, 2.0f);
+      const float target_y = std::clamp(
+          floor_y + std::min(room_h * 0.42f, 2.8f),
+          floor_y + 1.35f, ceil_y - 0.65f);
+      if (std::abs(target_y - center.y) > 0.1f) {
+        const glm::vec3 snapped(center.x, target_y, center.z);
+        const glm::vec3 step_dir =
+            target_y > center.y ? glm::vec3(0, 1, 0) : glm::vec3(0, -1, 0);
+        if (!rt.Occluded(center, step_dir, 0.05f,
+                         std::abs(target_y - center.y) + 0.25f)) {
+          center = snapped;
+        }
+      }
+    }
+
     float dists[6];
     for (int a = 0; a < 6; a++) {
-      const RayHit h = rt.Intersect(center, kAxes[a], 0.05f, 24.0f);
-      dists[a] = h.hit ? std::clamp(h.t + 0.6f, 2.0f, 24.0f) : 14.0f;
+      const RayHit h = rt.Intersect(center, kAxes[a], 0.05f, 26.0f);
+      dists[a] = h.hit ? std::clamp(h.t + 1.5f, 2.5f, 26.0f) : 16.0f;
     }
-    // Recenter probe slightly toward the room's geometric center if it stays
-    // unobstructed, for better parallax accuracy.
     glm::vec3 box_min(center.x - dists[1], center.y - dists[3],
                       center.z - dists[5]);
     glm::vec3 box_max(center.x + dists[0], center.y + dists[2],
@@ -688,6 +816,7 @@ void DiscoverAutoReflectionProbes(
 uint64_t ComputeGISceneHash(GameScene& scene) {
   uint64_t h = 1469598103934665603ULL;
   h = MixHash(h, kGIVersion);
+  h = MixHash(h, 10u);  // auto-probe layout v10 (enclosed room probes)
   const SceneLighting& l = scene.GetLighting();
   h = HashVec3(h, l.direction);
   h = HashVec3(h, l.color);
@@ -1130,9 +1259,9 @@ bool BakeSceneGI(GameScene& scene, const GIBakeSettings& settings,
   });
 
   // Auto-discover parallax-corrected room reflection probes from the BVH.
-  DiscoverAutoReflectionProbes(grid, rt, probe_positions, orig_valid,
-                               probe_clearance, settings.max_auto_probes,
-                               grid.auto_probes);
+  DiscoverAutoReflectionProbes(bake, lighting, grid, rt, probe_positions,
+                               orig_valid, probe_clearance,
+                               settings.max_auto_probes, grid.auto_probes);
 
   const double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t0)

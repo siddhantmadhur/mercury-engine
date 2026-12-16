@@ -108,11 +108,19 @@ fragment {
 
         vec3 accumSpec = vec3(0.0);
         float totalWeight = 0.0;
+        int nearestIdx = -1;
+        float nearestDist2 = 1e20;
         for (int i = 0; i < 8; i++) {
             if (i >= count) break;
             vec4 bmin = materialParams.probeBoundsMin[i];
             vec4 bmax = materialParams.probeBoundsMax[i];
             vec4 ppos = materialParams.probePos[i];
+            vec3 dp = worldPos - ppos.xyz;
+            float d2 = dot(dp, dp);
+            if (d2 < nearestDist2) {
+                nearestDist2 = d2;
+                nearestIdx = i;
+            }
             vec3 dMin = worldPos - bmin.xyz;
             vec3 dMax = bmax.xyz - worldPos;
             float insideDist = min(min(dMin.x, dMin.y),
@@ -128,6 +136,21 @@ fragment {
                                   vec3(octUv, float(i)), lod).rgb;
             accumSpec += rad * (w * bmax.w);
             totalWeight += w;
+        }
+        // Smooth nearest-probe fallback so rooms between tight probe AABBs
+        // never drop indoor metals to black dead zones.
+        if (totalWeight < 1.0 && nearestIdx >= 0) {
+            float nearestDist = sqrt(nearestDist2);
+            float fallbackFade = smoothstep(32.0, 8.0, nearestDist);
+            float rem = (1.0 - totalWeight) * fallbackFade;
+            if (rem > 1e-4) {
+                vec4 bmaxN = materialParams.probeBoundsMax[nearestIdx];
+                vec2 octUv = octEncode(R);
+                vec3 rad = textureLod(materialParams_reflectionProbes,
+                                      vec3(octUv, float(nearestIdx)), lod).rgb;
+                accumSpec += rad * (rem * bmaxN.w);
+                totalWeight += rem;
+            }
         }
         if (totalWeight <= 1e-4) return vec3(0.0);
         vec3 avgRad = accumSpec / max(totalWeight, 1.0);
@@ -165,7 +188,7 @@ fragment {
 
         float jitter = fract(52.9829189 *
                              fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        const int kSteps = 6;
+        const int kSteps = 8;
         float stepLen = marchDist / float(kSteps);
         float scatter = 0.0;
         for (int i = 0; i < kSteps; i++) {
@@ -250,11 +273,11 @@ fragment {
             material.emissive.rgb += giColor;
         }
         if (materialParams.probeMeta.x > 0.5) {
-            float indoorMask = clamp((1.0 - skyVis) * 1.15, 0.0, 1.0);
+            float indoorMask = clamp(max(1.0 - skyVis, 1.0 - material.ambientOcclusion) * 1.25, 0.0, 1.0);
             vec3 f0 = mix(vec3(0.04), material.baseColor.rgb, material.metallic);
             probeColor = evalLocalReflectionProbes(
                 worldPos, camPos, nW, f0, clamp(material.roughness, 0.05, 1.0),
-                ormAO, indoorMask, materialParams.lightShaftsParams.w);
+                ormAO * mix(1.0, creviceAO, 0.70), indoorMask, materialParams.lightShaftsParams.w);
             material.emissive.rgb += probeColor;
         }
         if (materialParams.lightShaftsParams.x > 0.0) {
