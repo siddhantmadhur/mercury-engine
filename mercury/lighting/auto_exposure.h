@@ -12,12 +12,13 @@ namespace Mercury {
 struct AutoExposureParams {
   bool enabled = true;
   float min_ev = -1.5f;     // bright outdoor clamp (stops)
-  float max_ev = 1.8f;      // dark interior boost (stops)
-  float speed_up = 1.6f;    // adaptation speed brightening into dark (EV/s)
-  float speed_down = 2.8f;  // adaptation speed darkening into bright (EV/s)
-  float key_value = 0.18f;  // target linear middle-gray luminance
+  float max_ev = 1.0f;      // dark interior boost (stops)
+  float speed_up = 1.0f;    // adaptation speed brightening into dark (EV/s)
+  float speed_down = 1.8f;  // adaptation speed darkening into bright (EV/s)
+  float key_value = 0.155f; // target linear middle-gray luminance
   float low_percent = 0.10f;   // discard bottom 10% histogram outliers
   float high_percent = 0.90f;  // discard top 10% specular/sky outliers
+  float deadband_ev = 0.06f;   // ignore tiny target jitter within +/- deadband
 };
 
 // Center-weighted 64-bin log-luminance histogram eye adaptation controller.

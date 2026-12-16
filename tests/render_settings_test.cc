@@ -369,14 +369,54 @@ TEST(LightingTest, AutoExposureAdaptsAsymmetricallyAndClamps) {
   EXPECT_LT(ev1, ae.TargetEv());
 
   // Now step into a bright sunlit exterior (RGBA8 ~235/255) and verify
-  // exposure adapts downward and respects min_ev.
+  // exposure adapts downward smoothly and respects min_ev.
   std::vector<uint8_t> bright(64 * 64 * 4, 235u);
   for (size_t i = 3; i < bright.size(); i += 4) bright[i] = 255u;
-  ae.MeasureRgba8(bright.data(), 64, 64, ev1, params);
+  for (int i = 0; i < 4; i++) {
+    ae.MeasureRgba8(bright.data(), 64, 64, ev1, params);
+  }
   EXPECT_LT(ae.TargetEv(), 0.0f);
   EXPECT_GE(ae.TargetEv(), params.min_ev);
   float ev2 = ae.Step(0.2f, params);
   EXPECT_LT(ev2, ev1);
+}
+
+TEST(LightingTest, AutoExposureDeadbandPreventsMicroOscillation) {
+  AutoExposureController ae;
+  AutoExposureParams params;
+  params.enabled = true;
+  params.deadband_ev = 0.12f;
+
+  // Steady mid-gray frame should converge cleanly and resist tiny +/-1 LSB
+  // luminance jitter without oscillating.
+  std::vector<uint8_t> mid(64 * 64 * 4, 118u);
+  for (size_t i = 3; i < mid.size(); i += 4) mid[i] = 255u;
+  ae.MeasureRgba8(mid.data(), 64, 64, 0.0f, params);
+  const float settled_target = ae.TargetEv();
+
+  std::vector<uint8_t> mid_jitter(64 * 64 * 4, 120u);
+  for (size_t i = 3; i < mid_jitter.size(); i += 4) mid_jitter[i] = 255u;
+  ae.MeasureRgba8(mid_jitter.data(), 64, 64, 0.0f, params);
+  EXPECT_FLOAT_EQ(ae.TargetEv(), settled_target);
+}
+
+TEST(RenderSettings, DebugViewModeRoundTripsAndParsesAliases) {
+  for (int i = 0; i < static_cast<int>(DebugViewMode::kCount); i++) {
+    const auto mode = static_cast<DebugViewMode>(i);
+    DebugViewMode parsed = DebugViewMode::kLit;
+    ASSERT_TRUE(ParseDebugViewMode(DebugViewModeName(mode), &parsed))
+        << DebugViewModeName(mode);
+    EXPECT_EQ(parsed, mode);
+    EXPECT_NE(std::string(DebugViewModeLabel(mode)), "");
+  }
+  DebugViewMode m = DebugViewMode::kLit;
+  EXPECT_TRUE(ParseDebugViewMode("SHADOWS-ONLY", &m));
+  EXPECT_EQ(m, DebugViewMode::kShadowsOnly);
+  EXPECT_TRUE(ParseDebugViewMode("csm", &m));
+  EXPECT_EQ(m, DebugViewMode::kShadowCascades);
+  EXPECT_TRUE(ParseDebugViewMode("indirect gi", &m));
+  EXPECT_EQ(m, DebugViewMode::kIndirectGi);
+  EXPECT_FALSE(ParseDebugViewMode("not_a_mode", &m));
 }
 
 TEST(LightingTest, ParseCubeLutLoadsValidAndRejectsInvalid) {

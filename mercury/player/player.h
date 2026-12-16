@@ -49,6 +49,9 @@ struct PlayerArgs {
   std::string inspect_asset;
   // --frames N: step N frames and exit 0; 0 runs the normal frame loop.
   int frames = 0;
+  // --debug-view <mode> & --debug-shadow-layer <0..3>
+  std::string debug_view;
+  int debug_shadow_layer = -1;
   bool project_given = false;
   bool validate = false;
   // --json, alongside --validate.

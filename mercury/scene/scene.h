@@ -15,9 +15,11 @@
 
 #ifndef MERCURYENGINE_SCENE_H
 #define MERCURYENGINE_SCENE_H
+#include <cctype>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "input/input_manager.h"
@@ -31,6 +33,159 @@ class RenderHooks;
 
 namespace UI {
 struct UIDrawData;
+}
+
+// Diagnostic visualization passes available in the Editor viewport, Player
+// runtime (F9 / --debug-view / MERCURY_DEBUG_VIEW), and RPC capture_viewport.
+enum class DebugViewMode : int {
+  kLit = 0,
+  kShadowsOnly = 1,
+  kShadowCascades = 2,
+  kShadowAtlas = 3,
+  kDirectOnly = 4,
+  kIndirectGi = 5,
+  kSkyVisibility = 6,
+  kAmbientOcclusion = 7,
+  kReflections = 8,
+  kNormals = 9,
+  kAlbedo = 10,
+  kRoughnessMetallic = 11,
+  kTaaDisocclusion = 12,
+  kMotionVectors = 13,
+  kCount = 14,
+};
+
+inline const char* DebugViewModeName(DebugViewMode mode) {
+  switch (mode) {
+    case DebugViewMode::kLit: return "lit";
+    case DebugViewMode::kShadowsOnly: return "shadows";
+    case DebugViewMode::kShadowCascades: return "cascades";
+    case DebugViewMode::kShadowAtlas: return "shadow_atlas";
+    case DebugViewMode::kDirectOnly: return "direct";
+    case DebugViewMode::kIndirectGi: return "gi";
+    case DebugViewMode::kSkyVisibility: return "sky_vis";
+    case DebugViewMode::kAmbientOcclusion: return "ao";
+    case DebugViewMode::kReflections: return "reflections";
+    case DebugViewMode::kNormals: return "normals";
+    case DebugViewMode::kAlbedo: return "albedo";
+    case DebugViewMode::kRoughnessMetallic: return "orm";
+    case DebugViewMode::kTaaDisocclusion: return "taa_disocclusion";
+    case DebugViewMode::kMotionVectors: return "motion_vectors";
+    case DebugViewMode::kCount: break;
+  }
+  return "lit";
+}
+
+inline const char* DebugViewModeLabel(DebugViewMode mode) {
+  switch (mode) {
+    case DebugViewMode::kLit: return "Lit";
+    case DebugViewMode::kShadowsOnly: return "Shadows Only";
+    case DebugViewMode::kShadowCascades: return "Shadow Cascades";
+    case DebugViewMode::kShadowAtlas: return "Shadow Atlas";
+    case DebugViewMode::kDirectOnly: return "Direct Light";
+    case DebugViewMode::kIndirectGi: return "Indirect GI";
+    case DebugViewMode::kSkyVisibility: return "Sky Visibility";
+    case DebugViewMode::kAmbientOcclusion: return "Ambient Occlusion";
+    case DebugViewMode::kReflections: return "Reflections";
+    case DebugViewMode::kNormals: return "World Normals";
+    case DebugViewMode::kAlbedo: return "Albedo";
+    case DebugViewMode::kRoughnessMetallic: return "Roughness / Metallic";
+    case DebugViewMode::kTaaDisocclusion: return "TAA Disocclusion";
+    case DebugViewMode::kMotionVectors: return "Motion Vectors";
+    case DebugViewMode::kCount: break;
+  }
+  return "Lit";
+}
+
+inline bool ParseDebugViewMode(std::string_view text, DebugViewMode* out) {
+  if (!out) return false;
+  std::string norm;
+  norm.reserve(text.size());
+  for (unsigned char c : text) {
+    if (c == '-' || c == ' ') {
+      norm.push_back('_');
+    } else {
+      norm.push_back(static_cast<char>(std::tolower(c)));
+    }
+  }
+  if (norm == "lit" || norm == "default" || norm == "none" || norm == "0") {
+    *out = DebugViewMode::kLit;
+    return true;
+  }
+  if (norm == "shadows" || norm == "shadows_only" || norm == "shadow") {
+    *out = DebugViewMode::kShadowsOnly;
+    return true;
+  }
+  if (norm == "cascades" || norm == "shadow_cascades" || norm == "csm") {
+    *out = DebugViewMode::kShadowCascades;
+    return true;
+  }
+  if (norm == "shadow_atlas" || norm == "shadow_map" || norm == "shadowmap" ||
+      norm == "atlas") {
+    *out = DebugViewMode::kShadowAtlas;
+    return true;
+  }
+  if (norm == "direct" || norm == "direct_only" || norm == "direct_light") {
+    *out = DebugViewMode::kDirectOnly;
+    return true;
+  }
+  if (norm == "gi" || norm == "indirect" || norm == "indirect_gi") {
+    *out = DebugViewMode::kIndirectGi;
+    return true;
+  }
+  if (norm == "sky_vis" || norm == "sky_visibility" || norm == "sky") {
+    *out = DebugViewMode::kSkyVisibility;
+    return true;
+  }
+  if (norm == "ao" || norm == "ambient_occlusion" || norm == "ssao" ||
+      norm == "gtao") {
+    *out = DebugViewMode::kAmbientOcclusion;
+    return true;
+  }
+  if (norm == "reflections" || norm == "specular" || norm == "probes" ||
+      norm == "ssr") {
+    *out = DebugViewMode::kReflections;
+    return true;
+  }
+  if (norm == "normals" || norm == "world_normals" || norm == "normal") {
+    *out = DebugViewMode::kNormals;
+    return true;
+  }
+  if (norm == "albedo" || norm == "base_color" || norm == "unlit") {
+    *out = DebugViewMode::kAlbedo;
+    return true;
+  }
+  if (norm == "orm" || norm == "roughness_metallic" || norm == "roughness") {
+    *out = DebugViewMode::kRoughnessMetallic;
+    return true;
+  }
+  if (norm == "taa" || norm == "taa_disocclusion" || norm == "disocclusion") {
+    *out = DebugViewMode::kTaaDisocclusion;
+    return true;
+  }
+  if (norm == "motion" || norm == "motion_vectors" || norm == "velocity") {
+    *out = DebugViewMode::kMotionVectors;
+    return true;
+  }
+  return false;
+}
+
+inline bool DebugViewNeedsFullPipeline(DebugViewMode mode) {
+  switch (mode) {
+    case DebugViewMode::kShadowsOnly:
+    case DebugViewMode::kShadowCascades:
+    case DebugViewMode::kShadowAtlas:
+    case DebugViewMode::kDirectOnly:
+    case DebugViewMode::kIndirectGi:
+    case DebugViewMode::kSkyVisibility:
+    case DebugViewMode::kAmbientOcclusion:
+    case DebugViewMode::kReflections:
+    case DebugViewMode::kTaaDisocclusion:
+    case DebugViewMode::kMotionVectors:
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**
@@ -51,6 +206,12 @@ class RenderHost {
   // uses zero-copy GPU surface presentation on macOS while keeping full-quality
   // RenderScenePixelsNow() and Play-mode rendering intact.
   virtual void SetEditorFastMode(bool enabled) {}
+  // Diagnostic view mode (Shadows Only, Shadow Cascades, Shadow Atlas, GI, AO,
+  // Reflections, Normals, etc.) shared by the Editor viewport, Player, and RPC.
+  virtual void SetDebugViewMode(DebugViewMode mode) {}
+  virtual DebugViewMode GetDebugViewMode() const { return DebugViewMode::kLit; }
+  virtual void SetDebugShadowLayer(int layer) {}
+  virtual int GetDebugShadowLayer() const { return 0; }
   // Returns a CFRetain'd CVPixelBufferRef for the latest zero-copy macOS scene
   // viewport frame (caller owns the retain), or nullptr when unavailable.
   virtual void* AcquireSceneSurfaceMacOS(int& width, int& height,
@@ -331,8 +492,8 @@ struct RenderSettings {
   bool auto_exposure = true;
   float auto_exposure_min_ev = -1.5f;
   float auto_exposure_max_ev = 1.0f;
-  float auto_exposure_speed_up = 1.6f;
-  float auto_exposure_speed_down = 2.8f;
+  float auto_exposure_speed_up = 1.0f;
+  float auto_exposure_speed_down = 1.8f;
   float auto_exposure_key_value = 0.155f;
   float bloom_intensity = 0.0f;
   // > 0 enables Filament's threshold, which is fixed at 1.0; the number
@@ -415,7 +576,7 @@ struct RenderSettings {
   // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
   bool vsm_high_precision = true;
-  float vsm_light_bleed_reduction = 0.45f;
+  float vsm_light_bleed_reduction = 0.28f;
   float shadow_penumbra_scale = 1.0f;
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;

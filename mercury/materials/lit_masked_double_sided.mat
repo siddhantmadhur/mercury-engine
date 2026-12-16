@@ -91,12 +91,12 @@ fragment {
         return normalize(hit - center);
     }
 
-    vec3 evalLocalReflectionProbes(vec3 worldPos, vec3 nW, vec3 f0,
+    vec3 evalLocalReflectionProbes(vec3 worldPos, vec3 camPos, vec3 nW, vec3 f0,
                                    float roughness, float ormAO,
                                    float indoorMask, float ssrActive) {
         int count = int(materialParams.probeMeta.x + 0.5);
         if (count <= 0 || indoorMask <= 0.01) return vec3(0.0);
-        vec3 V = normalize(getWorldCameraPosition() - worldPos);
+        vec3 V = normalize(camPos - worldPos);
         float NoV = max(dot(nW, V), 0.001);
         vec3 R = reflect(-V, nW);
         float maxMip = materialParams.probeMeta.y;
@@ -137,14 +137,12 @@ fragment {
         return avgRad * fresnel * (probeBlend * indoorMask * ormAO * ssrScale);
     }
 
-    vec3 evalVolumetricSunShafts(vec3 worldPos) {
+    vec3 evalVolumetricSunShafts(vec3 worldPos, vec3 camPos) {
         float intensity = materialParams.lightShaftsParams.x;
         if (intensity <= 0.0) return vec3(0.0);
         float density = materialParams.lightShaftsParams.y;
         float g = clamp(materialParams.lightShaftsParams.z, 0.0, 0.92);
         float maxDist = max(materialParams.lightShaftsColor.a, 1.0);
-
-        vec3 camPos = getWorldCameraPosition();
         vec3 delta = worldPos - camPos;
         float dist = length(delta);
         if (dist < 0.75) return vec3(0.0);
@@ -202,9 +200,18 @@ fragment {
             materialParams.emissive.rgb *
                 texture(materialParams_emissiveMap, uv).rgb,
             materialParams.emissive.a);
-        vec3 worldPos = getWorldPosition();
-        vec3 nW = normalize(getWorldNormalVector());
+        vec3 origBase = material.baseColor.rgb;
+        float origRough = material.roughness;
+        float origMetal = material.metallic;
+        highp mat4 userFromWorld = getUserWorldFromWorldMatrix();
+        highp vec3 worldPos = getUserWorldPosition();
+        highp vec3 camPos = (userFromWorld * vec4(getWorldCameraPosition(), 1.0)).xyz;
+        vec3 nW = normalize(mat3(userFromWorld) * getWorldNormalVector());
         float skyVis = 1.0;
+        float rawSkyVis = 1.0;
+        float creviceAO = 1.0;
+        vec3 giColor = vec3(0.0);
+        vec3 probeColor = vec3(0.0);
         if (materialParams.giIntensity > 0.0 || materialParams.giSkyOcclusion > 0.0) {
             vec3 giPos = worldPos + nW * 0.22;
             vec3 uvw = clamp((giPos - materialParams.giBoundsMin) * materialParams.giBoundsInvSize,
@@ -216,9 +223,9 @@ fragment {
             vec4 shB = textureLod(materialParams_giGrid, vec3(uvw.xy, (zc + 2.0) * 0.25), 0.0);
             vec4 meta = textureLod(materialParams_giGrid, vec3(uvw.xy, (zc + 3.0) * 0.25), 0.0);
 
-            float rawSkyVis = clamp(meta.r, 0.015, 1.0);
+            rawSkyVis = clamp(meta.r, 0.015, 1.0);
             skyVis = mix(1.0, rawSkyVis, materialParams.giSkyOcclusion);
-            float creviceAO = mix(1.0, clamp(meta.b, 0.22, 1.0), 0.72);
+            creviceAO = mix(1.0, clamp(meta.b, 0.22, 1.0), 0.72);
 
             // Guard direct sunlit patches indoors against Filament's
             // computeMicroShadowing() darkening when skyVis is very low.
@@ -234,19 +241,70 @@ fragment {
 
             vec3 giIrr = vec3(evalL1SH(shR, nW), evalL1SH(shG, nW), evalL1SH(shB, nW));
             vec3 diffuseAlbedo = material.baseColor.rgb * (1.0 - material.metallic);
-            material.emissive.rgb += (diffuseAlbedo / 3.14159265) *
-                                     max(giIrr, vec3(0.0)) *
-                                     (materialParams.giIntensity * ormAO * creviceAO);
+            giColor = (diffuseAlbedo / 3.14159265) *
+                      max(giIrr, vec3(0.0)) *
+                      (materialParams.giIntensity * ormAO * creviceAO);
+            material.emissive.rgb += giColor;
         }
         if (materialParams.probeMeta.x > 0.5) {
             float indoorMask = clamp((1.0 - skyVis) * 1.15, 0.0, 1.0);
             vec3 f0 = mix(vec3(0.04), material.baseColor.rgb, material.metallic);
-            material.emissive.rgb += evalLocalReflectionProbes(
-                worldPos, nW, f0, clamp(material.roughness, 0.05, 1.0),
+            probeColor = evalLocalReflectionProbes(
+                worldPos, camPos, nW, f0, clamp(material.roughness, 0.05, 1.0),
                 ormAO, indoorMask, materialParams.lightShaftsParams.w);
+            material.emissive.rgb += probeColor;
         }
         if (materialParams.lightShaftsParams.x > 0.0) {
-            material.emissive.rgb += evalVolumetricSunShafts(worldPos);
+            material.emissive.rgb += evalVolumetricSunShafts(worldPos, camPos);
+        }
+        int debugMode = int(materialParams.probeMeta.z + 0.5);
+        if (debugMode != 0) {
+            if (debugMode == 1) {
+                material.baseColor.rgb = vec3(0.85);
+                material.metallic = 0.0;
+                material.roughness = 0.92;
+                material.ambientOcclusion = 1.0;
+                material.emissive = vec4(0.0, 0.0, 0.0, 1.0);
+            } else if (debugMode == 4) {
+                material.ambientOcclusion = ormAO;
+                material.emissive = vec4(0.0, 0.0, 0.0, 1.0);
+            } else if (debugMode == 5) {
+                material.baseColor.rgb = vec3(0.0);
+                material.metallic = 0.0;
+                material.roughness = 1.0;
+                material.emissive = vec4(giColor, 1.0);
+            } else if (debugMode == 6) {
+                material.baseColor.rgb = vec3(0.0);
+                material.metallic = 0.0;
+                material.roughness = 1.0;
+                material.emissive = vec4(vec3(rawSkyVis), 0.0);
+            } else if (debugMode == 7) {
+                material.baseColor.rgb = vec3(0.95);
+                material.metallic = 0.0;
+                material.roughness = 1.0;
+                material.ambientOcclusion = clamp(ormAO * creviceAO, 0.02, 1.0);
+                material.emissive = vec4(0.0, 0.0, 0.0, 1.0);
+            } else if (debugMode == 8) {
+                vec3 f0 = mix(vec3(0.04), origBase, origMetal);
+                material.baseColor.rgb = f0;
+                material.metallic = 1.0;
+                material.emissive = vec4(probeColor, 1.0);
+            } else if (debugMode == 9) {
+                material.baseColor.rgb = vec3(0.0);
+                material.metallic = 0.0;
+                material.roughness = 1.0;
+                material.emissive = vec4(nW * 0.5 + 0.5, 0.0);
+            } else if (debugMode == 10) {
+                material.baseColor.rgb = vec3(0.0);
+                material.metallic = 0.0;
+                material.roughness = 1.0;
+                material.emissive = vec4(origBase, 0.0);
+            } else if (debugMode == 11) {
+                material.baseColor.rgb = vec3(0.0);
+                material.metallic = 0.0;
+                material.roughness = 1.0;
+                material.emissive = vec4(origRough, origMetal, ormAO, 0.0);
+            }
         }
     }
 }

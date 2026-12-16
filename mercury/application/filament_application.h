@@ -53,6 +53,10 @@ class FilamentApplication : public Application {
   // RenderHost (the editor's offscreen viewports).
   void EnableSceneTexture(bool enabled) override;
   void SetEditorFastMode(bool enabled) override;
+  void SetDebugViewMode(DebugViewMode mode) override;
+  DebugViewMode GetDebugViewMode() const override { return debug_view_mode_; }
+  void SetDebugShadowLayer(int layer) override;
+  int GetDebugShadowLayer() const override { return debug_shadow_layer_; }
   void* AcquireSceneSurfaceMacOS(int& width, int& height,
                                  uint64_t* frame_id) override;
   bool LastRenderSkipped() const override { return last_render_skipped_; }
@@ -148,6 +152,8 @@ class FilamentApplication : public Application {
     uint64_t frame_id = 0;
     bool readback_pending = false;
     uint64_t pending_frame_id = 0;
+    float pending_ev = 0.0f;
+    float captured_ev = 0.0f;
   };
 
   // (Re)creates the offscreen target at `width` x `height` when it changed.
@@ -166,13 +172,18 @@ class FilamentApplication : public Application {
   // pre-bloom eye-adaptation EV offset.
   void SetupCamera(filament::Camera* camera, const RenderCamera& render,
                    float adaptation_ev = 0.0f);
-  // Schedules a lightweight non-blocking centered luminance readback on
+  // Schedules a tiny full-FOV 64x36 offscreen luminance metering pass on
   // windowed views (or ingests existing offscreen pixels) for auto-exposure.
   void UpdateAutoExposureFromOffscreen(const Offscreen& target,
                                        const RenderSettings& settings);
-  void ScheduleWindowAutoExposureReadback(uint32_t width, uint32_t height,
-                                          float captured_ev);
+  void RenderAutoExposureMeteringPass(const RenderCamera& main,
+                                      const RenderSettings& settings,
+                                      float captured_ev);
   void RebuildColorGradingIfNeeded(const RenderSettings& settings);
+  void ApplyDebugRegistry();
+  bool EffectiveEditorFastMode() const {
+    return editor_fast_mode_ && !DebugViewNeedsFullPipeline(debug_view_mode_);
+  }
   // Applies RenderSettings (tonemap, exposure, bloom, vignette, GTAO, FXAA or
   // TAA). `main_view` is true only for the main scene views, which honour TAA
   // and the FSR 1 upscaling options; every other view renders at native
@@ -188,7 +199,7 @@ class FilamentApplication : public Application {
   // The cameras this frame, like the Vulkan backend's FrameCameras.
   std::vector<RenderCamera> FrameCameras(float width, float height);
   // Reads `target`'s pixels into its CPU buffer (top-down RGBA).
-  void ReadOffscreen(Offscreen& target);
+  void ReadOffscreen(Offscreen& target, float captured_ev = 0.0f);
   void ReadCaptureSettings();
   void WriteCapture(const std::vector<uint8_t>& pixels, uint32_t width,
                     uint32_t height);
@@ -268,18 +279,7 @@ class FilamentApplication : public Application {
   uint64_t last_ae_offscreen_frame_ = 0;
   std::chrono::steady_clock::time_point last_ae_time_{};
   bool has_ae_time_ = false;
-  struct WindowExposureProbe {
-    mutable std::mutex mutex;
-    std::vector<uint8_t> staging;
-    std::vector<uint8_t> pixels;
-    uint32_t width = 0;
-    uint32_t height = 0;
-    float captured_ev = 0.0f;
-    float pending_ev = 0.0f;
-    bool pending = false;
-    bool ready = false;
-  };
-  WindowExposureProbe window_ae_probe_;
+  Offscreen ae_target_;  // 64x36 full-FOV offscreen metering pass for windowed play
 
   // MERCURY_CAPTURE=<file.png> saves a frame of the window.
   std::string capture_path_;
@@ -292,6 +292,12 @@ class FilamentApplication : public Application {
   // MERCURY_RECORD=<file.mp4> / `record` input-script command.
   VideoRecorder video_recorder_;
   bool record_quit_ = false;
+
+  // Diagnostic view mode (Shadows Only, Shadow Cascades, Shadow Atlas, etc.).
+  DebugViewMode debug_view_mode_ = DebugViewMode::kLit;
+  int debug_shadow_layer_ = 0;
+  bool debug_f9_was_down_ = false;
+  bool debug_f8_was_down_ = false;
 };
 
 }  // namespace Mercury

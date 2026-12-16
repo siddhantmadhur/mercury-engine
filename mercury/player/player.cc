@@ -39,7 +39,8 @@ void PrintUsage(const char* program) {
       "usage: {} [project.mproj] [--map res://maps/name.mmap] "
       "[--user-dir dir] [--dump-schema file] "
       "[--dump-engine-schema [file|-]] [--validate [--json]] "
-      "[--inspect-asset res://asset] [--headless] [--frames N] "
+      "[--inspect-asset res://asset] [--debug-view mode] "
+      "[--debug-shadow-layer N] [--headless] [--frames N] "
       "[--metal-hud] [--no-crash-reporting]",
       program);
 }
@@ -156,6 +157,31 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown) {
               "--frames needs a frame count (got " + std::string(text) + ")";
         } else {
           args.frames = frames;
+        }
+      }
+    } else if (arg == "--debug-view") {
+      if (auto value = next()) {
+        args.debug_view = value;
+      } else {
+        args.option_error =
+            "--debug-view needs a mode name (e.g. shadows, cascades, gi, ao)";
+      }
+    } else if (arg == "--debug-shadow-layer") {
+      const char* value = next();
+      if (value == nullptr) {
+        args.option_error = "--debug-shadow-layer needs a layer index (0..63)";
+      } else {
+        const std::string_view text = value;
+        int layer = 0;
+        const auto [end, ec] =
+            std::from_chars(text.data(), text.data() + text.size(), layer);
+        if (ec != std::errc{} || end != text.data() + text.size() ||
+            layer < 0 || layer > 63) {
+          args.option_error =
+              "--debug-shadow-layer needs a layer index 0..63 (got " +
+              std::string(text) + ")";
+        } else {
+          args.debug_shadow_layer = layer;
         }
       }
     } else if (arg == "--validate") {
@@ -390,6 +416,19 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   // Offscreen rendering: no window or swapchain, frames still render (RPC
   // clients and tests read screenshots back through the editor's hosted API).
   if (headless) application->EnableHeadlessMode(true);
+  if (!parsed.debug_view.empty()) {
+    DebugViewMode dbg_mode = DebugViewMode::kLit;
+    if (ParseDebugViewMode(parsed.debug_view, &dbg_mode)) {
+      application->SetDebugViewMode(dbg_mode);
+      PDebug::info("Debug view mode: {} ({})", DebugViewModeLabel(dbg_mode),
+                   DebugViewModeName(dbg_mode));
+    } else {
+      PDebug::warn("Unknown --debug-view '{}'", parsed.debug_view);
+    }
+  }
+  if (parsed.debug_shadow_layer >= 0) {
+    application->SetDebugShadowLayer(parsed.debug_shadow_layer);
+  }
   auto scene = std::make_unique<MapScene>(project, MapScene::Mode::kPlay);
 
   Map map;

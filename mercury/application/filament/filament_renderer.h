@@ -62,6 +62,14 @@ class FilamentRenderer {
   // Enables editor fast viewport mode (disables heavy shadow cascades,
   // point/area light shadows, contact shadows, and automatic probe recaptures).
   void SetEditorFastMode(bool enabled) { editor_fast_mode_ = enabled; }
+  // Diagnostic view mode (Shadows Only, Shadow Cascades, GI, AO, etc.).
+  void SetDebugViewMode(DebugViewMode mode) {
+    if (debug_view_mode_ != mode) {
+      debug_view_mode_ = mode;
+      debug_view_dirty_ = true;
+    }
+  }
+  DebugViewMode GetDebugViewMode() const { return debug_view_mode_; }
   // Updates the active camera world position for distance-prioritized point
   // light shadows and billboard flames.
   void SetCameraPosition(const glm::vec3& pos) { camera_position_ = pos; }
@@ -250,6 +258,10 @@ class FilamentRenderer {
   glm::vec3 procedural_sky_sun_color_ = glm::vec3(0.0f);
   float env_intensity_ = 0.0f;
   float skybox_rotation_ = 0.0f;
+  DebugViewMode debug_view_mode_ = DebugViewMode::kLit;
+  bool debug_view_dirty_ = false;
+  bool debug_direct_suppressed_ = false;
+  filament::IndirectLight* debug_ao_ibl_ = nullptr;
   std::vector<std::pair<uint64_t, filament::IndirectLight*>>
       garbage_indirect_lights_;
   std::vector<std::pair<uint64_t, filament::Skybox*>> garbage_skyboxes_;

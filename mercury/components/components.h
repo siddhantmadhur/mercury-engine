@@ -1129,8 +1129,8 @@ struct PostProcessProfile {
   bool auto_exposure = true;
   float auto_exposure_min_ev = -1.5f;
   float auto_exposure_max_ev = 1.0f;
-  float auto_exposure_speed_up = 1.6f;
-  float auto_exposure_speed_down = 2.8f;
+  float auto_exposure_speed_up = 1.0f;
+  float auto_exposure_speed_down = 1.8f;
   float auto_exposure_key_value = 0.155f;
   float bloom_intensity = 0.0f;
   float bloom_threshold = 1.0f;
@@ -1189,7 +1189,7 @@ struct PostProcessProfile {
   // Filament's PCSS/EVSM soft shadows and shadow budget controls.
   bool soft_shadows = true;
   bool vsm_high_precision = true;
-  float vsm_light_bleed_reduction = 0.45f;
+  float vsm_light_bleed_reduction = 0.28f;
   float shadow_penumbra_scale = 1.0f;
   float shadow_penumbra_ratio_scale = 1.15f;
   float shadow_max_penumbra_ratio = 6.0f;

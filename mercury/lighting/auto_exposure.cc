@@ -120,8 +120,18 @@ void AutoExposureController::MeasureRgba8(const uint8_t* rgba, uint32_t width,
 
   const float min_ev = std::min(params.min_ev, params.max_ev);
   const float max_ev = std::max(params.min_ev, params.max_ev);
-  target_ev_ = std::clamp(desired_ev, min_ev, max_ev);
-  has_measurement_ = true;
+  const float clamped_desired = std::clamp(desired_ev, min_ev, max_ev);
+  if (!has_measurement_) {
+    target_ev_ = clamped_desired;
+    has_measurement_ = true;
+  } else {
+    const float delta = clamped_desired - target_ev_;
+    if (std::abs(delta) > std::max(params.deadband_ev, 0.0f)) {
+      // Smooth measurement updates so transient camera pans or specular
+      // flashes never jerk the adaptation target.
+      target_ev_ = std::clamp(target_ev_ + delta * 0.45f, min_ev, max_ev);
+    }
+  }
 }
 
 float AutoExposureController::Step(float dt, const AutoExposureParams& params) {

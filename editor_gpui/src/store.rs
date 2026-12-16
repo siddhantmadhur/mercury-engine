@@ -978,6 +978,38 @@ impl EditorStore {
         self.sync_fast(cx);
     }
 
+    pub fn debug_view_mode(&self) -> i32 {
+        self.engine.viewport_get_debug_view()
+    }
+
+    pub fn set_debug_view_mode(&mut self, mode: i32, cx: &mut Context<Self>) {
+        self.render_active = true;
+        self.engine.viewport_set_debug_view(mode);
+        self.sync_fast(cx);
+    }
+
+    pub fn cycle_debug_view_mode(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        const MODE_COUNT: i32 = 14;
+        let cur = self.engine.viewport_get_debug_view();
+        let next = if reverse {
+            (cur + MODE_COUNT - 1) % MODE_COUNT
+        } else {
+            (cur + 1) % MODE_COUNT
+        };
+        self.set_debug_view_mode(next, cx);
+    }
+
+    pub fn debug_shadow_layer(&self) -> i32 {
+        self.engine.viewport_get_debug_shadow_layer()
+    }
+
+    pub fn cycle_debug_shadow_layer(&mut self, cx: &mut Context<Self>) {
+        self.render_active = true;
+        let next = (self.engine.viewport_get_debug_shadow_layer() + 1) % 4;
+        self.engine.viewport_set_debug_shadow_layer(next);
+        self.sync_fast(cx);
+    }
+
     pub fn select_uid(&mut self, uid: u64, cx: &mut Context<Self>) {
         self.render_active = true;
         self.engine.select_uid(uid);

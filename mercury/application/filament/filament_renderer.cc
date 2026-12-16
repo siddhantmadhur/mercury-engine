@@ -381,8 +381,18 @@ void FilamentRenderer::SetFallbackSkybox(filament::Skybox* skybox) {
 
 void FilamentRenderer::SetSkyboxForClear(bool show_panorama) {
   if (!scene_) return;
-  scene_->setSkybox(show_panorama && panorama_sky_ ? panorama_sky_
-                                                   : fallback_sky_);
+  const bool suppress_sky =
+      debug_view_mode_ == DebugViewMode::kShadowsOnly ||
+      debug_view_mode_ == DebugViewMode::kDirectOnly ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kAmbientOcclusion ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+  scene_->setSkybox(!suppress_sky && show_panorama && panorama_sky_
+                        ? panorama_sky_
+                        : fallback_sky_);
 }
 
 void FilamentRenderer::SetRenderTextures(
@@ -465,6 +475,11 @@ void FilamentRenderer::Shutdown(filament::Engine* engine) {
   ClearReflectionProbes();
   DestroyOctBlitResources(engine);
   DestroyLights(engine);
+  if (debug_ao_ibl_) {
+    if (scene_) scene_->setIndirectLight(nullptr);
+    engine->destroy(debug_ao_ibl_);
+    debug_ao_ibl_ = nullptr;
+  }
   RetireProbeLight();
   DestroyProbeTargets(engine);
   SweepGarbage(engine, true);
@@ -1796,6 +1811,10 @@ void FilamentRenderer::SyncScene(GameScene& game) {
     MERCURY_PROFILE_SCOPE_CAT("sync_flames", "render");
     SyncFlames(engine, game);
   }
+  if (debug_view_dirty_) {
+    RefreshAllGIMaterials();
+    debug_view_dirty_ = false;
+  }
 }
 
 void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
@@ -1806,7 +1825,17 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
           ? glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f))
           : glm::normalize(lighting.direction);
   const glm::vec3 color = glm::max(lighting.color, glm::vec3(0.0f));
-  const float shadow_distance = std::max(lighting.shadow_distance, 1.0f);
+  const float raw_shadow_distance = std::max(lighting.shadow_distance, 1.0f);
+  float shadow_distance = raw_shadow_distance;
+  if (gi_active_) {
+    const glm::vec3 gi_extent =
+        glm::vec3(1.0f) / glm::max(gi_bounds_inv_size_, glm::vec3(1e-4f));
+    const float scene_diag = glm::length(gi_extent);
+    if (scene_diag > 1.0f) {
+      shadow_distance = std::max(raw_shadow_distance,
+                                 std::min(scene_diag * 1.15f, 160.0f));
+    }
+  }
   const RenderSettings& render_settings = game.GetRenderSettings();
   const bool soft_shadows = !editor_fast_mode_ && render_settings.soft_shadows;
 #if defined(__EMSCRIPTEN__)
@@ -1840,11 +1869,11 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     shadow.shadowCascades = editor_fast_mode_ ? 1 : 4;
     if (shadow.shadowCascades > 1) {
       filament::LightManager::ShadowCascades::computePracticalSplits(
-          shadow.cascadeSplitPositions, shadow.shadowCascades, 0.1f,
-          shadow_distance, 0.75f);
+          shadow.cascadeSplitPositions, shadow.shadowCascades, 0.5f,
+          shadow_distance, 0.62f);
     }
     shadow.shadowFar = shadow_distance;
-    shadow.shadowNearHint = 0.5f;
+    shadow.shadowNearHint = 1.0f;
     shadow.shadowFarHint = shadow_distance;
     shadow.constantBias = std::clamp(lighting.shadow_bias, 0.0f, 0.05f);
     shadow.normalBias =
@@ -2162,6 +2191,75 @@ void FilamentRenderer::SyncLights(filament::Engine* engine, GameScene& game) {
     } else {
       ambient_->setRotation(filament::math::mat3f{});
     }
+  }
+
+  // Diagnostic view mode lighting isolation (restored automatically in kLit).
+  const bool suppress_ibl =
+      debug_view_mode_ == DebugViewMode::kShadowsOnly ||
+      debug_view_mode_ == DebugViewMode::kDirectOnly ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+  const bool ao_white_ibl = debug_view_mode_ == DebugViewMode::kAmbientOcclusion;
+  const bool suppress_direct =
+      ao_white_ibl || debug_view_mode_ == DebugViewMode::kReflections ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+
+  if (ao_white_ibl) {
+    if (!debug_ao_ibl_) {
+      const filament::math::float3 white_sh[4] = {
+          {1.0f, 1.0f, 1.0f},
+          {0.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 0.0f},
+      };
+      debug_ao_ibl_ = filament::IndirectLight::Builder()
+                          .irradiance(2, white_sh)
+                          .intensity(9500.0f)
+                          .build(*engine);
+    }
+    scene_->setIndirectLight(debug_ao_ibl_);
+  } else if (suppress_ibl) {
+    scene_->setIndirectLight(nullptr);
+  } else {
+    scene_->setIndirectLight(probe_light_ ? probe_light_ : ambient_);
+  }
+
+  if (suppress_direct != debug_direct_suppressed_ || suppress_direct) {
+    auto& lm = engine->getLightManager();
+    if (sun_.getId()) {
+      auto inst = lm.getInstance(sun_);
+      if (inst) {
+        const float intensity = std::max({color.r, color.g, color.b, 1e-6f});
+        lm.setIntensity(
+            inst, suppress_direct ? 0.0f : intensity * kSunLuxPerIntensity);
+      }
+    }
+    for (size_t i = 0; i < points_.size(); i++) {
+      auto inst = lm.getInstance(points_[i]);
+      if (!inst || i >= point_values_.size()) continue;
+      const glm::vec3 pc = glm::max(point_values_[i].color, glm::vec3(0.0f));
+      const float pi = std::max({pc.r, pc.g, pc.b, 1e-6f});
+      lm.setIntensity(inst,
+                      suppress_direct ? 0.0f : pi * kPointLumensPerIntensity);
+    }
+    if (suppress_direct) {
+      for (const utils::Entity e : areas_) {
+        if (!e.getId()) continue;
+        auto inst = lm.getInstance(e);
+        if (inst) lm.setIntensity(inst, 0.0f);
+      }
+    } else if (debug_direct_suppressed_) {
+      // Force area lights to restore their authored intensities next sync.
+      area_values_.clear();
+    }
+    debug_direct_suppressed_ = suppress_direct;
   }
 }
 
@@ -2487,7 +2585,8 @@ void FilamentRenderer::ApplyGIParameters(
       "probeMeta",
       filament::math::float4{
           static_cast<float>(probe_count),
-          static_cast<float>(kOctProbeMipLevels - 1), 0.0f, 0.0f});
+          static_cast<float>(kOctProbeMipLevels - 1),
+          static_cast<float>(static_cast<int>(debug_view_mode_)), 0.0f});
   filament::math::float4 bmin[kMaxLocalReflectionProbes] = {};
   filament::math::float4 bmax[kMaxLocalReflectionProbes] = {};
   filament::math::float4 ppos[kMaxLocalReflectionProbes] = {};

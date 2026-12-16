@@ -1209,4 +1209,26 @@ TEST(FilamentSmokeTest, LightingOverhaulPipelineRendersProbesFlamesAndGI) {
     max_l = std::max(max_l, l);
   }
   EXPECT_GT(int(max_l) - int(min_l), 20);
+
+  // Exercise diagnostic view passes (Shadows Only, Cascades, Indirect GI,
+  // World Normals) and confirm each renders cleanly without errors and
+  // restores kLit.
+  const DebugViewMode modes[] = {
+      DebugViewMode::kShadowsOnly, DebugViewMode::kShadowCascades,
+      DebugViewMode::kIndirectGi, DebugViewMode::kNormals,
+      DebugViewMode::kLit,
+  };
+  std::vector<uint8_t> shadows_px, normals_px;
+  for (DebugViewMode mode : modes) {
+    app.SetDebugViewMode(mode);
+    EXPECT_EQ(app.GetDebugViewMode(), mode);
+    app.StepFrame();
+    std::vector<uint8_t> dbg_rgba;
+    ASSERT_TRUE(app.RenderScenePixelsNow(&dbg_rgba, &w, &h, &why))
+        << DebugViewModeName(mode) << ": " << why;
+    ASSERT_EQ(dbg_rgba.size(), size_t(kWidth) * kHeight * 4);
+    if (mode == DebugViewMode::kShadowsOnly) shadows_px = dbg_rgba;
+    if (mode == DebugViewMode::kNormals) normals_px = dbg_rgba;
+  }
+  EXPECT_NE(shadows_px, normals_px);
 }

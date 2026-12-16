@@ -7,6 +7,7 @@
 #include <backend/CallbackHandler.h>
 #include <backend/PixelBufferDescriptor.h>
 #include <filament/Color.h>
+#include <filament/DebugRegistry.h>
 #include <filament/Options.h>
 #include <filament/ToneMapper.h>
 #include <filament/Viewport.h>
@@ -102,6 +103,7 @@ FilamentApplication::~FilamentApplication() {
     DestroyOffscreen(ui_preview_target_);
     DestroyOffscreen(capture_target_);
     DestroyOffscreen(record_target_);
+    DestroyOffscreen(ae_target_);
     if (scene_view_) scene_view_->setColorGrading(nullptr);
     if (color_grading_) {
       engine_->destroy(color_grading_);
@@ -342,6 +344,7 @@ void FilamentApplication::UpdateAutoExposureFromOffscreen(
   std::vector<uint8_t> copy;
   uint32_t w = 0, h = 0;
   uint64_t fid = 0;
+  float captured_ev = 0.0f;
   {
     std::lock_guard<std::mutex> lock(target.mutex);
     if (!target.has_pixels || target.frame_id == last_ae_offscreen_frame_ ||
@@ -352,6 +355,7 @@ void FilamentApplication::UpdateAutoExposureFromOffscreen(
     w = target.width;
     h = target.height;
     fid = target.frame_id;
+    captured_ev = target.captured_ev;
   }
   last_ae_offscreen_frame_ = fid;
   AutoExposureParams params;
@@ -361,60 +365,65 @@ void FilamentApplication::UpdateAutoExposureFromOffscreen(
   params.speed_up = settings.auto_exposure_speed_up;
   params.speed_down = settings.auto_exposure_speed_down;
   params.key_value = settings.auto_exposure_key_value;
-  auto_exposure_.MeasureRgba8(copy.data(), w, h, adapted_ev_, params);
+  auto_exposure_.MeasureRgba8(copy.data(), w, h, captured_ev, params);
 }
 
-void FilamentApplication::ScheduleWindowAutoExposureReadback(
-    uint32_t width, uint32_t height, float captured_ev) {
+void FilamentApplication::RenderAutoExposureMeteringPass(
+    const RenderCamera& main, const RenderSettings& settings,
+    float captured_ev) {
 #if defined(__EMSCRIPTEN__)
-  (void)width;
-  (void)height;
+  (void)main;
+  (void)settings;
   (void)captured_ev;
   return;
 #else
-  if (!renderer_ || width < 64 || height < 64) return;
-  // Throttle to every 6 frames with a tiny centered 64x64 patch (16 KB) so
-  // GPU->CPU transfer stays completely non-blocking and negligible.
-  if (frame_counter_ % 6 != 0) return;
-  constexpr uint32_t kProbeDim = 64;
-  const uint32_t pw = std::min(width, kProbeDim);
-  const uint32_t ph = std::min(height, kProbeDim);
-  const uint32_t px = (width - pw) / 2;
-  const uint32_t py = (height - ph) / 2;
-  const size_t bytes = size_t(pw) * ph * 4;
-  uint8_t* dst = nullptr;
+  if (!renderer_ || !engine_) return;
+  // Throttle to every 8 frames and skip if an async readback is still pending.
+  if (frame_counter_ % 8 != 0) return;
   {
-    std::lock_guard<std::mutex> lock(window_ae_probe_.mutex);
-    if (window_ae_probe_.pending) return;
-    if (window_ae_probe_.staging.size() != bytes) {
-      window_ae_probe_.staging.resize(bytes);
-    }
-    if (window_ae_probe_.pixels.size() != bytes) {
-      window_ae_probe_.pixels.resize(bytes);
-    }
-    window_ae_probe_.width = pw;
-    window_ae_probe_.height = ph;
-    window_ae_probe_.pending_ev = captured_ev;
-    window_ae_probe_.pending = true;
-    dst = window_ae_probe_.staging.data();
+    std::lock_guard<std::mutex> lock(ae_target_.mutex);
+    if (ae_target_.readback_pending) return;
   }
-  renderer_->readPixels(
-      px, py, pw, ph,
-      filament::backend::PixelBufferDescriptor(
-          dst, bytes, filament::backend::PixelDataFormat::RGBA,
-          filament::backend::PixelDataType::UBYTE, 1, 0, 0, 0,
-          [](void* buffer, size_t size, void* user) {
-            auto* probe = static_cast<WindowExposureProbe*>(user);
-            std::lock_guard<std::mutex> lock(probe->mutex);
-            if (probe->staging.data() == buffer &&
-                probe->staging.size() == size) {
-              probe->pixels.swap(probe->staging);
-              probe->captured_ev = probe->pending_ev;
-              probe->ready = true;
-            }
-            probe->pending = false;
-          },
-          &window_ae_probe_));
+  constexpr uint32_t kMeterW = 64;
+  constexpr uint32_t kMeterH = 36;
+  EnsureOffscreen(ae_target_, kMeterW, kMeterH, scene_renderer_.scene(), false);
+  if (!ae_target_.target || !ae_target_.view || !ae_target_.camera) return;
+
+  // Full-FOV low-res luminance pass: matches camera projection, shadows, and
+  // tonemapping without TAA/SSAO/SSR/Bloom/UI or swapchain readPixels hazards.
+  SetupCamera(ae_target_.camera, main, captured_ev);
+  ae_target_.view->setShadowingEnabled(true);
+  ae_target_.view->setAntiAliasing(filament::View::AntiAliasing::NONE);
+  ae_target_.view->setDithering(filament::View::Dithering::NONE);
+  filament::TemporalAntiAliasingOptions taa_off;
+  taa_off.enabled = false;
+  ae_target_.view->setTemporalAntiAliasingOptions(taa_off);
+  filament::MotionVectorsOptions mv_off;
+  mv_off.enabled = false;
+  ae_target_.view->setMotionVectorsOptions(mv_off);
+  filament::AmbientOcclusionOptions ao_off;
+  ao_off.enabled = false;
+  ae_target_.view->setAmbientOcclusionOptions(ao_off);
+  filament::ScreenSpaceReflectionsOptions ssr_off;
+  ssr_off.enabled = false;
+  ae_target_.view->setScreenSpaceReflectionsOptions(ssr_off);
+  filament::BloomOptions bloom_off;
+  bloom_off.enabled = false;
+  ae_target_.view->setBloomOptions(bloom_off);
+  filament::VignetteOptions vig_off;
+  vig_off.enabled = false;
+  ae_target_.view->setVignetteOptions(vig_off);
+  ae_target_.view->setShadowType(settings.soft_shadows
+                                     ? filament::ShadowType::PCSS
+                                     : filament::ShadowType::PCF);
+  RebuildColorGradingIfNeeded(settings);
+  ae_target_.view->setColorGrading(color_grading_);
+  ae_target_.view->setViewport(filament::Viewport(0, 0, kMeterW, kMeterH));
+  ae_target_.view->setVisibleLayers(0xff, main.culling_mask & 0xff);
+  scene_renderer_.SetSkyboxForClear(main.clear ==
+                                    static_cast<int>(CameraClear::kSkybox));
+  renderer_->render(ae_target_.view);
+  ReadOffscreen(ae_target_, captured_ev);
 #endif
 }
 
@@ -604,8 +613,22 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   view->setAmbientOcclusionOptions(ao);
 
   // Atmospheric height fog (supported on Metal, Vulkan, and WebGL2).
+  const bool isolated_debug =
+      debug_view_mode_ == DebugViewMode::kShadowsOnly ||
+      debug_view_mode_ == DebugViewMode::kDirectOnly ||
+      debug_view_mode_ == DebugViewMode::kIndirectGi ||
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kAmbientOcclusion ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
+  const bool unlit_debug =
+      debug_view_mode_ == DebugViewMode::kSkyVisibility ||
+      debug_view_mode_ == DebugViewMode::kNormals ||
+      debug_view_mode_ == DebugViewMode::kAlbedo ||
+      debug_view_mode_ == DebugViewMode::kRoughnessMetallic;
   filament::FogOptions fog;
-  fog.enabled = settings.fog_enabled;
+  fog.enabled = settings.fog_enabled && !isolated_debug;
   if (fog.enabled) {
     fog.distance = std::max(0.0f, settings.fog_distance);
     fog.density = std::max(0.0f, settings.fog_density);
@@ -624,7 +647,8 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   }
   view->setFogOptions(fog);
 
-  const bool pp_active = settings.post_processing && camera.post_processing;
+  const bool pp_active =
+      settings.post_processing && camera.post_processing && !unlit_debug;
   view->setShadowType(settings.soft_shadows ? filament::ShadowType::PCSS
                                             : filament::ShadowType::PCF);
   filament::VsmShadowOptions vsm;
@@ -678,7 +702,7 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   view->setColorGrading(color_grading_);
 
   filament::BloomOptions bloom;
-  bloom.enabled = settings.bloom_intensity > 0.0f;
+  bloom.enabled = settings.bloom_intensity > 0.0f && !isolated_debug;
   bloom.strength = std::clamp(settings.bloom_intensity, 0.0f, 1.0f);
   // BloomOptions::threshold is a flag, not a cutoff: Filament always
   // subtracts 1.0 from the HDR color. A positive authored threshold only
@@ -699,7 +723,7 @@ void FilamentApplication::ApplyPostProcess(filament::View* view,
   view->setBloomOptions(bloom);
 
   filament::VignetteOptions vignette;
-  vignette.enabled = settings.vignette_intensity > 0.0f;
+  vignette.enabled = settings.vignette_intensity > 0.0f && !isolated_debug;
   vignette.midPoint =
       std::clamp(1.0f - settings.vignette_intensity * 0.6f, 0.0f, 1.0f);
   vignette.feather = std::clamp(settings.vignette_smoothness, 0.05f, 1.0f);
@@ -931,7 +955,7 @@ void FilamentApplication::DestroyOffscreen(Offscreen& target) {
   }
 }
 
-void FilamentApplication::ReadOffscreen(Offscreen& target) {
+void FilamentApplication::ReadOffscreen(Offscreen& target, float captured_ev) {
   if (!target.target) return;
   const size_t bytes = size_t{target.width} * target.height * 4;
   uint8_t* dst_buf = nullptr;
@@ -944,6 +968,7 @@ void FilamentApplication::ReadOffscreen(Offscreen& target) {
     }
     target.readback_pending = true;
     target.pending_frame_id = frame_counter_;
+    target.pending_ev = captured_ev;
     dst_buf = target.staging_pixels.data();
   }
   renderer_->readPixels(
@@ -959,6 +984,7 @@ void FilamentApplication::ReadOffscreen(Offscreen& target) {
               target->pixels.swap(target->staging_pixels);
               target->has_pixels = true;
               target->frame_id = target->pending_frame_id;
+              target->captured_ev = target->pending_ev;
             }
             target->readback_pending = false;
           },
@@ -1080,6 +1106,38 @@ void FilamentApplication::Render() {
   }
   frame_counter_++;
 
+  // Standalone Player runtime debug view cycling: F9 cycles passes, Shift+F9
+  // resets to Lit, F8 cycles shadow atlas layer (0..3) in Shadow Atlas mode.
+#if !defined(__EMSCRIPTEN__)
+  if (!IsHeadless() && !scene_texture_enabled_ && GetWindow()) {
+    const bool f9 = glfwGetKey(GetWindow(), GLFW_KEY_F9) == GLFW_PRESS;
+    if (f9 && !debug_f9_was_down_) {
+      const bool shift =
+          glfwGetKey(GetWindow(), GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+          glfwGetKey(GetWindow(), GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+      if (shift) {
+        SetDebugViewMode(DebugViewMode::kLit);
+      } else {
+        const int next = (static_cast<int>(debug_view_mode_) + 1) %
+                         static_cast<int>(DebugViewMode::kCount);
+        SetDebugViewMode(static_cast<DebugViewMode>(next));
+      }
+      PDebug::info("Debug view mode: {} ({})",
+                   DebugViewModeLabel(debug_view_mode_),
+                   DebugViewModeName(debug_view_mode_));
+    }
+    debug_f9_was_down_ = f9;
+    const bool f8 = glfwGetKey(GetWindow(), GLFW_KEY_F8) == GLFW_PRESS;
+    if (f8 && !debug_f8_was_down_ &&
+        debug_view_mode_ == DebugViewMode::kShadowAtlas) {
+      SetDebugShadowLayer((debug_shadow_layer_ + 1) % 4);
+      PDebug::info("Debug shadow atlas layer: {}", debug_shadow_layer_);
+    }
+    debug_f8_was_down_ = f8;
+  }
+#endif
+  ApplyDebugRegistry();
+
   const uint32_t window_width = static_cast<uint32_t>(std::max(0, GetWidth()));
   const uint32_t window_height =
       static_cast<uint32_t>(std::max(0, GetHeight()));
@@ -1146,7 +1204,9 @@ void FilamentApplication::Render() {
           : (1.0f / 60.0f);
   last_ae_time_ = now_ae;
   has_ae_time_ = true;
-  const bool ae_enabled = !editor_fast_mode_ && render_settings.post_processing &&
+  const bool ae_enabled = !EffectiveEditorFastMode() &&
+                          debug_view_mode_ == DebugViewMode::kLit &&
+                          render_settings.post_processing &&
                           render_settings.auto_exposure && main &&
                           main->post_processing;
   AutoExposureParams ae_params;
@@ -1157,24 +1217,8 @@ void FilamentApplication::Render() {
   ae_params.speed_down = render_settings.auto_exposure_speed_down;
   ae_params.key_value = render_settings.auto_exposure_key_value;
   if (ae_enabled) {
-    std::vector<uint8_t> win_px;
-    uint32_t win_w = 0, win_h = 0;
-    float win_ev = 0.0f;
-    bool has_win = false;
-    {
-      std::lock_guard<std::mutex> lock(window_ae_probe_.mutex);
-      if (window_ae_probe_.ready) {
-        win_px = window_ae_probe_.pixels;
-        win_w = window_ae_probe_.width;
-        win_h = window_ae_probe_.height;
-        win_ev = window_ae_probe_.captured_ev;
-        window_ae_probe_.ready = false;
-        has_win = true;
-      }
-    }
-    if (has_win && !win_px.empty()) {
-      auto_exposure_.MeasureRgba8(win_px.data(), win_w, win_h, win_ev,
-                                  ae_params);
+    if (ae_target_.target) {
+      UpdateAutoExposureFromOffscreen(ae_target_, render_settings);
     } else if (scene_texture_enabled_ && scene_target_.target) {
       UpdateAutoExposureFromOffscreen(scene_target_, render_settings);
     } else if (record_target_.target) {
@@ -1256,8 +1300,7 @@ void FilamentApplication::Render() {
       MERCURY_PROFILE_SCOPE_CAT("render_scene", "render");
       renderer_->render(scene_view_);
       if (ae_enabled) {
-        ScheduleWindowAutoExposureReadback(window_width, window_height,
-                                           adapted_ev_);
+        RenderAutoExposureMeteringPass(*main, render_settings, adapted_ev_);
       }
     }
     if (game_ui) {
@@ -1299,7 +1342,7 @@ void FilamentApplication::Render() {
     capture_target_.view->setVisibleLayers(0xff, main->culling_mask & 0xff);
     renderer_->render(capture_target_.view);
     if (ae_enabled && !offscreen_capturing) {
-      ReadOffscreen(capture_target_);
+      ReadOffscreen(capture_target_, adapted_ev_);
     }
     if (offscreen_capturing) {
       if (game_ui) {
@@ -1309,7 +1352,7 @@ void FilamentApplication::Render() {
         renderer_->render(ui_view_);
         ui_view_->setRenderTarget(nullptr);
       }
-      ReadOffscreen(capture_target_);
+      ReadOffscreen(capture_target_, ae_enabled ? adapted_ev_ : 0.0f);
     }
   }
 
@@ -1337,7 +1380,7 @@ void FilamentApplication::Render() {
       renderer_->render(ui_view_);
       ui_view_->setRenderTarget(nullptr);
     }
-    ReadOffscreen(record_target_);
+    ReadOffscreen(record_target_, ae_enabled ? adapted_ev_ : 0.0f);
   }
 
   // The editor's scene viewport.
@@ -1347,7 +1390,7 @@ void FilamentApplication::Render() {
       scene_sky_->setColor(
           ToFilament(glm::vec4(SrgbToLinear(glm::vec3(bg)), 1.0f)));
       SetupCamera(scene_target_.camera, *main, ae_enabled ? adapted_ev_ : 0.0f);
-      if (editor_fast_mode_) {
+      if (EffectiveEditorFastMode()) {
         ApplyEditorFastPostProcess(scene_target_.view, render_settings, *main);
       } else {
         scene_target_.view->setShadowingEnabled(true);
@@ -1386,7 +1429,7 @@ void FilamentApplication::Render() {
 #endif
       {
         renderer_->render(scene_target_.view);
-        ReadOffscreen(scene_target_);
+        ReadOffscreen(scene_target_, ae_enabled ? adapted_ev_ : 0.0f);
       }
     }
   }
@@ -1527,7 +1570,7 @@ void FilamentApplication::EnableSceneTexture(bool enabled) {
 void FilamentApplication::SetEditorFastMode(bool enabled) {
   if (editor_fast_mode_ == enabled) return;
   editor_fast_mode_ = enabled;
-  scene_renderer_.SetEditorFastMode(enabled);
+  scene_renderer_.SetEditorFastMode(EffectiveEditorFastMode());
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   if (enabled && !scene_surface_) {
     scene_surface_ = fil::MetalViewportSurface::Create();
@@ -1539,6 +1582,42 @@ void FilamentApplication::SetEditorFastMode(bool enabled) {
                     enabled && scene_surface_ != nullptr);
   }
 #endif
+}
+
+void FilamentApplication::SetDebugViewMode(DebugViewMode mode) {
+  const int raw = static_cast<int>(mode);
+  if (raw < 0 || raw >= static_cast<int>(DebugViewMode::kCount)) {
+    mode = DebugViewMode::kLit;
+  }
+  if (debug_view_mode_ == mode) return;
+  debug_view_mode_ = mode;
+  scene_renderer_.SetDebugViewMode(mode);
+  scene_renderer_.SetEditorFastMode(EffectiveEditorFastMode());
+  ApplyDebugRegistry();
+}
+
+void FilamentApplication::SetDebugShadowLayer(int layer) {
+  debug_shadow_layer_ = std::clamp(layer, 0, 63);
+  ApplyDebugRegistry();
+}
+
+void FilamentApplication::ApplyDebugRegistry() {
+  if (!engine_) return;
+  auto& dbg = engine_->getDebugRegistry();
+  const bool vis_cascades = debug_view_mode_ == DebugViewMode::kShadowCascades;
+  const bool vis_atlas = debug_view_mode_ == DebugViewMode::kShadowAtlas;
+  const bool vis_taa = debug_view_mode_ == DebugViewMode::kTaaDisocclusion;
+  const bool vis_motion = debug_view_mode_ == DebugViewMode::kMotionVectors;
+  dbg.setProperty("d.shadowmap.visualize_cascades", vis_cascades);
+  dbg.setProperty("d.shadowmap.display_shadow_texture", vis_atlas);
+  if (vis_atlas) {
+    dbg.setProperty("d.shadowmap.display_shadow_texture_scale", 0.75f);
+    dbg.setProperty("d.shadowmap.display_shadow_texture_layer",
+                    debug_shadow_layer_);
+    dbg.setProperty("d.shadowmap.display_shadow_texture_level", 0);
+  }
+  dbg.setProperty("d.taa.visualize_disocclusion", vis_taa);
+  dbg.setProperty("d.renderer.display_motion_vectors", vis_motion);
 }
 
 void* FilamentApplication::AcquireSceneSurfaceMacOS(int& width, int& height,
@@ -1666,6 +1745,38 @@ bool FilamentApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
       scene_target_.view->getRenderTarget();
   scene_target_.view->setRenderTarget(scene_target_.target);
   frame_counter_++;
+
+  // Standalone Player runtime debug view cycling: F9 cycles passes, Shift+F9
+  // resets to Lit, F8 cycles shadow atlas layer (0..3) in Shadow Atlas mode.
+#if !defined(__EMSCRIPTEN__)
+  if (!IsHeadless() && !scene_texture_enabled_ && GetWindow()) {
+    const bool f9 = glfwGetKey(GetWindow(), GLFW_KEY_F9) == GLFW_PRESS;
+    if (f9 && !debug_f9_was_down_) {
+      const bool shift =
+          glfwGetKey(GetWindow(), GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+          glfwGetKey(GetWindow(), GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+      if (shift) {
+        SetDebugViewMode(DebugViewMode::kLit);
+      } else {
+        const int next = (static_cast<int>(debug_view_mode_) + 1) %
+                         static_cast<int>(DebugViewMode::kCount);
+        SetDebugViewMode(static_cast<DebugViewMode>(next));
+      }
+      PDebug::info("Debug view mode: {} ({})",
+                   DebugViewModeLabel(debug_view_mode_),
+                   DebugViewModeName(debug_view_mode_));
+    }
+    debug_f9_was_down_ = f9;
+    const bool f8 = glfwGetKey(GetWindow(), GLFW_KEY_F8) == GLFW_PRESS;
+    if (f8 && !debug_f8_was_down_ &&
+        debug_view_mode_ == DebugViewMode::kShadowAtlas) {
+      SetDebugShadowLayer((debug_shadow_layer_ + 1) % 4);
+      PDebug::info("Debug shadow atlas layer: {}", debug_shadow_layer_);
+    }
+    debug_f8_was_down_ = f8;
+  }
+#endif
+  ApplyDebugRegistry();
   RenderHooks::Instance().InvokePreRender(*engine_, *scene_target_.view);
   renderer_->renderStandaloneView(scene_target_.view);
   RenderHooks::Instance().InvokePostRender(*engine_, *scene_target_.view);
@@ -1987,6 +2098,21 @@ void FilamentApplication::ReadCaptureSettings() {
     }
     return path;
   };
+
+  if (const char* dbg = std::getenv("MERCURY_DEBUG_VIEW"); dbg && *dbg) {
+    DebugViewMode parsed = DebugViewMode::kLit;
+    if (ParseDebugViewMode(dbg, &parsed)) {
+      SetDebugViewMode(parsed);
+      PDebug::info("MERCURY_DEBUG_VIEW enabled: {} ({})",
+                   DebugViewModeLabel(parsed), DebugViewModeName(parsed));
+    } else {
+      PDebug::warn("Unknown MERCURY_DEBUG_VIEW value '{}'", dbg);
+    }
+  }
+  if (const char* layer = std::getenv("MERCURY_DEBUG_SHADOW_LAYER");
+      layer && *layer) {
+    SetDebugShadowLayer(static_cast<int>(std::strtol(layer, nullptr, 10)));
+  }
 
   if (const char* path = std::getenv("MERCURY_CAPTURE"); path && *path) {
     const std::filesystem::path resolved =
