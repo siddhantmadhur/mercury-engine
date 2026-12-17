@@ -163,6 +163,9 @@ class BgfxSceneRenderer {
     temporal_ = glm::vec4(jitter, 0.0f, frame);
   }
 
+  // Strength of the light the deferred pipeline found on screen; 0 without it.
+  void SetScreenLight(float strength) { screen_light_ = strength; }
+
   // Helper to apply material uniforms & textures for a MaterialSnapshot.
   void BindDepthMaterial(const MaterialSnapshot& mat) const;
   void BindMaterial(
@@ -392,6 +395,7 @@ class BgfxSceneRenderer {
 
   uint64_t frame_ = 0;
   glm::vec4 temporal_{0.0f};
+  float screen_light_ = 0.0f;
   bool editor_fast_mode_ = false;
   ExtendedStats ext_stats_;
 };

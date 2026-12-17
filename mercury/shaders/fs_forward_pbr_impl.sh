@@ -108,7 +108,7 @@ void main() {
       vec4 shadow = texelFetch(s_lightData, ivec2(lightIdx, 2), 0);
       vec3 light = EvaluatePointLight(v_worldPos, N, V, litAlbedo, metallic,
                                   roughness, reflectance, posRange, colRad, shadow.x);
-      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+      if (max(light.r, max(light.g, light.b)) > 4e-4) {
         color += light * SamplePointShadow(s_texLocalShadow, colRad.w, v_worldPos, N, posRange, shadow);
       }
     }
@@ -122,7 +122,7 @@ void main() {
                                   roughness, reflectance,
                                   u_pointLightPosRange[i], u_pointLightColor[i],
                                   u_pointLightShadow[i].x);
-      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+      if (max(light.r, max(light.g, light.b)) > 4e-4) {
         color += light * SamplePointShadow(s_texLocalShadow, u_pointLightColor[i].w, v_worldPos, N,
                                  u_pointLightPosRange[i], u_pointLightShadow[i]);
       }
@@ -148,7 +148,7 @@ void main() {
   }
 #endif
   color += EvaluateIndirect(v_worldPos, N, V, litAlbedo, metallic, roughness, reflectance, ao,
-                            vec4_splat(0.0), gl_FragCoord.xy, s_texGiGrid,
+                            vec3_splat(0.0), vec4_splat(0.0), gl_FragCoord.xy, s_texGiGrid,
 #if !BGFX_SHADER_LANGUAGE_ESSL
                             s_texReflections,
 #endif

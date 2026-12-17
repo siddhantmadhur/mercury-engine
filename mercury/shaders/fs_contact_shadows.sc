@@ -26,32 +26,31 @@ void main() {
     return;
   }
 
-  vec3 worldPos = ReconstructWorldPos(topDownUv, hwDepth, u_invViewProj);
-  float rayDist = 0.45;
-  float stepLen = rayDist / 6.0;
-  float vis = 1.0;
-
-  UNROLL for (int i = 1; i <= 6; ++i) {
-    vec3 p = worldPos + L * (float(i) * stepLen) + N * 0.015;
-    vec4 cp = mul(u_viewProj, vec4(p, 1.0));
-    vec3 ndc = cp.xyz / max(cp.w, 1e-6);
-    vec2 uv = ndc.xy * 0.5 + 0.5;
-    if (u_clipParams.z < 0.5) uv.y = 1.0 - uv.y;
+  // March toward the sun just above the surface, for the small gaps that shadow
+  // maps are too coarse for. Rays get longer with distance, to span as many
+  // pixels.
+  vec3 P = ViewPosFromDepth(topDownUv, hwDepth);
+  vec3 viewL = mul(u_view, vec4(L, 0.0)).xyz;
+  vec3 viewN = mul(u_view, vec4(N, 0.0)).xyz;
+  float depth = -P.z;
+  float rayLength = clamp(depth * 0.05, 0.08, 0.6);
+  float thickness = rayLength * 0.6;
+  vec3 from = P + viewN * (depth * 0.002);
+  float noise = InterleavedNoise(gl_FragCoord.xy, u_taaParams.w);
+  float shade = 0.0;
+  LOOP for (int i = 0; i < 12; ++i) {
+    float t = (float(i) + noise) / 12.0;
+    vec3 p = from + viewL * (rayLength * t);
+    vec4 cp = mul(u_proj, vec4(p, 1.0));
+    vec2 uv = cp.xy / max(cp.w, 1e-6) * vec2(0.5, -0.5) + 0.5;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
-
-    float sampleD = texture2DLod(s_depth, uv, 0.0).r;
-    float rayD = (u_clipParams.x > 0.5) ? (ndc.z * 0.5 + 0.5) : ndc.z;
-    if (u_clipParams.y > 0.5) {
-      float diff = sampleD - rayD;
-      if (diff > 0.0001 && diff < 0.015) {
-        vis = min(vis, 1.0 - clamp(u_ssrParams.z, 0.0, 1.0));
-      }
-    } else {
-      float diff = rayD - sampleD;
-      if (diff > 0.0001 && diff < 0.015) {
-        vis = min(vis, 1.0 - clamp(u_ssrParams.z, 0.0, 1.0));
-      }
+    float scene = -ViewPosFromDepth(uv, texture2DLod(s_depth, ScreenUvFromClip(uv), 0.0).r).z;
+    float behind = -p.z - scene;
+    if (behind > depth * 0.0015 && behind < thickness) {
+      shade = 1.0 - t * t;
+      break;
     }
   }
+  float vis = 1.0 - shade * clamp(u_ssrParams.z, 0.0, 1.0);
   gl_FragColor = vec4(vis, vis, vis, 1.0);
 }

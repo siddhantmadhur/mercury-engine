@@ -1,4 +1,4 @@
-#include "common.sh"
+#include "indirect.sh"
 #include <bgfx_compute.sh>
 
 // Froxel Volumetric Fog Injection (160 x 90 x 64)
@@ -6,6 +6,8 @@ SAMPLER2DSHADOW(s_texShadowAtlas, 0);
 IMAGE3D_WO(s_froxelOut, rgba16f, 1);
 SAMPLERCUBE(s_texIblPrefilter, 2);
 SAMPLER2D(s_lightData, 3);
+SAMPLER3D(s_texGiGrid, 4);
+SAMPLER2DSHADOW(s_texLocalShadow, 5);
 
 NUM_THREADS(8, 8, 1)
 void main() {
@@ -40,7 +42,12 @@ void main() {
   float cosTheta = dot(viewRay, Lsun);
   float phase = (1.0 - g * g) /
                 (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * cosTheta, 0.05), 1.5));
-  vec3 light = FogColor(viewRay, s_texIblPrefilter) + u_sunColor.rgb * (sunVis * phase);
+  // Around it, the fog scatters the sky, or inside a building what light there is.
+  vec3 around = FogColor(viewRay, s_texIblPrefilter);
+  GiSample up = SampleGiVolume(s_texGiGrid, worldPos, vec3(0.0, 1.0, 0.0));
+  GiSample side = SampleGiVolume(s_texGiGrid, worldPos, viewRay);
+  around = mix(around, (up.irradiance + side.irradiance) * (0.5 * u_giParams.x), up.weight);
+  vec3 light = around + u_sunColor.rgb * (sunVis * phase);
 
   int lights = min(int(u_lightCounts.x + 0.5), 16);
   for (int i = 0; i < lights; ++i) {
@@ -49,8 +56,13 @@ void main() {
     float distSq = dot(toLight, toLight);
     float f = distSq / max(posRange.w * posRange.w, 1e-4);
     float window = clamp(1.0 - f * f, 0.0, 1.0);
-    light += texelFetch(s_lightData, ivec2(i, 1), 0).rgb *
-             (window * window / (max(distSq, 0.04) * 4.0 * PI));
+    vec4 colorTile = texelFetch(s_lightData, ivec2(i, 1), 0);
+    if (window <= 0.0) continue;
+    vec4 shadow = texelFetch(s_lightData, ivec2(i, 2), 0);
+    shadow.z = 0.0;  // one tap will do
+    float lit = SamplePointShadow(s_texLocalShadow, colorTile.w, worldPos,
+                                  normalize(toLight), posRange, shadow);
+    light += colorTile.rgb * (lit * window * window / (max(distSq, 0.04) * 4.0 * PI));
   }
   imageStore(s_froxelOut, gid, vec4(light * density, density));
 }

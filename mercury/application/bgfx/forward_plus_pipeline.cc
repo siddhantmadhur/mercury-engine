@@ -30,6 +30,7 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
   const bool need_ao = pipeline_helpers::WantsAmbientOcclusion(input);
   shared_.Ensure(input.width, input.height, input.enable_taa_velocity,
                  has_compute, need_ao, input.settings.high_quality_ao);
+  input.scene.SetScreenLight(0.0f);
   input.scene.SetTemporal(
       -input.taa_jitter_ndc,  // the projection divides by -z
 

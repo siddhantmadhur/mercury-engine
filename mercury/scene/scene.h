@@ -330,6 +330,9 @@ struct RenderSettings {
   bool ssct_enabled = false;
   float ssct_intensity = 0.7f;
   bool high_quality_ao = false;
+  // Light between things on screen (deferred pipeline).
+  bool screen_space_gi = true;
+  float screen_space_gi_intensity = 1.0f;
   // Atmospheric height fog & desktop froxel volumetric fog.
   bool fog_enabled = false;
   bool volumetric_fog = true;

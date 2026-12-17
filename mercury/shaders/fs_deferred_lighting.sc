@@ -83,7 +83,7 @@ void main() {
       vec4 shadow = texelFetch(s_lightData, ivec2(lightIdx, 2), 0);
       vec3 light = EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
                                   reflectance, posRange, colRad, shadow.x);
-      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+      if (max(light.r, max(light.g, light.b)) > 4e-4) {
         color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, colRad.w, worldPos, N,
                                posRange, shadow, noise);
       }
@@ -95,7 +95,7 @@ void main() {
       vec3 light = EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
                                   reflectance, u_pointLightPosRange[i],
                                   u_pointLightColor[i], u_pointLightShadow[i].x);
-      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+      if (max(light.r, max(light.g, light.b)) > 4e-4) {
         color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, u_pointLightColor[i].w,
                                worldPos, N, u_pointLightPosRange[i], u_pointLightShadow[i], noise);
       }

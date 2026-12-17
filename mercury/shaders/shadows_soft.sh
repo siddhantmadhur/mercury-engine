@@ -16,8 +16,8 @@
 
 #include "common.sh"
 
-#define PCSS_SEARCH 8
-#define PCSS_FILTER 12
+#define PCSS_SEARCH 6
+#define PCSS_FILTER 9
 
 // Evenly spread points in a unit disk (Vogel's spiral).
 vec2 DiskPoint(int i, int count, float turn) {

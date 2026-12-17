@@ -1575,6 +1575,9 @@ RenderSettings MapScene::GetRenderSettings() const {
         settings.high_quality_ao || profile.high_quality_ao;
     settings.gi_enabled = settings.gi_enabled && profile.gi_enabled;
     settings.gi_intensity = profile.gi_intensity;
+    settings.screen_space_gi = profile.screen_space_gi;
+    settings.screen_space_gi_intensity =
+        std::max(profile.screen_space_gi_intensity, 0.0f);
     settings.gi_sky_occlusion = profile.gi_sky_occlusion;
     settings.procedural_sky = settings.procedural_sky || profile.procedural_sky;
     settings.skybox_rotation = profile.skybox_rotation;

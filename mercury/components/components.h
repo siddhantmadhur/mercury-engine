@@ -1101,10 +1101,14 @@ struct PostProcessProfile {
   float ao_radius = 0.5f;
   bool ao_bent_normals = false;
   // Native-only lighting upgrades (opt-in; skipped automatically on WebGL2).
-  bool contact_shadows = false;
+  bool contact_shadows = true;
   bool ssct_enabled = false;
   float ssct_intensity = 0.7f;
   bool high_quality_ao = false;
+  // Light that bounces between things on screen, finer than the baked light and
+  // also off what moves.
+  bool screen_space_gi = true;
+  float screen_space_gi_intensity = 1.0f;
   // Atmospheric height fog (works on Metal, Vulkan, and WebGL2).
   bool fog_enabled = false;
   float fog_distance = 25.0f;
@@ -1125,9 +1129,9 @@ struct PostProcessProfile {
   float skybox_rotation = 0.0f;
   // Mirror and glossy surfaces reflect the rendered scene by marching
   // the depth buffer; whatever is off screen comes from the IBL.
-  bool screen_space_reflections = false;
-  float reflection_distance = 5.0f;
-  float reflection_thickness = 0.1f;
+  bool screen_space_reflections = true;
+  float reflection_distance = 14.0f;
+  float reflection_thickness = 0.18f;
   // Filters shadow edges over a few texels instead of leaving them crisp.
   bool soft_shadows = true;
 
@@ -1192,6 +1196,12 @@ struct PostProcessProfile {
             "directional micro-shadows aligned to the sun");
     r.Field("ssct_intensity", ssct_intensity)
         .Tooltip("(Native only) Strength of SSCT directional micro-shadows");
+    r.Field("screen_space_gi", screen_space_gi)
+        .Tooltip(
+            "(Deferred renderer) Light bounces between things on screen, on top "
+            "of the baked light");
+    r.Field("screen_space_gi_intensity", screen_space_gi_intensity)
+        .Tooltip("Strength of the light bouncing between things on screen");
     r.Field("high_quality_ao", high_quality_ao)
         .Tooltip(
             "(Native only; skipped on Web) Higher-quality GTAO sampling and "

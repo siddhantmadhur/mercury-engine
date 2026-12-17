@@ -25,6 +25,7 @@ uniform vec4 u_giOrigin;   // xyz = corner of the volume, w = 1 / cell size (0: 
 uniform vec4 u_giCells;    // xyz = index cells along each axis, w = probe spacing
 uniform vec4 u_giAtlas;    // xyz = 1 / texture size, w = texels from one face to the next (z)
 uniform vec4 u_giParams;   // x = intensity, y = sky occlusion, z = first index slice, w = reflection probes
+uniform vec4 u_ssgiParams;   // x = thickness, y = strength (0: off)
 uniform vec4 u_probeBoxMin;  // xyz = the room probe's box, w = its image fits that box (0/1)
 uniform vec4 u_probeBoxMax;  // xyz
 uniform vec4 u_probeCenter;  // xyz = where it was captured
@@ -131,9 +132,10 @@ vec3 SampleReflectionProbe(BgfxSamplerCubeArray reflTex, int i, vec3 worldPos, v
 
 // All indirect light a surface sends to the viewer. `reflection` replaces the
 // reflected light by its alpha (a screen-space hit); pass zero for none. `pixel`
-// is gl_FragCoord.xy.
+// is gl_FragCoord.xy. `nearLight` is what surfaces on screen add (over pi); where
+// it is known, occluded light need not be guessed at.
 vec3 EvaluateIndirect(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metallic, float roughness,
-                      float reflectance, float ao, vec4 reflection, vec2 pixel,
+                      float reflectance, float ao, vec3 nearLight, vec4 reflection, vec2 pixel,
                       BgfxSampler3D giTex,
 #if !BGFX_SHADER_LANGUAGE_ESSL
                       BgfxSamplerCubeArray reflTex,
@@ -203,7 +205,8 @@ vec3 EvaluateIndirect(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metallic
                        ((ao * (2.0404 * albedo - 0.3324) + (-4.7951 * albedo + 0.6417)) * ao +
                         (2.7552 * albedo + 0.6903)) * ao);
   float specularAo = clamp(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-  return kD * albedo * irradiance * diffuseAo + env * single * multi * specularAo;
+  if (u_ssgiParams.y > 0.0) diffuseAo = vec3_splat(ao);
+  return kD * albedo * (irradiance * diffuseAo + nearLight) + env * single * multi * specularAo;
 }
 
 #endif // MERCURY_SHADERS_INDIRECT_SH

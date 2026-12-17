@@ -21,7 +21,30 @@ namespace Mercury::gfx {
 class DeferredPipeline final : public IRenderPipeline {
  public:
   // Number of contiguous ViewIds consumed by Execute() starting at base_view.
-  static constexpr uint16_t kViewCount = 20;
+  static constexpr uint16_t kViewCount = 24;
+  // Their offsets from base_view, in the order they run.
+  enum Pass : uint16_t {
+    kPrepass = 0,
+    kHiZ = 1,  // one per mip
+    kCull = 5,
+    kGBuffer = 6,
+    kLightCull = 7,
+    kOcclusion = 8,  // GTAO, or the trace of screen-space GI
+    kOcclusionBlur = 9,
+    kContactShadows = 10,
+    kReflections = 11,
+    kGiBlurWide = 12,
+    kGiAccumulate = 13,
+    kReflectionsAccumulate = 14,
+    kFogInject = 15,
+    kFogIntegrate = 16,
+    kLighting = 17,
+    kSkybox = 18,
+    kRefractionCopy = 19,
+    kTransparents = 20,
+    kOutlines = 21,
+    kHistoryCopy = 22,
+  };
 
   RenderPipelineType Type() const override {
     return RenderPipelineType::kDeferred;
@@ -32,8 +55,17 @@ class DeferredPipeline final : public IRenderPipeline {
 
  private:
   void EnsureDeferredTargets(uint32_t w, uint32_t h, bool need_ao,
-                             bool need_contact, bool need_ssr,
+                             bool need_contact, bool need_ssr, bool need_ssgi,
                              bool need_volumetric, bool need_hiz);
+  // Screen-space GI and occlusion: trace, blur, gather over time.
+  void DispatchSsgi(const PipelineFrameInput& input, const glm::mat4& api_proj);
+  // Blends a noisy half-resolution pass into its history; returns the result.
+  bgfx::TextureHandle Accumulate(bgfx::ViewId view, const char* name,
+                                 const PipelineFrameInput& input,
+                                 const glm::mat4& api_proj,
+                                 bgfx::TextureHandle noisy,
+                                 std::array<bgfx::TextureHandle, 2>& history,
+                                 float keep, float stray);
   void DestroyDeferredTargets();
 
   SharedPipelineTargets shared_;
@@ -51,6 +83,15 @@ class DeferredPipeline final : public IRenderPipeline {
   bgfx::FrameBufferHandle contact_fb_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle ssr_tex_ = BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle ssr_fb_ = BGFX_INVALID_HANDLE;
+  std::array<bgfx::TextureHandle, 2> ssr_history_{
+      {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}};
+  // Two buffers to blur between, and the history.
+  std::array<bgfx::TextureHandle, 2> ssgi_{
+      {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}};
+  std::array<bgfx::TextureHandle, 2> ssgi_history_{
+      {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}};
+  bgfx::TextureHandle guide_ = BGFX_INVALID_HANDLE;  // see cs_guide.sc
+  size_t latest_ = 0;  // which history was written last
   bgfx::TextureHandle prev_hdr_color_ = BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle prev_hdr_fb_ = BGFX_INVALID_HANDLE;
 
@@ -73,6 +114,8 @@ class DeferredPipeline final : public IRenderPipeline {
   bool has_ao_ = false;
   bool has_contact_ = false;
   bool has_ssr_ = false;
+  bool has_ssgi_ = false;
+  bool has_history_ = false;
   bool has_volumetric_ = false;
   bool has_hiz_ = false;
   bool has_prev_hdr_ = false;

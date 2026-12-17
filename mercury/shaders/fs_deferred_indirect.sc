@@ -38,8 +38,28 @@ void main() {
   float viewDist = length(toCam);
   vec3 V = toCam / max(viewDist, 1e-5);
 
-  float gtao = texture2DLod(s_gtao, sampleUv, 0.0).r;
-  float ao = gb0.a * clamp(mix(1.0, gtao, u_aoParams.x), 0.0, 1.0);
+  // The occlusion (and light) of a smaller buffer, from those of its texels that
+  // lie on this pixel's surface.
+  vec2 aoSize = vec2(textureSize(s_gtao, 0));
+  vec2 pos = sampleUv * aoSize - 0.5;
+  vec2 base = floor(pos);
+  vec2 f = pos - base;
+  float depth0 = -ViewPosFromDepth(topDownUv, hwDepth).z;
+  vec4 near = vec4_splat(0.0);
+  float total = 1e-4;
+  LOOP for (int i = 0; i < 4; ++i) {
+    vec2 o = vec2(float(i & 1), float(i >> 1));
+    vec2 uv = (base + o + 0.5) / aoSize;
+    vec2 topUv = vec2(uv.x, u_clipParams.z > 0.5 ? 1.0 - uv.y : uv.y);
+    float d = -ViewPosFromDepth(topUv, texture2DLod(s_depth, uv, 0.0).r).z;
+    vec2 b = mix(1.0 - f, f, o);
+    float w = b.x * b.y * exp(-abs(d - depth0) / (0.015 * depth0 + 1e-3)) + 1e-5;
+    near += texture2DLod(s_gtao, uv, 0.0) * w;
+    total += w;
+  }
+  near /= total;
+  bool lit = u_ssgiParams.y > 0.0;  // the buffer holds light, with occlusion in a
+  float ao = gb0.a * clamp(mix(1.0, lit ? near.a : near.r, min(u_aoParams.x, 1.0)), 0.0, 1.0);
 
   vec4 reflection = vec4_splat(0.0);
   if (u_aoParams.z > 0.5) {
@@ -47,7 +67,7 @@ void main() {
     reflection.a *= 1.0 - roughness * 0.85;
   }
   vec3 color = EvaluateIndirect(worldPos, N, V, gb0.rgb, metallic, roughness, reflectance, ao,
-                                reflection, gl_FragCoord.xy, s_texGiGrid, s_texReflections, s_texIblIrradiance,
+                                lit ? near.rgb : vec3_splat(0.0), reflection, gl_FragCoord.xy, s_texGiGrid, s_texReflections, s_texIblIrradiance,
                                 s_texIblPrefilter, s_texBrdfLut);
   float transmittance = 1.0;
 

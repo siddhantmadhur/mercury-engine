@@ -934,6 +934,7 @@ bool BgfxSceneRenderer::CaptureRoom(const glm::vec3& center, uint16_t size,
   settings.fog_enabled = false;
 
   RenderProbeShadows(Views::kProbeShadowBase, center);
+  screen_light_ = 0.0f;  // that was the main view's
   {
     for (int face = 0; face < 6; ++face) {
       RenderCamera cam;
@@ -1849,6 +1850,9 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   const glm::vec4 gi_params(
       gi_scale, std::clamp(settings.gi_sky_occlusion, 0.0f, 1.0f),
       layout.index_slice, static_cast<float>(reflections));
+  // Things on screen are taken to be about this deep.
+  const float ssgi[4] = {0.35f, screen_light_, 0.0f, 0.0f};
+  bgfx::setUniform(u.ssgi_params, ssgi);
   bgfx::setUniform(u.gi_origin, &gi_origin.x);
   bgfx::setUniform(u.gi_cells, &gi_cells.x);
   bgfx::setUniform(u.gi_atlas, &gi_atlas.x);

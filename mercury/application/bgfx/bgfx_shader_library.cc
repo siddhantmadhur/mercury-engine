@@ -87,6 +87,9 @@ bool BgfxShaderLibrary::Init() {
   uniforms_.exposure_params0 = vec4_u("u_exposureParams0");
   uniforms_.exposure_params1 = vec4_u("u_exposureParams1");
   uniforms_.s_exposure = samp_u("s_exposure");
+  uniforms_.ssgi_params = vec4_u("u_ssgiParams");
+  uniforms_.s_guide = samp_u("s_guide");
+  uniforms_.s_ssgi = samp_u("s_ssgi");
   uniforms_.gi_origin = vec4_u("u_giOrigin");
   uniforms_.gi_cells = vec4_u("u_giCells");
   uniforms_.gi_atlas = vec4_u("u_giAtlas");
@@ -206,6 +209,9 @@ void BgfxShaderLibrary::Shutdown() {
   DestroyUniform(uniforms_.exposure_params0);
   DestroyUniform(uniforms_.exposure_params1);
   DestroyUniform(uniforms_.s_exposure);
+  DestroyUniform(uniforms_.ssgi_params);
+  DestroyUniform(uniforms_.s_guide);
+  DestroyUniform(uniforms_.s_ssgi);
   DestroyUniform(uniforms_.gi_origin);
   DestroyUniform(uniforms_.gi_cells);
   DestroyUniform(uniforms_.gi_atlas);

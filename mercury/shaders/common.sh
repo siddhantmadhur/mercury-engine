@@ -131,6 +131,13 @@ vec3 ViewPosFromDepth(vec2 topDownUv, float hwDepth) {
   return p.xyz / p.w;
 }
 
+// View position of a screen point from its distance along the view.
+vec3 ViewPosFromDistance(vec2 topDownUv, float distance) {
+  vec2 ndc = vec2(topDownUv.x * 2.0 - 1.0, 1.0 - topDownUv.y * 2.0);
+  return vec3((ndc + vec2(u_proj[2][0], u_proj[2][1])) / vec2(u_proj[0][0], u_proj[1][1]) * distance,
+              -distance);
+}
+
 // Noise that looks random but averages out over any small block of pixels
 // (Jimenez 2014), and over frames when `frame` advances.
 float InterleavedNoise(vec2 pixel, float frame) {

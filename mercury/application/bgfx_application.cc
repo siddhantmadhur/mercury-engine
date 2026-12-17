@@ -553,16 +553,19 @@ void BgfxApplication::RenderCameraToTarget(
             break;
           case RenderPassEvent::kAfterOpaque:
             current_anchor_view = static_cast<bgfx::ViewId>(
-                pinput.base_view + (use_deferred ? 14 : 4));
+                pinput.base_view +
+                (use_deferred ? gfx::DeferredPipeline::kLighting : 4));
             break;
           case RenderPassEvent::kAfterSkybox:
             current_anchor_view = static_cast<bgfx::ViewId>(
-                pinput.base_view + (use_deferred ? 15 : 5));
+                pinput.base_view +
+                (use_deferred ? gfx::DeferredPipeline::kSkybox : 5));
             break;
           case RenderPassEvent::kAfterTransparents:
           default:
             current_anchor_view = static_cast<bgfx::ViewId>(
-                pinput.base_view + (use_deferred ? 18 : 8));
+                pinput.base_view +
+                (use_deferred ? gfx::DeferredPipeline::kOutlines : 8));
             break;
         }
         hook_invoker(ev, ctx);
