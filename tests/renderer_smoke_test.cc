@@ -339,6 +339,8 @@ class ProbeRoomScene : public GameScene {
     RenderSettings settings;
     settings.pipeline = RenderPipelineType::kForwardPlus;
     settings.anti_aliasing = RenderSettings::AntiAliasing::kNone;
+    // The room is shut and has only ambient light, which a bake would keep out.
+    settings.gi_enabled = false;
     return settings;
   }
 
