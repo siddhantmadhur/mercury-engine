@@ -23,7 +23,7 @@ namespace Mercury::gfx {
 // and the Uber Color Grading + Tonemap + Vignette + sRGB + Dither pass.
 class BgfxPostProcess {
  public:
-  static constexpr uint16_t kViewCount = 17;
+  static constexpr uint16_t kViewCount = 18;
   static constexpr uint32_t kBloomLevels = 6;
 
   bool Init(BgfxShaderLibrary& shaders, BgfxResourceCache& resources);
@@ -38,6 +38,13 @@ class BgfxPostProcess {
   // Halton (2,3) sub-pixel jitter in NDC for TAA frames.
   static glm::vec2 ComputeTaaJitterNdc(uint64_t frame_index, uint32_t render_w,
                                        uint32_t render_h);
+
+  // How long the eye has had to adapt since the last frame, or that it should
+  // be adapted already: after loading a map, and wherever runs must repeat.
+  void SetExposureTiming(float seconds, bool snap) {
+    exposure_seconds_ = seconds;
+    exposure_snap_ = snap;
+  }
 
   void Execute(
       bgfx::ViewId base_view, bgfx::TextureHandle hdr_color,
@@ -55,6 +62,10 @@ class BgfxPostProcess {
                      uint32_t out_h, bool need_taa, bool need_fsr,
                      bool need_bloom, bool need_fxaa);
   void DestroyTargets();
+  // Returns the texture with this frame's exposure.
+  bgfx::TextureHandle MeterExposure(bgfx::ViewId view,
+                                    bgfx::TextureHandle hdr_color,
+                                    const RenderSettings& settings);
 
   BgfxShaderLibrary* shaders_ = nullptr;
   BgfxResourceCache* resources_ = nullptr;
@@ -86,6 +97,18 @@ class BgfxPostProcess {
     bgfx::FrameBufferHandle up_fb = BGFX_INVALID_HANDLE;
   };
   std::array<BloomLevel, kBloomLevels> bloom_;
+
+  // One pixel each, written in turns.
+  std::array<bgfx::TextureHandle, 2> exposure_{
+      bgfx::TextureHandle(BGFX_INVALID_HANDLE),
+      bgfx::TextureHandle(BGFX_INVALID_HANDLE)};
+  std::array<bgfx::FrameBufferHandle, 2> exposure_fb_{
+      bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE),
+      bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE)};
+  size_t exposure_latest_ = 0;
+  bool exposure_valid_ = false;
+  bool exposure_snap_ = false;
+  float exposure_seconds_ = 1.0f / 60.0f;
 
   bgfx::TextureHandle sdr_temp_ = BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle sdr_temp_fb_ = BGFX_INVALID_HANDLE;

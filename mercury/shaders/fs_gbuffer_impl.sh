@@ -6,9 +6,9 @@
  * fs_gbuffer_impl.sh
  *
  * Writes the compact 3-RT Deferred G-Buffer:
- *   RT0 (RGBA8):   RGB = baseColor (sRGB/linear), A = combined AO * GI skyVis
+ *   RT0 (RGBA8):   RGB = baseColor (sRGB/linear), A = material AO
  *   RT1 (RGBA16F): RG = Octahedral world normal, B = roughness, A = metallic
- *   RT2 (RGBA16F): RGB = emissive + baked GI indirect bounce, A = reflectance
+ *   RT2 (RGBA16F): RGB = emissive, A = reflectance
  */
 #include "common.sh"
 
@@ -16,7 +16,6 @@ SAMPLER2D(s_texBaseColor, 0);
 SAMPLER2D(s_texNormal,    1);
 SAMPLER2D(s_texOrm,       2);
 SAMPLER2D(s_texEmissive,  3);
-SAMPLER3D(s_texGiGrid,    4);
 
 void main() {
   vec2 uv = v_texcoord0 * u_matUvTransform.xy + u_matUvTransform.zw;
@@ -53,20 +52,6 @@ void main() {
   float metallic = clamp(u_matPbrParams.x * orm.b, 0.0, 1.0);
 
   vec3 emissive = u_matEmissive.rgb * texture2D(s_texEmissive, uv).rgb;
-
-  // Baked 3D GI probe grid + sky visibility
-  if (u_giBoundsInvSize.w > 0.5 &&
-      (u_ambientGround.w > 0.0 || u_giBoundsMin.w > 0.0)) {
-    vec3 giPos = v_worldPos + N * 0.65;
-    vec3 uvw = clamp((giPos - u_giBoundsMin.xyz) * u_giBoundsInvSize.xyz,
-                     vec3_splat(0.01), vec3_splat(0.99));
-    vec4 gi = texture3D(s_texGiGrid, uvw);
-    float skyVis = mix(1.0, clamp(gi.a, 0.06, 1.0), u_giBoundsMin.w);
-    ao *= skyVis;
-    vec3 diffuseAlbedo = baseColor.rgb * (1.0 - metallic);
-    emissive += (diffuseAlbedo * INV_PI) * max(gi.rgb, vec3_splat(0.0)) *
-                LUX_TO_HDR * u_ambientGround.w;
-  }
 
   gl_FragData[0] = vec4(baseColor.rgb, clamp(ao, 0.0, 1.0));
   gl_FragData[1] = vec4(EncodeOctNormal(N), roughness, metallic);

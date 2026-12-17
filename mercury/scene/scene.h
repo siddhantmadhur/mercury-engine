@@ -282,6 +282,11 @@ struct RenderSettings {
   bool post_processing = false;
   int tonemap = 1;  // 0 none, 1 neutral, 2 ACES, 3 AgX, 4 AgX Punchy
   float exposure = 1.0f;
+  bool auto_exposure = false;
+  float exposure_adaptation = 0.6f;
+  float exposure_min_stops = -3.0f;
+  float exposure_max_stops = 4.0f;
+  float exposure_speed = 1.5f;
   float color_contrast = 1.0f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
@@ -315,13 +320,13 @@ struct RenderSettings {
   bool fog_color_from_ibl = true;
   float fog_in_scattering_start = 12.0f;
   float fog_in_scattering_size = 24.0f;
-  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
-  // Pre-baked .mgi grids work on Metal, Vulkan, D3D, and WebGL2; native builds
-  // can also auto-bake and cache on first load when no .mgi exists.
+  // Baked light: every bounce off still geometry, and the sky only where it
+  // shows. A .mgi next to the map works everywhere; without one, native builds
+  // bake in the background the first time a map is loaded, and cache it.
   bool gi_enabled = true;
   bool gi_auto_bake = true;
-  float gi_intensity = 1.25f;
-  float gi_sky_occlusion = 0.62f;
+  float gi_intensity = 1.0f;
+  float gi_sky_occlusion = 1.0f;
   // Physical Rayleigh+Mie procedural sky (opt-in) when a camera clears with
   // skybox and no panorama texture is set, plus Y-axis IBL rotation in degrees.
   bool procedural_sky = false;

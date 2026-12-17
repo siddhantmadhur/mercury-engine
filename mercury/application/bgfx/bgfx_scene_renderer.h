@@ -8,7 +8,9 @@
 #include <bgfx/bgfx.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <future>
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
@@ -115,6 +117,11 @@ class BgfxSceneRenderer {
 
   void SyncScene(GameScene& game);
 
+  // Light is baked on other threads while the game runs. Captures and
+  // benchmarks wait for it instead, so that every run shows the same thing.
+  void SetWaitForGI(bool wait) { wait_for_gi_ = wait; }
+  bool IsBakingGI() const { return gi_job_.valid(); }
+
   // Frustum + cluster AABB culling and auto-instancing.
   CulledRenderLists BuildRenderLists(const RenderCamera& cam,
                                      uint32_t culling_mask,
@@ -170,7 +177,9 @@ class BgfxSceneRenderer {
   // Updates light_data_tex_ (256x2 RGBA32F) for desktop clustered culling.
   void EnsureLightDataTexture();
   bgfx::TextureHandle LightDataTexture() const { return light_data_tex_; }
-  bgfx::TextureHandle ShadowAtlasTexture() const { return shadow_atlas_; }
+  bgfx::TextureHandle ShadowAtlasTexture() const {
+    return bgfx::isValid(shadow_atlas_) ? shadow_atlas_ : no_shadow_;
+  }
   bgfx::TextureHandle LocalShadowTexture() const;
 
   bool BakeProbesNow(GameScene& game, int override_bounces,
@@ -194,6 +203,9 @@ class BgfxSceneRenderer {
   }
   const IblEnvironment& SkyIbl() const { return sky_ibl_; }
   bool HasProbe() const { return probe_ibl_.valid; }
+  // Whether baked light is in use, and how many reflection probes came with it.
+  bool HasBakedGI() const { return gi_active_; }
+  size_t ReflectionProbeCount() const { return reflections_ready_; }
   uint32_t ProbeCaptureCount() const { return probe_captures_; }
   const SceneLighting& CurrentLighting() const { return lighting_; }
   const RenderSettings& CurrentSettings() const { return settings_; }
@@ -235,6 +247,16 @@ class BgfxSceneRenderer {
                     const Transform& tr, EntityProxy& proxy);
   void SyncLightsAndSky(GameScene& game);
   void SyncGI(GameScene& game);
+  void ClearGI();
+  bool ApplyGI(GIVolumeData&& volume);
+  GISky BakeSky(GameScene& game) const;
+  GIBakeSettings BakeSettings() const;
+  void CancelBake();
+  // Captures the baked volume's reflection probes, one per frame.
+  void SyncReflections();
+  // Renders what is seen from `center` into a filtered cubemap.
+  bool CaptureRoom(const glm::vec3& center, uint16_t size, bool emission,
+                   IblEnvironment* out);
   void SyncProbe(GameScene& game);
   bool CaptureProbe(const ProbeVolumeData& probe);
   bool EnsureProbeTargets(uint16_t size);
@@ -245,6 +267,16 @@ class BgfxSceneRenderer {
     glm::vec3 center{0.0f};
     float radius = 0.0f;
   };
+  // A cascade as it was last drawn.
+  struct CachedCascade {
+    ShadowFit fit;
+    uint64_t revision = 0;
+    bool valid = false;
+    bool fresh = false;  // good for this frame as it is
+  };
+  void KeepShadowCascades(std::array<ShadowFit, 4>& fits,
+                          uint32_t culling_mask);
+  bool HasAnimatedCasters() const;
   void RenderProbeShadows(bgfx::ViewId base_view, const glm::vec3& center);
   void RenderShadowCascades(bgfx::ViewId base_view,
                             const std::array<ShadowFit, 4>& fits,
@@ -287,6 +319,10 @@ class BgfxSceneRenderer {
   // x = depth units per world unit, y = world size of a texel.
   glm::vec4 shadow_cascades_[4]{};
   float shadow_far_ = 120.0f;
+  std::array<CachedCascade, 4> cascades_{};
+  glm::vec3 cascade_light_{0.0f};
+  uint32_t cascade_mask_ = 0;
+  bgfx::TextureHandle no_shadow_ = BGFX_INVALID_HANDLE;
   bool shadows_active_ = false;
 
   // Point and area light shadows: a 4x4 grid of perspective maps
@@ -305,15 +341,22 @@ class BgfxSceneRenderer {
   // Point light data texture for clustered culling (256 x 2 RGBA32F)
   bgfx::TextureHandle light_data_tex_ = BGFX_INVALID_HANDLE;
 
-  // 3D GI state
-  glm::vec3 gi_bounds_min_{0.0f};
-  glm::vec3 gi_bounds_inv_size_{1.0f};
-  float gi_intensity_ = 1.25f;
-  float gi_sky_occlusion_ = 0.62f;
+  // Baked light. The texels live on the GPU only.
+  GIVolumeData gi_volume_;
   bool gi_active_ = false;
   bool gi_synced_for_map_ = false;
   std::string gi_map_key_;
-  uint64_t gi_baked_hash_ = 0;
+  struct BakeResult {
+    GIVolumeData volume;
+    std::string cache_file;
+    std::string error;
+    bool ok = false;
+  };
+  std::future<BakeResult> gi_job_;
+  std::shared_ptr<std::atomic<bool>> gi_cancel_;
+  bool wait_for_gi_ = false;
+  size_t reflections_ready_ = 0;
+  bool reflections_pending_ = false;
 
   // LightProbeVolume state
   bgfx::TextureHandle probe_cube_ = BGFX_INVALID_HANDLE;

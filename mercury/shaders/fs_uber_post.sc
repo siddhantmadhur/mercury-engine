@@ -4,6 +4,7 @@ $input v_texcoord0
 
 SAMPLER2D(s_color, 0);
 SAMPLER2D(s_bloom, 1);
+SAMPLER2D(s_exposure, 2);  // auto exposure; white without it
 
 void main() {
   vec2 uv = v_texcoord0;
@@ -22,7 +23,7 @@ void main() {
 
   // Grade in the order a colorist would: exposure, white balance, contrast,
   // saturation, then the tonemapper.
-  vec3 graded = SrgbToRec2020(hdr * max(u_postParams0.x, 1e-4));
+  vec3 graded = SrgbToRec2020(hdr * max(u_postParams0.x * texture2DLod(s_exposure, vec2_splat(0.5), 0.0).r, 1e-4));
   if (abs(u_postParams0.w) > 1e-4) graded = WhiteBalance(graded, u_postParams0.w);
   graded = max(graded, vec3_splat(0.0));
   if (abs(u_postParams0.y - 1.0) > 1e-4) graded = LogContrast(graded, u_postParams0.y);

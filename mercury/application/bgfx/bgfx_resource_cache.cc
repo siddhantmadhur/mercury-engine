@@ -11,6 +11,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <glm/gtc/constants.hpp>
 
 #include "application/bgfx/bgfx_views.h"
 #include "debugger/debugger.h"
@@ -129,14 +130,11 @@ std::vector<uint8_t> BuildRgba8MipChain(const uint8_t* src, uint16_t w,
 BgfxResourceCache::~BgfxResourceCache() { Shutdown(); }
 
 bool BgfxResourceCache::Init() {
-  use_half_uv_ = true;
-
   static_layout_.begin()
       .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
       .add(bgfx::Attrib::Normal, 4, bgfx::AttribType::Int16, true)
       .add(bgfx::Attrib::Tangent, 4, bgfx::AttribType::Int16, true)
-      .add(bgfx::Attrib::TexCoord0, 2,
-           use_half_uv_ ? bgfx::AttribType::Half : bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
       .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
       .end();
 
@@ -144,8 +142,7 @@ bool BgfxResourceCache::Init() {
       .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
       .add(bgfx::Attrib::Normal, 4, bgfx::AttribType::Int16, true)
       .add(bgfx::Attrib::Tangent, 4, bgfx::AttribType::Int16, true)
-      .add(bgfx::Attrib::TexCoord0, 2,
-           use_half_uv_ ? bgfx::AttribType::Half : bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
       .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
       .add(bgfx::Attrib::Indices, 4, bgfx::AttribType::Uint8, false)
       .add(bgfx::Attrib::Weight, 4, bgfx::AttribType::Uint16, true)
@@ -184,7 +181,7 @@ bool BgfxResourceCache::Init() {
                             BGFX_TEXTURE_NONE, bgfx::copy(norm_px, 4));
 
   const uint16_t gi_px[4] = {0, 0, 0, bx::halfFromFloat(1.0f)};
-  gi_dummy_3d_ = bgfx::createTexture3D(
+  dummy_3d_ = bgfx::createTexture3D(
       1, 1, 1, false, bgfx::TextureFormat::RGBA16F,
       BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP,
       bgfx::copy(gi_px, sizeof(gi_px)));
@@ -194,6 +191,15 @@ bool BgfxResourceCache::Init() {
       1, false, 1, bgfx::TextureFormat::RGBA16F,
       BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP,
       bgfx::copy(black_cube_px, sizeof(black_cube_px)));
+
+  if (bgfx::getCaps()->supported & BGFX_CAPS_TEXTURE_CUBE_ARRAY) {
+    // Two layers, since one alone would make a plain cubemap.
+    const uint16_t black_array_px[2 * 6 * 4] = {};
+    black_cube_array_ = bgfx::createTextureCube(
+        1, false, 2, bgfx::TextureFormat::RGBA16F,
+        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP,
+        bgfx::copy(black_array_px, sizeof(black_array_px)));
+  }
 
   return bgfx::isValid(fullscreen_vb_) && bgfx::isValid(white_);
 }
@@ -219,7 +225,10 @@ void BgfxResourceCache::Shutdown() {
   destroy_tex(white_);
   destroy_tex(black_);
   destroy_tex(flat_normal_);
-  destroy_tex(gi_dummy_3d_);
+  destroy_tex(dummy_3d_);
+  destroy_tex(black_cube_array_);
+  destroy_tex(reflections_);
+  reflection_count_ = 0;
   destroy_tex(black_cube_);
   destroy_tex(brdf_lut_);
   destroy_tex(gi_tex_);
@@ -321,15 +330,9 @@ const GpuMesh* BgfxResourceCache::GetOrUploadMesh(
     std::memcpy(p, tang, 8);
     p += 8;
 
-    if (use_half_uv_) {
-      const uint16_t uv[2] = {bx::halfFromFloat(v.uv.x),
-                              bx::halfFromFloat(v.uv.y)};
-      std::memcpy(p, uv, 4);
-      p += 4;
-    } else {
-      std::memcpy(p, &v.uv, 8);
-      p += 8;
-    }
+    // Whole floats: half of one is off by many texels where a texture repeats.
+    std::memcpy(p, &v.uv, 8);
+    p += 8;
 
     const uint8_t col[4] = {FloatToUnorm8(v.color.r), FloatToUnorm8(v.color.g),
                             FloatToUnorm8(v.color.b), FloatToUnorm8(v.color.a)};
@@ -358,6 +361,18 @@ const GpuMesh* BgfxResourceCache::GetOrUploadMesh(
   GpuMesh entry;
   entry.vb = bgfx::createVertexBuffer(vb_mem, layout);
   entry.ib = bgfx::createIndexBuffer(ib_mem, BGFX_BUFFER_INDEX32);
+  if (!bgfx::isValid(entry.vb) || !bgfx::isValid(entry.ib)) {
+    if (bgfx::isValid(entry.vb)) bgfx::destroy(entry.vb);
+    if (bgfx::isValid(entry.ib)) bgfx::destroy(entry.ib);
+    if (!out_of_buffers_) {
+      PDebug::error(
+          "The scene has more meshes than the GPU has buffers for ({}); some "
+          "are not drawn",
+          meshes_.size());
+    }
+    out_of_buffers_ = true;
+    return nullptr;
+  }
   entry.vertex_count = static_cast<uint32_t>(vcount);
   entry.index_count = static_cast<uint32_t>(geo->indices.size());
   entry.skinned = geo->skinned;
@@ -416,32 +431,187 @@ bgfx::TextureHandle BgfxResourceCache::GetOrUploadTexture(
   return tex;
 }
 
-bool BgfxResourceCache::UploadGIGrid(const GIGridData& grid) {
-  ClearGIGrid();
-  if (!grid.Valid()) return false;
+bool BgfxResourceCache::UploadGIVolume(const GIVolumeData& volume) {
+  ClearGIVolume();
+  if (!volume.Valid() || bgfx::getRendererType() == bgfx::RendererType::Noop) {
+    return false;
+  }
+  constexpr uint32_t kFaces = 6;
+  const uint32_t limit =
+      std::min<uint32_t>(bgfx::getCaps()->limits.maxTextureSize, 2048);
+  const uint32_t bx = std::max(16, (volume.cells.x + 3) / 4);
+  uint32_t by = std::max(8, (volume.cells.y + 3) / 4);
+  const auto deep = [&] {
+    const uint32_t bz = (volume.brick_count + bx * by - 1) / (bx * by);
+    return bz * 4 * kFaces + static_cast<uint32_t>(volume.cells.z);
+  };
+  // Keep the texture roughly as wide as it is deep; the index entries hold a
+  // brick's x in six bits.
+  while (by < 64 && deep() > 512) ++by;
+  const uint32_t w = bx * 4;
+  const uint32_t h = by * 4;
+  const uint32_t d = deep();
+  if (bx > 64 || h > limit || d > limit) {
+    PDebug::warn("The baked GI volume is too large for this GPU ({}x{}x{})", w,
+                 h, d);
+    return false;
+  }
+  const uint32_t face_depth = (d - volume.cells.z) / kFaces;
 
-  const size_t n = size_t(grid.nx) * grid.ny * grid.nz;
-  std::vector<uint16_t> halfs(n * 4);
-  for (size_t i = 0; i < n; ++i) {
-    const glm::vec4& v = grid.probes[i];
-    halfs[i * 4 + 0] = bx::halfFromFloat(v.r);
-    halfs[i * 4 + 1] = bx::halfFromFloat(v.g);
-    halfs[i * 4 + 2] = bx::halfFromFloat(v.b);
-    halfs[i * 4 + 3] = bx::halfFromFloat(v.a);
+  const bgfx::Memory* mem = bgfx::alloc(w * h * d * 8);
+  std::memset(mem->data, 0, mem->size);
+  auto* out = reinterpret_cast<uint16_t*>(mem->data);
+  const auto texel = [&](uint32_t x, uint32_t y, uint32_t z) {
+    return out + (size_t(z) * h + y) * w * 4 + size_t(x) * 4;
+  };
+  const auto brick_at = [&](uint32_t b) {
+    return glm::uvec3(b % bx, b / bx % by, b / (bx * by));
+  };
+  const uint16_t* in = volume.texels.data();
+  for (uint32_t b = 0; b < volume.brick_count; ++b) {
+    const glm::uvec3 at = brick_at(b) * 4u;
+    for (uint32_t p = 0; p < uint32_t(GIVolumeData::kBrickProbes); ++p) {
+      for (uint32_t f = 0; f < kFaces; ++f, in += 4) {
+        std::memcpy(texel(at.x + (p & 3), at.y + ((p >> 2) & 3),
+                          at.z + (p >> 4) + f * face_depth),
+                    in, 8);
+      }
+    }
+  }
+  const uint32_t* cell = volume.index.data();
+  for (int z = 0; z < volume.cells.z; ++z) {
+    for (int y = 0; y < volume.cells.y; ++y) {
+      uint16_t* row = texel(0, y, face_depth * kFaces + z);
+      for (int x = 0; x < volume.cells.x; ++x, ++cell, row += 4) {
+        const glm::uvec3 at = brick_at(*cell & 0x7ffffu);
+        const uint32_t level = (*cell >> 19) & 7u;
+        const uint32_t probes = *cell >> 22;  // two fives of bits
+        row[0] = bx::halfFromFloat(static_cast<float>(at.x + level * 64));
+        row[1] = bx::halfFromFloat(static_cast<float>(at.y));
+        row[2] = bx::halfFromFloat(static_cast<float>(at.z));
+        row[3] = bx::halfFromFloat(static_cast<float>(probes));
+      }
+    }
   }
   gi_tex_ = bgfx::createTexture3D(
-      static_cast<uint16_t>(grid.nx), static_cast<uint16_t>(grid.ny),
-      static_cast<uint16_t>(grid.nz), false, bgfx::TextureFormat::RGBA16F,
-      BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP,
-      bgfx::copy(halfs.data(), static_cast<uint32_t>(halfs.size() * 2)));
+      static_cast<uint16_t>(w), static_cast<uint16_t>(h),
+      static_cast<uint16_t>(d), false, bgfx::TextureFormat::RGBA16F,
+      BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP, mem);
+  gi_layout_.inv_size = 1.0f / glm::vec3(w, h, d);
+  gi_layout_.face_depth = static_cast<float>(face_depth);
+  gi_layout_.index_slice = static_cast<float>(face_depth * kFaces);
   return bgfx::isValid(gi_tex_);
 }
 
-void BgfxResourceCache::ClearGIGrid() {
-  if (bgfx::isValid(gi_tex_)) {
-    DeferDestroy(gi_tex_);
-    gi_tex_ = BGFX_INVALID_HANDLE;
+void BgfxResourceCache::ClearGIVolume() {
+  DeferDestroy(gi_tex_);
+  gi_tex_ = BGFX_INVALID_HANDLE;
+}
+
+bool BgfxResourceCache::EnsureReflections(uint16_t count) {
+  constexpr uint64_t kNeeded = BGFX_CAPS_TEXTURE_CUBE_ARRAY | BGFX_CAPS_COMPUTE;
+  if (count == 0 || (bgfx::getCaps()->supported & kNeeded) != kNeeded) {
+    return false;
   }
+  count = std::max<uint16_t>(count, 2);
+  if (bgfx::isValid(reflections_) && reflection_count_ == count) return true;
+  DeferDestroy(reflections_);
+  reflections_ = bgfx::createTextureCube(
+      kReflectionSize, true, count, bgfx::TextureFormat::RGBA16F,
+      BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP |
+          BGFX_SAMPLER_W_CLAMP);
+  reflection_count_ = count;
+  return bgfx::isValid(reflections_);
+}
+
+void BgfxResourceCache::StoreReflection(bgfx::ViewId view, uint16_t layer,
+                                        bgfx::TextureHandle prefiltered) {
+  if (!bgfx::isValid(reflections_) || !bgfx::isValid(prefiltered)) return;
+  for (uint8_t mip = 0; mip < kIblPrefilterMips; ++mip) {
+    // Face by face: the Metal backend copies one slice per blit.
+    for (uint16_t face = 0; face < 6; ++face) {
+      bgfx::TextureRegion to{reflections_, mip};
+      to.z = static_cast<uint16_t>(layer * 6 + face);
+      to.depth = 1;
+      bgfx::TextureRegion from{prefiltered, mip};
+      from.z = face;
+      from.depth = 1;
+      bgfx::blit(view, to, from);
+    }
+  }
+}
+
+namespace {
+
+// Averages a panorama down to what a bake needs: small enough that the sun and
+// bright clouds are spread over many rays instead of hit by a few. `turn` is
+// how far the source lies from GISky's layout, in fractions of a turn.
+GISky ShrinkPanorama(const float* rgb, int channels, int w, int h, float turn,
+                     bool linear) {
+  GISky sky;
+  sky.width = std::min(64, w);
+  sky.height = std::min(32, h);
+  sky.panorama.assign(size_t(sky.width) * sky.height, glm::vec3(0.0f));
+  std::vector<float> weight(sky.panorama.size(), 0.0f);
+  for (int y = 0; y < h; ++y) {
+    const int ty = y * sky.height / h;
+    for (int x = 0; x < w; ++x) {
+      float u = (x + 0.5f) / w - turn;
+      u -= std::floor(u);
+      const int tx = std::min(int(u * sky.width), sky.width - 1);
+      const float* p = rgb + (size_t(y) * w + x) * channels;
+      glm::vec3 c(p[0], p[1], p[2]);
+      if (!linear) c = SrgbToLinear(c);
+      sky.panorama[size_t(ty) * sky.width + tx] +=
+          glm::min(c, glm::vec3(65000.0f));
+      weight[size_t(ty) * sky.width + tx] += 1.0f;
+    }
+  }
+  for (size_t i = 0; i < weight.size(); ++i) {
+    sky.panorama[i] /= std::max(weight[i], 1.0f);
+  }
+  return sky;
+}
+
+// Panorama files put +Z in the middle of the image with +X to its left;
+// EquirectUvFromDir puts +X there.
+constexpr float kPanoramaTurn = -0.25f;
+
+}  // namespace
+
+GISky BgfxResourceCache::LoadBakeSky(const std::string& path, float rotation) {
+  const auto bytes = os::ReadBytes(path);
+  if (!bytes || bytes->empty()) return {};
+  const int size = static_cast<int>(bytes->size());
+  // Turning a direction by an angle moves it back along the panorama.
+  const float turn = kPanoramaTurn - rotation / glm::two_pi<float>();
+  int w = 0, h = 0, comp = 0;
+  if (stbi_is_hdr_from_memory(bytes->data(), size)) {
+    float* hdr = stbi_loadf_from_memory(bytes->data(), size, &w, &h, &comp, 3);
+    if (!hdr) return {};
+    GISky sky = ShrinkPanorama(hdr, 3, w, h, turn, true);
+    stbi_image_free(hdr);
+    return sky;
+  }
+  stbi_uc* ldr = stbi_load_from_memory(bytes->data(), size, &w, &h, &comp, 3);
+  if (!ldr) return {};
+  std::vector<float> rgb(size_t(w) * h * 3);
+  for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = ldr[i] / 255.0f;
+  stbi_image_free(ldr);
+  return ShrinkPanorama(rgb.data(), 3, w, h, turn, false);
+}
+
+GISky BgfxResourceCache::ProceduralBakeSky(const ProceduralSkyParams& params,
+                                           float rotation) {
+  ProceduralSkyParams p = params;
+  p.include_sun_disk = false;  // the directional light stands for it
+  p.width = 256;
+  p.height = 128;
+  const ProceduralSkyImage img = BuildProceduralSkyEquirect(p);
+  if (img.rgb.empty()) return {};
+  return ShrinkPanorama(img.rgb.data(), 3, static_cast<int>(img.width),
+                        static_cast<int>(img.height),
+                        -rotation / glm::two_pi<float>(), true);
 }
 
 void BgfxResourceCache::EnsureBrdfLut(BgfxShaderLibrary& shaders,
@@ -781,9 +951,6 @@ bool BgfxResourceCache::BuildIblFromEquirectFile(const std::string& path,
     stbi_image_free(ldr);
   }
 
-  // Panorama files put +Z in the middle of the image with +X to its left;
-  // EquirectUvFromDir puts +X there.
-  constexpr float kPanoramaTurn = -0.25f;
   return BuildIblFromEquirectRgba16f(
       static_cast<uint16_t>(w), static_cast<uint16_t>(h), halfs.data(),
       halfs.size() * sizeof(uint16_t), kPanoramaTurn, shaders, base_view, out);

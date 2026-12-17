@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -214,7 +215,17 @@ class BgfxApplication : public Application {
   uint64_t frame_counter_ = 0;
   double gpu_ms_ = 0.0;  // smoothed GPU time of a frame
 
+  // Sum of milliseconds and number of frames per render pass, with
+  // MERCURY_GPU_PASSES=1.
+  bool gpu_passes_ = false;
+  std::map<std::string, std::pair<double, uint64_t>> gpu_pass_totals_;
+
+  // Frames after loading a map in which auto exposure need not ease in.
+  static constexpr int kExposureSettlingFrames = 8;
+  int exposure_settling_ = kExposureSettlingFrames;
+
   std::string capture_path_;
+  bool capture_after_load_ = false;
   uint64_t capture_frame_ = 90;
   bool capture_quit_ = false;
   std::vector<uint8_t> capture_pixels_;

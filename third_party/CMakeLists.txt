@@ -221,6 +221,10 @@ else ()
 endif ()
 
 add_subdirectory(bgfx.cmake EXCLUDE_FROM_ALL)
+# Large scenes have more meshes than bgfx's default of 4096 buffers.
+target_compile_definitions(bgfx PRIVATE
+        BGFX_CONFIG_MAX_VERTEX_BUFFERS=32768
+        BGFX_CONFIG_MAX_INDEX_BUFFERS=32768)
 
 # Resolve the fetched bx/bimg/bgfx source directories for shader includes and SDK headers.
 # Note: bgfx.cmake's own project(bgfx) sets bgfx_SOURCE_DIR to third_party/bgfx.cmake,

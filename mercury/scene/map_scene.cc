@@ -1527,6 +1527,11 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.bloom_threshold = profile.bloom_threshold;
     settings.bloom_highlight = profile.bloom_highlight;
     settings.bloom_scatter = profile.bloom_scatter;
+    settings.auto_exposure = profile.auto_exposure;
+    settings.exposure_adaptation = profile.exposure_adaptation;
+    settings.exposure_min_stops = profile.exposure_min_stops;
+    settings.exposure_max_stops = profile.exposure_max_stops;
+    settings.exposure_speed = profile.exposure_speed;
     settings.vignette_intensity = profile.vignette_intensity;
     settings.vignette_smoothness = profile.vignette_smoothness;
     settings.vignette_center = profile.vignette_center;

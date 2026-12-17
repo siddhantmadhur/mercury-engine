@@ -156,7 +156,10 @@ bool BgfxApplication::OnLoad() {
   g_bgfx_callback.trace_enabled_ = trace_env != nullptr && trace_env[0] == '1';
   init.callback = &g_bgfx_callback;
   init.debug = g_bgfx_callback.trace_enabled_;
-  init.profile = false;
+  // Times every render pass on the GPU; a little slower, so only on request.
+  const char* passes = std::getenv("MERCURY_GPU_PASSES");
+  gpu_passes_ = passes != nullptr && passes[0] == '1';
+  init.profile = gpu_passes_;
   init.fallback = true;
   init.reset = ShouldDisableVsync() ? BGFX_RESET_NONE : BGFX_RESET_VSYNC;
   reset_flags_ = init.reset;
@@ -188,6 +191,7 @@ bool BgfxApplication::OnLoad() {
     return false;
   }
   bgfx_initialized_ = true;
+  if (gpu_passes_) bgfx::setDebug(BGFX_DEBUG_PROFILER);
 
   // The engine submits draws already sorted (transparents by blend order) and
   // sets frame uniforms once per view before the first draw. bgfx's default
@@ -587,6 +591,11 @@ void BgfxApplication::RenderCameraToTarget(
 
   // Post-processing (FSR 1, TAA/FXAA, Kawase Bloom, Uber Grading + Tonemap)
   const bgfx::ViewId post_base = view_cursor;
+  if (IsMapLoading()) exposure_settling_ = kExposureSettlingFrames;
+  pipelines.post.SetExposureTiming(
+      static_cast<float>(GetLastDeltaMs() / 1000.0),
+      exposure_settling_ > 0 || capture_after_load_);
+  if (is_main_view && exposure_settling_ > 0) --exposure_settling_;
   pipelines.post.Execute(
       post_base, pout.hdr_color, pout.velocity, pout.hdr_fb, pout.depth,
       rsize.x, rsize.y, out_fb, out_w, out_h, cam, settings, jittered_proj,
@@ -671,6 +680,8 @@ void BgfxApplication::Render() {
   frame_counter_++;
   resources_.Tick(frame_counter_);
 
+  // A scripted capture counts the frames of the loaded map.
+  if (capture_after_load_ && IsMapLoading()) ++capture_frame_;
   const bool capture_due =
       !capture_path_.empty() && frame_counter_ >= capture_frame_;
   const double record_dt =
@@ -718,6 +729,9 @@ void BgfxApplication::Render() {
 
   {
     MERCURY_PROFILE_SCOPE_CAT("sync_scene", "render");
+    static const bool benchmark = std::getenv("MERCURY_BENCH_FRAMES");
+    scene_renderer_.SetWaitForGI(IsHeadless() || benchmark ||
+                                 !capture_path_.empty());
     scene_renderer_.SyncScene(*game_scene_);
   }
   const RenderSettings render_settings = game_scene_->GetRenderSettings();
@@ -909,6 +923,26 @@ void BgfxApplication::Render() {
       if (ms >= 0.0) {
         gpu_ms_ = gpu_ms_ > 0.0 ? gpu_ms_ * 0.95 + ms * 0.05 : ms;
         Profiler::SetCounter("gpu_ms", gpu_ms_);
+      }
+      // Passes of the same name (cascades, bloom levels) count as one.
+      if (gpu_passes_) {
+        std::map<std::string, double> sums;
+        for (uint16_t i = 0; i < stats->numViewStats; ++i) {
+          const bgfx::ViewStats& v = stats->viewStats[i];
+          sums[v.name] += 1000.0 *
+                          static_cast<double>(v.gpuTimeEnd - v.gpuTimeBegin) /
+                          static_cast<double>(stats->gpuTimerFreq);
+        }
+        for (auto& [name, total] : gpu_pass_totals_) total.second++;
+        for (const auto& [name, pass_ms] : sums) {
+          auto& total = gpu_pass_totals_[name];
+          total.first += pass_ms;
+          total.second = std::max<uint64_t>(total.second, 1);
+        }
+        for (const auto& [name, total] : gpu_pass_totals_) {
+          Profiler::SetCounter("gpu " + name,
+                               total.first / static_cast<double>(total.second));
+        }
       }
     }
   }
@@ -1434,6 +1468,7 @@ void BgfxApplication::ReadCaptureSettings() {
     const std::filesystem::path resolved =
         resolve_env_path(path, "MERCURY_CAPTURE");
     if (!resolved.empty()) capture_path_ = resolved.string();
+    capture_after_load_ = !capture_path_.empty();
   }
   if (const char* frame = std::getenv("MERCURY_CAPTURE_FRAME")) {
     capture_frame_ = std::strtoull(frame, nullptr, 10);
@@ -1485,6 +1520,7 @@ void BgfxApplication::WriteCapture(const std::vector<uint8_t>& pixels,
     PDebug::error("Could not write capture to {}", capture_path_);
   }
   capture_path_.clear();
+  capture_after_load_ = false;
   capture_width_ = 0;
   capture_height_ = 0;
   if (capture_quit_) Quit();

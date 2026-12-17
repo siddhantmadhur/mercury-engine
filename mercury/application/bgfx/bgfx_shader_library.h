@@ -28,8 +28,20 @@ struct ShaderUniforms {
   bgfx::UniformHandle sun_color = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle ambient_sky = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle ambient_ground = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle gi_bounds_min = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle gi_bounds_inv_size = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle exposure_params0 = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle exposure_params1 = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_exposure = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle gi_origin = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle gi_cells = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle gi_atlas = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle gi_params = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle probe_box_min = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle probe_box_max = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle probe_center = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle refl_center = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle refl_box_min = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle refl_box_max = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle refl_luma = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle fog_params0 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle fog_params1 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle fog_color = BGFX_INVALID_HANDLE;
@@ -74,7 +86,7 @@ struct ShaderUniforms {
   bgfx::UniformHandle s_tex_ibl_irradiance = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_tex_ibl_prefilter = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_tex_brdf_lut = BGFX_INVALID_HANDLE;
-  bgfx::UniformHandle s_tex_probe_cube = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_tex_reflections = BGFX_INVALID_HANDLE;
 
   bgfx::UniformHandle s_gbuffer0 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_gbuffer1 = BGFX_INVALID_HANDLE;

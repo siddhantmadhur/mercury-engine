@@ -208,45 +208,40 @@ TEST(LightingTest, GIBakerAndRoundTripComputeSkyOcclusionAndBounce) {
   add_quad({0.0f, 0.0f, 0.0f}, {10.0f, 5.0f}, {0.9f, 0.5f, 0.2f, 1.0f});
   add_quad({-5.0f, 3.5f, 0.0f}, {5.0f, 5.0f}, {0.7f, 0.7f, 0.7f, 1.0f});
 
+  GISky sky;
+  sky.zenith = sky.ground = glm::vec3(1.0f);
   GIBakeSettings settings;
-  settings.max_probes_per_axis = 8;
-  settings.min_probes_per_axis = 4;
-  settings.rays_per_probe = 64;
+  settings.ray_budget = 0.0;  // just rays_per_probe
   settings.bounces = 2;
 
-  GIGridData grid;
+  GIVolumeData volume;
   std::string err;
-  ASSERT_TRUE(BakeSceneGI(scene, settings, &grid, &err)) << err;
-  ASSERT_TRUE(grid.Valid());
+  ASSERT_TRUE(BakeSceneGI(scene, sky, settings, &volume, &err)) << err;
+  ASSERT_TRUE(volume.Valid());
 
-  // Probe near the open sunlit side (+X) should see more sky than under roof.
-  auto probe_sky = [&](uint32_t x, uint32_t y, uint32_t z) {
-    return grid.probes[(size_t(z) * grid.ny + y) * grid.nx + x].a;
-  };
-  const uint32_t mid_y = grid.ny / 2;
-  const uint32_t mid_z = grid.nz / 2;
-  EXPECT_GT(probe_sky(grid.nx - 2, mid_y, mid_z),
-            probe_sky(1, mid_y, mid_z) + 0.15f);
+  // The floor sees the whole sky in the open and little of it under the roof.
+  const glm::vec3 up(0.0f, 1.0f, 0.0f);
+  const glm::vec4 open = volume.Sample({8.5f, 0.1f, 0.0f}, up);
+  const glm::vec4 covered = volume.Sample({-5.0f, 0.1f, 0.0f}, up);
+  EXPECT_GT(open.a, covered.a + 0.15f);
 
-  // Verify non-zero warm bounce irradiance from the sunlit orange floor.
-  float max_bounce_r = 0.0f;
-  for (const glm::vec4& v : grid.probes) {
-    max_bounce_r = std::max(max_bounce_r, v.r);
-  }
-  EXPECT_GT(max_bounce_r, 100.0f);
+  // The underside of the roof gets warm light off the sunlit orange floor.
+  const glm::vec4 bounce =
+      volume.Sample({-0.5f, 3.3f, 0.0f}, glm::vec3(0.0f, -1.0f, 0.0f));
+  EXPECT_GT(bounce.r, bounce.b * 1.2f);
+  EXPECT_GT(bounce.r, 0.05f);
 
   // Binary .mgi save/load round-trip.
   const Mercury::test::ScopedTempDir temp("mercury_gi_roundtrip_test");
   const auto path = temp.Path() / "mercury_gi_roundtrip_test.mgi";
-  ASSERT_TRUE(SaveGIGrid(path.string(), grid, &err)) << err;
-  GIGridData loaded;
-  ASSERT_TRUE(LoadGIGrid(path.string(), &loaded, &err)) << err;
-  EXPECT_EQ(loaded.nx, grid.nx);
-  EXPECT_EQ(loaded.ny, grid.ny);
-  EXPECT_EQ(loaded.nz, grid.nz);
-  EXPECT_EQ(loaded.scene_hash, grid.scene_hash);
-  ASSERT_EQ(loaded.probes.size(), grid.probes.size());
-  EXPECT_FLOAT_EQ(loaded.probes[0].a, grid.probes[0].a);
+  ASSERT_TRUE(SaveGIVolume(path.string(), volume, &err)) << err;
+  GIVolumeData loaded;
+  ASSERT_TRUE(LoadGIVolume(path.string(), &loaded, &err)) << err;
+  EXPECT_EQ(loaded.cells, volume.cells);
+  EXPECT_EQ(loaded.scene_hash, volume.scene_hash);
+  EXPECT_EQ(loaded.index, volume.index);
+  EXPECT_EQ(loaded.texels, volume.texels);
+  EXPECT_EQ(loaded.reflections.size(), volume.reflections.size());
 }
 
 TEST(LightingTest, ProceduralSkyProducesSunAlignedHdrPanorama) {

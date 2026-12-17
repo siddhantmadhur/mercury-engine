@@ -7,7 +7,7 @@
  *
  * Shared BGFX shader utilities: PBR Cook-Torrance GGX, Octahedral normals,
  * Reverse-Z / GL depth reconstruction, 4-cascade CSM shadows, point & area
- * lights, GI 3D probe grid sampling, height fog, and tonemappers.
+ * lights, height fog, and tonemappers. Indirect light is in indirect.sh.
  */
 #ifndef MERCURY_SHADERS_COMMON_SH
 #define MERCURY_SHADERS_COMMON_SH
@@ -17,6 +17,7 @@
 #if BGFX_SHADER_LANGUAGE_GLSL
 #define BgfxSampler2D sampler2D
 #define BgfxSamplerCube samplerCube
+#define BgfxSampler2DShadow sampler2DShadow
 #define atan2(_y, _x) atan(_y, _x)
 #endif
 
@@ -41,9 +42,7 @@ uniform vec4 u_clipParams;           // x = homogeneousDepth (1 GL, 0 D3D/Mtl/Vk
 uniform vec4 u_sunDir;               // xyz = dir (light travel), w = shadow distance (0 = no shadows)
 uniform vec4 u_sunColor;             // rgb = linear color*intensity, w = env_hdr_scale
 uniform vec4 u_ambientSky;           // rgb = linear sky ambient, w = skybox_rotation_rad
-uniform vec4 u_ambientGround;        // rgb = linear ground ambient, w = gi_intensity
-uniform vec4 u_giBoundsMin;          // xyz = min, w = gi_sky_occlusion
-uniform vec4 u_giBoundsInvSize;      // xyz = 1/size, w = gi_active (0/1)
+uniform vec4 u_ambientGround;        // rgb = linear ground ambient, w = unused
 uniform vec4 u_fogParams0;           // x = enabled, y = distance, z = density, w = height
 uniform vec4 u_fogParams1;           // x = height_falloff, y = in_scattering_start, z = in_scattering_size, w = color_from_ibl
 uniform vec4 u_fogColor;             // rgb = fog color, a = volumetric_active
@@ -288,51 +287,38 @@ vec3 EvaluateAreaLight(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
 // ---------------------------------------------------------------------------
 // 4-Cascade CSM Shadow Atlas Sampling (2x2 quadrants)
 // ---------------------------------------------------------------------------
-// 1 when `depth` at `texelPos` (in atlas texels) is lit.
-float ShadowTap(BgfxSampler2D shadowAtlas, vec2 texelPos, vec2 lo, vec2 hi,
-                float invSize, float depth) {
-  vec2 uv = clamp(texelPos, lo, hi) * invSize;
-  float stored = texture2DLod(shadowAtlas, uv, 0.0).r;
-  return (u_clipParams.y > 0.5 ? depth >= stored : depth <= stored) ? 1.0 : 0.0;
-}
-
-// Percentage-closer filtering inside one atlas tile, with bilinear weights: the
-// box slides smoothly instead of stepping from texel to texel. `uv` counts from
-// the atlas's top-left corner, as do the tile's corner `lo` and its size.
-float ShadowPcf(BgfxSampler2D shadowAtlas, vec2 uv, vec2 lo, float tileSize,
+// Percentage-closer filtering inside one atlas tile. `uv` counts from the
+// atlas's top-left corner, as do the tile's corner `lo` and its size. The
+// sampler compares and blends four texels per fetch, so a soft edge, a box three
+// texels wide that slides smoothly, takes four fetches for its sixteen texels.
+float ShadowPcf(BgfxSampler2DShadow shadowAtlas, vec2 uv, vec2 lo, float tileSize,
                 float invSize, float depth, bool soft) {
   if (u_clipParams.z > 0.5) {
     uv.y = 1.0 - uv.y;
     lo.y = 1.0 - tileSize - lo.y;
   }
-  float size = 1.0 / invSize;
-  vec2 loTexel = lo * size + 0.5;
-  vec2 hiTexel = (lo + tileSize) * size - 0.5;
-  vec2 pos = uv * size - 0.5;
+  vec2 loUv = lo + 0.5 * invSize;
+  vec2 hiUv = lo + tileSize - 0.5 * invSize;
+  depth = clamp(depth, 0.0, 1.0);
+  if (!soft) {
+    return shadow2D(shadowAtlas, vec3(clamp(uv, loUv, hiUv), depth));
+  }
+  vec2 pos = uv / invSize - 0.5;
   vec2 base = floor(pos);
   vec2 f = pos - base;
-
-  if (!soft) {
-    float a = mix(ShadowTap(shadowAtlas, base + vec2(0.5, 0.5), loTexel, hiTexel, invSize, depth),
-                  ShadowTap(shadowAtlas, base + vec2(1.5, 0.5), loTexel, hiTexel, invSize, depth), f.x);
-    float b = mix(ShadowTap(shadowAtlas, base + vec2(0.5, 1.5), loTexel, hiTexel, invSize, depth),
-                  ShadowTap(shadowAtlas, base + vec2(1.5, 1.5), loTexel, hiTexel, invSize, depth), f.x);
-    return mix(a, b, f.y);
-  }
-  float sum = 0.0;
-  LOOP for (int y = -1; y <= 2; ++y) {
-    LOOP for (int x = -1; x <= 2; ++x) {
-      vec2 w = vec2(x == -1 ? 1.0 - f.x : (x == 2 ? f.x : 1.0),
-                    y == -1 ? 1.0 - f.y : (y == 2 ? f.y : 1.0));
-      sum += w.x * w.y *
-             ShadowTap(shadowAtlas, base + vec2(ivec2(x, y)) + 0.5, loTexel,
-                       hiTexel, invSize, depth);
-    }
-  }
+  // Texel weights along an axis are 1-f, 1, 1, f: one fetch for each pair.
+  vec2 w0 = 2.0 - f;
+  vec2 w1 = 1.0 + f;
+  vec2 p0 = clamp((base - 0.5 + 1.0 / w0) * invSize, loUv, hiUv);
+  vec2 p1 = clamp((base + 1.5 + f / w1) * invSize, loUv, hiUv);
+  float sum = shadow2D(shadowAtlas, vec3(p0, depth)) * w0.x * w0.y +
+              shadow2D(shadowAtlas, vec3(p1.x, p0.y, depth)) * w1.x * w0.y +
+              shadow2D(shadowAtlas, vec3(p0.x, p1.y, depth)) * w0.x * w1.y +
+              shadow2D(shadowAtlas, vec3(p1, depth)) * w1.x * w1.y;
   return sum / 9.0;
 }
 
-float SampleShadowCascade(BgfxSampler2D shadowAtlas, vec3 worldPos, vec3 N,
+float SampleShadowCascade(BgfxSampler2DShadow shadowAtlas, vec3 worldPos, vec3 N,
                           vec3 L, float viewDepth) {
   float farDist = u_sunDir.w;
   if (farDist <= 0.0 || viewDepth >= farDist) return 1.0;
@@ -370,7 +356,7 @@ float SampleShadowCascade(BgfxSampler2D shadowAtlas, vec3 worldPos, vec3 N,
 // ---------------------------------------------------------------------------
 // `tile` is the light's first tile, or negative when it casts no shadow. A
 // point light has six, one per cube face.
-float SampleLocalShadow(BgfxSampler2D localAtlas, float tile, bool isPoint,
+float SampleLocalShadow(BgfxSampler2DShadow localAtlas, float tile, bool isPoint,
                         vec3 worldPos, vec3 N, vec3 lightPos) {
   if (tile < -0.5) return 1.0;
   vec3 toLight = lightPos - worldPos;
@@ -398,51 +384,12 @@ float SampleLocalShadow(BgfxSampler2D localAtlas, float tile, bool isPoint,
 }
 
 // ---------------------------------------------------------------------------
-// Split-Sum IBL + Hemisphere Fallback + 3D GI Probe Grid
+// Helpers for environment maps (indirect.sh does the lighting)
 // ---------------------------------------------------------------------------
 vec3 RotateY(vec3 v, float angleRad) {
   float c = cos(angleRad);
   float s = sin(angleRad);
   return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
-}
-
-// `reflection` replaces the environment's reflected radiance by its alpha (a
-// screen-space hit); pass zero to use the environment alone.
-vec3 EvaluateIbl(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness,
-                 float reflectance, float ao, vec4 reflection,
-                 BgfxSamplerCube irrCube, BgfxSamplerCube prefCube,
-                 BgfxSampler2D brdfLut) {
-  float NdotV = max(dot(N, V), 1e-4);
-  vec3 R = reflect(-V, N);
-  float dielectricF0 = 0.16 * reflectance * reflectance;
-  vec3 F0 = mix(vec3_splat(dielectricF0), albedo, metallic);
-  vec3 F = FresnelSchlickRoughness(NdotV, F0, roughness);
-  vec3 kD = (vec3_splat(1.0) - F) * (1.0 - metallic);
-
-  vec3 rotN = RotateY(N, u_ambientSky.w);
-  vec3 rotR = RotateY(R, u_ambientSky.w);
-
-  vec3 irr = textureCube(irrCube, rotN).rgb * u_sunColor.w;
-  // The hemisphere ambient is zero while an environment map is active.
-  vec3 hemi = mix(u_ambientGround.rgb, u_ambientSky.rgb, N.y * 0.5 + 0.5);
-  irr = max(irr, hemi);
-
-  vec3 prefiltered = textureCubeLod(prefCube, rotR, roughness * IBL_MAX_LOD).rgb * u_sunColor.w;
-  prefiltered = mix(prefiltered, reflection.rgb, reflection.a);
-  vec2 brdf = texture2DLod(brdfLut, vec2(NdotV, roughness), 0.0).rg;
-
-  // Light that bounces more than once inside rough microfacets comes out too;
-  // without it rough metals turn dark.
-  vec3 single = F * brdf.x + brdf.y;
-  vec3 multi = vec3_splat(1.0) + F0 * (1.0 / max(brdf.x + brdf.y, 0.05) - 1.0);
-
-  // Occluded light still bounces between bright surfaces, and reflections are
-  // only hidden as far as their lobe reaches into the occluder.
-  vec3 diffuseAo = max(vec3_splat(ao),
-                       ((ao * (2.0404 * albedo - 0.3324) + (-4.7951 * albedo + 0.6417)) * ao +
-                        (2.7552 * albedo + 0.6903)) * ao);
-  float specularAo = clamp(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-  return kD * albedo * irr * diffuseAo + prefiltered * single * multi * specularAo;
 }
 
 // ---------------------------------------------------------------------------
@@ -456,13 +403,14 @@ vec3 FogColor(vec3 viewDir, BgfxSamplerCube envCube) {
          u_sunColor.w;
 }
 
-vec3 ApplyAnalyticalFog(vec3 color, vec3 worldPos, vec3 camPos, vec3 sunDir,
-                        BgfxSamplerCube envCube) {
-  if (u_fogParams0.x < 0.5) return color;
+// The fog between the camera and a point: rgb = light it adds, a = share of the
+// point's own light that gets through.
+vec4 AnalyticalFog(vec3 worldPos, vec3 camPos, vec3 sunDir, BgfxSamplerCube envCube) {
+  if (u_fogParams0.x < 0.5) return vec4(0.0, 0.0, 0.0, 1.0);
   vec3 toFrag = worldPos - camPos;
   float dist = length(toFrag);
   float startDist = max(u_fogParams0.y, 0.0);
-  if (dist <= startDist) return color;
+  if (dist <= startDist) return vec4(0.0, 0.0, 0.0, 1.0);
   vec3 viewDir = toFrag / max(dist, 1e-4);
 
   // Density falls off with height; integrate it over the ray past the start.
@@ -478,7 +426,13 @@ vec3 ApplyAnalyticalFog(vec3 color, vec3 worldPos, vec3 camPos, vec3 sunDir,
   float inScatter = smoothstep(u_fogParams1.y, u_fogParams1.y + max(u_fogParams1.z, 1.0), dist);
   vec3 fogCol = FogColor(viewDir, envCube) +
                 u_sunColor.rgb * (0.1 * pow(sunAlign, 8.0) * inScatter);
-  return mix(fogCol, color, transmittance);
+  return vec4(fogCol * (1.0 - transmittance), transmittance);
+}
+
+vec3 ApplyAnalyticalFog(vec3 color, vec3 worldPos, vec3 camPos, vec3 sunDir,
+                        BgfxSamplerCube envCube) {
+  vec4 fog = AnalyticalFog(worldPos, camPos, sunDir, envCube);
+  return color * fog.a + fog.rgb;
 }
 
 // ---------------------------------------------------------------------------

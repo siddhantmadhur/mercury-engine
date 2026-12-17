@@ -80,19 +80,35 @@ class BgfxResourceCache {
   bgfx::TextureHandle WhiteTexture() const { return white_; }
   bgfx::TextureHandle BlackTexture() const { return black_; }
   bgfx::TextureHandle FlatNormalTexture() const { return flat_normal_; }
-  bgfx::TextureHandle GiDummyTexture() const { return gi_dummy_3d_; }
+  bgfx::TextureHandle Dummy3dTexture() const { return dummy_3d_; }
   bgfx::TextureHandle BlackCubeTexture() const { return black_cube_; }
   // Built along with the first environment map; nothing reads it before that.
   bgfx::TextureHandle BrdfLutTexture() const {
     return bgfx::isValid(brdf_lut_) ? brdf_lut_ : black_;
   }
 
-  // 3D GI Grid
-  bool UploadGIGrid(const GIGridData& grid);
-  void ClearGIGrid();
-  bgfx::TextureHandle GiGridTexture() const {
-    return bgfx::isValid(gi_tex_) ? gi_tex_ : gi_dummy_3d_;
+  // Baked GI: the bricks of probes, six faces stacked along z, with the index
+  // behind them (indirect.sh reads both).
+  bool UploadGIVolume(const GIVolumeData& volume);
+  void ClearGIVolume();
+  bgfx::TextureHandle GiTexture() const {
+    return bgfx::isValid(gi_tex_) ? gi_tex_ : dummy_3d_;
   }
+  struct GiLayout {
+    glm::vec3 inv_size{1.0f};
+    float face_depth = 0.0f;   // texels from one face to the next
+    float index_slice = 0.0f;  // where the index starts
+  };
+  const GiLayout& GetGiLayout() const { return gi_layout_; }
+
+  // Local reflection cubemaps, prefiltered, one layer each.
+  bool EnsureReflections(uint16_t count);
+  void StoreReflection(bgfx::ViewId view, uint16_t layer,
+                       bgfx::TextureHandle prefiltered);
+  bgfx::TextureHandle ReflectionTexture() const {
+    return bgfx::isValid(reflections_) ? reflections_ : black_cube_array_;
+  }
+  static constexpr uint16_t kReflectionSize = 128;
 
   // IBL generation (skybox equirectangular HDR/LDR or captured cubemap).
   // Uses the views at base_view + IblViews::*.
@@ -102,6 +118,11 @@ class BgfxResourceCache {
   bool BuildIblFromProceduralSky(const ProceduralSkyParams& params,
                                  BgfxShaderLibrary& shaders,
                                  bgfx::ViewId base_view, IblEnvironment& out);
+  // The sky a GI bake sees: a small copy of a panorama file or of the
+  // procedural sky, turned by `rotation` radians as the shaders turn it.
+  static GISky LoadBakeSky(const std::string& path, float rotation);
+  static GISky ProceduralBakeSky(const ProceduralSkyParams& params,
+                                 float rotation);
   bool FilterCubemapToIbl(bgfx::TextureHandle src_cube, uint16_t size,
                           BgfxShaderLibrary& shaders, bgfx::ViewId base_view,
                           IblEnvironment& out, bool take_src_ownership = false);
@@ -137,17 +158,21 @@ class BgfxResourceCache {
   bgfx::VertexLayout fullscreen_layout_;
   bgfx::VertexLayout ui_layout_;
   bgfx::VertexBufferHandle fullscreen_vb_ = BGFX_INVALID_HANDLE;
-  bool use_half_uv_ = true;
+  bool out_of_buffers_ = false;  // said so once
 
   bgfx::TextureHandle white_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle black_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle flat_normal_ = BGFX_INVALID_HANDLE;
-  bgfx::TextureHandle gi_dummy_3d_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle dummy_3d_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle black_cube_array_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle black_cube_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle brdf_lut_ = BGFX_INVALID_HANDLE;
   bool brdf_lut_ready_ = false;
 
   bgfx::TextureHandle gi_tex_ = BGFX_INVALID_HANDLE;
+  GiLayout gi_layout_;
+  bgfx::TextureHandle reflections_ = BGFX_INVALID_HANDLE;
+  uint16_t reflection_count_ = 0;
 
   std::unordered_map<uint64_t, GpuMesh> meshes_;
   std::unordered_map<uint64_t, GpuTexture> textures_;

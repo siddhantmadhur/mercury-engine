@@ -48,6 +48,11 @@ bool BgfxPostProcess::Init(BgfxShaderLibrary& shaders,
 
 void BgfxPostProcess::Shutdown() {
   DestroyTargets();
+  for (size_t i = 0; i < 2; ++i) {
+    SafeDestroy(exposure_fb_[i]);
+    SafeDestroy(exposure_[i]);
+  }
+  exposure_valid_ = false;
   shaders_ = nullptr;
   resources_ = nullptr;
 }
@@ -133,14 +138,20 @@ void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
   }
 
   if (need_bloom) {
+    // Half the memory traffic of RGBA16F, and a glow needs no more precision.
+    const bgfx::TextureFormat::Enum bloom_format =
+        bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::RG11B10F,
+                             rt_clamp)
+            ? bgfx::TextureFormat::RG11B10F
+            : bgfx::TextureFormat::RGBA16F;
     uint32_t bw = out_w;
     uint32_t bh = out_h;
     for (uint32_t i = 0; i < kBloomLevels; ++i) {
       bw = std::max(1u, bw / 2);
       bh = std::max(1u, bh / 2);
-      bloom_[i].down = bgfx::createTexture2D(
-          static_cast<uint16_t>(bw), static_cast<uint16_t>(bh), false, 1,
-          bgfx::TextureFormat::RGBA16F, rt_clamp);
+      bloom_[i].down = bgfx::createTexture2D(static_cast<uint16_t>(bw),
+                                             static_cast<uint16_t>(bh), false,
+                                             1, bloom_format, rt_clamp);
       bloom_[i].down_fb = bgfx::createFrameBuffer(1, &bloom_[i].down, false);
     }
     bw = out_w;
@@ -148,9 +159,9 @@ void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
     for (uint32_t i = 0; i < kBloomLevels - 1; ++i) {
       bw = std::max(1u, bw / 2);
       bh = std::max(1u, bh / 2);
-      bloom_[i].up = bgfx::createTexture2D(
-          static_cast<uint16_t>(bw), static_cast<uint16_t>(bh), false, 1,
-          bgfx::TextureFormat::RGBA16F, rt_clamp);
+      bloom_[i].up = bgfx::createTexture2D(static_cast<uint16_t>(bw),
+                                           static_cast<uint16_t>(bh), false, 1,
+                                           bloom_format, rt_clamp);
       bloom_[i].up_fb = bgfx::createFrameBuffer(1, &bloom_[i].up, false);
     }
   }
@@ -181,6 +192,50 @@ void BgfxPostProcess::DestroyTargets() {
   SafeDestroy(sdr_temp_);
   src_w_ = src_h_ = out_w_ = out_h_ = 0;
   has_taa_ = has_fsr_ = has_bloom_ = has_fxaa_ = taa_history_valid_ = false;
+}
+
+bgfx::TextureHandle BgfxPostProcess::MeterExposure(
+    bgfx::ViewId view, bgfx::TextureHandle hdr_color,
+    const RenderSettings& settings) {
+  bgfx::ProgramHandle prog =
+      shaders_->GetProgram("vs_fullscreen", "fs_exposure");
+  if (!bgfx::isValid(prog)) return resources_->WhiteTexture();
+  if (!bgfx::isValid(exposure_fb_[0])) {
+    for (size_t i = 0; i < 2; ++i) {
+      exposure_[i] = bgfx::createTexture2D(
+          1, 1, false, 1, bgfx::TextureFormat::RGBA16F,
+          BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+      exposure_fb_[i] = bgfx::createFrameBuffer(1, &exposure_[i], false);
+    }
+    exposure_valid_ = false;
+  }
+  const ShaderUniforms& u = shaders_->Uniforms();
+  const bool snap = exposure_snap_ || !exposure_valid_;
+  const float p0[4] = {
+      std::clamp(settings.exposure_adaptation, 0.0f, 1.0f),
+      settings.exposure_min_stops,
+      std::max(settings.exposure_max_stops, settings.exposure_min_stops),
+      snap ? 1.0f : 0.0f};
+  const float stops = std::max(settings.exposure_speed, 0.0f) *
+                      std::clamp(exposure_seconds_, 0.0f, 0.25f);
+  // Eyes take longer to get used to the dark than to the light.
+  const float p1[4] = {stops, stops * 2.0f, 0.0f, 0.0f};
+  const size_t next = 1 - exposure_latest_;
+  bgfx::setViewName(view, "Auto Exposure");
+  bgfx::setViewFrameBuffer(view, exposure_fb_[next]);
+  bgfx::setViewRect(view, 0, 0, 1, 1);
+  bgfx::setUniform(u.exposure_params0, p0);
+  bgfx::setUniform(u.exposure_params1, p1);
+  bgfx::setTexture(0, u.s_color, hdr_color);
+  bgfx::setTexture(
+      1, u.s_history,
+      snap ? resources_->WhiteTexture() : exposure_[exposure_latest_]);
+  bgfx::setVertexBuffer(0, resources_->FullscreenVb());
+  bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+  bgfx::submit(view, prog);
+  exposure_latest_ = next;
+  exposure_valid_ = true;
+  return exposure_[next];
 }
 
 void BgfxPostProcess::Execute(
@@ -317,7 +372,15 @@ void BgfxPostProcess::Execute(
     }
   }
 
-  // 3. Dual-Filter Kawase Bloom
+  // 3. Auto exposure
+  bgfx::TextureHandle exposure = resources_->WhiteTexture();
+  if (settings.post_processing && settings.auto_exposure) {
+    exposure = MeterExposure(static_cast<bgfx::ViewId>(base_view + 4),
+                             current_hdr, settings);
+    ++draw_calls;
+  }
+
+  // 4. Dual-Filter Kawase Bloom
   bgfx::TextureHandle bloom_tex = resources_->BlackTexture();
   if (want_bloom && bgfx::isValid(bloom_[0].down_fb)) {
     bgfx::ProgramHandle p_down =
@@ -331,7 +394,7 @@ void BgfxPostProcess::Execute(
       for (uint32_t i = 0; i < kBloomLevels; ++i) {
         const uint32_t dw = std::max(1u, sw / 2);
         const uint32_t dh = std::max(1u, sh / 2);
-        const bgfx::ViewId v = static_cast<bgfx::ViewId>(base_view + 4 + i);
+        const bgfx::ViewId v = static_cast<bgfx::ViewId>(base_view + 5 + i);
         bgfx::setViewName(v, "Bloom Downsample");
         bgfx::setViewFrameBuffer(v, bloom_[i].down_fb);
         bgfx::setViewRect(v, 0, 0, static_cast<uint16_t>(dw),
@@ -349,6 +412,7 @@ void BgfxPostProcess::Execute(
         bgfx::setUniform(u.screen_params, src_scr);
         bgfx::setUniform(u.post_params1, p1);
         bgfx::setTexture(0, u.s_color, src_tex);
+        bgfx::setTexture(1, u.s_exposure, exposure);
         bgfx::setVertexBuffer(0, resources_->FullscreenVb());
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
         bgfx::submit(v, p_down);
@@ -379,7 +443,7 @@ void BgfxPostProcess::Execute(
         const uint32_t pw = lw[u_idx + 1];
         const uint32_t ph = lh[u_idx + 1];
         const bgfx::ViewId v = static_cast<bgfx::ViewId>(
-            base_view + 4 + kBloomLevels + (kBloomLevels - 2 - u_idx));
+            base_view + 5 + kBloomLevels + (kBloomLevels - 2 - u_idx));
         bgfx::setViewName(v, "Bloom Upsample");
         bgfx::setViewFrameBuffer(v, bloom_[u_idx].up_fb);
         bgfx::setViewRect(v, 0, 0, static_cast<uint16_t>(uw),
@@ -403,7 +467,7 @@ void BgfxPostProcess::Execute(
     }
   }
 
-  // 4. Uber Color Grading, Tonemapping, Vignette & sRGB Encode
+  // 5. Uber Color Grading, Tonemapping, Vignette & sRGB Encode
   const bool run_fxaa = want_fxaa && bgfx::isValid(sdr_temp_fb_);
   const bgfx::FrameBufferHandle uber_fb = run_fxaa ? sdr_temp_fb_ : out_fb;
   bgfx::ProgramHandle p_uber =
@@ -439,13 +503,14 @@ void BgfxPostProcess::Execute(
     bgfx::setUniform(u.post_params2, p2);
     bgfx::setTexture(0, u.s_color, current_hdr);
     bgfx::setTexture(1, u.s_bloom, bloom_tex);
+    bgfx::setTexture(2, u.s_exposure, exposure);
     bgfx::setVertexBuffer(0, resources_->FullscreenVb());
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
     bgfx::submit(v, p_uber);
     ++draw_calls;
   }
 
-  // 5. Optional FXAA 3.11 in SDR space
+  // 6. Optional FXAA 3.11 in SDR space
   if (run_fxaa) {
     bgfx::ProgramHandle p_fxaa =
         shaders_->GetProgram("vs_fullscreen", "fs_fxaa");

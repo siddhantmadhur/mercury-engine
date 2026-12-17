@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "algorithms/parallel_for.h"
 #include "application/bgfx/bgfx_views.h"
 #include "components/components.h"
 #include "debugger/debugger.h"
@@ -170,10 +171,20 @@ bool BgfxSceneRenderer::Init(BgfxShaderLibrary* shaders,
   resources_ = resources;
   if (!shaders_ || !resources_) return false;
   EnsureLightDataTexture();
+  // Bound where there are no shadow maps: the shaders never read it, but the
+  // slot needs a depth texture.
+  if (bgfx::getRendererType() != bgfx::RendererType::Noop) {
+    no_shadow_ = CreateShadowTexture(1);
+  }
   return true;
 }
 
 void BgfxSceneRenderer::Shutdown() {
+  CancelBake();
+  gi_active_ = false;
+  gi_synced_for_map_ = false;
+  reflections_ready_ = 0;
+  reflections_pending_ = false;
   proxies_.clear();
   if (resources_) {
     resources_->RetireIbl(sky_ibl_);
@@ -192,6 +203,9 @@ void BgfxSceneRenderer::Shutdown() {
   if (bgfx::isValid(local_atlas_)) bgfx::destroy(local_atlas_);
   local_fb_ = BGFX_INVALID_HANDLE;
   local_atlas_ = BGFX_INVALID_HANDLE;
+  if (bgfx::isValid(no_shadow_)) bgfx::destroy(no_shadow_);
+  no_shadow_ = BGFX_INVALID_HANDLE;
+  cascades_ = {};
   if (bgfx::isValid(light_data_tex_)) {
     bgfx::destroy(light_data_tex_);
     light_data_tex_ = BGFX_INVALID_HANDLE;
@@ -469,6 +483,7 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
   RenderLocalShadows();
   UploadLightData();
   SyncProbe(game);
+  SyncReflections();
 }
 
 void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
@@ -558,109 +573,147 @@ void BgfxSceneRenderer::UploadLightData() {
   }
 }
 
+void BgfxSceneRenderer::ClearGI() {
+  CancelBake();
+  if (gi_active_) {
+    resources_->ClearGIVolume();
+    scene_revision_++;
+  }
+  gi_active_ = false;
+  gi_volume_ = {};
+  reflections_ready_ = 0;
+  reflections_pending_ = false;
+}
+
+void BgfxSceneRenderer::CancelBake() {
+  if (!gi_job_.valid()) return;
+  gi_cancel_->store(true);
+  gi_job_.wait();
+  gi_job_ = {};
+}
+
+bool BgfxSceneRenderer::ApplyGI(GIVolumeData&& volume) {
+  if (!resources_->UploadGIVolume(volume)) return false;
+  gi_volume_ = std::move(volume);
+  gi_volume_.texels = {};
+  gi_volume_.index = {};
+  gi_active_ = true;
+  reflections_ready_ = 0;
+  reflections_pending_ = !gi_volume_.reflections.empty();
+  scene_revision_++;
+  return true;
+}
+
+GIBakeSettings BgfxSceneRenderer::BakeSettings() const { return {}; }
+
+// The light from outside, as the skybox and the ambient colors give it.
+GISky BgfxSceneRenderer::BakeSky(GameScene& game) const {
+  GISky sky;
+  const float turn = glm::radians(settings_.skybox_rotation);
+  if (procedural_sky_active_) {
+    ProceduralSkyParams params;
+    params.sun_direction = procedural_sun_dir_;
+    params.sun_color = procedural_sun_color_;
+    sky = BgfxResourceCache::ProceduralBakeSky(params, turn);
+  } else if (sky_ibl_.valid) {
+    sky = BgfxResourceCache::LoadBakeSky(game.GetSkyboxPath(), turn);
+  }
+  if (!sky.panorama.empty()) {
+    sky.scale = SkyScale();
+    return sky;
+  }
+  sky.zenith = lighting_.ambient;
+  sky.ground = lighting_.ambient_ground;
+  sky.scale = kRadianceScale;
+  return sky;
+}
+
 void BgfxSceneRenderer::SyncGI(GameScene& game) {
-  const ProbeVolumeData& probe = lighting_.probes;
-  const bool probe_override = probe.placed && probe.enabled;
-  if (!settings_.gi_enabled || probe_override) {
-    if (gi_active_) {
-      resources_->ClearGIGrid();
-      gi_active_ = false;
-      gi_baked_hash_ = 0;
-    }
+  if (!settings_.gi_enabled || proxies_.empty()) {
+    if (gi_active_ || gi_job_.valid()) ClearGI();
     gi_synced_for_map_ = false;
     return;
   }
 
-  gi_intensity_ = std::max(0.0f, settings_.gi_intensity);
-  gi_sky_occlusion_ = std::clamp(settings_.gi_sky_occlusion, 0.0f, 1.0f);
-
-  if (proxies_.empty()) {
-    gi_synced_for_map_ = false;
-    return;
-  }
-
-  std::string cur_map_key;
+  std::string map_key;
   auto* map_scene = dynamic_cast<MapScene*>(&game);
   if (map_scene) {
     if (map_scene->IsMapBusy()) return;
-    cur_map_key = map_scene->GetMapPath();
+    map_key = map_scene->GetMapPath();
   }
-  if (gi_synced_for_map_ && cur_map_key == gi_map_key_) return;
-  gi_synced_for_map_ = true;
-  gi_map_key_ = cur_map_key;
+  if (!gi_synced_for_map_ || map_key != gi_map_key_) {
+    gi_synced_for_map_ = true;
+    gi_map_key_ = map_key;
+    ClearGI();
 
-  auto apply_grid = [&](const GIGridData& grid) {
-    if (resources_->UploadGIGrid(grid)) {
-      gi_bounds_min_ = grid.bounds_min;
-      const glm::vec3 ext =
-          glm::max(grid.bounds_max - grid.bounds_min, glm::vec3(1e-3f));
-      gi_bounds_inv_size_ = glm::vec3(1.0f) / ext;
-      gi_baked_hash_ = grid.scene_hash;
-      gi_active_ = true;
-    }
-  };
-
-  if (map_scene) {
-    if (const auto project = map_scene->GetProject();
-        project && !map_scene->GetMapPath().empty()) {
-      fs::path map_file = project->Resolve(map_scene->GetMapPath());
-      if (!map_file.empty()) {
-        fs::path mgi_path = map_file;
-        mgi_path.replace_extension(".mgi");
-        if (os::Exists(mgi_path)) {
-          GIGridData grid;
-          if (LoadGIGrid(mgi_path.string(), &grid)) {
-            if (!gi_active_ || gi_baked_hash_ != grid.scene_hash) {
-              apply_grid(grid);
-            }
+    // A bake saved next to the map wins: the editor made it on purpose.
+    if (map_scene && !map_key.empty()) {
+      const auto project = map_scene->GetProject();
+      fs::path file = project ? project->Resolve(map_key) : fs::path();
+      if (!file.empty()) {
+        file.replace_extension(".mgi");
+        GIVolumeData volume;
+        std::string error;
+        if (os::Exists(file)) {
+          if (LoadGIVolume(file.string(), &volume, &error) &&
+              ApplyGI(std::move(volume))) {
             return;
           }
+          PDebug::warn("Baked GI not used: {}. Bake the scene again", error);
         }
       }
     }
-  }
 
 #if !defined(__EMSCRIPTEN__)
-  const uint64_t hash = ComputeGISceneHash(game);
-  if (gi_active_ && hash == gi_baked_hash_) return;
-
-  fs::path cache_file;
-  const fs::path cache_root = os::CacheDir();
-  if (!cache_root.empty()) {
-    cache_file = cache_root / "gi" / std::format("{:016x}.mgi", hash);
-    if (os::Exists(cache_file)) {
-      GIGridData cached;
-      if (LoadGIGrid(cache_file.string(), &cached) &&
-          cached.scene_hash == hash) {
-        apply_grid(cached);
+    const uint64_t hash = ComputeGISceneHash(game);
+    std::string cache_file;
+    if (const fs::path root = os::CacheDir(); !root.empty()) {
+      const fs::path file = root / "gi" / std::format("{:016x}.mgi", hash);
+      cache_file = file.string();
+      GIVolumeData cached;
+      if (os::Exists(file) && LoadGIVolume(cache_file, &cached) &&
+          cached.scene_hash == hash && ApplyGI(std::move(cached))) {
         return;
       }
     }
-  }
-
-  if (!settings_.gi_auto_bake) return;
-
-  size_t tri_count = 0;
-  for (const auto& [ent, proxy] : proxies_) {
-    if (!proxy.visible) continue;
-    for (const DrawProxy& dp : proxy.draws) {
-      if (dp.mesh) tri_count += dp.mesh->index_count / 3;
+    if (!settings_.gi_auto_bake ||
+        bgfx::getRendererType() == bgfx::RendererType::Noop) {
+      return;
     }
-    if (tri_count >= 32) break;
-  }
-  if (tri_count < 32) return;
-
-  GIGridData baked;
-  std::string err;
-  if (BakeSceneGI(game, GIBakeSettings{}, &baked, &err)) {
-    apply_grid(baked);
-    if (!cache_file.empty()) {
-      std::error_code ec;
-      fs::create_directories(cache_file.parent_path(), ec);
-      SaveGIGrid(cache_file.string(), baked);
+    auto scene = std::make_shared<GIBakeScene>(
+        GIBakeScene::Collect(game, BakeSky(game)));
+    if (scene->TriangleCount() < 32) return;
+    GIBakeSettings settings = BakeSettings();
+    if (!wait_for_gi_) {
+      // Leave some cores to the game.
+      settings.threads =
+          static_cast<uint32_t>(std::max<size_t>(1, WorkerThreadCount() / 2));
     }
-  }
+    gi_cancel_ = std::make_shared<std::atomic<bool>>(false);
+    gi_job_ = std::async(
+        std::launch::async, [scene, settings, cache_file, cancel = gi_cancel_] {
+          BakeResult r;
+          r.ok = scene->Bake(settings, &r.volume, &r.error, cancel.get());
+          if (r.ok && !cache_file.empty()) {
+            std::error_code ec;
+            fs::create_directories(fs::path(cache_file).parent_path(), ec);
+            SaveGIVolume(cache_file, r.volume);
+          }
+          return r;
+        });
 #endif
+  }
+
+  if (gi_job_.valid() &&
+      (wait_for_gi_ || gi_job_.wait_for(std::chrono::seconds(0)) ==
+                           std::future_status::ready)) {
+    BakeResult r = gi_job_.get();
+    if (r.ok) {
+      ApplyGI(std::move(r.volume));
+    } else {
+      PDebug::warn("GI bake failed: {}", r.error);
+    }
+  }
 }
 
 bool BgfxSceneRenderer::BakeSceneGINow(GameScene& game,
@@ -668,47 +721,74 @@ bool BgfxSceneRenderer::BakeSceneGINow(GameScene& game,
                                        RenderHost::GIBakeResult* out,
                                        std::string* why) {
   if (why) why->clear();
-  if (!resources_) {
-    if (why) *why = "renderer not ready";
+  auto fail = [&](const std::string& reason) {
+    if (why) *why = reason;
     return false;
-  }
-  SyncScene(game);
-  const auto t0 = std::chrono::steady_clock::now();
-  GIGridData grid;
-  std::string err;
-  if (!BakeSceneGI(game, GIBakeSettings{}, &grid, &err)) {
-    if (why) *why = err.empty() ? "GI bake failed" : err;
-    return false;
-  }
-  if (!save_path.empty() && !SaveGIGrid(save_path, grid, &err)) {
-    if (why) *why = err.empty() ? "could not save .mgi file" : err;
-    return false;
-  }
-  if (!resources_->UploadGIGrid(grid)) {
-    if (why) *why = "could not upload 3D GI probe texture to GPU";
-    return false;
-  }
-  gi_bounds_min_ = grid.bounds_min;
-  const glm::vec3 ext =
-      glm::max(grid.bounds_max - grid.bounds_min, glm::vec3(1e-3f));
-  gi_bounds_inv_size_ = glm::vec3(1.0f) / ext;
-  gi_baked_hash_ = grid.scene_hash;
-  gi_active_ = true;
-  gi_synced_for_map_ = true;
+  };
+  if (!resources_) return fail("renderer not ready");
+  const bool auto_bake = gi_synced_for_map_;
+  gi_synced_for_map_ = true;  // no need to start a bake of its own
   if (auto* map_scene = dynamic_cast<MapScene*>(&game)) {
     gi_map_key_ = map_scene->GetMapPath();
   }
+  CancelBake();
+  SyncScene(game);
+  const auto t0 = std::chrono::steady_clock::now();
+  GIBakeSettings settings = BakeSettings();
+  settings.rays_per_probe *= 2;
+  settings.ray_budget *= 4.0;  // asked for, so take the time to do it well
+  GIVolumeData volume;
+  std::string err;
+  if (!BakeSceneGI(game, BakeSky(game), settings, &volume, &err)) {
+    gi_synced_for_map_ = auto_bake;
+    return fail(err.empty() ? "GI bake failed" : err);
+  }
+  if (!save_path.empty() && !SaveGIVolume(save_path, volume, &err)) {
+    return fail(err.empty() ? "could not save .mgi file" : err);
+  }
   if (out) {
     out->baked = true;
-    out->nx = grid.nx;
-    out->ny = grid.ny;
-    out->nz = grid.nz;
+    out->nx = static_cast<uint32_t>(volume.cells.x) * 3 + 1;
+    out->ny = static_cast<uint32_t>(volume.cells.y) * 3 + 1;
+    out->nz = static_cast<uint32_t>(volume.cells.z) * 3 + 1;
     out->path = save_path;
+  }
+  if (!ApplyGI(std::move(volume))) {
+    return fail("could not upload the GI volume to the GPU");
+  }
+  if (out) {
     out->elapsed_ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
   }
   return true;
+}
+
+void BgfxSceneRenderer::SyncReflections() {
+  if (!reflections_pending_ || !gi_active_ || editor_fast_mode_) return;
+  // A room probe placed by hand takes their place.
+  if (lighting_.probes.placed && lighting_.probes.enabled) return;
+  const size_t count = std::min<size_t>(gi_volume_.reflections.size(), 16);
+  if (!resources_->EnsureReflections(static_cast<uint16_t>(count))) {
+    reflections_pending_ = false;
+    return;
+  }
+  do {
+    IblEnvironment image;
+    if (!CaptureRoom(gi_volume_.reflections[reflections_ready_].position,
+                     BgfxResourceCache::kReflectionSize, true, &image)) {
+      reflections_pending_ = false;
+      return;
+    }
+    resources_->StoreReflection(Views::kIblBase,
+                                static_cast<uint16_t>(reflections_ready_),
+                                image.prefilter);
+    bgfx::frame();
+    resources_->RetireIbl(image);
+    ++reflections_ready_;
+  } while (wait_for_gi_ && reflections_ready_ < count);
+  // The shaders use them once all are there, so captures never show each other.
+  if (reflections_ready_ >= count) reflections_pending_ = false;
 }
 
 void BgfxSceneRenderer::SyncProbe(GameScene& game) {
@@ -801,13 +881,12 @@ void BgfxSceneRenderer::DestroyProbeTargets() {
   probe_size_ = 0;
 }
 
-bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
+bool BgfxSceneRenderer::CaptureRoom(const glm::vec3& center, uint16_t size,
+                                    bool emission, IblEnvironment* out) {
   if (!shaders_ || !resources_ ||
       bgfx::getRendererType() == bgfx::RendererType::Noop) {
     return false;
   }
-  const uint16_t size = static_cast<uint16_t>(std::bit_floor(
-      static_cast<uint32_t>(std::clamp(probe.capture_size, 64, 1024))));
   if (!EnsureProbeTargets(size)) {
     PDebug::warn("BgfxSceneRenderer: could not allocate the {}px light probe",
                  size);
@@ -823,10 +902,6 @@ bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
   bgfx::ProgramHandle p_unlit = shaders_->GetProgram("vs_forward", "fs_unlit");
   bgfx::ProgramHandle p_sky = shaders_->GetProgram("vs_skybox", "fs_skybox");
   if (!bgfx::isValid(p_opaque)) return false;
-
-  // Start again from the scene's own light, not the previous capture's, so a
-  // recapture does not pile bounces on top of old bounces.
-  resources_->RetireIbl(probe_ibl_);
 
   const bgfx::Caps* caps = bgfx::getCaps();
   const bool reverse_z = !caps->homogeneousDepth;
@@ -855,11 +930,8 @@ bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
   RenderSettings settings = settings_;
   settings.fog_enabled = false;
 
-  const glm::vec3 center = (probe.min + probe.max) * 0.5f;
   RenderProbeShadows(Views::kProbeShadowBase, center);
-
-  const int bounces = std::clamp(probe.bounces, 1, 4);
-  for (int bounce = 0; bounce < bounces; ++bounce) {
+  {
     for (int face = 0; face < 6; ++face) {
       RenderCamera cam;
       cam.position = center;
@@ -906,7 +978,7 @@ bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
         // The mirror image of a lamp is a pinpoint far too bright to filter: it
         // would come back as specks on everything the probe lights.
         captured.mat.pbr_params.y = std::max(dc.mat.pbr_params.y, 0.3f);
-        if (!probe.include_emission) {
+        if (!emission) {
           // An area light stands for the glow of these surfaces.
           captured.mat.emissive =
               glm::vec4(0.0f, 0.0f, 0.0f, dc.mat.emissive.w);
@@ -926,13 +998,26 @@ bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
         SubmitSky(sv, p_sky, probe_background_, sky_ibl_.valid);
       }
     }
+  }
 
+  const bool filtered = resources_->FilterCubemapToIbl(
+      probe_cube_, probe_size_, *shaders_, Views::kIblBase, *out, false);
+  // The next capture reuses these views, so let them run first.
+  bgfx::frame();
+  return filtered;
+}
+
+bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
+  const uint16_t size = static_cast<uint16_t>(std::bit_floor(
+      static_cast<uint32_t>(std::clamp(probe.capture_size, 64, 1024))));
+  const glm::vec3 center = (probe.min + probe.max) * 0.5f;
+  // Start again from the scene's own light, not the previous capture's, so a
+  // recapture does not pile bounces on top of old bounces.
+  resources_->RetireIbl(probe_ibl_);
+  const int bounces = std::clamp(probe.bounces, 1, 4);
+  for (int bounce = 0; bounce < bounces; ++bounce) {
     IblEnvironment next;
-    const bool filtered = resources_->FilterCubemapToIbl(
-        probe_cube_, probe_size_, *shaders_, Views::kIblBase, next, false);
-    // The next bounce reuses these views, so let them run first.
-    bgfx::frame();
-    if (!filtered) return false;
+    if (!CaptureRoom(center, size, probe.include_emission, &next)) return false;
     resources_->RetireIbl(probe_ibl_);
     probe_ibl_ = next;
     // The user's intensity scales only the light that ends up on screen; a
@@ -1203,12 +1288,16 @@ CulledRenderLists BgfxSceneRenderer::BuildRenderLists(
 }
 
 bgfx::TextureHandle BgfxSceneRenderer::CreateShadowTexture(uint16_t size) {
+  // Fetches compare with the stored depth and blend the four results.
+  const uint64_t compare = bgfx::getCaps()->homogeneousDepth
+                               ? BGFX_SAMPLER_COMPARE_LEQUAL
+                               : BGFX_SAMPLER_COMPARE_GEQUAL;
   for (const bgfx::TextureFormat::Enum fmt :
        {bgfx::TextureFormat::D32F, bgfx::TextureFormat::D24S8,
         bgfx::TextureFormat::D16}) {
     if (!bgfx::isTextureValid(0, false, 1, fmt, BGFX_TEXTURE_RT)) continue;
     return bgfx::createTexture2D(size, size, false, 1, fmt,
-                                 BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT |
+                                 BGFX_TEXTURE_RT | compare |
                                      BGFX_SAMPLER_U_CLAMP |
                                      BGFX_SAMPLER_V_CLAMP);
   }
@@ -1274,7 +1363,46 @@ void BgfxSceneRenderer::RenderShadows(bgfx::ViewId base_view,
     }
     fits[c].radius = std::ceil(fits[c].radius * 16.0f) / 16.0f;
   }
+  KeepShadowCascades(fits, main_cam.culling_mask);
   RenderShadowCascades(base_view, fits, far_c, main_cam.culling_mask);
+}
+
+// Decides which cascades can be used again. Each one is drawn a little larger
+// than needed, so it serves until the camera leaves that margin or something in
+// the scene changes. While things move, the two far cascades take turns.
+void BgfxSceneRenderer::KeepShadowCascades(std::array<ShadowFit, 4>& fits,
+                                           uint32_t culling_mask) {
+  const bool same_light =
+      cascade_light_ == lighting_.direction && cascade_mask_ == culling_mask;
+  cascade_light_ = lighting_.direction;
+  cascade_mask_ = culling_mask;
+  const bool animated = HasAnimatedCasters();
+  constexpr float kMargin[4] = {1.1f, 1.15f, 1.2f, 1.2f};
+  for (int c = 0; c < 4; ++c) {
+    CachedCascade& kept = cascades_[c];
+    const bool covers =
+        glm::distance(kept.fit.center, fits[c].center) + fits[c].radius <=
+            kept.fit.radius &&
+        kept.fit.radius <= fits[c].radius * kMargin[c] * 1.1f;
+    const bool changed = animated || kept.revision != scene_revision_;
+    const bool my_turn = c < 2 || frame_ % 2 == static_cast<uint64_t>(c - 2);
+    if (kept.valid && same_light && covers && (!changed || !my_turn)) {
+      fits[c] = kept.fit;
+      kept.fresh = true;
+      continue;
+    }
+    fits[c].radius = std::ceil(fits[c].radius * kMargin[c] * 16.0f) / 16.0f;
+    kept = {fits[c], scene_revision_, true, false};
+  }
+}
+
+bool BgfxSceneRenderer::HasAnimatedCasters() const {
+  return std::any_of(proxies_.begin(), proxies_.end(), [](const auto& item) {
+    return item.second.visible && item.second.cast_shadows &&
+           std::any_of(
+               item.second.draws.begin(), item.second.draws.end(),
+               [](const DrawProxy& d) { return !d.skin_matrices.empty(); });
+  });
 }
 
 void BgfxSceneRenderer::RenderProbeShadows(bgfx::ViewId base_view,
@@ -1285,6 +1413,7 @@ void BgfxSceneRenderer::RenderProbeShadows(bgfx::ViewId base_view,
   for (int c = 0; c < 4; ++c) {
     fits[c] = {center, far_c / static_cast<float>(1 << (2 * (3 - c)))};
   }
+  cascades_ = {};  // the atlas no longer holds the camera's
   RenderShadowCascades(base_view, fits, far_c, 0xffffffffu);
 }
 
@@ -1294,10 +1423,14 @@ void BgfxSceneRenderer::RenderShadowCascades(
   shadows_active_ = false;
   if (!lighting_.cast_shadows || editor_fast_mode_ ||
       bgfx::getRendererType() == bgfx::RendererType::Noop) {
+    cascades_ = {};
     return;
   }
 
   const uint16_t atlas_size = shaders_->IsWebGlBackend() ? 2048 : 4096;
+  if (shadow_atlas_size_ != atlas_size) {
+    for (CachedCascade& kept : cascades_) kept.fresh = false;
+  }
   EnsureShadowAtlas(atlas_size);
   if (!bgfx::isValid(shadow_fb_)) return;
 
@@ -1314,6 +1447,7 @@ void BgfxSceneRenderer::RenderShadowCascades(
   shadow_far_ = far_distance;
 
   for (int c = 0; c < 4; ++c) {
+    if (cascades_[c].valid && cascades_[c].fresh) continue;
     const float radius = fits[c].radius;
     // Move the cascade in whole texels, so shadow edges stay still while the
     // camera moves.
@@ -1436,13 +1570,7 @@ void BgfxSceneRenderer::RenderLocalShadows() {
 
   // Still scenes keep last frame's maps. Skinned meshes move without changing
   // the scene revision.
-  const bool animated =
-      std::any_of(proxies_.begin(), proxies_.end(), [](const auto& item) {
-        return item.second.visible && item.second.cast_shadows &&
-               std::any_of(
-                   item.second.draws.begin(), item.second.draws.end(),
-                   [](const DrawProxy& d) { return !d.skin_matrices.empty(); });
-      });
+  const bool animated = HasAnimatedCasters();
   if (points == point_tiles_ && areas == area_tiles_ && !animated &&
       local_shadow_revision_ == scene_revision_) {
     return;
@@ -1525,8 +1653,7 @@ float BgfxSceneRenderer::AreaShadowTile(size_t light) const {
 }
 
 bgfx::TextureHandle BgfxSceneRenderer::LocalShadowTexture() const {
-  return bgfx::isValid(local_atlas_) ? local_atlas_
-                                     : resources_->WhiteTexture();
+  return bgfx::isValid(local_atlas_) ? local_atlas_ : no_shadow_;
 }
 
 void BgfxSceneRenderer::BindFrameAndLightingUniforms(
@@ -1587,18 +1714,58 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
       probe_lit ? 0.0f : glm::radians(settings.skybox_rotation)};
   bgfx::setUniform(u.ambient_sky, amb_sky);
 
-  const float amb_gnd[4] = {
-      lighting_.ambient_ground.r * hemi, lighting_.ambient_ground.g * hemi,
-      lighting_.ambient_ground.b * hemi, gi_active_ ? gi_intensity_ : 0.0f};
+  const float amb_gnd[4] = {lighting_.ambient_ground.r * hemi,
+                            lighting_.ambient_ground.g * hemi,
+                            lighting_.ambient_ground.b * hemi, 0.0f};
   bgfx::setUniform(u.ambient_ground, amb_gnd);
 
-  const float gi_min[4] = {gi_bounds_min_.x, gi_bounds_min_.y, gi_bounds_min_.z,
-                           gi_active_ ? gi_sky_occlusion_ : 0.0f};
-  bgfx::setUniform(u.gi_bounds_min, gi_min);
+  const BgfxResourceCache::GiLayout& layout = resources_->GetGiLayout();
+  const glm::vec4 gi_origin(gi_volume_.origin,
+                            gi_active_ ? 1.0f / gi_volume_.CellSize() : 0.0f);
+  const glm::vec4 gi_cells(glm::vec3(gi_volume_.cells), gi_volume_.spacing);
+  const glm::vec4 gi_atlas(layout.inv_size, layout.face_depth);
+  const size_t reflections =
+      gi_active_ && !reflections_pending_ ? reflections_ready_ : 0;
+  // A room probe's intensity is for all indirect light in the room.
+  const float gi_scale =
+      std::max(settings.gi_intensity, 0.0f) * (probe_lit ? probe_scale_ : 1.0f);
+  const glm::vec4 gi_params(
+      gi_scale, std::clamp(settings.gi_sky_occlusion, 0.0f, 1.0f),
+      layout.index_slice, static_cast<float>(reflections));
+  bgfx::setUniform(u.gi_origin, &gi_origin.x);
+  bgfx::setUniform(u.gi_cells, &gi_cells.x);
+  bgfx::setUniform(u.gi_atlas, &gi_atlas.x);
+  bgfx::setUniform(u.gi_params, &gi_params.x);
 
-  const float gi_inv[4] = {gi_bounds_inv_size_.x, gi_bounds_inv_size_.y,
-                           gi_bounds_inv_size_.z, gi_active_ ? 1.0f : 0.0f};
-  bgfx::setUniform(u.gi_bounds_inv_size, gi_inv);
+  // A probe without a size shows its surroundings as if far away.
+  const bool sized = glm::all(glm::greaterThan(
+      probe_values_.max - probe_values_.min, glm::vec3(0.01f)));
+  const glm::vec3 reach(sized ? 0.0f : 1e4f);
+  const glm::vec4 box_min(probe_values_.min - reach, probe_lit ? 1.0f : 0.0f);
+  const glm::vec4 box_max(probe_values_.max + reach, 0.0f);
+  const glm::vec4 box_center((probe_values_.min + probe_values_.max) * 0.5f,
+                             0.0f);
+  bgfx::setUniform(u.probe_box_min, &box_min.x);
+  bgfx::setUniform(u.probe_box_max, &box_max.x);
+  bgfx::setUniform(u.probe_center, &box_center.x);
+
+  if (reflections > 0) {
+    std::array<glm::vec4, 16> center{}, lo{}, hi{};
+    std::array<glm::vec4, 32> luma{};
+    for (size_t i = 0; i < std::min<size_t>(reflections, 16); ++i) {
+      const GIReflectionProbe& p = gi_volume_.reflections[i];
+      center[i] = glm::vec4(p.position, 0.0f);
+      lo[i] = glm::vec4(p.box_min, 0.0f);
+      hi[i] = glm::vec4(p.box_max, 0.0f);
+      const auto& l = p.luminance;
+      luma[i * 2] = glm::vec4(l[0], l[2], l[4], 0.0f) * gi_params.x;
+      luma[i * 2 + 1] = glm::vec4(l[1], l[3], l[5], 0.0f) * gi_params.x;
+    }
+    bgfx::setUniform(u.refl_center, center.data(), 16);
+    bgfx::setUniform(u.refl_box_min, lo.data(), 16);
+    bgfx::setUniform(u.refl_box_max, hi.data(), 16);
+    bgfx::setUniform(u.refl_luma, luma.data(), 32);
+  }
 
   const float fog0[4] = {
       settings.fog_enabled ? 1.0f : 0.0f, std::max(settings.fog_distance, 0.0f),
@@ -1721,15 +1888,13 @@ void BgfxSceneRenderer::BindMaterial(const MaterialSnapshot& mat,
                    bgfx::isValid(mat.tex_emissive)
                        ? mat.tex_emissive
                        : resources_->WhiteTexture());
-  bgfx::setTexture(4, u.s_tex_gi_grid, resources_->GiGridTexture());
+  bgfx::setTexture(4, u.s_tex_gi_grid, resources_->GiTexture());
   bgfx::setTexture(5, u.s_tex_refraction,
                    bgfx::isValid(refraction_tex) ? refraction_tex
                                                  : resources_->BlackTexture());
 
   const IblEnvironment& ibl = ActiveIbl();
-  bgfx::setTexture(6, u.s_tex_shadow_atlas,
-                   bgfx::isValid(shadow_atlas_) ? shadow_atlas_
-                                                : resources_->WhiteTexture());
+  bgfx::setTexture(6, u.s_tex_shadow_atlas, ShadowAtlasTexture());
   bgfx::setTexture(7, u.s_tex_ibl_irradiance,
                    bgfx::isValid(ibl.irradiance)
                        ? ibl.irradiance
@@ -1740,10 +1905,9 @@ void BgfxSceneRenderer::BindMaterial(const MaterialSnapshot& mat,
                        : resources_->BlackCubeTexture());
   bgfx::setTexture(9, u.s_tex_brdf_lut, resources_->BrdfLutTexture());
   bgfx::setTexture(14, u.s_tex_local_shadow, LocalShadowTexture());
-  bgfx::setTexture(10, u.s_tex_probe_cube,
-                   probe_ibl_.valid && bgfx::isValid(probe_ibl_.prefilter)
-                       ? probe_ibl_.prefilter
-                       : resources_->BlackCubeTexture());
+  if (!shaders_->IsWebGlBackend()) {
+    bgfx::setTexture(10, u.s_tex_reflections, resources_->ReflectionTexture());
+  }
 }
 
 void BgfxSceneRenderer::BindDepthMaterial(const MaterialSnapshot& mat) const {

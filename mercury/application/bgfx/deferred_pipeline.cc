@@ -584,9 +584,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
           input.camera, input.settings, input.prev_view_proj, input.width,
           input.height, false, input.camera.far_clip);
       bgfx::setTexture(0, u.s_tex_shadow_atlas,
-                       bgfx::isValid(input.scene.ShadowAtlasTexture())
-                           ? input.scene.ShadowAtlasTexture()
-                           : input.resources.WhiteTexture());
+                       input.scene.ShadowAtlasTexture());
       bgfx::setImage(1, froxel_inject_, 0, bgfx::Access::Write,
                      bgfx::TextureFormat::RGBA16F);
       bgfx::setTexture(2, u.s_tex_ibl_prefilter,
@@ -628,42 +626,21 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       input.camera, input.settings, input.prev_view_proj, input.width,
       input.height, use_clustered, std::min(input.camera.far_clip, 250.0f));
 
-  // Override volumetric active & SSR enabled flags based on what actually ran
+  const auto or_white = [&](bgfx::TextureHandle h) {
+    return bgfx::isValid(h) ? h : input.resources.WhiteTexture();
+  };
   bgfx::ProgramHandle p_light =
       input.shaders.GetProgram("vs_fullscreen", "fs_deferred_lighting");
   if (bgfx::isValid(p_light)) {
-    const IblEnvironment& ibl = input.scene.ActiveIbl();
     bgfx::setTexture(0, u.s_gbuffer0, gb0_);
     bgfx::setTexture(1, u.s_gbuffer1, gb1_);
     bgfx::setTexture(2, u.s_gbuffer2, gb2_);
     bgfx::setTexture(3, u.s_depth, shared_.depth);
-    bgfx::setTexture(4, u.s_gtao,
-                     bgfx::isValid(shared_.gtao)
-                         ? shared_.gtao
-                         : input.resources.WhiteTexture());
-    bgfx::setTexture(5, u.s_contact_shadow,
-                     need_contact && bgfx::isValid(contact_tex_)
-                         ? contact_tex_
-                         : input.resources.WhiteTexture());
-    bgfx::setTexture(6, u.s_tex_shadow_atlas,
-                     bgfx::isValid(input.scene.ShadowAtlasTexture())
-                         ? input.scene.ShadowAtlasTexture()
-                         : input.resources.WhiteTexture());
-    bgfx::setTexture(7, u.s_tex_ibl_irradiance,
-                     bgfx::isValid(ibl.irradiance)
-                         ? ibl.irradiance
-                         : input.resources.BlackCubeTexture());
-    bgfx::setTexture(8, u.s_tex_ibl_prefilter,
-                     bgfx::isValid(ibl.prefilter)
-                         ? ibl.prefilter
-                         : input.resources.BlackCubeTexture());
-    bgfx::setTexture(9, u.s_tex_brdf_lut, input.resources.BrdfLutTexture());
-    bgfx::setTexture(10, u.s_ssr,
-                     ssr_ready ? ssr_tex_ : input.resources.BlackTexture());
-    bgfx::setTexture(11, u.s_volumetric_fog,
-                     need_volumetric && bgfx::isValid(froxel_accum_)
-                         ? froxel_accum_
-                         : input.resources.GiDummyTexture());
+    bgfx::setTexture(
+        5, u.s_contact_shadow,
+        or_white(need_contact ? contact_tex_
+                              : bgfx::TextureHandle(BGFX_INVALID_HANDLE)));
+    bgfx::setTexture(6, u.s_tex_shadow_atlas, input.scene.ShadowAtlasTexture());
     if (use_clustered) {
       bgfx::setTexture(12, u.s_cluster_grid, shared_.cluster_grid);
       bgfx::setTexture(13, u.s_cluster_indices, shared_.cluster_indices);
@@ -678,6 +655,39 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
     bgfx::setVertexBuffer(0, input.resources.FullscreenVb());
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
     bgfx::submit(light_view, p_light);
+    ++out.draw_calls;
+  }
+
+  // Indirect light on top: baked GI, reflections and the fog over all of it.
+  bgfx::ProgramHandle p_indirect =
+      input.shaders.GetProgram("vs_fullscreen", "fs_deferred_indirect");
+  if (bgfx::isValid(p_indirect)) {
+    const IblEnvironment& ibl = input.scene.ActiveIbl();
+    const auto or_black_cube = [&](bgfx::TextureHandle h) {
+      return bgfx::isValid(h) ? h : input.resources.BlackCubeTexture();
+    };
+    bgfx::setTexture(0, u.s_gbuffer0, gb0_);
+    bgfx::setTexture(1, u.s_gbuffer1, gb1_);
+    bgfx::setTexture(2, u.s_gbuffer2, gb2_);
+    bgfx::setTexture(3, u.s_depth, shared_.depth);
+    bgfx::setTexture(4, u.s_gtao, or_white(shared_.gtao));
+    bgfx::setTexture(5, u.s_tex_gi_grid, input.resources.GiTexture());
+    bgfx::setTexture(6, u.s_tex_reflections,
+                     input.resources.ReflectionTexture());
+    bgfx::setTexture(7, u.s_tex_ibl_irradiance, or_black_cube(ibl.irradiance));
+    bgfx::setTexture(8, u.s_tex_ibl_prefilter, or_black_cube(ibl.prefilter));
+    bgfx::setTexture(9, u.s_tex_brdf_lut, input.resources.BrdfLutTexture());
+    bgfx::setTexture(10, u.s_ssr,
+                     ssr_ready ? ssr_tex_ : input.resources.BlackTexture());
+    bgfx::setTexture(11, u.s_volumetric_fog,
+                     need_volumetric && bgfx::isValid(froxel_accum_)
+                         ? froxel_accum_
+                         : input.resources.Dummy3dTexture());
+    bgfx::setVertexBuffer(0, input.resources.FullscreenVb());
+    bgfx::setState(BGFX_STATE_WRITE_RGB |
+                   BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                         BGFX_STATE_BLEND_SRC_ALPHA));
+    bgfx::submit(light_view, p_indirect);
     ++out.draw_calls;
   }
 

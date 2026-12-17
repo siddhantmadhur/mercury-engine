@@ -2,7 +2,7 @@
 #include <bgfx_compute.sh>
 
 // Froxel Volumetric Fog Injection (160 x 90 x 64)
-SAMPLER2D(s_texShadowAtlas, 0);
+SAMPLER2DSHADOW(s_texShadowAtlas, 0);
 IMAGE3D_WO(s_froxelOut, rgba16f, 1);
 SAMPLERCUBE(s_texIblPrefilter, 2);
 SAMPLER2D(s_lightData, 3);

@@ -1036,6 +1036,12 @@ enum class TonemapMode { kNone, kNeutral, kAces, kAgx, kAgxPunchy };
 struct PostProcessProfile {
   TonemapMode tonemap = TonemapMode::kNone;
   float exposure = 1.0f;
+  // Adapts to how bright the view is, as eyes and cameras do.
+  bool auto_exposure = false;
+  float exposure_adaptation = 0.6f;
+  float exposure_min_stops = -3.0f;
+  float exposure_max_stops = 4.0f;
+  float exposure_speed = 1.5f;
   float color_contrast = 1.0f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
@@ -1065,10 +1071,10 @@ struct PostProcessProfile {
   bool fog_color_from_ibl = true;
   float fog_in_scattering_start = 12.0f;
   float fog_in_scattering_size = 24.0f;
-  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
+  // Baked light bounces and sky visibility.
   bool gi_enabled = true;
-  float gi_intensity = 1.25f;
-  float gi_sky_occlusion = 0.62f;
+  float gi_intensity = 1.0f;
+  float gi_sky_occlusion = 1.0f;
   // Procedural physical sky (opt-in) & skybox IBL yaw alignment (degrees around
   // Y).
   bool procedural_sky = false;
@@ -1086,6 +1092,22 @@ struct PostProcessProfile {
            {"none", "neutral", "aces", "agx", "agx_punchy"});
     r.Field("exposure", exposure)
         .Tooltip("Multiplies the scene before tonemapping");
+    r.Field("auto_exposure", auto_exposure)
+        .Tooltip(
+            "Brighten dark views and darken bright ones, on top of "
+            "exposure");
+    r.Field("exposure_adaptation", exposure_adaptation)
+        .Tooltip(
+            "How fully auto exposure evens out brightness (0 to 1); below "
+            "1, dark places still look dark");
+    r.Field("exposure_min_stops", exposure_min_stops)
+        .Tooltip("The most auto exposure darkens, in stops (negative)");
+    r.Field("exposure_max_stops", exposure_max_stops)
+        .Tooltip("The most auto exposure brightens, in stops");
+    r.Field("exposure_speed", exposure_speed)
+        .Tooltip(
+            "Stops per second when brightening; darkening is twice as "
+            "fast");
     r.Field("color_contrast", color_contrast)
         .Tooltip("Filmic contrast multiplier (1.0 = neutral)");
     r.Field("color_saturation", color_saturation)

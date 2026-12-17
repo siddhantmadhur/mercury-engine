@@ -9,7 +9,7 @@
  * Supports desktop 3D clustered light culling (up to 256 point lights) as
  * well as WebGL2 UBO light arrays (up to 16 point + 4 area lights).
  */
-#include "common.sh"
+#include "indirect.sh"
 
 SAMPLER2D(s_texBaseColor,      0);
 SAMPLER2D(s_texNormal,         1);
@@ -17,13 +17,13 @@ SAMPLER2D(s_texOrm,            2);
 SAMPLER2D(s_texEmissive,       3);
 SAMPLER3D(s_texGiGrid,         4);
 SAMPLER2D(s_texRefraction,     5);
-SAMPLER2D(s_texShadowAtlas,    6);
+SAMPLER2DSHADOW(s_texShadowAtlas,    6);
 SAMPLERCUBE(s_texIblIrradiance, 7);
 SAMPLERCUBE(s_texIblPrefilter,  8);
 SAMPLER2D(s_texBrdfLut,        9);
-SAMPLERCUBE(s_texProbeCube,   10);
-SAMPLER2D(s_texLocalShadow,   14);
+SAMPLER2DSHADOW(s_texLocalShadow,   14);
 #if !BGFX_SHADER_LANGUAGE_ESSL
+SAMPLERCUBEARRAY(s_texReflections, 10);
 SAMPLER2D(s_clusterGrid,      11);
 SAMPLER2D(s_clusterIndices,   12);
 SAMPLER2D(s_lightData,        13);
@@ -64,19 +64,6 @@ void main() {
   float reflectance = u_matPbrParams.z;
   vec3 emissive = u_matEmissive.rgb * texture2D(s_texEmissive, uv).rgb;
 
-  if (u_giBoundsInvSize.w > 0.5 &&
-      (u_ambientGround.w > 0.0 || u_giBoundsMin.w > 0.0)) {
-    vec3 giPos = v_worldPos + N * 0.65;
-    vec3 uvw = clamp((giPos - u_giBoundsMin.xyz) * u_giBoundsInvSize.xyz,
-                     vec3_splat(0.01), vec3_splat(0.99));
-    vec4 gi = texture3D(s_texGiGrid, uvw);
-    float skyVis = mix(1.0, clamp(gi.a, 0.06, 1.0), u_giBoundsMin.w);
-    ao *= skyVis;
-    vec3 diffuseAlbedo = baseColor.rgb * (1.0 - metallic);
-    emissive += (diffuseAlbedo * INV_PI) * max(gi.rgb, vec3_splat(0.0)) *
-                LUX_TO_HDR * u_ambientGround.w;
-  }
-
 #if defined(TRANSMISSIVE)
   // Light that passes through does not scatter back as diffuse.
   float transmission = clamp(u_matTransmission.x, 0.0, 1.0);
@@ -90,7 +77,10 @@ void main() {
   vec3 V = toCam / max(viewDist, 1e-5);
 
   vec3 Lsun = normalize(-u_sunDir.xyz);
-  float sunShadow = SampleShadowCascade(s_texShadowAtlas, v_worldPos, N, Lsun, viewDist);
+  float sunShadow = 0.0;
+  if (dot(N, Lsun) > 0.0) {
+    sunShadow = SampleShadowCascade(s_texShadowAtlas, v_worldPos, N, Lsun, viewDist);
+  }
   vec3 color = EvaluatePbrDirect(N, V, Lsun, u_sunColor.rgb * sunShadow,
                                  litAlbedo, metallic, roughness, reflectance);
 
@@ -153,9 +143,12 @@ void main() {
     ao *= clamp(mix(1.0, gtao, u_aoParams.x), 0.0, 1.0);
   }
 #endif
-  color += EvaluateIbl(N, V, litAlbedo, metallic, roughness, reflectance, ao,
-                       vec4_splat(0.0), s_texIblIrradiance,
-                       s_texIblPrefilter, s_texBrdfLut);
+  color += EvaluateIndirect(v_worldPos, N, V, litAlbedo, metallic, roughness, reflectance, ao,
+                            vec4_splat(0.0), gl_FragCoord.xy, s_texGiGrid,
+#if !BGFX_SHADER_LANGUAGE_ESSL
+                            s_texReflections,
+#endif
+                            s_texIblIrradiance, s_texIblPrefilter, s_texBrdfLut);
   color += emissive;
 
 #if defined(TRANSMISSIVE)
@@ -170,7 +163,7 @@ void main() {
 
     vec3 transBg = vec3_splat(0.0);
     if (u_matTransmission.w > 0.5) {
-      transBg = textureCubeLod(s_texProbeCube, outside, roughness * IBL_MAX_LOD).rgb *
+      transBg = textureCubeLod(s_texIblPrefilter, outside, roughness * IBL_MAX_LOD).rgb *
                 u_sunColor.w;
     } else {
       vec4 exitClip = mul(u_viewProj, vec4(exitPos, 1.0));
