@@ -30,11 +30,6 @@ const char* BgfxShaderLibrary::BackendSuffix() const {
       return ".mtl.shbin";
     case bgfx::RendererType::Vulkan:
       return ".spv.shbin";
-    case bgfx::RendererType::Direct3D11:
-    case bgfx::RendererType::Direct3D12:
-      return ".dx11.shbin";
-    case bgfx::RendererType::OpenGL:
-      return ".glsl.shbin";
     case bgfx::RendererType::OpenGLES:
       return ".essl.shbin";
     default:

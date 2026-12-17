@@ -186,7 +186,7 @@ if (APPLE AND TARGET zlibstatic)
 endif ()
 
 # --------------------------------------------------------------------------
-# BGFX (cross-platform rendering: Metal / Vulkan / D3D12 / D3D11 / OpenGL / WebGL2)
+# BGFX (cross-platform rendering: Metal / Vulkan / WebGL2)
 # --------------------------------------------------------------------------
 
 set(BX_AMALGAMATED ON CACHE BOOL "" FORCE)
@@ -197,6 +197,9 @@ set(BGFX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(BGFX_INSTALL OFF CACHE BOOL "" FORCE)
 set(BGFX_CUSTOM_TARGETS OFF CACHE BOOL "" FORCE)
 set(BGFX_CONFIG_VIDEO OFF CACHE BOOL "" FORCE)
+# Only bgfx's OpenGL renderer needs wayland-egl; Vulkan opens Wayland windows
+# without it.
+set(BGFX_WITH_WAYLAND OFF CACHE BOOL "" FORCE)
 set(BGFX_BUILD_TOOLS_GEOMETRY OFF CACHE BOOL "" FORCE)
 set(BGFX_BUILD_TOOLS_TEXTURE OFF CACHE BOOL "" FORCE)
 set(BGFX_BUILD_TOOLS_BIN2C OFF CACHE BOOL "" FORCE)
@@ -225,6 +228,32 @@ add_subdirectory(bgfx.cmake EXCLUDE_FROM_ALL)
 target_compile_definitions(bgfx PRIVATE
         BGFX_CONFIG_MAX_VERTEX_BUFFERS=32768
         BGFX_CONFIG_MAX_INDEX_BUFFERS=32768)
+
+# One graphics API per platform. Naming one turns off the others, which bgfx
+# would otherwise build too (Direct3D 11/12, OpenGL and WebGPU).
+if (EMSCRIPTEN)
+    target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_OPENGLES=30)
+elseif (APPLE)
+    target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_METAL=1)
+else ()
+    target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_RENDERER_VULKAN=1)
+endif ()
+
+# bgfx.cmake links OpenGL on Linux whichever renderer is built.
+foreach (_PROPERTY LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(_BGFX_LIBRARIES bgfx ${_PROPERTY})
+    if (_BGFX_LIBRARIES)
+        list(REMOVE_ITEM _BGFX_LIBRARIES OpenGL::GL)
+        set_target_properties(bgfx PROPERTIES ${_PROPERTY} "${_BGFX_LIBRARIES}")
+    endif ()
+endforeach ()
+
+# No Direct3D bytecode either, so shaderc needs no Microsoft compilers.
+if (TARGET shaderc)
+    target_compile_definitions(shaderc PRIVATE
+            SHADERC_CONFIG_HAS_D3DCOMPILER=0
+            SHADERC_CONFIG_HAS_DXC=0)
+endif ()
 
 # Resolve the fetched bx/bimg/bgfx source directories for shader includes and SDK headers.
 # Note: bgfx.cmake's own project(bgfx) sets bgfx_SOURCE_DIR to third_party/bgfx.cmake,

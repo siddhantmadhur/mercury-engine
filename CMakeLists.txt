@@ -198,7 +198,7 @@ elseif (APPLE)
             MERCURY_PLATFORM_MACOS=1)
 elseif (WIN32)
     target_compile_definitions(mercury PUBLIC
-            MERCURY_GRAPHICS_D3D=1
+            MERCURY_GRAPHICS_VULKAN=1
             MERCURY_PLATFORM_WINDOWS=1)
 else ()
     target_compile_definitions(mercury PUBLIC
@@ -347,50 +347,22 @@ elseif (APPLE)
             INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
             DEPENDS ${MERCURY_SHADER_HEADERS}
             OUT_FILES_VAR MERCURY_MATERIAL_OUTPUTS)
-elseif (WIN32)
-    mercury_compile_bgfx_shaders(
-            OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
-            PLATFORM windows
-            PROFILE s_5_0
-            SUFFIX dx11
-            SHADERS ${MERCURY_ALL_SHADER_SOURCES}
-            VARYING_DEF "${MERCURY_SHADER_VARYING}"
-            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
-            DEPENDS ${MERCURY_SHADER_HEADERS}
-            OUT_FILES_VAR _MERCURY_DX11_SHADERS)
-    mercury_compile_bgfx_shaders(
-            OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
-            PLATFORM windows
-            PROFILE spirv
-            SUFFIX spv
-            SHADERS ${MERCURY_ALL_SHADER_SOURCES}
-            VARYING_DEF "${MERCURY_SHADER_VARYING}"
-            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
-            DEPENDS ${MERCURY_SHADER_HEADERS}
-            OUT_FILES_VAR _MERCURY_SPV_SHADERS)
-    set(MERCURY_MATERIAL_OUTPUTS ${_MERCURY_DX11_SHADERS} ${_MERCURY_SPV_SHADERS})
 else ()
+    if (WIN32)
+        set(_MERCURY_SHADER_PLATFORM windows)
+    else ()
+        set(_MERCURY_SHADER_PLATFORM linux)
+    endif ()
     mercury_compile_bgfx_shaders(
             OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
-            PLATFORM linux
+            PLATFORM ${_MERCURY_SHADER_PLATFORM}
             PROFILE spirv
             SUFFIX spv
             SHADERS ${MERCURY_ALL_SHADER_SOURCES}
             VARYING_DEF "${MERCURY_SHADER_VARYING}"
             INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
             DEPENDS ${MERCURY_SHADER_HEADERS}
-            OUT_FILES_VAR _MERCURY_SPV_SHADERS)
-    mercury_compile_bgfx_shaders(
-            OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
-            PLATFORM linux
-            PROFILE 430
-            SUFFIX glsl
-            SHADERS ${MERCURY_ALL_SHADER_SOURCES}
-            VARYING_DEF "${MERCURY_SHADER_VARYING}"
-            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
-            DEPENDS ${MERCURY_SHADER_HEADERS}
-            OUT_FILES_VAR _MERCURY_GLSL_SHADERS)
-    set(MERCURY_MATERIAL_OUTPUTS ${_MERCURY_SPV_SHADERS} ${_MERCURY_GLSL_SHADERS})
+            OUT_FILES_VAR MERCURY_MATERIAL_OUTPUTS)
 endif ()
 
 add_custom_target(mercury_materials ALL DEPENDS ${MERCURY_MATERIAL_OUTPUTS})
@@ -1082,8 +1054,7 @@ if (NOT EMSCRIPTEN)
             "find_dependency(Threads)\n")
     if (UNIX AND NOT APPLE)
         string(APPEND _MERCURY_DEV_SDK_CONTENT
-                "find_dependency(X11)\n"
-                "find_dependency(OpenGL)\n")
+                "find_dependency(X11)\n")
     endif ()
     if (MERCURY_HAS_EMBREE_FLAG)
         string(APPEND _MERCURY_DEV_SDK_CONTENT

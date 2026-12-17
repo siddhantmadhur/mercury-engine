@@ -13,7 +13,7 @@ namespace Mercury::gfx {
 
 // Cross-platform Unity URP Forward+ pipeline.
 // Uses compute 3D clustered light culling (+ optional Reverse-Z Z-Prepass)
-// on desktop (Metal/Vulkan/D3D11/D3D12/GL4.3) and automatically compiles
+// on desktop (Metal/Vulkan) and automatically compiles
 // down to UBO direct light lists on WebGL2 (ESSL 3.00).
 class ForwardPlusPipeline final : public IRenderPipeline {
  public:

@@ -1061,7 +1061,7 @@ bool BgfxSceneRenderer::CaptureRoom(const glm::vec3& center, uint16_t size,
 
   // Faces in cubemap order with the direction that is up in each image. Seen
   // from inside, a cubemap's images are mirrored, so the projection flips x;
-  // where images start at the bottom row (OpenGL) it flips y as well.
+  // where images start at the bottom row (WebGL) it flips y as well.
   static const glm::vec3 kDirs[6] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                      {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
   static const glm::vec3 kUps[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1},

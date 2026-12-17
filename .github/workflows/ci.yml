@@ -241,7 +241,6 @@ jobs:
             libvulkan-dev \
             mesa-vulkan-drivers \
             vulkan-tools \
-            libgl-dev \
             libx11-dev \
             libxrandr-dev \
             libxinerama-dev \

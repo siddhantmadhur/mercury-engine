@@ -19,10 +19,6 @@
 #define BgfxSamplerCube samplerCube
 #define BgfxSampler2DShadow sampler2DShadow
 #define atan2(_y, _x) atan(_y, _x)
-#if BGFX_SHADER_TYPE_COMPUTE
-// shaderc's desktop GLSL has this for the other stages only.
-#define shadow2D(_sampler, _coord) textureLod(_sampler, _coord, 0.0)
-#endif
 #endif
 
 #define PI 3.14159265359
@@ -43,7 +39,7 @@ uniform mat4 u_localShadowViewProj[8];  // area lights
 uniform vec4 u_localShadowParams[8];    // area lights: x = world texel size at 1 m, y = bias, z = soft (0/1)
 uniform vec4 u_localShadowAtlas;        // x = tiles in a row, y = 1 / atlas size, z = tangent of half the view of a point light's face, w = size of a tile in the atlas (0 to 1)
 uniform vec4 u_cameraPos;            // xyz = world pos, w = near_clip
-uniform vec4 u_clipParams;           // x = homogeneousDepth (1 GL, 0 D3D/Mtl/Vk), y = reverseZ (1/0), z = originBottomLeft (1/0), w = far_clip
+uniform vec4 u_clipParams;           // x = homogeneousDepth (1 WebGL, 0 Mtl/Vk), y = reverseZ (1/0), z = originBottomLeft (1/0), w = far_clip
 uniform vec4 u_sunDir;               // xyz = dir (light travel), w = shadow distance (0 = no shadows)
 uniform vec4 u_sunShape;             // x = tangent of the sun's angular radius
 uniform vec4 u_sunColor;             // rgb = linear color*intensity, w = env_hdr_scale

@@ -31,8 +31,8 @@
 namespace Mercury {
 
 /**
- * @brief Mercury's cross-platform BGFX rendering host (Metal, Vulkan, D3D11/12,
- * OpenGL 4.3, and WebGL2 via Forward+ or desktop Deferred Shading).
+ * @brief Mercury's cross-platform BGFX rendering host (Metal, Vulkan and WebGL2
+ * via Forward+ or desktop Deferred Shading).
  */
 class BgfxApplication : public Application {
  public:

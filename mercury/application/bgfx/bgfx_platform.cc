@@ -8,7 +8,6 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <string>
 
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #include <CoreGraphics/CGGeometry.h>
@@ -155,23 +154,15 @@ void ResizeNativeWindowSurface(GLFWwindow* window, int fb_width,
 
 bgfx::RendererType::Enum SelectBgfxRendererType(bool headless) {
   (void)headless;
-  if (const char* override_env = std::getenv("MERCURY_BGFX_BACKEND");
-      override_env && *override_env) {
-    std::string b(override_env);
-    if (b == "metal") return bgfx::RendererType::Metal;
-    if (b == "vulkan") return bgfx::RendererType::Vulkan;
-    if (b == "opengl" || b == "gl") return bgfx::RendererType::OpenGL;
-    if (b == "opengles" || b == "gles") return bgfx::RendererType::OpenGLES;
-    if (b == "d3d12") return bgfx::RendererType::Direct3D12;
-    if (b == "d3d11") return bgfx::RendererType::Direct3D11;
-    if (b == "noop") return bgfx::RendererType::Noop;
+  // Each platform has one graphics API; the only other choice draws nothing.
+  const char* backend = std::getenv("MERCURY_BGFX_BACKEND");
+  if (backend && std::strcmp(backend, "noop") == 0) {
+    return bgfx::RendererType::Noop;
   }
 #if defined(__EMSCRIPTEN__)
   return bgfx::RendererType::OpenGLES;
 #elif defined(__APPLE__)
   return bgfx::RendererType::Metal;
-#elif defined(_WIN32)
-  return bgfx::RendererType::Direct3D11;
 #else
   return bgfx::RendererType::Vulkan;
 #endif

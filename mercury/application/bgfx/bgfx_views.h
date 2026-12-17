@@ -45,7 +45,7 @@ static_assert(Views::kIblBase + IblViews::kPrefilter + kIblPrefilterMips * 6 <=
               Views::kFrameBase);
 
 // Converts a Mercury [0, 1] standard-Z projection matrix to either Reverse-Z
-// [0, 1] (Metal/Vulkan/D3D11/D3D12) or OpenGL/WebGL2 [-1, 1].
+// [0, 1] (Metal/Vulkan) or WebGL2 [-1, 1].
 inline glm::mat4 MakeRenderProjection(const glm::mat4& proj, bool reverse_z,
                                       bool homogeneous_depth) {
   glm::mat4 out = proj;

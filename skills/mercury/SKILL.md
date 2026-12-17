@@ -6,7 +6,7 @@ description: Build, edit, script, test, and package games with Mercury Engine us
 # Mercury Engine
 
 Mercury is an open-source (MPL-2.0) C++20 game engine, desktop editor, and CLI.
-Rendering runs on bgfx (Metal on macOS, Vulkan on Linux, Direct3D 11 on Windows, WebGL2 on Web exports) with two pipelines: `deferred` (desktop, the default) and `forward_plus` (desktop and Web), set by `renderer` in the `.mproj`'s `[[render]]`, physics on Jolt Physics, scenes on EnTT + GLM, UI on Yoga (`.uxml`/`.uss`), and audio on miniaudio.
+Rendering runs on bgfx (Metal on macOS, Vulkan on Linux and Windows, WebGL2 on Web exports) with two pipelines: `deferred` (desktop, the default) and `forward_plus` (desktop and Web), set by `renderer` in the `.mproj`'s `[[render]]`, physics on Jolt Physics, scenes on EnTT + GLM, UI on Yoga (`.uxml`/`.uss`), and audio on miniaudio.
 
 ## Quick Setup & Project Commands
 

@@ -75,7 +75,7 @@ The player also has options the `mercury` CLI and other automation use; every on
 - `--dump-engine-schema [file|-]` writes the engine's own component types as JSON and exits. `-` or no value means stdout. Unlike `--dump-schema` it needs no project.
 - `--validate [--json]` reports the project's problems as text (or JSON) and exits 1 when there are errors, 0 otherwise.
 - `--inspect-asset res://assets/x.masset` prints one asset of the project as JSON and exits 1 if the asset does not exist.
-- `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver, so CI images without one fail at start.
+- `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver; without one the game runs, warns and draws nothing.
 - `--frames N` steps exactly N frames and exits 0. With `--headless` this plays a game with no display: `mercury_player examples/roll_a_ball/roll_a_ball.mproj --headless --frames 30`. CTest covers it as `mercury_player_headless_frames`.
 - `--metal-hud` sets `MTL_HUD_ENABLED=1` before renderer initialization on macOS so `mercury_player` and game executables show Metal's FPS, GPU, and memory HUD (no-op on other platforms).
 
@@ -166,9 +166,10 @@ A node's `position`, `rotation` and `scale` are local: relative to its parent. T
 
 Mercury has its own renderer, built on
 [bgfx](https://github.com/bkaradzic/bgfx), which talks to the platform's
-graphics API: Metal on macOS, Vulkan on Linux, Direct3D 11 on Windows and
-WebGL 2 in the browser. `MERCURY_BGFX_BACKEND` (`metal`, `vulkan`, `opengl`,
-`d3d11`, `d3d12`) picks another one for debugging.
+graphics API: Metal on macOS, Vulkan on Linux and Windows, and WebGL 2 in the
+browser. Direct3D and desktop OpenGL are not supported, so a Linux or Windows
+machine needs a Vulkan driver; a game that cannot start one stops with an error.
+`MERCURY_BGFX_BACKEND=noop` runs without drawing, for debugging.
 
 A project chooses one of two pipelines in its `.mproj` (the editor's Project
 Settings > Rendering writes it):

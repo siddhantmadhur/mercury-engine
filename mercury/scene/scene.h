@@ -338,7 +338,7 @@ struct RenderSettings {
   float ssao_radius = 0.5f;
   int ssao_samples = 12;
   bool ao_bent_normals = false;
-  // Native-only lighting upgrades (desktop Metal / Vulkan / D3D12; opt-in so
+  // Native-only lighting upgrades (desktop Metal / Vulkan; opt-in so
   // games run fast by default, and always skipped on WebGL2).
   bool contact_shadows = false;
   bool ssct_enabled = false;

@@ -160,7 +160,9 @@ bool BgfxApplication::OnLoad() {
   const char* passes = std::getenv("MERCURY_GPU_PASSES");
   gpu_passes_ = passes != nullptr && passes[0] == '1';
   init.profile = gpu_passes_;
-  init.fallback = true;
+  // With no fallback API, bgfx would go on without drawing. That suits a run
+  // with no window, but a window would just stay black.
+  init.fallback = IsHeadless();
   init.reset = ShouldDisableVsync() ? BGFX_RESET_NONE : BGFX_RESET_VSYNC;
   reset_flags_ = init.reset;
 
@@ -186,11 +188,15 @@ bool BgfxApplication::OnLoad() {
   }
 
   if (!bgfx::init(init)) {
-    PDebug::error("BGFX: bgfx::init failed (renderer={})",
-                  static_cast<int>(init.type));
+    PDebug::error("BGFX: could not start {}; check the graphics driver",
+                  bgfx::getRendererName(init.type));
     return false;
   }
   bgfx_initialized_ = true;
+  if (bgfx::getRendererType() != init.type) {
+    PDebug::warn("BGFX: could not start {}; running without drawing",
+                 bgfx::getRendererName(init.type));
+  }
   if (gpu_passes_) bgfx::setDebug(BGFX_DEBUG_PROFILER);
 
   // The engine submits draws already sorted (transparents by blend order) and

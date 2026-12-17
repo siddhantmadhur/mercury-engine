@@ -122,7 +122,7 @@ function(mercury_add_game TARGET)
         elseif (WIN32)
             target_compile_definitions(${TARGET} PRIVATE
                     MERCURY_GRAPHICS_BGFX=1
-                    MERCURY_GRAPHICS_D3D=1
+                    MERCURY_GRAPHICS_VULKAN=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
@@ -135,7 +135,7 @@ function(mercury_add_game TARGET)
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    X11::X11 OpenGL::GL wayland-egl
+                    X11::X11
                     Threads::Threads ${_MERCURY_SENTRY_LIBS} rt ${CMAKE_DL_LIBS})
         endif ()
     endif ()
@@ -221,7 +221,7 @@ function(mercury_add_editor_system TARGET)
     elseif (WIN32)
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_GRAPHICS_BGFX=1
-                MERCURY_GRAPHICS_D3D=1
+                MERCURY_GRAPHICS_VULKAN=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
     else ()
         target_compile_definitions(${TARGET} PRIVATE

@@ -70,7 +70,7 @@ If a platform is not on the list then that means supporting is not a goal of thi
 
 | Platform      | Renderer | Support |
 |---------------|----------|---------|
-| Windows 10/11 | Direct3D 11 | Yes  |
+| Windows 10/11 | Vulkan   | Yes     |
 | Linux (Fedora) | Vulkan   | Yes     |
 | MacOS         | Metal    | Yes     |
 | SteamOS       | Vulkan   | No [^1] |

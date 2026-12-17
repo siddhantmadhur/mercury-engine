@@ -10,7 +10,7 @@ Mercury does **not** bundle a built-in chat panel or host any LLM keys. Instead,
 
 Mercury is an open-source (MPL-2.0) C++20 game engine, desktop editor, and CLI:
 
-- **Rendering:** bgfx (Metal on macOS, Vulkan on Linux, Direct3D 11 on Windows, WebGL2 on WebAssembly exports), with a deferred pipeline for desktop and Forward+ for desktop and Web
+- **Rendering:** bgfx (Metal on macOS, Vulkan on Linux and Windows, WebGL2 on WebAssembly exports), with a deferred pipeline for desktop and Forward+ for desktop and Web
 - **Physics:** Jolt Physics
 - **Scene / Math:** EnTT + GLM
 - **UI:** Yoga flexbox + tinyxml2 (`.uxml` / `.uss`)

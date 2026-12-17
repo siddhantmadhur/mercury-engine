@@ -6,17 +6,15 @@
 #define MERCURYENGINE_DEFAULT_APPLICATION_H
 
 #if defined(MERCURY_GRAPHICS_BGFX) || defined(MERCURY_GRAPHICS_VULKAN) || \
-    defined(MERCURY_GRAPHICS_METAL) || defined(MERCURY_GRAPHICS_WEBGL) || \
-    defined(MERCURY_GRAPHICS_D3D)
+    defined(MERCURY_GRAPHICS_METAL) || defined(MERCURY_GRAPHICS_WEBGL)
 #include "application/bgfx_application.h"
 namespace Mercury {
 /**
  * @brief The application backend selected when Mercury was built
  *
  * This is @ref Mercury::BgfxApplication (BGFX over Metal on macOS,
- * Vulkan/OpenGL on Linux, Direct3D 11/12 or Vulkan on Windows, or WebGL2 on
- * WebAssembly), so game code can construct `Mercury::DefaultApplication`
- * without naming a renderer.
+ * Vulkan on Linux and Windows, or WebGL2 on WebAssembly), so game code can
+ * construct `Mercury::DefaultApplication` without naming a renderer.
  */
 using DefaultApplication = BgfxApplication;
 }  // namespace Mercury
