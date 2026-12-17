@@ -1467,6 +1467,8 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.high_quality_ao = project_->GetRenderHighQualityAo();
     settings.gi_enabled = project_->GetRenderGiEnabled();
     settings.gi_auto_bake = p.GetBool("gi_auto_bake", settings.gi_auto_bake);
+    settings.gi_follow_lights =
+        p.GetBool("gi_follow_lights", settings.gi_follow_lights);
     settings.gi_intensity =
         static_cast<float>(p.GetFloat("gi_intensity", settings.gi_intensity));
     settings.gi_sky_occlusion = static_cast<float>(

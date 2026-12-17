@@ -493,6 +493,11 @@ GIBakeScene& GIBakeScene::operator=(GIBakeScene&&) noexcept = default;
 
 size_t GIBakeScene::TriangleCount() const { return data_->Triangles(); }
 
+void GIBakeScene::Relight(const SceneLighting& lights, GISky sky) {
+  data_->lighting = lights;
+  data_->sky = std::move(sky);
+}
+
 GIBakeScene GIBakeScene::Collect(GameScene& game, GISky sky) {
   GIBakeScene scene;
   Data& out = *scene.data_;
@@ -1398,11 +1403,10 @@ void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
     bool use = false;
   };
   // A few spots per probe spacing, so fewer where bricks are large.
-  constexpr float kDensity = 6.0f;
   constexpr size_t kMostSpots = 900000;
   std::vector<Spot> spots;
   Random rng(11);
-  const float finest = kDensity / (vol_.spacing * vol_.spacing);
+  const float finest = cfg_.fit_density / (vol_.spacing * vol_.spacing);
   for (size_t t = 0; t < s_.Triangles() && spots.size() < kMostSpots; ++t) {
     const glm::vec3* p = &s_.positions[t * 3];
     const glm::vec3 e1 = p[1] - p[0], e2 = p[2] - p[0];
@@ -1799,7 +1803,7 @@ bool Baker::Run(GIVolumeData& out, std::string* error) {
     FillHanging(light_);
   }
   const double gathered = seconds();
-  FitSurfaces(FibonacciSphere(256));
+  FitSurfaces(FibonacciSphere(cfg_.fit_rays));
   const double fitted = seconds();
   if (Cancelled()) {
     if (error) *error = "cancelled";

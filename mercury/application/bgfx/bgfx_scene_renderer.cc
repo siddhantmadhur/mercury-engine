@@ -123,6 +123,49 @@ bool SameLights(const std::vector<T>& a, const std::vector<T>& b) {
                     [](const T& x, const T& y) { return SameLight(x, y); });
 }
 
+bool ColorsDiffer(const glm::vec3& a, const glm::vec3& b) {
+  const glm::vec3 d = glm::abs(a - b);
+  const glm::vec3 most = glm::max(glm::abs(a), glm::abs(b));
+  return std::max({d.x, d.y, d.z}) >
+         0.08f * std::max({most.x, most.y, most.z, 1e-4f});
+}
+
+// Whether the lights changed enough to see it in what they bounce.
+bool LightsDiffer(const SceneLighting& a, const SceneLighting& b) {
+  if (ColorsDiffer(a.color, b.color) || ColorsDiffer(a.ambient, b.ambient) ||
+      ColorsDiffer(a.ambient_ground, b.ambient_ground) ||
+      std::abs(a.environment_intensity - b.environment_intensity) >
+          0.08f * std::max(a.environment_intensity, 1e-4f) ||
+      glm::length(a.direction - b.direction) >
+          0.02f * std::max(glm::length(a.direction), 1e-4f)) {
+    return true;
+  }
+  if (a.point_lights.size() != b.point_lights.size() ||
+      a.area_lights.size() != b.area_lights.size()) {
+    return true;
+  }
+  for (size_t i = 0; i < a.point_lights.size(); ++i) {
+    const PointLightData& p = a.point_lights[i];
+    const PointLightData& q = b.point_lights[i];
+    if (ColorsDiffer(p.color, q.color) ||
+        std::abs(p.range - q.range) > 0.05f * p.range ||
+        glm::distance(p.position, q.position) > 0.05f * p.range) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < a.area_lights.size(); ++i) {
+    const AreaLightData& p = a.area_lights[i];
+    const AreaLightData& q = b.area_lights[i];
+    if (ColorsDiffer(p.color, q.color) ||
+        glm::distance(p.position, q.position) > 0.1f ||
+        glm::distance(p.right, q.right) > 0.1f ||
+        glm::distance(p.up, q.up) > 0.1f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 glm::vec3 SafeNorm(const glm::vec3& v, const glm::vec3& fallback) {
   const float len = glm::length(v);
   return len > 1e-5f ? (v / len) : fallback;
@@ -585,7 +628,9 @@ void BgfxSceneRenderer::ClearGI() {
   gi_active_ = false;
   gi_volume_ = {};
   reflections_ready_ = 0;
+  reflections_next_ = 0;
   reflections_pending_ = false;
+  gi_scene_.reset();
 }
 
 void BgfxSceneRenderer::CancelBake() {
@@ -596,12 +641,23 @@ void BgfxSceneRenderer::CancelBake() {
 }
 
 bool BgfxSceneRenderer::ApplyGI(GIVolumeData&& volume) {
+  // The same room in other light keeps its reflections until they are redone.
+  const auto same_place = [](const GIReflectionProbe& a,
+                             const GIReflectionProbe& b) {
+    return glm::distance(a.position, b.position) < 0.01f;
+  };
+  const bool keep_reflections =
+      gi_active_ &&
+      std::equal(volume.reflections.begin(), volume.reflections.end(),
+                 gi_volume_.reflections.begin(), gi_volume_.reflections.end(),
+                 same_place);
   if (!resources_->UploadGIVolume(volume)) return false;
   gi_volume_ = std::move(volume);
   gi_volume_.texels = {};
   gi_volume_.index = {};
   gi_active_ = true;
-  reflections_ready_ = 0;
+  if (!keep_reflections) reflections_ready_ = 0;
+  reflections_next_ = 0;
   reflections_pending_ = !gi_volume_.reflections.empty();
   scene_revision_++;
   return true;
@@ -648,6 +704,8 @@ void BgfxSceneRenderer::SyncGI(GameScene& game) {
     gi_synced_for_map_ = true;
     gi_map_key_ = map_key;
     ClearGI();
+    gi_lights_ = lighting_;
+    gi_sky_path_ = game.GetSkyboxPath();
 
     // A bake saved next to the map wins: the editor made it on purpose.
     if (map_scene && !map_key.empty()) {
@@ -716,7 +774,73 @@ void BgfxSceneRenderer::SyncGI(GameScene& game) {
     } else {
       PDebug::warn("GI bake failed: {}", r.error);
     }
+    gi_done_time_ = std::chrono::steady_clock::now();
   }
+  FollowLights(game);
+}
+
+void BgfxSceneRenderer::FollowLights([[maybe_unused]] GameScene& game) {
+#if !defined(__EMSCRIPTEN__)
+  if (!gi_active_ || gi_job_.valid() || !settings_.gi_follow_lights ||
+      !settings_.gi_auto_bake) {
+    return;
+  }
+  const bool new_sky = game.GetSkyboxPath() != gi_sky_path_;
+  if (!new_sky && !LightsDiffer(lighting_, gi_lights_)) {
+    gi_change_seen_ = false;
+    // A lamp may have been on for just the moment they were captured.
+    if (!reflections_pending_ && reflections_ready_ > 0 &&
+        LightsDiffer(lighting_, reflection_lights_)) {
+      reflections_next_ = 0;
+      reflections_pending_ = true;
+    }
+    return;
+  }
+  // Wait for a light to come to rest, but not for long: the sun may never.
+  using namespace std::chrono_literals;
+  const auto now = std::chrono::steady_clock::now();
+  if (!gi_change_seen_ || LightsDiffer(lighting_, gi_seen_lights_)) {
+    gi_change_seen_ = true;
+    gi_seen_lights_ = lighting_;
+    gi_change_time_ = now;
+  }
+  if (now - gi_change_time_ < 200ms && now - gi_done_time_ < 1s) return;
+  gi_change_seen_ = false;
+  gi_lights_ = lighting_;
+  gi_sky_path_ = game.GetSkyboxPath();
+
+  // A copy of a very large scene is not worth its memory.
+  constexpr size_t kMaxTriangles = 3000000;
+  if (!gi_scene_) {
+    gi_scene_ = std::make_shared<GIBakeScene>(
+        GIBakeScene::Collect(game, BakeSky(game)));
+    if (gi_scene_->TriangleCount() > kMaxTriangles) {
+      PDebug::warn(
+          "The baked light does not follow the lights: the scene has {} "
+          "triangles, and the limit is {}",
+          gi_scene_->TriangleCount(), kMaxTriangles);
+      *gi_scene_ = GIBakeScene();
+    }
+  } else if (gi_scene_->TriangleCount() > 0) {
+    gi_scene_->Relight(lighting_, BakeSky(game));
+  }
+  if (gi_scene_->TriangleCount() < 32) return;
+  GIBakeSettings settings = BakeSettings();
+  settings.rays_per_probe = 96;
+  settings.ray_budget = 2e7;
+  settings.bounces = 3;
+  settings.fit_density = 2.0f;
+  settings.fit_rays = 96;
+  settings.threads =
+      static_cast<uint32_t>(std::max<size_t>(1, WorkerThreadCount() / 2));
+  gi_cancel_ = std::make_shared<std::atomic<bool>>(false);
+  gi_job_ = std::async(
+      std::launch::async, [scene = gi_scene_, settings, cancel = gi_cancel_] {
+        BakeResult r;
+        r.ok = scene->Bake(settings, &r.volume, &r.error, cancel.get());
+        return r;
+      });
+#endif
 }
 
 bool BgfxSceneRenderer::BakeSceneGINow(GameScene& game,
@@ -776,22 +900,28 @@ void BgfxSceneRenderer::SyncReflections() {
     reflections_pending_ = false;
     return;
   }
+  if (reflections_next_ == 0) reflection_lights_ = lighting_;
   do {
     IblEnvironment image;
-    if (!CaptureRoom(gi_volume_.reflections[reflections_ready_].position,
-                     BgfxResourceCache::kReflectionSize, true, &image)) {
+    capturing_ = true;
+    const bool captured =
+        CaptureRoom(gi_volume_.reflections[reflections_next_].position,
+                    BgfxResourceCache::kReflectionSize, true, &image);
+    capturing_ = false;
+    if (!captured) {
       reflections_pending_ = false;
       return;
     }
     resources_->StoreReflection(Views::kIblBase,
-                                static_cast<uint16_t>(reflections_ready_),
+                                static_cast<uint16_t>(reflections_next_),
                                 image.prefilter);
     bgfx::frame();
     resources_->RetireIbl(image);
-    ++reflections_ready_;
-  } while (wait_for_gi_ && reflections_ready_ < count);
+    ++reflections_next_;
+    reflections_ready_ = std::max(reflections_ready_, reflections_next_);
+  } while (wait_for_gi_ && reflections_next_ < count);
   // The shaders use them once all are there, so captures never show each other.
-  if (reflections_ready_ >= count) reflections_pending_ = false;
+  if (reflections_next_ >= count) reflections_pending_ = false;
 }
 
 void BgfxSceneRenderer::SyncProbe(GameScene& game) {
@@ -1843,7 +1973,11 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   const glm::vec4 gi_cells(glm::vec3(gi_volume_.cells), gi_volume_.spacing);
   const glm::vec4 gi_atlas(layout.inv_size, layout.face_depth);
   const size_t reflections =
-      gi_active_ && !reflections_pending_ ? reflections_ready_ : 0;
+      gi_active_ && !capturing_ &&
+              reflections_ready_ >=
+                  std::min<size_t>(gi_volume_.reflections.size(), 16)
+          ? reflections_ready_
+          : 0;
   // A room probe's intensity is for all indirect light in the room.
   const float gi_scale =
       std::max(settings.gi_intensity, 0.0f) * (probe_lit ? probe_scale_ : 1.0f);

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <future>
 #include <glm/glm.hpp>
@@ -259,6 +260,8 @@ class BgfxSceneRenderer {
   GISky BakeSky(GameScene& game) const;
   GIBakeSettings BakeSettings() const;
   void CancelBake();
+  // Starts a quick bake when the lights are no longer those of the last one.
+  void FollowLights(GameScene& game);
   // Captures the baked volume's reflection probes, one per frame.
   void SyncReflections();
   // Renders what is seen from `center` into a filtered cubemap.
@@ -372,7 +375,18 @@ class BgfxSceneRenderer {
   std::future<BakeResult> gi_job_;
   std::shared_ptr<std::atomic<bool>> gi_cancel_;
   bool wait_for_gi_ = false;
-  size_t reflections_ready_ = 0;
+  // Copy of the still geometry for baking again in other light.
+  std::shared_ptr<GIBakeScene> gi_scene_;
+  SceneLighting gi_lights_;       // what the baked light was made with
+  SceneLighting reflection_lights_;  // what reflections were captured in
+  SceneLighting gi_seen_lights_;  // the latest change
+  std::string gi_sky_path_;
+  bool gi_change_seen_ = false;
+  std::chrono::steady_clock::time_point gi_change_time_;
+  std::chrono::steady_clock::time_point gi_done_time_;
+  size_t reflections_ready_ = 0;  // captured at least once
+  size_t reflections_next_ = 0;   // the next one to capture
+  bool capturing_ = false;
   bool reflections_pending_ = false;
 
   // LightProbeVolume state

@@ -364,6 +364,8 @@ struct RenderSettings {
   // bake in the background the first time a map is loaded, and cache it.
   bool gi_enabled = true;
   bool gi_auto_bake = true;
+  // Bakes again in the background when the sun or a lamp changes while playing.
+  bool gi_follow_lights = true;
   float gi_intensity = 1.0f;
   float gi_sky_occlusion = 1.0f;
   // Physical Rayleigh+Mie procedural sky (opt-in) when a camera clears with

@@ -677,6 +677,82 @@ class ScopedTempDir {
   std::filesystem::path path_;
 };
 
+// The same room with a lamp behind the sphere, off at first. The side of the
+// sphere that the camera sees gets only what the walls bounce.
+class BounceRoomScene : public ProbeRoomScene {
+ public:
+  RenderSettings GetRenderSettings() const override {
+    RenderSettings settings = ProbeRoomScene::GetRenderSettings();
+    settings.gi_enabled = true;
+    return settings;
+  }
+  void OnStart() override {
+    ProbeRoomScene::OnStart();
+    SceneLighting& lighting = GetLighting();
+    lighting.color = lighting.ambient = lighting.ambient_ground =
+        glm::vec3(0.0f);
+    lighting.probes = {};
+    PointLightData lamp;
+    lamp.position = glm::vec3(0.0f, 0.0f, -2.5f);
+    lamp.color = glm::vec3(0.0f);
+    lamp.range = 20.0f;
+    lighting.point_lights = {lamp};
+  }
+  void SetLamp(const glm::vec3& color) {
+    GetLighting().point_lights.at(0).color = color;
+  }
+};
+
+TEST(RendererSmokeTest, BakedLightFollowsTheLamps) {
+  ScopedTempDir cache("mercury_gi_follow");
+  ScopedEnvVar scope("MERCURY_CACHE_DIR", cache.path().string());
+  constexpr int kSize = 96;
+  DefaultApplication app("BGFX GI Follow", kSize, kSize);
+  auto owned = std::make_unique<BounceRoomScene>();
+  BounceRoomScene* scene = owned.get();
+  app.SetGameScene(std::move(owned));
+  ASSERT_TRUE(app.StartHosted());
+  app.EnableSceneTexture(true);
+  app.SetSceneViewportSize(kSize, kSize);
+
+  int width = 0;
+  int height = 0;
+  uint64_t frame_id = 0;
+  std::vector<uint8_t> pixels;
+  glm::vec3 middle(0.0f);
+  const auto read = [&] {
+    if (!app.CopyScenePixels(width, height, pixels, &frame_id) ||
+        width != kSize || height != kSize) {
+      return false;
+    }
+    const size_t i = (size_t(kSize / 2) * kSize + kSize / 2) * 4;
+    middle = glm::vec3(pixels[i], pixels[i + 1], pixels[i + 2]);
+    return true;
+  };
+  // The first bake is done once it is in the cache; then a few frames to show.
+  uint64_t baked_at = 0;
+  ASSERT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
+    if (!read()) return false;
+    std::error_code ec;
+    if (baked_at == 0 &&
+        !std::filesystem::is_empty(cache.path() / "gi", ec) && !ec) {
+      baked_at = frame_id;
+    }
+    return baked_at > 0 && frame_id > baked_at + 30;
+  }));
+  EXPECT_LT(middle.g, 4.0f);
+  scene->SetLamp(glm::vec3(30.0f));
+  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
+    return read() && middle.g > 12.0f;
+  })) << "the bounce never came: "
+      << middle.g;
+  scene->SetLamp(glm::vec3(0.0f));
+  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
+    return read() && middle.g < 4.0f;
+  })) << "the bounce stayed: "
+      << middle.g;
+}
+
 void ExpectValidPng(const std::filesystem::path& file) {
   std::error_code ec;
   ASSERT_TRUE(std::filesystem::is_regular_file(file, ec)) << file;

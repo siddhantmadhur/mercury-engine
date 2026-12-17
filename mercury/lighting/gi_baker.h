@@ -16,6 +16,7 @@
 namespace Mercury {
 
 class GameScene;
+struct SceneLighting;
 
 /**
  * @brief Where a reflection cubemap is captured, and the box its image is
@@ -100,6 +101,10 @@ struct GIBakeSettings {
   double ray_budget = 1.6e8;
   int bounces = 4;
   int max_reflections = 16;
+  // Probes are fitted to light traced at points on the surfaces: how many per
+  // square of the probes' spacing, and how many rays for each.
+  float fit_density = 6.0f;
+  int fit_rays = 256;
   // Worker threads; 0 uses every core.
   uint32_t threads = 0;
 };
@@ -116,6 +121,9 @@ class GIBakeScene {
   GIBakeScene& operator=(GIBakeScene&&) noexcept;
 
   static GIBakeScene Collect(GameScene& scene, GISky sky);
+
+  // Replaces the lights and the sky and keeps the geometry. Not while baking.
+  void Relight(const SceneLighting& lights, GISky sky);
 
   size_t TriangleCount() const;
 
