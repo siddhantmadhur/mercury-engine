@@ -255,6 +255,7 @@ std::string ClangdText(const Project& project) {
 #else
   out += flag("-DMERCURY_GRAPHICS_VULKAN=1");
 #endif
+  out += flag("-DGLFW_INCLUDE_NONE=1");
   out += flag("-DGLM_FORCE_DEPTH_ZERO_TO_ONE=1");
   for (const std::string& def : project.GetBuildDefines()) {
     out += flag("-D" + def);

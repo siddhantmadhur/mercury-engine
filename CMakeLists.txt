@@ -185,6 +185,8 @@ target_compile_definitions(mercury PUBLIC
         MERCURY_ASSET_PATH="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
         MERCURY_UI_RESOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources"
         MERCURY_GRAPHICS_BGFX=1
+        # glfw3.h includes the system's OpenGL header unless told not to.
+        GLFW_INCLUDE_NONE=1
         GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
 
 if (EMSCRIPTEN)

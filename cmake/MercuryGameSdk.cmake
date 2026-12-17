@@ -95,6 +95,7 @@ function(mercury_add_game TARGET)
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_WEBGL=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
         target_compile_options(${TARGET} PRIVATE
                 "--use-port=contrib.glfw3" "-fwasm-exceptions")
@@ -109,6 +110,7 @@ function(mercury_add_game TARGET)
             target_compile_definitions(${TARGET} PRIVATE
                     MERCURY_GRAPHICS_BGFX=1
                     MERCURY_GRAPHICS_METAL=1
+                    GLFW_INCLUDE_NONE=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
@@ -123,6 +125,7 @@ function(mercury_add_game TARGET)
             target_compile_definitions(${TARGET} PRIVATE
                     MERCURY_GRAPHICS_BGFX=1
                     MERCURY_GRAPHICS_VULKAN=1
+                    GLFW_INCLUDE_NONE=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
@@ -132,6 +135,7 @@ function(mercury_add_game TARGET)
             target_compile_definitions(${TARGET} PRIVATE
                     MERCURY_GRAPHICS_BGFX=1
                     MERCURY_GRAPHICS_VULKAN=1
+                    GLFW_INCLUDE_NONE=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
@@ -217,16 +221,19 @@ function(mercury_add_editor_system TARGET)
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_METAL=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
     elseif (WIN32)
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_VULKAN=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
     else ()
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_VULKAN=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
     endif ()
     if (APPLE)
