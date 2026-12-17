@@ -884,6 +884,13 @@ void RegisterBuiltinTypes() {
       registry.RegisterComponent(std::move(info));
     }
     {
+      auto info = MakeInfo<FlameEffect>(
+          "FlameEffect", "Rendering",
+          "An animated flame with rising embers, for braziers and torches");
+      info.attach = StoreAsProperty<FlameEffect>("FlameEffect");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
       auto info = MakeInfo<PointLight>(
           "PointLight", "Rendering",
           "Light in every direction from the node, fading out at its range");

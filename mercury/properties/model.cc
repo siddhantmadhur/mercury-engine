@@ -985,7 +985,11 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
       }
       aiColor3D emissive(0, 0, 0);
       source->Get(AI_MATKEY_COLOR_EMISSIVE, emissive);
-      material.emission = glm::vec3(emissive.r, emissive.g, emissive.b);
+      // glTF's KHR_materials_emissive_strength.
+      float strength = 1.0f;
+      source->Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
+      material.emission = glm::vec3(emissive.r, emissive.g, emissive.b) *
+                          std::max(strength, 0.0f);
 
       std::string reference = texture_of(source, aiTextureType_BASE_COLOR);
       aiTextureType tex_slot = aiTextureType_BASE_COLOR;

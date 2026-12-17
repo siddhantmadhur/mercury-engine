@@ -47,7 +47,7 @@ constexpr float kLightScale = 100000.0f / 38400.0f;
 constexpr float kRadianceScale = kLightScale / kPi;
 
 constexpr char kGIMagic[4] = {'M', 'G', 'I', '1'};
-constexpr uint32_t kGIVersion = 4;
+constexpr uint32_t kGIVersion = 15;
 
 constexpr int kMaxLevels = 6;
 constexpr uint32_t kBrickBits = 19;
@@ -617,6 +617,12 @@ class Baker {
   const BakeMaterial& Material(uint32_t tri) const {
     return s_.materials[s_.triangle_materials[tri]];
   }
+  // Whether a ray came upon the back of a surface that has only a front. Leaves
+  // do not count: those are seen from all sides.
+  bool ShowsBack(const RayHit& h, const glm::vec3& d) const {
+    const BakeMaterial& m = Material(h.tri);
+    return !m.double_sided && !m.masked && glm::dot(Normal(h.tri), d) > 0.0f;
+  }
   bool SeeThrough(const RayHit& h) const {
     const BakeMaterial& m = Material(h.tri);
     return m.masked &&
@@ -646,7 +652,8 @@ class Baker {
                         Random& rng) const;
   glm::vec4 Field(const glm::vec3& p, const glm::vec3& n) const;
   // Light arriving along one ray; `sky` is 1 if it comes from outside.
-  glm::vec3 Incoming(const glm::vec3& o, const glm::vec3& d, bool bounce_only,
+  enum class Part { kDirect, kBounces, kAll };
+  glm::vec3 Incoming(const glm::vec3& o, const glm::vec3& d, Part part,
                      Random& rng, float* sky) const;
 
   void ChooseGrid();
@@ -654,12 +661,15 @@ class Baker {
   float SkyShare(const Node& node) const;
   void SplitBricks();
   void IndexProbes();
+  bool BehindWalls(const glm::vec3& p) const;
   void PlaceFaces(size_t i);
   void GatherProbe(size_t i, bool bounce_only, uint32_t rays,
                    const std::vector<glm::vec3>& dirs, ProbeLight& out) const;
   void FillSolid();
+  void Spread(std::vector<uint8_t>& known, int passes);
   void Smooth(std::vector<ProbeLight>& light) const;
   void FillHanging(std::vector<ProbeLight>& light) const;
+  void FitSurfaces(const std::vector<glm::vec3>& dirs);
   void PlaceReflections(GIVolumeData& out);
 
   size_t CellIndex(const glm::ivec3& c) const {
@@ -704,8 +714,11 @@ class Baker {
   // Where each probe's faces gather light from.
   std::vector<std::array<glm::vec3, 6>> face_origins_;
   std::vector<uint8_t> face_moved_;  // bit per face: not at the probe itself
-  std::vector<uint8_t> face_known_;  // bit per face of a solid probe
-  std::vector<uint8_t> links_;       // bit per axis: the way is clear
+  // Bit per face of a buried probe that looks out from a room next to it; bit 7
+  // if there is another room, at `other_room_`.
+  std::vector<uint8_t> face_borrowed_;
+  std::vector<glm::vec3> other_room_;
+  std::vector<uint8_t> links_;  // bit per axis: the way is clear
   std::vector<ProbeLight> light_;
 };
 
@@ -768,7 +781,9 @@ glm::vec3 Baker::DirectLight(const glm::vec3& p, const glm::vec3& n,
     if (cos <= 0.0f) continue;
     const float f = d2 / (range * range);
     const float window = (1.0f - f * f) * (1.0f - f * f);
-    offer(l.color * (kLightScale * window * cos / std::max(d2, 0.01f)),
+    // Right next to a lamp a surface gets brighter without end, and the one ray
+    // in a thousand that finds it would leave a blotch.
+    offer(l.color * (kLightScale * window * cos / std::max(d2, 0.35f)),
           l.position);
   }
   for (const AreaLightData& l : s_.lighting.area_lights) {
@@ -808,17 +823,24 @@ glm::vec4 Baker::Field(const glm::vec3& p, const glm::vec3& n) const {
   return sum;
 }
 
-glm::vec3 Baker::Incoming(const glm::vec3& o, const glm::vec3& d,
-                          bool bounce_only, Random& rng, float* sky) const {
+glm::vec3 Baker::Incoming(const glm::vec3& o, const glm::vec3& d, Part part,
+                          Random& rng, float* sky) const {
   const Surface hit = Trace(o, d);
   *sky = hit.t < 0.0f ? 1.0f : 0.0f;
-  if (hit.t < 0.0f) return bounce_only ? glm::vec3(0.0f) : s_.sky.Radiance(d);
-  const glm::vec3 p = hit.position + hit.normal * (eps_ * 2.0f + hit.t * 1e-4f);
-  if (bounce_only) {
-    return hit.albedo * glm::vec3(Field(p + hit.normal * (vol_.spacing * 0.25f),
-                                        hit.normal));
+  if (hit.t < 0.0f) {
+    return part == Part::kBounces ? glm::vec3(0.0f) : s_.sky.Radiance(d);
   }
-  return hit.emission + hit.albedo * DirectLight(p, hit.normal, rng) / kPi;
+  const glm::vec3 p = hit.position + hit.normal * (eps_ * 2.0f + hit.t * 1e-4f);
+  glm::vec3 out(0.0f);
+  if (part != Part::kDirect) {
+    out = hit.albedo *
+          glm::vec3(Field(p + hit.normal * (vol_.spacing * 0.25f), hit.normal));
+  }
+  if (part != Part::kBounces) {
+    out += hit.emission + hit.albedo * DirectLight(p, hit.normal, rng) / kPi;
+  }
+  constexpr float kBrightest = 12.0f;
+  return out * std::min(1.0f, kBrightest / std::max(Luminance(out), 1e-4f));
 }
 
 // The finest probe spacing the budget allows, and the box it fills.
@@ -962,6 +984,16 @@ void Baker::SplitBricks() {
       if (surface && n.level > 0) {
         const float shut = 1.0f - SkyShare(n);
         score = (0.02f + shut * shut) * float(1 << n.level);
+        // Lamps stand where people go, and light changes fast around them.
+        const float size = float(1 << n.level) * vol_.CellSize();
+        const glm::vec3 center =
+            vol_.origin + glm::vec3(n.cell) * vol_.CellSize() + size * 0.5f;
+        for (const PointLightData& l : s_.lighting.point_lights) {
+          if (glm::distance(center, l.position) < l.range * 0.6f + size) {
+            score *= 2.0f;
+            break;
+          }
+        }
       }
       out[i] = {score, n};
     });
@@ -1075,6 +1107,19 @@ void Baker::IndexProbes() {
   });
 }
 
+// Whether a point is somewhere nobody can be: inside a wall, or in the void
+// around a building made of its inner walls alone. The tell is seeing the backs
+// of surfaces.
+bool Baker::BehindWalls(const glm::vec3& p) const {
+  static const std::vector<glm::vec3> kDirs = FibonacciSphere(48);
+  int back = 0;
+  for (const glm::vec3& d : kDirs) {
+    const RayHit h = Cast(p, d, eps_, ray_max_);
+    back += h.Hit() && ShowsBack(h, d);
+  }
+  return back > 2;
+}
+
 // Decides where each face of a probe gathers its light. A face is used by
 // surfaces with that normal within `reach`; when the nearest one lies ahead, on
 // the far side of a wall, the face has to look out from there.
@@ -1086,18 +1131,14 @@ void Baker::PlaceFaces(size_t i) {
   links_[i] = 0;
   if (probe.hanging) return;
 
-  static const std::vector<glm::vec3> kDirs = FibonacciSphere(48);
-  int back = 0;
-  for (const glm::vec3& d : kDirs) {
-    const RayHit h = Cast(p, d, eps_, ray_max_);
-    if (h.Hit() && !Material(h.tri).double_sided &&
-        glm::dot(Normal(h.tri), d) > 0.0f) {
-      ++back;
-    }
+  probe.solid = BehindWalls(p);
+  for (int f = 0; f < 6 && !probe.solid; ++f) {
+    const RayHit h = Cast(p, kAxes[f], eps_, probe.reach * 1.05f);
+    probe.solid = h.Hit() && !Material(h.tri).double_sided &&
+                  glm::dot(Normal(h.tri), kAxes[f]) > 0.3f;
   }
-  probe.solid = back > 14;
 
-  const float reach = probe.reach * 1.05f;
+  const float reach = probe.reach * (probe.solid ? 1.8f : 1.05f);
   float ahead[6], first[6];  // surface facing along the axis; any surface
   for (int f = 0; f < 6; ++f) {
     ahead[f] = first[f] = std::numeric_limits<float>::max();
@@ -1115,21 +1156,59 @@ void Baker::PlaceFaces(size_t i) {
     }
     if (first[f] > reach && !probe.solid) links_[i] |= 1u << f;
   }
+  int nearest = -1, second = -1;
+  glm::vec3 far_room(0.0f);
+  bool has_far_room = false;
   for (int f = 0; f < 6; ++f) {
     const float behind =
         probe.solid ? std::numeric_limits<float>::max() : first[f ^ 1];
-    if (ahead[f] < behind) {
-      const glm::vec3 from = p + kAxes[f] * (ahead[f] + eps_ * 4.0f);
-      // Two walls back to back: there may be no room on the far side.
-      const RayHit h = Cast(from, kAxes[f], eps_, ray_max_);
-      if (h.Hit() && glm::dot(Normal(h.tri), kAxes[f]) > 0.0f &&
-          !Material(h.tri).double_sided) {
-        continue;
+    if (ahead[f] >= behind) continue;
+    const glm::vec3 from = p + kAxes[f] * (ahead[f] + eps_ * 4.0f);
+    // Two walls back to back: there may be no room on the far side.
+    if (BehindWalls(from)) continue;
+    if (ahead[f] > probe.reach * 1.05f) {
+      // Too far for surfaces there to ask this probe, but a room all the same.
+      if (nearest < 0 || ahead[f] < ahead[nearest]) {
+        far_room = from + kAxes[f] * (probe.reach * 0.1f);
+        has_far_room = nearest < 0;
       }
-      face_origins_[i][f] = from;
-      face_moved_[i] |= 1u << f;
+      continue;
+    }
+    face_origins_[i][f] = from;
+    face_moved_[i] |= 1u << f;
+    if (nearest < 0 || ahead[f] < ahead[nearest]) {
+      second = nearest;
+      nearest = f;
+    } else if (second < 0 || ahead[f] < ahead[second]) {
+      second = f;
     }
   }
+  if (probe.solid && nearest < 0 && has_far_room) {
+    face_origins_[i].fill(far_room);
+    face_borrowed_[i] = 0x3f;
+    face_moved_[i] = 0x3f;
+    return;
+  }
+  if (!probe.solid || nearest < 0) return;
+  // The other faces of a buried probe look out from the room next to it, since
+  // that is where the surfaces are that ask. Between two rooms, or a room and
+  // the open air, both get a say: see GatherProbe.
+  const auto beside = [&](int f) {
+    const glm::vec3 wall = face_origins_[i][f];
+    const RayHit h = Cast(wall, kAxes[f], eps_, probe.reach);
+    const float room = h.Hit() ? h.t * 0.4f : probe.reach * 0.35f;
+    return wall + kAxes[f] * std::min(room, probe.reach * 0.35f);
+  };
+  const glm::vec3 near_room = beside(nearest);
+  for (int f = 0; f < 6; ++f) {
+    if (!(face_moved_[i] & (1u << f))) face_origins_[i][f] = near_room;
+  }
+  face_borrowed_[i] = static_cast<uint8_t>(~face_moved_[i] & 0x3f);
+  if (second >= 0) {
+    other_room_[i] = beside(second);
+    face_borrowed_[i] |= 0x80;
+  }
+  face_moved_[i] = 0x3f;
 }
 
 void Baker::GatherProbe(size_t i, bool bounce_only, uint32_t rays,
@@ -1138,6 +1217,7 @@ void Baker::GatherProbe(size_t i, bool bounce_only, uint32_t rays,
   out.fill(glm::vec4(0.0f));
   const Probe& probe = probes_[i];
   if (probe.hanging) return;
+  const Part part = bounce_only ? Part::kBounces : Part::kDirect;
   // Every probe throws the same rays and dice. What error is left then changes
   // slowly from probe to probe, where random errors would blotch the walls.
   const glm::mat3 turn = [] {
@@ -1151,7 +1231,7 @@ void Baker::GatherProbe(size_t i, bool bounce_only, uint32_t rays,
     for (uint32_t r = 0; r < rays; ++r) {
       const glm::vec3 d = turn * dirs[r];
       Random rng(r + 1);
-      const glm::vec4 l(Incoming(p, d, bounce_only, rng, &sky), sky);
+      const glm::vec4 l(Incoming(p, d, part, rng, &sky), sky);
       for (int a = 0; a < 3; ++a) {
         out[a * 2 + (d[a] < 0.0f ? 1 : 0)] += l * std::abs(d[a]);
       }
@@ -1160,8 +1240,7 @@ void Baker::GatherProbe(size_t i, bool bounce_only, uint32_t rays,
     for (glm::vec4& face : out) face *= 4.0f / float(rays);
   }
   const uint32_t face_rays = std::max(32u, rays / 4u);
-  for (int f = 0; f < 6; ++f) {
-    if (!(face_moved_[i] & (1u << f))) continue;
+  const auto look = [&](const glm::vec3& from, int f) {
     const glm::vec3 n = kAxes[f];
     const glm::vec3 t = kAxes[(f + 2) % 6], b = kAxes[(f + 4) % 6];
     glm::vec4 sum(0.0f);
@@ -1173,10 +1252,22 @@ void Baker::GatherProbe(size_t i, bool bounce_only, uint32_t rays,
       const float s = std::sqrt(u);
       const glm::vec3 d = t * (s * std::cos(a)) + b * (s * std::sin(a)) +
                           n * std::sqrt(std::max(1.0f - u, 0.0f));
-      sum += glm::vec4(Incoming(face_origins_[i][f], d, bounce_only, rng, &sky),
-                       sky);
+      sum += glm::vec4(Incoming(from, d, part, rng, &sky), sky);
     }
-    out[f] = sum / float(face_rays);
+    return sum / float(face_rays);
+  };
+  for (int f = 0; f < 6; ++f) {
+    if (!(face_moved_[i] & (1u << f))) continue;
+    out[f] = look(face_origins_[i][f], f);
+    // Ledges on both sides of a wall share this face. Let them go with the
+    // darker side: a missing gleam goes unnoticed, while a glowing one looks
+    // like a crack in the wall.
+    if ((face_borrowed_[i] & 0x80) && (face_borrowed_[i] & (1u << f))) {
+      const glm::vec4 other = look(other_room_[i], f);
+      if (Luminance(glm::vec3(other)) < Luminance(glm::vec3(out[f]))) {
+        out[f] = other;
+      }
+    }
   }
 }
 
@@ -1211,41 +1302,19 @@ void Baker::Smooth(std::vector<ProbeLight>& light) const {
 
 // Gives the probes inside walls their light.
 void Baker::FillSolid() {
-  // A wall may have daylight on one side and a dim room on the other. Its main
-  // faces know which side they are on, but a ledge or a sill on either side
-  // asks the faces across. Let those go with the darker side: a missing gleam
-  // goes unnoticed, while a glowing one looks like a crack in the wall.
-  {
-    std::vector<ProbeLight> out = light_;
-    Parallel(probes_.size(), [&](size_t i) {
-      if (probes_[i].hanging || !probes_[i].solid) return;
-      for (int f = 0; f < 6; ++f) {
-        bool any = (face_moved_[i] & (1u << f)) != 0;
-        glm::vec4 best = light_[i][f];
-        for (int k = 0; k < 6; ++k) {
-          if (k / 2 == f / 2) continue;
-          const int j = Neighbor(i, k);
-          if (j < 0 || probes_[j].hanging || probes_[j].solid) continue;
-          if (!any ||
-              Luminance(glm::vec3(light_[j][f])) < Luminance(glm::vec3(best))) {
-            best = light_[j][f];
-            any = true;
-          }
-        }
-        out[i][f] = best;
-        if (any) face_known_[i] |= 1u << f;
-      }
-    });
-    light_.swap(out);
-  }
   // Faces deeper inside take the light of the nearest probe that has some.
   std::vector<uint8_t> known(probes_.size());
   for (size_t i = 0; i < probes_.size(); ++i) {
     known[i] = probes_[i].hanging ? 0
-               : probes_[i].solid ? face_known_[i]
+               : probes_[i].solid ? face_moved_[i]
                                   : uint8_t{0x3f};
   }
-  for (int pass = 0; pass < 4; ++pass) {
+  Spread(known, 4);
+}
+
+// Gives faces not `known` the average of the neighbors that are, pass by pass.
+void Baker::Spread(std::vector<uint8_t>& known, int passes) {
+  for (int pass = 0; pass < passes; ++pass) {
     std::vector<uint8_t> next = known;
     std::vector<ProbeLight> out = light_;
     Parallel(probes_.size(), [&](size_t i) {
@@ -1257,10 +1326,8 @@ void Baker::FillSolid() {
         for (int k = 0; k < 6; ++k) {
           const int j = Neighbor(i, k);
           if (j < 0 || !(known[j] & (1u << f))) continue;
-          // Best is the side this face looks at.
-          const float w = k == f ? 8.0f : (k == (f ^ 1) ? 0.1f : 1.0f);
-          sum += light_[j][f] * w;
-          weight += w;
+          sum += light_[j][f];
+          weight += 1.0f;
         }
         if (weight > 0.0f) {
           out[i][f] = sum / weight;
@@ -1312,6 +1379,196 @@ void Baker::FillHanging(std::vector<ProbeLight>& light) const {
       }
     }
   }
+}
+
+// Adjusts the probes until what the shaders read from them agrees with the
+// light that really falls on the scene's surfaces, traced at many points.
+// Blending probes knows nothing of the walls between them; this is where it
+// learns. The two sides of a wall face opposite ways, so they do not fight over
+// a probe.
+void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
+  struct Spot {
+    glm::vec3 position;  // where the shaders look the light up
+    glm::vec3 normal;
+    glm::vec3 up;    // the surface's own normal
+    glm::vec3 from;  // where the light is gathered
+    glm::vec4 light{0.0f};
+    float weight = 1.0f;
+    bool tilted = false;
+    bool use = false;
+  };
+  // A few spots per probe spacing, so fewer where bricks are large.
+  constexpr float kDensity = 6.0f;
+  constexpr size_t kMostSpots = 900000;
+  std::vector<Spot> spots;
+  Random rng(11);
+  const float finest = kDensity / (vol_.spacing * vol_.spacing);
+  for (size_t t = 0; t < s_.Triangles() && spots.size() < kMostSpots; ++t) {
+    const glm::vec3* p = &s_.positions[t * 3];
+    const glm::vec3 e1 = p[1] - p[0], e2 = p[2] - p[0];
+    const glm::vec3 cross = glm::cross(e1, e2);
+    const float twice = glm::length(cross);
+    if (!(twice > 0.0f)) continue;
+    const glm::vec3 n = cross / twice;
+    const float want = 0.5f * twice * finest + rng.Unit();
+    const int count = static_cast<int>(std::min(want, 20000.0f));
+    for (int k = 0; k < count; ++k) {
+      float u = rng.Unit(), v = rng.Unit();
+      if (u + v > 1.0f) {
+        u = 1.0f - u;
+        v = 1.0f - v;
+      }
+      const glm::vec3 at = p[0] + e1 * u + e2 * v;
+      const int level = bricks_[LocateBrick(vol_, at).brick].level;
+      if (rng.Unit() * float(1 << (2 * level)) > 1.0f) continue;
+      const int sides = Material(static_cast<uint32_t>(t)).double_sided ? 2 : 1;
+      for (int side = 0; side < sides; ++side) {
+        Spot spot;
+        const glm::vec3 up = side ? -n : n;
+        // Normal maps tilt what is flat here. Some spots ask for that, if only
+        // to say roughly how bright the faces are that a flat wall never reads.
+        const glm::vec3 t = glm::normalize(
+            glm::cross(up, std::abs(up.y) < 0.9f ? kAxes[2] : kAxes[0]));
+        const float turn = rng.Unit() * 2.0f * kPi;
+        const float tilt = rng.Unit() < 0.5f ? 0.0f : rng.Unit() * 1.2f;
+        spot.normal = glm::normalize(
+            up +
+            (t * std::cos(turn) + glm::cross(up, t) * std::sin(turn)) * tilt);
+        spot.up = up;
+        spot.tilted = tilt > 0.0f;
+        spot.from = at + up * (eps_ * 8.0f);
+        spot.position = at + spot.normal * (vol_.spacing * 0.25f);
+        spots.push_back(spot);
+      }
+    }
+  }
+
+  const uint32_t rays = static_cast<uint32_t>(dirs.size());
+  Parallel(spots.size(), [&](size_t i) {
+    Spot& spot = spots[i];
+    // Gather a little off the surface. Joints and moldings have their own small
+    // shade, which the probes are too coarse for and screen-space occlusion
+    // adds.
+    const float off = vol_.spacing * 0.3f;
+    const RayHit roof = Cast(spot.from, spot.up, eps_, off * 2.0f);
+    spot.from += spot.up * (roof.Hit() ? roof.t * 0.5f : off);
+    glm::vec4 sum(0.0f);
+    int back = 0;
+    for (uint32_t r = 0; r < rays; ++r) {
+      // Points of a sphere resting on the surface are cosine-weighted.
+      const glm::vec3 toward = spot.normal + dirs[r] * 0.999f;
+      const glm::vec3 d = glm::normalize(toward);
+      const RayHit h = Cast(spot.from, d, eps_, ray_max_);
+      if (h.Hit() && ShowsBack(h, d)) {
+        ++back;
+        continue;
+      }
+      Random dice(r + 1);
+      float sky = 0.0f;
+      sum += glm::vec4(Incoming(spot.from, d, Part::kAll, dice, &sky), sky);
+    }
+    // Seeing the backs of walls means that nobody sees this side.
+    spot.use = back * 32 < static_cast<int>(rays);
+    spot.light = sum / float(std::max(1, static_cast<int>(rays) - back));
+    // Eyes judge by ratios: what goes unseen in daylight glows in a dark
+    // corner. So where a bright and a dim surface share a probe, the dim one
+    // wins.
+    const float luma = Luminance(glm::vec3(spot.light));
+    const float ratio = 0.15f / (luma + 0.015f);
+    spot.weight = std::clamp(ratio * ratio, 0.002f, 8.0f);
+  });
+  const size_t tried = spots.size();
+  std::erase_if(spots, [](const Spot& spot) { return !spot.use; });
+  PDebug::info("GI Baker: fitting to {} of {} points", spots.size(), tried);
+  // Calls fn(probe, face, weight) for all that the shaders blend for a spot.
+  const auto visit = [&](const Spot& spot, auto&& fn) {
+    const BrickSample b = LocateBrick(vol_, spot.position);
+    const uint32_t* probes =
+        &brick_probes_[size_t(b.brick) * GIVolumeData::kBrickProbes];
+    const glm::vec3 n2 = spot.normal * spot.normal;
+    ForCorners(b.at, [&](int probe, float w) {
+      for (int a = 0; a < 3; ++a) {
+        fn(probes[probe], a * 2 + (spot.normal[a] < 0.0f ? 1 : 0), w * n2[a]);
+      }
+    });
+  };
+  struct Sum {
+    glm::vec4 value{0.0f};
+    float weight = 0.0f;
+  };
+  struct Range {
+    glm::vec4 low{1e9f};
+    glm::vec4 high{0.0f};
+  };
+  std::vector<std::array<Range, 6>> ranges(light_.size());
+  std::vector<std::array<Sum, 6>> sums(light_.size());
+  for (const Spot& spot : spots) {
+    visit(spot, [&](uint32_t probe, int face, float w) {
+      w *= spot.weight;
+      sums[probe][face].value += spot.light * w;
+      sums[probe][face].weight += w;
+      if (w < 0.02f) return;
+      Range& range = ranges[probe][face];
+      range.low = glm::min(range.low, spot.light);
+      range.high = glm::max(range.high, spot.light);
+    });
+  }
+  // Start buried probes from the average of what reads them, and give those
+  // that nothing reads the light of their neighbors.
+  constexpr float kRead = 0.02f;
+  std::vector<uint8_t> known(light_.size());
+  for (size_t i = 0; i < light_.size(); ++i) {
+    for (int f = 0; f < 6; ++f) {
+      const Sum& sum = sums[i][f];
+      if (probes_[i].solid && sum.weight > kRead) {
+        light_[i][f] = sum.value / sum.weight;
+      }
+      if (!probes_[i].hanging && (!probes_[i].solid || sum.weight > kRead)) {
+        known[i] |= 1u << f;
+      }
+    }
+  }
+  Spread(known, 3);
+
+  // Then, over and over, move every face of every probe by the average of what
+  // the spots that read it are off by (SIRT). It settles smoothly. `kTrust`
+  // keeps faces that hardly matter to any spot near where they started, and
+  // none may leave the range of what its spots ask for, or it would ring.
+  std::erase_if(spots, [](const Spot& spot) { return spot.tilted; });
+  constexpr int kRounds = 16;
+  constexpr float kTrust = 0.05f;
+  const std::vector<ProbeLight> start = light_;
+  for (int round = 0; round < kRounds && !Cancelled(); ++round) {
+    for (auto& probe : sums) probe.fill(Sum{});
+    for (const Spot& spot : spots) {
+      glm::vec4 read(0.0f);
+      visit(spot, [&](uint32_t probe, int face, float w) {
+        read += light_[probe][face] * w;
+      });
+      const glm::vec4 off = spot.light - read;
+      visit(spot, [&](uint32_t probe, int face, float w) {
+        sums[probe][face].value += off * (w * spot.weight);
+        sums[probe][face].weight += w * spot.weight;
+      });
+    }
+    Parallel(light_.size(), [&](size_t i) {
+      for (int f = 0; f < 6; ++f) {
+        const Sum& sum = sums[i][f];
+        if (sum.weight <= 0.0f) continue;
+        const glm::vec4 pull = (start[i][f] - light_[i][f]) * kTrust;
+        const glm::vec4 next =
+            light_[i][f] + (sum.value * 1.4f + pull) / (sum.weight + kTrust);
+        const Range& range = ranges[i][f];
+        light_[i][f] = glm::clamp(next, glm::min(range.low, start[i][f]),
+                                  glm::max(range.high, start[i][f]));
+      }
+    });
+    if (round % 8 == 7) FillHanging(light_);
+  }
+  for (ProbeLight& probe : light_) {
+    for (glm::vec4& face : probe) face.a = std::min(face.a, 1.0f);
+  }
+  FillHanging(light_);
 }
 
 // Spreads reflection probes over the enclosed parts of the scene: each new one
@@ -1502,7 +1759,8 @@ bool Baker::Run(GIVolumeData& out, std::string* error) {
   vol_.scene_hash = s_.hash;
   face_origins_.resize(probes_.size());
   face_moved_.resize(probes_.size());
-  face_known_.resize(probes_.size());
+  face_borrowed_.resize(probes_.size());
+  other_room_.resize(probes_.size());
   links_.resize(probes_.size());
   Parallel(probes_.size(), [&](size_t i) { PlaceFaces(i); });
   const double setup = seconds();
@@ -1540,6 +1798,9 @@ bool Baker::Run(GIVolumeData& out, std::string* error) {
     FillSolid();
     FillHanging(light_);
   }
+  const double gathered = seconds();
+  FitSurfaces(FibonacciSphere(256));
+  const double fitted = seconds();
   if (Cancelled()) {
     if (error) *error = "cancelled";
     return false;
@@ -1564,10 +1825,10 @@ bool Baker::Run(GIVolumeData& out, std::string* error) {
   PDebug::info(
       "GI Baker ({}): {} probes {:.2f} m apart or more in {} bricks ({} "
       "finest), {} reflection probes, {} triangles, {} rays, {} bounces in "
-      "{:.2f} s (setup {:.2f} s)",
+      "{:.2f} s (setup {:.2f} s, fit {:.2f} s)",
       Raytracer::BackendName(), probes_.size(), vol_.spacing, bricks_.size(),
       finest, out.reflections.size(), s_.Triangles(), rays, cfg_.bounces,
-      seconds(), setup);
+      seconds(), setup, fitted - gathered);
   return !Cancelled();
 }
 

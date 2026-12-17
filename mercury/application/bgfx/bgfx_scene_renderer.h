@@ -174,7 +174,11 @@ class BgfxSceneRenderer {
   void SubmitSky(bgfx::ViewId view, bgfx::ProgramHandle prog,
                  const glm::vec4& background, bool panorama) const;
 
-  // Updates light_data_tex_ (256x2 RGBA32F) for desktop clustered culling.
+  // Draws the scene's flames into `view`, which holds the lit scene.
+  uint32_t SubmitFlames(bgfx::ViewId view, const RenderCamera& cam) const;
+  bool HasFlames() const { return !lighting_.flames.empty(); }
+
+  // Updates light_data_tex_ (256x3 RGBA32F) for desktop clustered culling.
   void EnsureLightDataTexture();
   bgfx::TextureHandle LightDataTexture() const { return light_data_tex_; }
   bgfx::TextureHandle ShadowAtlasTexture() const {
@@ -291,7 +295,10 @@ class BgfxSceneRenderer {
   void RenderLocalShadows();
   void UploadLightData();
   float PointShadowTile(size_t light) const;
+  float PointFaceTangent() const;
   float AreaShadowTile(size_t light) const;
+  // A light's brightness right now: torches waver.
+  static float Flicker(const PointLightData& light);
 
   BgfxShaderLibrary* shaders_ = nullptr;
   BgfxResourceCache* resources_ = nullptr;
@@ -326,19 +333,26 @@ class BgfxSceneRenderer {
   bool shadows_active_ = false;
 
   // Point and area light shadows: a 4x4 grid of perspective maps
-  static constexpr int kLocalShadowTiles = 16;
-  static constexpr uint16_t kLocalShadowAtlasSize = 2048;  // also in common.sh
-  static constexpr size_t kMaxPointShadows = 16;
+  // in one atlas. Area lights take the first tiles, one each, then point lights
+  // six each. The grid grows with the number of lights; the tiles shrink.
+  static constexpr size_t kMaxPointShadows = 40;
   static constexpr size_t kMaxAreaShadows = 8;
+  static constexpr int kMaxLocalTiles =
+      static_cast<int>(kMaxPointShadows * 6 + kMaxAreaShadows);
   bgfx::TextureHandle local_atlas_ = BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle local_fb_ = BGFX_INVALID_HANDLE;
-  glm::mat4 local_view_projs_[kLocalShadowTiles]{};
-  glm::vec4 local_params_[kLocalShadowTiles]{};
+  uint16_t local_atlas_size_ = 0;
+  int local_grid_ = 4;  // tiles in a row
+  glm::mat4 local_view_projs_[kMaxAreaShadows]{};
+  glm::vec4 local_params_[kMaxAreaShadows]{};
   std::array<float, kMaxPointShadows> point_tiles_{};
   std::array<float, kMaxAreaShadows> area_tiles_{};
+  // Tiles still to redraw; a frame draws so many and leaves the rest.
+  std::vector<uint8_t> local_dirty_;
+  size_t local_cursor_ = 0;
   uint64_t local_shadow_revision_ = 0;
 
-  // Point light data texture for clustered culling (256 x 2 RGBA32F)
+  // Point light data texture for clustered culling (256 x 3 RGBA32F)
   bgfx::TextureHandle light_data_tex_ = BGFX_INVALID_HANDLE;
 
   // Baked light. The texels live on the GPU only.

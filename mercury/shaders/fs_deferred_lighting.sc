@@ -1,6 +1,6 @@
 $input v_texcoord0
 
-#include "common.sh"
+#include "shadows_soft.sh"
 
 // Light straight from the sun, lamps and glowing surfaces. Indirect light comes
 // on top in fs_deferred_indirect.sc.
@@ -8,8 +8,10 @@ SAMPLER2D(s_gbuffer0,        0);
 SAMPLER2D(s_gbuffer1,        1);
 SAMPLER2D(s_gbuffer2,        2);
 SAMPLER2D(s_depth,           3);
+SAMPLER2D(s_localShadowDepth, 4);  // the shadow maps again, to read depths
 SAMPLER2D(s_contactShadow,   5);
 SAMPLER2DSHADOW(s_texShadowAtlas,  6);
+SAMPLER2D(s_sunShadowDepth,  7);
 SAMPLER2D(s_clusterGrid,     12);
 SAMPLER2D(s_clusterIndices,  13);
 SAMPLER2D(s_lightData,       14);
@@ -42,13 +44,19 @@ void main() {
   float viewDist = length(toCam);
   vec3 V = toCam / max(viewDist, 1e-5);
 
+  float matAo = gb0.a;
+  float noise = InterleavedNoise(gl_FragCoord.xy, u_taaParams.w);
   float contactVis = texture2DLod(s_contactShadow, sampleUv, 0.0).r;
 
   // Directional Sun + 4-cascade CSM + Contact Shadows
   vec3 Lsun = normalize(-u_sunDir.xyz);
   float sunShadow = contactVis;
   if (dot(N, Lsun) > 0.0) {
-    sunShadow *= SampleShadowCascade(s_texShadowAtlas, worldPos, N, Lsun, viewDist);
+    sunShadow *= SoftSunShadow(s_texShadowAtlas, s_sunShadowDepth, worldPos, N, Lsun, viewDist,
+                               u_sunShape.x, noise);
+    // Cracks the maps of a material know about shade each other too: light at a
+    // grazing angle does not get in (Chan 2018).
+    sunShadow *= clamp(dot(N, Lsun) + 2.0 * matAo * matAo - 1.0, 0.0, 1.0);
   }
   vec3 color = EvaluatePbrDirect(N, V, Lsun, u_sunColor.rgb * sunShadow,
                                  albedo, metallic, roughness, reflectance);
@@ -72,20 +80,25 @@ void main() {
                                     ivec2(idxFlat & 255, idxFlat >> 8), 0).r + 0.5);
       vec4 posRange = texelFetch(s_lightData, ivec2(lightIdx, 0), 0);
       vec4 colRad = texelFetch(s_lightData, ivec2(lightIdx, 1), 0);
-      color += EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
-                                  reflectance, posRange, colRad) *
-               SampleLocalShadow(s_texLocalShadow, colRad.w, true, worldPos, N,
-                                 posRange.xyz);
+      vec4 shadow = texelFetch(s_lightData, ivec2(lightIdx, 2), 0);
+      vec3 light = EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
+                                  reflectance, posRange, colRad, shadow.x);
+      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+        color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, colRad.w, worldPos, N,
+                               posRange, shadow, noise);
+      }
     }
   } else {
     int pointCount = int(u_lightCounts.x + 0.5);
     LOOP for (int i = 0; i < MAX_UBO_POINT_LIGHTS; ++i) {
       if (i >= pointCount) break;
-      color += EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
+      vec3 light = EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
                                   reflectance, u_pointLightPosRange[i],
-                                  u_pointLightColor[i]) *
-               SampleLocalShadow(s_texLocalShadow, u_pointLightColor[i].w, true,
-                                 worldPos, N, u_pointLightPosRange[i].xyz);
+                                  u_pointLightColor[i], u_pointLightShadow[i].x);
+      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+        color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, u_pointLightColor[i].w,
+                               worldPos, N, u_pointLightPosRange[i], u_pointLightShadow[i], noise);
+      }
     }
   }
 
@@ -97,8 +110,8 @@ void main() {
                                reflectance, u_areaLightPosRange[j],
                                u_areaLightRight[j], u_areaLightUp[j],
                                u_areaLightColor[j]) *
-             SampleLocalShadow(s_texLocalShadow, u_areaLightColor[j].w, false,
-                               worldPos, N, u_areaLightPosRange[j].xyz);
+             SampleAreaShadow(s_texLocalShadow, u_areaLightColor[j].w, worldPos, N,
+                              u_areaLightPosRange[j].xyz);
   }
 
   color += emissive;

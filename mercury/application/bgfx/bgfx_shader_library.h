@@ -21,6 +21,14 @@ struct ShaderUniforms {
   bgfx::UniformHandle shadow_cascades = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle local_shadow_view_proj = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle local_shadow_params = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle local_shadow_atlas = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle point_light_shadow = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle sun_shape = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle flame_params = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle flame_core = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle flame_edge = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_local_shadow_depth = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_sun_shadow_depth = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle shadow_params = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle camera_pos = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle clip_params = BGFX_INVALID_HANDLE;

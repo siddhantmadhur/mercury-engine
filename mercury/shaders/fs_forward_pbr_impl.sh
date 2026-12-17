@@ -105,10 +105,12 @@ void main() {
                                     ivec2(idxFlat & 255, idxFlat >> 8), 0).r + 0.5);
       vec4 posRange = texelFetch(s_lightData, ivec2(lightIdx, 0), 0);
       vec4 colRad = texelFetch(s_lightData, ivec2(lightIdx, 1), 0);
-      color += EvaluatePointLight(v_worldPos, N, V, litAlbedo, metallic,
-                                  roughness, reflectance, posRange, colRad) *
-               SampleLocalShadow(s_texLocalShadow, colRad.w, true, v_worldPos, N,
-                                 posRange.xyz);
+      vec4 shadow = texelFetch(s_lightData, ivec2(lightIdx, 2), 0);
+      vec3 light = EvaluatePointLight(v_worldPos, N, V, litAlbedo, metallic,
+                                  roughness, reflectance, posRange, colRad, shadow.x);
+      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+        color += light * SamplePointShadow(s_texLocalShadow, colRad.w, v_worldPos, N, posRange, shadow);
+      }
     }
   } else
 #endif
@@ -116,12 +118,14 @@ void main() {
     int pointCount = int(u_lightCounts.x + 0.5);
     LOOP for (int i = 0; i < MAX_UBO_POINT_LIGHTS; ++i) {
       if (i >= pointCount) break;
-      color += EvaluatePointLight(v_worldPos, N, V, litAlbedo, metallic,
+      vec3 light = EvaluatePointLight(v_worldPos, N, V, litAlbedo, metallic,
                                   roughness, reflectance,
-                                  u_pointLightPosRange[i],
-                                  u_pointLightColor[i]) *
-               SampleLocalShadow(s_texLocalShadow, u_pointLightColor[i].w, true,
-                                 v_worldPos, N, u_pointLightPosRange[i].xyz);
+                                  u_pointLightPosRange[i], u_pointLightColor[i],
+                                  u_pointLightShadow[i].x);
+      if (max(light.r, max(light.g, light.b)) > 1e-5) {
+        color += light * SamplePointShadow(s_texLocalShadow, u_pointLightColor[i].w, v_worldPos, N,
+                                 u_pointLightPosRange[i], u_pointLightShadow[i]);
+      }
     }
   }
 
@@ -132,8 +136,8 @@ void main() {
                                roughness, reflectance, u_areaLightPosRange[j],
                                u_areaLightRight[j], u_areaLightUp[j],
                                u_areaLightColor[j]) *
-             SampleLocalShadow(s_texLocalShadow, u_areaLightColor[j].w, false,
-                               v_worldPos, N, u_areaLightPosRange[j].xyz);
+             SampleAreaShadow(s_texLocalShadow, u_areaLightColor[j].w, v_worldPos, N,
+                              u_areaLightPosRange[j].xyz);
   }
 
 #if !BGFX_SHADER_LANGUAGE_ESSL && !defined(TRANSPARENT) && !defined(TRANSMISSIVE)

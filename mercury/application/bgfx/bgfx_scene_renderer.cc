@@ -19,6 +19,7 @@
 #include "application/bgfx/bgfx_views.h"
 #include "components/components.h"
 #include "debugger/debugger.h"
+#include "math/time.h"
 #include "os/filesystem.h"
 #include "properties/transform.h"
 #include "scene/map_scene.h"
@@ -108,6 +109,12 @@ bool SameLight(const AreaLightData& a, const AreaLightData& b) {
          a.color == b.color && a.range == b.range &&
          a.two_sided == b.two_sided && a.shadows == b.shadows &&
          a.shadow_bias == b.shadow_bias;
+}
+
+// x = radius, y = shadow bias, z = whether shadows are soft.
+glm::vec4 PointShadowValues(const PointLightData& p) {
+  return {std::max(p.radius, 0.0f), std::clamp(p.shadow_bias, 0.0f, 0.2f),
+          p.shadows == 2 ? 1.0f : 0.0f, 0.0f};
 }
 
 template <typename T>
@@ -240,7 +247,7 @@ void BgfxSceneRenderer::EnsureLightDataTexture() {
   if (bgfx::isValid(light_data_tex_)) return;
   if (bgfx::getRendererType() == bgfx::RendererType::Noop) return;
   light_data_tex_ =
-      bgfx::createTexture2D(256, 2, false, 1, bgfx::TextureFormat::RGBA32F,
+      bgfx::createTexture2D(256, 3, false, 1, bgfx::TextureFormat::RGBA32F,
                             BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT |
                                 BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
 }
@@ -551,25 +558,21 @@ void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
 }
 
 void BgfxSceneRenderer::UploadLightData() {
-  // Upload 256x2 RGBA32F light data texture for desktop clustered culling.
+  // Upload 256x3 RGBA32F light data texture for desktop clustered culling.
   if (bgfx::isValid(light_data_tex_) && !lighting_.point_lights.empty()) {
     const size_t n = std::min<size_t>(lighting_.point_lights.size(), 256);
-    std::vector<float> data(256 * 2 * 4, 0.0f);
+    std::vector<glm::vec4> data(256 * 3, glm::vec4(0.0f));
     for (size_t i = 0; i < n; ++i) {
       const PointLightData& p = lighting_.point_lights[i];
-      data[i * 4 + 0] = p.position.x;
-      data[i * 4 + 1] = p.position.y;
-      data[i * 4 + 2] = p.position.z;
-      data[i * 4 + 3] = std::max(p.range, 0.01f);
-      const size_t row1 = 256 * 4 + i * 4;
-      data[row1 + 0] = p.color.r * kLightScale;
-      data[row1 + 1] = p.color.g * kLightScale;
-      data[row1 + 2] = p.color.b * kLightScale;
-      data[row1 + 3] = PointShadowTile(i);
+      data[i] = glm::vec4(p.position, std::max(p.range, 0.01f));
+      data[256 + i] =
+          glm::vec4(p.color * (kLightScale * Flicker(p)), PointShadowTile(i));
+      data[512 + i] = PointShadowValues(p);
     }
     bgfx::updateTexture2D(
-        light_data_tex_, 0, 0, 0, 0, 256, 2,
-        bgfx::copy(data.data(), static_cast<uint32_t>(data.size() * 4)));
+        light_data_tex_, 0, 0, 0, 0, 256, 3,
+        bgfx::copy(data.data(),
+                   static_cast<uint32_t>(data.size() * sizeof(glm::vec4))));
   }
 }
 
@@ -1545,53 +1548,74 @@ void BgfxSceneRenderer::DrawShadowCasters(bgfx::ViewId v,
 void BgfxSceneRenderer::RenderLocalShadows() {
   const bool enabled =
       !editor_fast_mode_ && bgfx::getRendererType() != bgfx::RendererType::Noop;
-  // Hand out tiles in light order: six for a point light, one for each lit
-  // side of an area light. Lights past the last tile go without.
+  const bool small = shaders_->IsWebGlBackend();
+  // Hand out tiles in light order: one for each lit side of an area light, then
+  // six for a point light. Lights past the last tile go without.
+  const int most = small ? 16 : kMaxLocalTiles;
   std::array<float, kMaxPointShadows> points;
   points.fill(-1.0f);
   std::array<float, kMaxAreaShadows> areas;
   areas.fill(-1.0f);
-  int next = 0;
+  int tiles = 0;
   for (size_t i = 0;
        enabled && i < std::min(lighting_.area_lights.size(), areas.size());
        ++i) {
-    if (lighting_.area_lights[i].shadows == 0 || next + 1 > kLocalShadowTiles)
-      continue;
-    areas[i] = static_cast<float>(next++);
+    if (lighting_.area_lights[i].shadows == 0 || tiles + 1 > most) continue;
+    areas[i] = static_cast<float>(tiles++);
   }
   for (size_t i = 0;
        enabled && i < std::min(lighting_.point_lights.size(), points.size());
        ++i) {
-    if (lighting_.point_lights[i].shadows == 0 || next + 6 > kLocalShadowTiles)
-      continue;
-    points[i] = static_cast<float>(next);
-    next += 6;
+    if (lighting_.point_lights[i].shadows == 0 || tiles + 6 > most) continue;
+    points[i] = static_cast<float>(tiles);
+    tiles += 6;
   }
 
-  // Still scenes keep last frame's maps. Skinned meshes move without changing
+  // Still scenes keep the maps they have. Skinned meshes move without changing
   // the scene revision.
-  const bool animated = HasAnimatedCasters();
-  if (points == point_tiles_ && areas == area_tiles_ && !animated &&
-      local_shadow_revision_ == scene_revision_) {
-    return;
-  }
+  const bool moved = points != point_tiles_ || areas != area_tiles_ ||
+                     local_shadow_revision_ != scene_revision_ ||
+                     HasAnimatedCasters();
   point_tiles_ = points;
   area_tiles_ = areas;
   local_shadow_revision_ = scene_revision_;
-  if (next == 0) return;
+  if (tiles == 0) {
+    local_dirty_.clear();
+    return;
+  }
 
-  constexpr uint16_t kTile = kLocalShadowAtlasSize / 4;
-  if (!bgfx::isValid(local_fb_)) {
-    local_atlas_ = CreateShadowTexture(kLocalShadowAtlasSize);
+  int grid = 4;
+  while (grid * grid < tiles) grid += 2;
+  const uint16_t size = small || grid == 4 ? 2048 : 4096;
+  if (!bgfx::isValid(local_fb_) || local_atlas_size_ != size) {
+    if (bgfx::isValid(local_fb_)) bgfx::destroy(local_fb_);
+    resources_->DeferDestroy(local_atlas_);
+    local_fb_ = BGFX_INVALID_HANDLE;
+    local_atlas_ = CreateShadowTexture(size);
     if (!bgfx::isValid(local_atlas_)) return;
     local_fb_ = bgfx::createFrameBuffer(1, &local_atlas_, false);
+    local_atlas_size_ = size;
+    local_dirty_.clear();
   }
+  if (grid != local_grid_) local_dirty_.clear();
+  local_grid_ = grid;
+  if (moved || local_dirty_.size() != static_cast<size_t>(tiles)) {
+    local_dirty_.assign(static_cast<size_t>(tiles), 1);
+  }
+  if (std::none_of(local_dirty_.begin(), local_dirty_.end(),
+                   [](uint8_t d) { return d != 0; })) {
+    return;
+  }
+
+  const uint16_t tile_size = static_cast<uint16_t>(size / grid);
   const bgfx::Caps* caps = bgfx::getCaps();
   const bool reverse_z = !caps->homogeneousDepth;
+  bgfx::ViewId next_view = Views::kLocalShadowBase;
+  constexpr int kTilesPerFrame = 16;  // as many views as are set aside
 
   const auto render_tile = [&](int tile, const glm::vec3& eye,
                                const glm::vec3& dir, const glm::vec3& up,
-                               float fov, float range, float bias, bool soft) {
+                               float fov, float range) {
     RenderCamera cam;
     cam.position = eye;
     cam.view = glm::lookAtRH(eye, eye + dir, up);
@@ -1599,49 +1623,132 @@ void BgfxSceneRenderer::RenderLocalShadows() {
         glm::perspectiveRH_ZO(fov, 1.0f, 0.05f, std::max(range, 0.1f));
     const glm::mat4 api_proj =
         MakeRenderProjection(cam.projection, reverse_z, caps->homogeneousDepth);
-    local_view_projs_[tile] = api_proj * cam.view;
-    local_params_[tile] =
-        glm::vec4(2.0f * std::tan(fov * 0.5f) / static_cast<float>(kTile),
-                  std::clamp(bias, 0.0f, 0.2f), soft ? 1.0f : 0.0f, 0.0f);
 
-    const bgfx::ViewId v =
-        static_cast<bgfx::ViewId>(Views::kLocalShadowBase + tile);
+    const bgfx::ViewId v = next_view++;
     bgfx::setViewName(v, "Local Shadow");
     bgfx::setViewFrameBuffer(v, local_fb_);
-    bgfx::setViewRect(v, static_cast<uint16_t>((tile % 4) * kTile),
-                      static_cast<uint16_t>((tile / 4) * kTile), kTile, kTile);
+    bgfx::setViewRect(v, static_cast<uint16_t>((tile % grid) * tile_size),
+                      static_cast<uint16_t>((tile / grid) * tile_size),
+                      tile_size, tile_size);
     bgfx::setViewClear(v, BGFX_CLEAR_DEPTH, 0, reverse_z ? 0.0f : 1.0f, 0);
     bgfx::setViewTransform(v, &cam.view[0][0], &api_proj[0][0]);
     bgfx::touch(v);
     DrawShadowCasters(v, cam, 0xffffffffu);
+    return api_proj * cam.view;
   };
 
-  for (size_t i = 0; i < areas.size(); ++i) {
-    if (areas[i] < 0.0f) continue;
-    const AreaLightData& a = lighting_.area_lights[i];
-    const glm::vec3 dir =
-        SafeNorm(glm::cross(a.right, a.up), glm::vec3(0.0f, -1.0f, 0.0f));
-    render_tile(static_cast<int>(areas[i]), a.position, dir,
-                SafeNorm(a.up, glm::vec3(0.0f, 1.0f, 0.0f)),
-                glm::radians(140.0f), a.range, a.shadow_bias, a.shadows == 2);
-  }
-  // Faces in cubemap order, matching SampleLocalShadow.
+  // Faces in cubemap order, matching PointShadowCoord in common.sh.
   static const glm::vec3 kDirs[6] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                      {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-  // A little over 90 degrees leaves the filter room past each face's edge.
-  const float face_fov = 2.0f * std::atan(static_cast<float>(kTile) /
-                                          static_cast<float>(kTile - 6));
-  for (size_t i = 0; i < points.size(); ++i) {
-    if (points[i] < 0.0f) continue;
-    const PointLightData& p = lighting_.point_lights[i];
-    for (int face = 0; face < 6; ++face) {
+  const auto draw = [&](int tile) {
+    for (size_t i = 0; i < areas.size(); ++i) {
+      if (areas[i] < 0.0f || static_cast<int>(areas[i]) != tile) continue;
+      const AreaLightData& a = lighting_.area_lights[i];
+      constexpr float kFov = glm::radians(140.0f);
+      local_view_projs_[tile] = render_tile(
+          tile, a.position,
+          SafeNorm(glm::cross(a.right, a.up), glm::vec3(0.0f, -1.0f, 0.0f)),
+          SafeNorm(a.up, glm::vec3(0.0f, 1.0f, 0.0f)), kFov, a.range);
+      local_params_[tile] = glm::vec4(
+          2.0f * std::tan(kFov * 0.5f) / static_cast<float>(tile_size),
+          std::clamp(a.shadow_bias, 0.0f, 0.2f), a.shadows == 2 ? 1.0f : 0.0f,
+          0.0f);
+      return;
+    }
+    for (size_t i = 0; i < points.size(); ++i) {
+      const int face = tile - static_cast<int>(points[i]);
+      if (points[i] < 0.0f || face < 0 || face >= 6) continue;
+      const PointLightData& p = lighting_.point_lights[i];
       const glm::vec3 up = std::abs(kDirs[face].y) > 0.5f
                                ? glm::vec3(0.0f, 0.0f, 1.0f)
                                : glm::vec3(0.0f, 1.0f, 0.0f);
-      render_tile(static_cast<int>(points[i]) + face, p.position, kDirs[face],
-                  up, face_fov, p.range, p.shadow_bias, p.shadows == 2);
+      render_tile(tile, p.position, kDirs[face], up,
+                  2.0f * std::atan(PointFaceTangent()), p.range);
+      return;
     }
+  };
+  for (int n = 0, drawn = 0; n < tiles && drawn < kTilesPerFrame; ++n) {
+    local_cursor_ = (local_cursor_ + 1) % static_cast<size_t>(tiles);
+    if (!local_dirty_[local_cursor_]) continue;
+    local_dirty_[local_cursor_] = 0;
+    draw(static_cast<int>(local_cursor_));
+    ++drawn;
   }
+}
+
+// Point light faces see a little over 90 degrees, which leaves the filter room
+// past each face's edge.
+float BgfxSceneRenderer::PointFaceTangent() const {
+  const float tile =
+      static_cast<float>(std::max<int>(local_atlas_size_, 2048) / local_grid_);
+  return tile / (tile - 6.0f);
+}
+
+float BgfxSceneRenderer::Flicker(const PointLightData& light) {
+  if (light.flicker_intensity <= 1e-4f) return 1.0f;
+  const float phase = static_cast<float>(std::fmod(
+                          Time::GetTime() * light.flicker_speed, 10000.0)) +
+                      light.flicker_phase;
+  const float wave = 0.55f * std::sin(phase * 1.37f) +
+                     0.30f * std::sin(phase * 2.93f + 1.1f) +
+                     0.15f * std::sin(phase * 5.71f + 2.4f);
+  return std::max(0.25f, 1.0f + wave * light.flicker_intensity);
+}
+
+uint32_t BgfxSceneRenderer::SubmitFlames(bgfx::ViewId view,
+                                         const RenderCamera& cam) const {
+  bgfx::ProgramHandle prog = shaders_->GetProgram("vs_flame", "fs_flame");
+  if (!bgfx::isValid(prog)) return 0;
+  struct Vertex {
+    glm::vec3 position;
+    glm::vec2 uv;
+  };
+  const ShaderUniforms& u = shaders_->Uniforms();
+  const bgfx::VertexLayout& layout = resources_->FullscreenLayout();
+  const bool reverse_z = !bgfx::getCaps()->homogeneousDepth;
+  uint32_t drawn = 0;
+  for (const FlameData& f : lighting_.flames) {
+    const int planes = f.billboard ? 1 : 2;
+    const uint32_t count = static_cast<uint32_t>(planes * 6);
+    if (bgfx::getAvailTransientVertexBuffer(count, layout) < count) break;
+    bgfx::TransientVertexBuffer vb;
+    bgfx::allocTransientVertexBuffer(&vb, count, layout);
+    auto* out = reinterpret_cast<Vertex*>(vb.data);
+    for (int p = 0; p < planes; ++p) {
+      glm::vec3 side = p == 0 ? glm::vec3(f.size.x, 0.0f, 0.0f)
+                              : glm::vec3(0.0f, 0.0f, f.size.z);
+      if (f.billboard) {
+        glm::vec3 to_cam = cam.position - f.position;
+        to_cam.y = 0.0f;
+        to_cam = SafeNorm(to_cam, glm::vec3(0.0f, 0.0f, 1.0f));
+        side = glm::vec3(to_cam.z, 0.0f, -to_cam.x) * f.size.x;
+      }
+      const glm::vec2 corners[6] = {{0, 0}, {1, 0}, {1, 1},
+                                    {0, 0}, {1, 1}, {0, 1}};
+      for (const glm::vec2& c : corners) {
+        *out++ = {f.position + side * (c.x - 0.5f) +
+                      glm::vec3(0.0f, f.size.y * c.y, 0.0f),
+                  c};
+      }
+    }
+    const float params[4] = {
+        static_cast<float>(std::fmod(Time::GetTime() * f.speed, 1000.0)),
+        f.intensity * kRadianceScale, f.ember_density, f.seed};
+    const glm::vec4 core(SrgbToLinear(f.color_core), 1.0f);
+    const glm::vec4 edge(SrgbToLinear(f.color_edge), 1.0f);
+    bgfx::setUniform(u.flame_params, params);
+    bgfx::setUniform(u.flame_core, &core.x);
+    bgfx::setUniform(u.flame_edge, &edge.x);
+    bgfx::setVertexBuffer(0, &vb);
+    bgfx::setState(
+        BGFX_STATE_WRITE_RGB |
+        (reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL
+                   : BGFX_STATE_DEPTH_TEST_LEQUAL) |
+        BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE));
+    bgfx::submit(view, prog);
+    ++drawn;
+  }
+  return drawn;
 }
 
 float BgfxSceneRenderer::PointShadowTile(size_t light) const {
@@ -1668,9 +1775,15 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   bgfx::setUniform(u.shadow_view_proj, &shadow_view_projs_[0][0][0], 4);
   bgfx::setUniform(u.shadow_cascades, &shadow_cascades_[0].x, 4);
   bgfx::setUniform(u.local_shadow_view_proj, &local_view_projs_[0][0][0],
-                   kLocalShadowTiles);
-  bgfx::setUniform(u.local_shadow_params, &local_params_[0].x,
-                   kLocalShadowTiles);
+                   kMaxAreaShadows);
+  bgfx::setUniform(u.local_shadow_params, &local_params_[0].x, kMaxAreaShadows);
+  const uint16_t local_size = std::max<uint16_t>(local_atlas_size_, 1);
+  const float local_atlas[4] = {static_cast<float>(local_grid_),
+                                1.0f / static_cast<float>(local_size),
+                                PointFaceTangent(),
+                                static_cast<float>(local_size / local_grid_) /
+                                    static_cast<float>(local_size)};
+  bgfx::setUniform(u.local_shadow_atlas, local_atlas);
 
   const float inv_atlas = shadow_atlas_size_ > 0
                               ? (1.0f / static_cast<float>(shadow_atlas_size_))
@@ -1695,6 +1808,10 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   const float cast_sh = shadows_active_ ? shadow_far_ : 0.0f;
   const float sun_dir_v[4] = {sun_dir.x, sun_dir.y, sun_dir.z, cast_sh};
   bgfx::setUniform(u.sun_dir, sun_dir_v);
+  const float sun_shape[4] = {std::tan(glm::radians(std::clamp(
+                                  lighting_.sun_angular_radius, 0.0f, 10.0f))),
+                              0.0f, 0.0f, 0.0f};
+  bgfx::setUniform(u.sun_shape, sun_shape);
 
   // A captured probe is already in exposed units and world space; a panorama
   // is scaled by the environment's intensity and turned by its rotation.
@@ -1829,13 +1946,18 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   if (p_count > 0 && !use_clustered) {
     const size_t ubo_n = std::min(p_count, kMaxPointUbo);
     std::vector<glm::vec4> pos_r(kMaxPointUbo, glm::vec4(0.0f));
+    std::vector<glm::vec4> shadow(kMaxPointUbo, glm::vec4(0.0f));
     std::vector<glm::vec4> col_r(kMaxPointUbo, glm::vec4(0.0f));
     for (size_t i = 0; i < ubo_n; ++i) {
       const auto& p = lighting_.point_lights[i];
       pos_r[i] = glm::vec4(p.position, std::max(p.range, 0.01f));
-      col_r[i] = glm::vec4(p.color * kLightScale, PointShadowTile(i));
+      col_r[i] =
+          glm::vec4(p.color * (kLightScale * Flicker(p)), PointShadowTile(i));
+      shadow[i] = PointShadowValues(p);
     }
     bgfx::setUniform(u.point_light_pos_range, pos_r.data(),
+                     static_cast<uint16_t>(kMaxPointUbo));
+    bgfx::setUniform(u.point_light_shadow, shadow.data(),
                      static_cast<uint16_t>(kMaxPointUbo));
     bgfx::setUniform(u.point_light_color, col_r.data(),
                      static_cast<uint16_t>(kMaxPointUbo));

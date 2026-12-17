@@ -378,7 +378,8 @@ void RenderSkyboxAndTransparents(
 
   // 3. Forward Transmissive, Transparent, Unlit-Transparent, Additive, 3D SDF
   // Text
-  if (!lists.transmissive_draws.empty() || !lists.transparent_draws.empty()) {
+  if (!lists.transmissive_draws.empty() || !lists.transparent_draws.empty() ||
+      input.scene.HasFlames()) {
     bgfx::setViewName(trans_view, "Forward Transparents");
     bgfx::setViewFrameBuffer(trans_view, targets.hdr_fb);
     bgfx::setViewRect(trans_view, 0, 0, static_cast<uint16_t>(input.width),
@@ -454,6 +455,7 @@ void RenderSkyboxAndTransparents(
       input.scene.SubmitDraw(trans_view, prog, dc, st);
       ++draw_calls;
     }
+    draw_calls += input.scene.SubmitFlames(trans_view, input.camera);
   }
 
   // 4. Rendering-layer outline pass

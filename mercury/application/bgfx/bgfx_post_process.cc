@@ -212,14 +212,14 @@ bgfx::TextureHandle BgfxPostProcess::MeterExposure(
   const ShaderUniforms& u = shaders_->Uniforms();
   const bool snap = exposure_snap_ || !exposure_valid_;
   const float p0[4] = {
-      std::clamp(settings.exposure_adaptation, 0.0f, 1.0f),
-      settings.exposure_min_stops,
-      std::max(settings.exposure_max_stops, settings.exposure_min_stops),
+      std::clamp(settings.auto_exposure_strength, 0.0f, 1.0f),
+      settings.auto_exposure_min_ev,
+      std::max(settings.auto_exposure_max_ev, settings.auto_exposure_min_ev),
       snap ? 1.0f : 0.0f};
-  const float stops = std::max(settings.exposure_speed, 0.0f) *
-                      std::clamp(exposure_seconds_, 0.0f, 0.25f);
-  // Eyes take longer to get used to the dark than to the light.
-  const float p1[4] = {stops, stops * 2.0f, 0.0f, 0.0f};
+  const float dt = std::clamp(exposure_seconds_, 0.0f, 0.25f);
+  const float p1[4] = {std::max(settings.auto_exposure_speed_up, 0.0f) * dt,
+                       std::max(settings.auto_exposure_speed_down, 0.0f) * dt,
+                       0.0f, 0.0f};
   const size_t next = 1 - exposure_latest_;
   bgfx::setViewName(view, "Auto Exposure");
   bgfx::setViewFrameBuffer(view, exposure_fb_[next]);

@@ -640,6 +640,13 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
         5, u.s_contact_shadow,
         or_white(need_contact ? contact_tex_
                               : bgfx::TextureHandle(BGFX_INVALID_HANDLE)));
+    // The shadow maps bound again, as plain depths for the search for blockers.
+    constexpr uint32_t kPlain =
+        BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    bgfx::setTexture(4, u.s_local_shadow_depth,
+                     input.scene.LocalShadowTexture(), kPlain);
+    bgfx::setTexture(7, u.s_sun_shadow_depth, input.scene.ShadowAtlasTexture(),
+                     kPlain);
     bgfx::setTexture(6, u.s_tex_shadow_atlas, input.scene.ShadowAtlasTexture());
     if (use_clustered) {
       bgfx::setTexture(12, u.s_cluster_grid, shared_.cluster_grid);

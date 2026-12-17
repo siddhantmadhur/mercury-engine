@@ -265,6 +265,9 @@ struct DirectionalLight {
   float shadow_bias = 0.0015f;
   float shadow_normal_bias = 0.035f;
   float shadow_distance = 120.0f;
+  // Half the angle the sun covers, in degrees: shadows blur with distance from
+  // what casts them, more for a larger sun.
+  float angular_radius = 0.6f;
 
   void Reflect(Reflector& r) {
     r.Field("color", color);
@@ -282,6 +285,10 @@ struct DirectionalLight {
             "off)");
     r.Field("shadow_distance", shadow_distance)
         .Tooltip("Shadow coverage distance");
+    r.Field("angular_radius", angular_radius)
+        .Tooltip(
+            "Sun angular radius in degrees; larger values give softer shadows "
+            "away from what casts them (deferred renderer)");
   }
 };
 
@@ -304,8 +311,11 @@ struct PointLight {
   float range = 10.0f;
   LightShadows shadows = LightShadows::kSoft;
   // Size of the bulb: soft shadows widen with it.
-  float radius = 0.05f;
+  float radius = 0.08f;
   float shadow_bias = 0.02f;
+  // Brightness wavers like a torch's.
+  float flicker_intensity = 0.0f;
+  float flicker_speed = 6.0f;
 
   void Reflect(Reflector& r) {
     r.Field("color", color);
@@ -319,6 +329,39 @@ struct PointLight {
             "Distance bias against shadow acne; PCF only (soft shadows off). "
             "Under PCSS the radius sets the softness and shadows selects the "
             "edge");
+    r.Field("flicker_intensity", flicker_intensity)
+        .Tooltip("How much firelight wavers (0 = steady, 0.25 = torch)");
+    r.Field("flicker_speed", flicker_speed)
+        .Tooltip("How fast firelight wavers");
+  }
+};
+
+/**
+ * @brief An animated flame with rising embers, for braziers and torches
+ *
+ * Two crossed planes, or one facing the camera, that glow without lighting
+ * anything: put a PointLight next to it for that.
+ */
+struct FlameEffect {
+  glm::vec3 size = glm::vec3(0.65f, 1.1f, 0.65f);
+  float intensity = 6.0f;
+  glm::vec4 color_core = glm::vec4(1.0f, 0.92f, 0.62f, 1.0f);
+  glm::vec4 color_edge = glm::vec4(1.0f, 0.28f, 0.04f, 1.0f);
+  float speed = 1.0f;
+  float ember_density = 0.6f;
+  bool billboard = true;
+
+  void Reflect(Reflector& r) {
+    r.Field("size", size).Tooltip("Width, height, and depth of the flame");
+    r.Field("intensity", intensity)
+        .Tooltip("Brightness of the flame; bright flames bloom");
+    r.Field("color_core", color_core).Tooltip("Hot inner flame color");
+    r.Field("color_edge", color_edge).Tooltip("Outer flame tip & ember color");
+    r.Field("speed", speed).Tooltip("Flame animation speed multiplier");
+    r.Field("ember_density", ember_density)
+        .Tooltip("Amount of rising glowing embers [0..1]");
+    r.Field("billboard", billboard)
+        .Tooltip("Face the camera instead of using two crossed planes");
   }
 };
 
@@ -1037,11 +1080,12 @@ struct PostProcessProfile {
   TonemapMode tonemap = TonemapMode::kNone;
   float exposure = 1.0f;
   // Adapts to how bright the view is, as eyes and cameras do.
-  bool auto_exposure = false;
-  float exposure_adaptation = 0.6f;
-  float exposure_min_stops = -3.0f;
-  float exposure_max_stops = 4.0f;
-  float exposure_speed = 1.5f;
+  bool auto_exposure = true;
+  float auto_exposure_strength = 0.75f;
+  float auto_exposure_min_ev = -2.0f;
+  float auto_exposure_max_ev = 4.0f;
+  float auto_exposure_speed_up = 1.6f;
+  float auto_exposure_speed_down = 2.8f;
   float color_contrast = 1.0f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
@@ -1094,20 +1138,19 @@ struct PostProcessProfile {
         .Tooltip("Multiplies the scene before tonemapping");
     r.Field("auto_exposure", auto_exposure)
         .Tooltip(
-            "Brighten dark views and darken bright ones, on top of "
-            "exposure");
-    r.Field("exposure_adaptation", exposure_adaptation)
+            "Brighten dark views and darken bright ones, on top of exposure");
+    r.Field("auto_exposure_strength", auto_exposure_strength)
         .Tooltip(
-            "How fully auto exposure evens out brightness (0 to 1); below "
-            "1, dark places still look dark");
-    r.Field("exposure_min_stops", exposure_min_stops)
+            "How fully auto exposure evens out brightness (0 to 1); below 1, "
+            "dark places still look dark");
+    r.Field("auto_exposure_min_ev", auto_exposure_min_ev)
         .Tooltip("The most auto exposure darkens, in stops (negative)");
-    r.Field("exposure_max_stops", exposure_max_stops)
+    r.Field("auto_exposure_max_ev", auto_exposure_max_ev)
         .Tooltip("The most auto exposure brightens, in stops");
-    r.Field("exposure_speed", exposure_speed)
-        .Tooltip(
-            "Stops per second when brightening; darkening is twice as "
-            "fast");
+    r.Field("auto_exposure_speed_up", auto_exposure_speed_up)
+        .Tooltip("Stops per second when brightening into the dark");
+    r.Field("auto_exposure_speed_down", auto_exposure_speed_down)
+        .Tooltip("Stops per second when darkening into the light");
     r.Field("color_contrast", color_contrast)
         .Tooltip("Filmic contrast multiplier (1.0 = neutral)");
     r.Field("color_saturation", color_saturation)

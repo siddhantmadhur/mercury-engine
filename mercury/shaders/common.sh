@@ -35,11 +35,13 @@ uniform mat4 u_prevViewProj;
 uniform mat4 u_shadowViewProj[4];
 uniform vec4 u_shadowCascades[4];    // x = clip depth per world unit, y = world size of a texel
 uniform vec4 u_shadowParams;         // x = bias (world units), y = normal_bias (texels), z = soft_shadows (0/1), w = atlas_inv_size
-uniform mat4 u_localShadowViewProj[16];
-uniform vec4 u_localShadowParams[16]; // x = world texel size at 1 m, y = bias, z = soft (0/1)
+uniform mat4 u_localShadowViewProj[8];  // area lights
+uniform vec4 u_localShadowParams[8];    // area lights: x = world texel size at 1 m, y = bias, z = soft (0/1)
+uniform vec4 u_localShadowAtlas;        // x = tiles in a row, y = 1 / atlas size, z = tangent of half the view of a point light's face, w = size of a tile in the atlas (0 to 1)
 uniform vec4 u_cameraPos;            // xyz = world pos, w = near_clip
 uniform vec4 u_clipParams;           // x = homogeneousDepth (1 GL, 0 D3D/Mtl/Vk), y = reverseZ (1/0), z = originBottomLeft (1/0), w = far_clip
 uniform vec4 u_sunDir;               // xyz = dir (light travel), w = shadow distance (0 = no shadows)
+uniform vec4 u_sunShape;             // x = tangent of the sun's angular radius
 uniform vec4 u_sunColor;             // rgb = linear color*intensity, w = env_hdr_scale
 uniform vec4 u_ambientSky;           // rgb = linear sky ambient, w = skybox_rotation_rad
 uniform vec4 u_ambientGround;        // rgb = linear ground ambient, w = unused
@@ -75,6 +77,7 @@ uniform vec4 u_outlineColor;         // rgba = outline color, or sky background
 #endif
 uniform vec4 u_pointLightPosRange[MAX_UBO_POINT_LIGHTS]; // xyz = pos, w = range
 uniform vec4 u_pointLightColor[MAX_UBO_POINT_LIGHTS];    // rgb = linear color, w = first shadow tile (-1 = none)
+uniform vec4 u_pointLightShadow[MAX_UBO_POINT_LIGHTS];   // x = radius, y = shadow bias, z = soft (0/1)
 uniform vec4 u_areaLightPosRange[MAX_UBO_AREA_LIGHTS];   // xyz = pos, w = range
 uniform vec4 u_areaLightRight[MAX_UBO_AREA_LIGHTS];      // xyz = right half-vec, w = two_sided (0/1)
 uniform vec4 u_areaLightUp[MAX_UBO_AREA_LIGHTS];         // xyz = up half-vec, w = unused
@@ -194,23 +197,44 @@ vec3 EvaluatePbrDirect(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo,
   return min((diffuse + specular) * radiance * NdotL, vec3_splat(32000.0));
 }
 
+// A glowing ball. `radius` is its size: highlights take its shape, and near it
+// the light levels off instead of growing without end.
 vec3 EvaluatePointLight(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
                         float metallic, float roughness, float reflectance,
-                        vec4 posRange, vec4 colorRadius) {
+                        vec4 posRange, vec4 colorRadius, float radius) {
   vec3 toLight = posRange.xyz - worldPos;
   float distSq = dot(toLight, toLight);
   float range = max(posRange.w, 0.01);
   float rangeSq = range * range;
   if (distSq >= rangeSq) return vec3_splat(0.0);
+  // Inverse-square falloff, windowed to reach zero at the light's range.
+  float factor = distSq / rangeSq;
+  float atten = clamp(1.0 - factor * factor, 0.0, 1.0);
+  atten = (atten * atten) / max(distSq, max(radius * radius, 1e-4));
 
   float dist = sqrt(max(distSq, 1e-6));
   vec3 L = toLight / dist;
-  // Inverse-square falloff, windowed to reach zero at the light's range.
-  float factor = distSq / rangeSq;
-  float smoothAtten = clamp(1.0 - factor * factor, 0.0, 1.0);
-  smoothAtten = (smoothAtten * smoothAtten) / max(distSq, 1e-4);
-  return EvaluatePbrDirect(N, V, L, colorRadius.rgb * smoothAtten, albedo,
-                           metallic, roughness, reflectance);
+  float NdotL = dot(N, L);
+  if (NdotL <= 0.0) return vec3_splat(0.0);
+  float NdotV = max(dot(N, V), 1e-4);
+
+  // For the highlight, the point of the ball nearest the mirror ray stands for
+  // it, and the lobe is widened by its apparent size (Karis 2013).
+  vec3 R = reflect(-V, N);
+  vec3 toRay = R * dot(toLight, R) - toLight;
+  vec3 spot = toLight + toRay * clamp(radius / max(length(toRay), 1e-4), 0.0, 1.0);
+  vec3 Ls = normalize(spot);
+  vec3 H = normalize(V + Ls);
+  float a = roughness * roughness;
+  float wide = clamp(a + radius / (2.0 * dist), 0.0, 1.0);
+  float norm = (a / wide) * (a / wide);
+  float specNdotL = max(dot(N, Ls), 0.0);
+  vec3 F0 = mix(vec3_splat(0.16 * reflectance * reflectance), albedo, metallic);
+  vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
+  vec3 specular = F * (DistributionGGX(max(dot(N, H), 0.0), roughness) * norm *
+                       VisibilitySmithGGX(NdotV, specNdotL, roughness) * specNdotL);
+  vec3 diffuse = (vec3_splat(1.0) - F) * (1.0 - metallic) * albedo * INV_PI * NdotL;
+  return min((diffuse + specular) * colorRadius.rgb * atten, vec3_splat(32000.0));
 }
 
 // Nearest point of a rectangle to `p`.
@@ -352,35 +376,85 @@ float SampleShadowCascade(BgfxSampler2DShadow shadowAtlas, vec3 worldPos, vec3 N
 }
 
 // ---------------------------------------------------------------------------
-// Point & Area Light Shadows (4x4 tiles of perspective maps in one atlas)
+// Point & Area Light Shadows (a grid of perspective maps in one atlas)
 // ---------------------------------------------------------------------------
-// `tile` is the light's first tile, or negative when it casts no shadow. A
-// point light has six, one per cube face.
-float SampleLocalShadow(BgfxSampler2DShadow localAtlas, float tile, bool isPoint,
-                        vec3 worldPos, vec3 N, vec3 lightPos) {
-  if (tile < -0.5) return 1.0;
-  vec3 toLight = lightPos - worldPos;
-  int t = int(tile + 0.5);
-  if (isPoint) {
-    vec3 a = abs(toLight);
-    if (a.x >= a.y && a.x >= a.z) t += toLight.x < 0.0 ? 0 : 1;
-    else if (a.y >= a.z) t += toLight.y < 0.0 ? 2 : 3;
-    else t += toLight.z < 0.0 ? 4 : 5;
+#define LOCAL_SHADOW_NEAR 0.05
+
+vec2 LocalTileCorner(float tile) {
+  float row = floor(tile / u_localShadowAtlas.x);
+  return vec2(tile - row * u_localShadowAtlas.x, row) * u_localShadowAtlas.w;
+}
+
+// Where a point light's maps show the direction `v` (from the light): xy = atlas
+// position, z = depth to compare, w = distance along the face's axis. The light
+// has six tiles from `tile` on, in cubemap order; `lo` gets the tile's corner.
+vec4 PointShadowCoord(float tile, vec3 v, float range, out vec2 lo) {
+  vec3 a = abs(v);
+  float z;
+  float face;
+  vec2 st;
+  if (a.x >= a.y && a.x >= a.z) {
+    z = a.x;
+    face = v.x > 0.0 ? 0.0 : 1.0;
+    st = vec2(v.x > 0.0 ? v.z : -v.z, v.y);
+  } else if (a.y >= a.z) {
+    z = a.y;
+    face = v.y > 0.0 ? 2.0 : 3.0;
+    st = vec2(v.y > 0.0 ? v.x : -v.x, v.z);
+  } else {
+    z = a.z;
+    face = v.z > 0.0 ? 4.0 : 5.0;
+    st = vec2(v.z > 0.0 ? -v.x : v.x, v.y);
   }
-  vec4 params = u_localShadowParams[t];  // texel size at 1 m, bias, soft
+  lo = LocalTileCorner(tile + face);
+  z = max(z, LOCAL_SHADOW_NEAR);
+  vec2 ndc = st / (z * u_localShadowAtlas.z);
+  float f = max(range, 0.1);
+  float depth = (f - f * LOCAL_SHADOW_NEAR / z) / (f - LOCAL_SHADOW_NEAR);
+  if (u_clipParams.y > 0.5) depth = 1.0 - depth;
+  return vec4(lo + vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * u_localShadowAtlas.w, depth, z);
+}
+
+// World size of a shadow map texel one meter from a point light.
+float PointShadowTexel() {
+  return 2.0 * u_localShadowAtlas.z * u_localShadowAtlas.y / u_localShadowAtlas.w;
+}
+
+// `tile` is the light's first tile, or negative when it casts no shadow.
+// `shadow`: y = bias, z = soft edges.
+float SamplePointShadow(BgfxSampler2DShadow localAtlas, float tile, vec3 worldPos, vec3 N,
+                        vec4 posRange, vec4 shadow) {
+  if (tile < -0.5) return 1.0;
+  vec3 toLight = posRange.xyz - worldPos;
   float dist = length(toLight);
   vec3 L = toLight / max(dist, 1e-4);
-  float texel = params.x * dist;
+  float texel = PointShadowTexel() * dist;
   // Step off the surface by about a filter width, so it does not shadow itself.
-  vec3 p = worldPos + N * (texel * 2.0) + L * (params.y + texel);
+  vec3 p = worldPos + N * (texel * 2.0) + L * (shadow.y + texel);
+  vec2 lo;
+  vec4 c = PointShadowCoord(tile, p - posRange.xyz, posRange.w, lo);
+  return ShadowPcf(localAtlas, c.xy, lo, u_localShadowAtlas.w, u_localShadowAtlas.y, c.z,
+                   shadow.z > 0.5);
+}
+
+float SampleAreaShadow(BgfxSampler2DShadow localAtlas, float tile, vec3 worldPos, vec3 N,
+                       vec3 lightPos) {
+  if (tile < -0.5) return 1.0;
+  int t = int(tile + 0.5);
+  vec3 toLight = lightPos - worldPos;
+  vec4 params = u_localShadowParams[t];
+  float dist = length(toLight);
+  float texel = params.x * dist;
+  vec3 p = worldPos + N * (texel * 2.0) + toLight / max(dist, 1e-4) * (params.y + texel);
   vec4 sc = mul(u_localShadowViewProj[t], vec4(p, 1.0));
   if (sc.w <= 1e-4) return 1.0;
   vec3 ndc = sc.xyz / sc.w;
   if (max(abs(ndc.x), abs(ndc.y)) >= 1.0) return 1.0;
   float depth = (u_clipParams.x > 0.5) ? (ndc.z * 0.5 + 0.5) : ndc.z;
-  vec2 lo = vec2(float(t - 4 * (t / 4)), float(t / 4)) * 0.25;
-  vec2 uv = lo + vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * 0.25;
-  return ShadowPcf(localAtlas, uv, lo, 0.25, 1.0 / 2048.0, depth, params.z > 0.5);
+  vec2 lo = LocalTileCorner(tile);
+  vec2 uv = lo + vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * u_localShadowAtlas.w;
+  return ShadowPcf(localAtlas, uv, lo, u_localShadowAtlas.w, u_localShadowAtlas.y, depth,
+                   params.z > 0.5);
 }
 
 // ---------------------------------------------------------------------------

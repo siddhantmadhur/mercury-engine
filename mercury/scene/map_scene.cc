@@ -547,6 +547,8 @@ void MapScene::ApplyEnvironment() {
     lighting_.shadow_bias = light->shadow_bias;
     lighting_.shadow_normal_bias = light->shadow_normal_bias;
     lighting_.shadow_distance = light->shadow_distance;
+    lighting_.sun_angular_radius =
+        std::clamp(light->angular_radius, 0.0f, 10.0f);
     break;
   }
   GatherPointLights();
@@ -567,7 +569,29 @@ void MapScene::GatherPointLights() {
     data.shadows = static_cast<int>(light.shadows);
     data.radius = light.radius;
     data.shadow_bias = light.shadow_bias;
+    data.flicker_intensity = std::clamp(light.flicker_intensity, 0.0f, 1.0f);
+    data.flicker_speed = std::max(light.flicker_speed, 0.0f);
+    data.flicker_phase =
+        static_cast<float>(static_cast<uint32_t>(entity) % 1024u) * 1.6180339f;
     lighting_.point_lights.push_back(data);
+  }
+  lighting_.flames.clear();
+  for (auto [entity, flame, transform] :
+       registry.view<FlameEffect, Transform>().each()) {
+    if (flame.intensity <= 0.0f || !IsActiveInHierarchy(entity)) continue;
+    FlameData data;
+    data.position = transform.GetInterpolatedPosition();
+    data.size =
+        glm::max(glm::abs(flame.size * transform.GetScale()), glm::vec3(0.05f));
+    data.intensity = flame.intensity;
+    data.color_core = glm::vec3(flame.color_core);
+    data.color_edge = glm::vec3(flame.color_edge);
+    data.speed = std::max(flame.speed, 0.0f);
+    data.ember_density = std::clamp(flame.ember_density, 0.0f, 1.0f);
+    data.seed =
+        static_cast<float>(static_cast<uint32_t>(entity) % 64u) * 2.7182818f;
+    data.billboard = flame.billboard;
+    lighting_.flames.push_back(data);
   }
   lighting_.area_lights.clear();
   for (auto [entity, light, transform] :
@@ -1528,10 +1552,11 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.bloom_highlight = profile.bloom_highlight;
     settings.bloom_scatter = profile.bloom_scatter;
     settings.auto_exposure = profile.auto_exposure;
-    settings.exposure_adaptation = profile.exposure_adaptation;
-    settings.exposure_min_stops = profile.exposure_min_stops;
-    settings.exposure_max_stops = profile.exposure_max_stops;
-    settings.exposure_speed = profile.exposure_speed;
+    settings.auto_exposure_strength = profile.auto_exposure_strength;
+    settings.auto_exposure_min_ev = profile.auto_exposure_min_ev;
+    settings.auto_exposure_max_ev = profile.auto_exposure_max_ev;
+    settings.auto_exposure_speed_up = profile.auto_exposure_speed_up;
+    settings.auto_exposure_speed_down = profile.auto_exposure_speed_down;
     settings.vignette_intensity = profile.vignette_intensity;
     settings.vignette_smoothness = profile.vignette_smoothness;
     settings.vignette_center = profile.vignette_center;

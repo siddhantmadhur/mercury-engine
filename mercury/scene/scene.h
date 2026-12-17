@@ -207,6 +207,24 @@ struct PointLightData {
   int shadows = 0;            // 0 none, 1 hard, 2 soft (PCSS edge)
   float radius = 0.05f;       // PCSS softness scales with it
   float shadow_bias = 0.02f;  // PCF only
+  float flicker_intensity = 0.0f;
+  float flicker_speed = 6.0f;
+  float flicker_phase = 0.0f;  // so that torches do not waver in step
+};
+
+/**
+ * @brief A FlameEffect as the renderer sees it
+ */
+struct FlameData {
+  glm::vec3 position = glm::vec3(0.0f);  // middle of the base
+  glm::vec3 size = glm::vec3(1.0f);
+  float intensity = 6.0f;
+  glm::vec3 color_core = glm::vec3(1.0f);  // sRGB
+  glm::vec3 color_edge = glm::vec3(1.0f);
+  float speed = 1.0f;
+  float ember_density = 0.0f;
+  float seed = 0.0f;
+  bool billboard = true;
 };
 
 /**
@@ -261,8 +279,10 @@ struct SceneLighting {
   float shadow_bias = 0.0015f;        // PCF only
   float shadow_normal_bias = 0.035f;  // PCF only
   float shadow_distance = 120.0f;
-  std::vector<PointLightData> point_lights;  // the renderer uses the first 16
-  std::vector<AreaLightData> area_lights;    // the renderer uses the first 4
+  float sun_angular_radius = 0.6f;  // degrees
+  std::vector<PointLightData> point_lights;
+  std::vector<AreaLightData> area_lights;
+  std::vector<FlameData> flames;
   ProbeVolumeData probes;
 };
 
@@ -283,10 +303,11 @@ struct RenderSettings {
   int tonemap = 1;  // 0 none, 1 neutral, 2 ACES, 3 AgX, 4 AgX Punchy
   float exposure = 1.0f;
   bool auto_exposure = false;
-  float exposure_adaptation = 0.6f;
-  float exposure_min_stops = -3.0f;
-  float exposure_max_stops = 4.0f;
-  float exposure_speed = 1.5f;
+  float auto_exposure_strength = 0.75f;
+  float auto_exposure_min_ev = -2.0f;
+  float auto_exposure_max_ev = 4.0f;
+  float auto_exposure_speed_up = 1.6f;
+  float auto_exposure_speed_down = 2.8f;
   float color_contrast = 1.0f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
