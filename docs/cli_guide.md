@@ -35,8 +35,8 @@ mercury versions               # list published releases from GitHub
 mercury doctor                 # verify required build tools and SDKs are present
 ```
 
-Only run `mercury setup` if you need to install system build dependencies (compilers, CMake, Ninja,
-Vulkan, DXC) or plan to build the engine from source.
+Only run `mercury setup` if you need to install system build dependencies (compilers, CMake, Ninja)
+or plan to build the engine from source.
 
 ### Installing from a local checkout {#cli_update_local}
 

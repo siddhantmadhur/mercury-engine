@@ -149,7 +149,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Go, MoltenVK, Vulkan, DXC, embree
+mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Go, Rust, embree
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
@@ -181,7 +181,7 @@ mercury editor package --target editor --name "Mercury" --zip
 
 ```sh
 curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
-mercury setup                           # detects Fedora; dnf: Clang, Vulkan, GLFW deps, Rust/Cargo, DXC, CMake, Ninja, ccache, Go
+mercury setup                           # detects Fedora; dnf: Clang, Vulkan, GLFW deps, Rust/Cargo, CMake, Ninja, ccache, Go
 cmake --preset release
 cmake --build --preset release
 cmake --build --preset check            # build and run the tests
@@ -191,12 +191,10 @@ cmake --build --preset check            # build and run the tests
 ```
 
 Fedora is no longer tested in CI (Linux PR checks run on Ubuntu with Clang and
-Mesa Vulkan lavapipe, while nightly and release builds run on macOS 26). If
-`dxc` is not already installed on `PATH`, `mercury setup` downloads the
-official release into `bin/dxc/`. If you use the
-[LunarG Vulkan SDK](https://vulkan.lunarg.com) instead, set `VULKAN_SDK` and its `dxc` is used.
+Mesa Vulkan lavapipe, while nightly and release builds run on macOS 26).
 
-Debug builds enable `VK_LAYER_KHRONOS_validation` when it is installed.
+Set `MERCURY_BGFX_TRACE=1` to turn on `VK_LAYER_KHRONOS_validation`, when it is installed, and
+bgfx's own log.
 
 ### Windows
 

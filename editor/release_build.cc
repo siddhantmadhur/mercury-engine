@@ -882,8 +882,6 @@ ReleaseBuild::Config ReleaseBuild::MakeConfig() const {
     config.runtime.library_list = (engine / "player-libs.txt").string();
     config.runtime.frameworks_dir =
         (fs::path(os::ExecutableDir()).parent_path() / "Frameworks").string();
-    config.runtime.icd_manifest =
-        (engine / "icd.d" / "MoltenVK_icd.json").string();
   }
   config.target_name = Slugify(config.metadata.title);
   config.macos = options_.macos;
@@ -1357,7 +1355,6 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
       req["runtime"] = {
           {"library_list", config.runtime.library_list},
           {"frameworks_dir", config.runtime.frameworks_dir},
-          {"icd_manifest", config.runtime.icd_manifest},
       };
     }
 

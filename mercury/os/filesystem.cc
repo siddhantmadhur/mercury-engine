@@ -832,27 +832,6 @@ EngineSdkPaths EngineSdkDir() {
                             build_dir);
 }
 
-void UseBundledVulkanDriver() {
-#if defined(__APPLE__)
-  if (std::getenv("VK_DRIVER_FILES") || std::getenv("VK_ICD_FILENAMES")) return;
-  const fs::path resources = BundleResourcesDir();
-  std::error_code ec;
-  // Inside a .app the manifest is in Resources; a game folder written by the
-  // editor's Build Game has one next to the executable.
-  fs::path icd = resources.empty()
-                     ? fs::path()
-                     : resources / "vulkan" / "icd.d" / "MoltenVK_icd.json";
-  if (icd.empty() || !fs::exists(icd, ec)) {
-    icd = ExecutableDir() / "vulkan" / "icd.d" / "MoltenVK_icd.json";
-  }
-  if (!fs::exists(icd, ec)) return;
-  // Both are read by the loader: newer versions prefer VK_DRIVER_FILES,
-  // older ones only know VK_ICD_FILENAMES.
-  setenv("VK_DRIVER_FILES", icd.c_str(), 1);
-  setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
-#endif
-}
-
 namespace {
 
 bool FilesHaveSameBytes(const fs::path& a, const fs::path& b) {

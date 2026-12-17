@@ -107,8 +107,6 @@ const std::vector<ThirdPartyCredit>& GetThirdPartyCredits() {
        "General-purpose lossless data compression library."},
       {"Zstandard (zstd)", "BSD 3-Clause / GPLv2",
        "Fast real-time compression algorithm."},
-      {"MoltenVK", "Apache License 2.0",
-       "Vulkan portability layer over Apple Metal on macOS."},
   };
   return kCredits;
 }

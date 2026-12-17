@@ -9,7 +9,6 @@ package macospack
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,13 +30,12 @@ const (
 	DefaultEditorCopyright = "Copyright © 2026 Siddhant Madhur"
 )
 
-// RuntimeOptions supplies pre-bundled dylibs and Vulkan ICD manifest from an
-// already-packaged Mercury.app so packaging a game needs no engine
+// RuntimeOptions supplies pre-bundled dylibs from an already-packaged
+// Mercury.app so packaging a game needs no engine
 // checkout or Homebrew scan.
 type RuntimeOptions struct {
 	LibraryList   string `json:"library_list,omitempty"`
 	FrameworksDir string `json:"frameworks_dir,omitempty"`
-	ICDManifest   string `json:"icd_manifest,omitempty"`
 }
 
 // Options configures macOS .app bundle creation.
@@ -281,30 +279,6 @@ func RenderInfoPlist(target, slug, bundleID, displayName, version, minMacOS, pub
 	)
 }
 
-// RewriteMoltenVKManifest parses an ICD JSON manifest, returns its
-// ICD.library_path, and rewrites ICD.library_path to newLibPath in formatted JSON.
-func RewriteMoltenVKManifest(raw []byte, newLibPath string) (origLibPath string, rewritten []byte, err error) {
-	var manifest map[string]any
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return "", nil, err
-	}
-	icd, _ := manifest["ICD"].(map[string]any)
-	if icd == nil {
-		return "", nil, errors.New("manifest missing ICD object")
-	}
-	orig, _ := icd["library_path"].(string)
-	if orig == "" {
-		return "", nil, errors.New("manifest missing ICD.library_path")
-	}
-	icd["library_path"] = newLibPath
-	out, err := json.MarshalIndent(manifest, "", "   ")
-	if err != nil {
-		return "", nil, err
-	}
-	out = append(out, '\n')
-	return orig, out, nil
-}
-
 // IsSystemLibrary reports whether a Mach-O install name points to macOS system
 // frameworks or libraries shipped with the OS.
 func IsSystemLibrary(path string) bool {
@@ -395,7 +369,6 @@ type packager struct {
 	playerPath string
 	iconFile   string
 
-	moltenvkName    string
 	bundledBySource map[string]string
 	bundledByName   map[string]string
 	toProcess       []string
@@ -599,11 +572,6 @@ func Package(opts Options) (Result, error) {
 			return Result{}, err
 		}
 	} else {
-		if p.usesVulkan() {
-			if err := p.writeVulkanICD(); err != nil {
-				return Result{}, err
-			}
-		}
 		if err := p.bundleDependencies(); err != nil {
 			return Result{}, err
 		}
@@ -1355,33 +1323,8 @@ func (p *packager) copyBundledRuntime() error {
 		p.log("Copied %d runtime libraries into Contents/Frameworks", copied)
 	}
 
-	if rt.ICDManifest != "" {
-		if raw, err := os.ReadFile(rt.ICDManifest); err == nil {
-			orig, _, rErr := RewriteMoltenVKManifest(raw, "../../../Frameworks/libMoltenVK.dylib")
-			if rErr == nil {
-				targetLib := filepath.Base(orig)
-				destICD := filepath.Join(p.resDir, "vulkan", "icd.d", "MoltenVK_icd.json")
-				var rewritten []byte
-				if strings.HasPrefix(orig, "../../") {
-					_, rewritten, rErr = RewriteMoltenVKManifest(raw, strings.Replace(orig, "../../", "../../../Frameworks/", 1))
-				} else {
-					_, rewritten, rErr = RewriteMoltenVKManifest(raw, "../../../Frameworks/"+targetLib)
-				}
-				if rErr == nil {
-					if err := os.MkdirAll(filepath.Dir(destICD), 0o755); err != nil {
-						return err
-					}
-					if err := os.WriteFile(destICD, rewritten, 0o644); err != nil {
-						return err
-					}
-					p.log("Bundled MoltenVK driver manifest")
-				}
-			}
-		}
-	}
-
 	// Newly compiled native C++ games may link system/Homebrew paths (e.g.
-	// /opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib) instead of @rpath;
+	// /opt/homebrew/opt/embree/lib/libembree4.4.dylib) instead of @rpath;
 	// rewrite matching dependencies to the bundled Frameworks copy and bundle
 	// any additional non-system dylibs.
 	deps, err := p.otoolDependencies(p.exePath)
@@ -1458,109 +1401,6 @@ func (p *packager) dedupeSDKRuntime() error {
 	}
 	if removed > 0 {
 		p.log("Removed %d SDK libraries already in Contents/Frameworks", removed)
-	}
-	return nil
-}
-
-func (p *packager) usesVulkan() bool {
-	binaries := []string{p.exePath}
-	if p.playerPath != "" {
-		binaries = append(binaries, p.playerPath)
-	}
-	for _, bin := range binaries {
-		if bin == "" {
-			continue
-		}
-		deps, err := p.otoolDependencies(bin)
-		if err != nil {
-			continue
-		}
-		for _, dep := range deps {
-			lower := strings.ToLower(dep)
-			if strings.Contains(lower, "libvulkan") || strings.Contains(lower, "moltenvk") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func findMoltenVKICD() string {
-	var candidates []string
-	if v := os.Getenv("VULKAN_SDK"); v != "" {
-		candidates = append(candidates, filepath.Join(v, "etc", "vulkan", "icd.d", "MoltenVK_icd.json"))
-	}
-	candidates = append(candidates,
-		"/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json",
-		"/usr/local/etc/vulkan/icd.d/MoltenVK_icd.json",
-	)
-	cellar, _ := filepath.Glob("/opt/homebrew/Cellar/molten-vk/*/etc/vulkan/icd.d/MoltenVK_icd.json")
-	sort.Strings(cellar)
-	candidates = append(candidates, cellar...)
-	for _, c := range candidates {
-		if _, ok := resolveRegularFile(c); ok {
-			return c
-		}
-	}
-	return ""
-}
-
-func (p *packager) writeVulkanICD() error {
-	icdJSON := findMoltenVKICD()
-	if icdJSON == "" {
-		return errors.New("MoltenVK's ICD manifest was not found; install it with 'brew install molten-vk' or set VULKAN_SDK")
-	}
-	raw, err := os.ReadFile(icdJSON)
-	if err != nil {
-		return fmt.Errorf("cannot read %s: %w", icdJSON, err)
-	}
-	var probe map[string]any
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return fmt.Errorf("invalid %s: %w", icdJSON, err)
-	}
-	icdObj, _ := probe["ICD"].(map[string]any)
-	lib, _ := icdObj["library_path"].(string)
-	if lib == "" {
-		return fmt.Errorf("%s has no ICD.library_path", icdJSON)
-	}
-	moltenvkPath := lib
-	if !filepath.IsAbs(lib) {
-		moltenvkPath = filepath.Join(filepath.Dir(icdJSON), lib)
-	}
-	realMVK, ok := resolveRegularFile(moltenvkPath)
-	if !ok {
-		return fmt.Errorf("MoltenVK was not found next to %s", icdJSON)
-	}
-	bundled, err := p.copyDependency(realMVK)
-	if err != nil {
-		return err
-	}
-	p.moltenvkName = filepath.Base(bundled)
-	_, rewritten, err := RewriteMoltenVKManifest(raw, "../../../Frameworks/"+p.moltenvkName)
-	if err != nil {
-		return err
-	}
-	icdDir := filepath.Join(p.resDir, "vulkan", "icd.d")
-	if err := os.MkdirAll(icdDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(icdDir, "MoltenVK_icd.json"), rewritten, 0o644); err != nil {
-		return err
-	}
-	p.log("Bundled MoltenVK and its ICD manifest")
-
-	if p.opts.Target == "editor" {
-		_, gameRewritten, err := RewriteMoltenVKManifest(raw, "../../"+p.moltenvkName)
-		if err != nil {
-			return err
-		}
-		gameDir := filepath.Join(p.resDir, "engine", "icd.d")
-		if err := os.MkdirAll(gameDir, 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(gameDir, "MoltenVK_icd.json"), gameRewritten, 0o644); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -1859,10 +1699,7 @@ func (p *packager) writePlayerManifest() error {
 	for _, n := range closure {
 		nameSet[n] = true
 	}
-	if p.moltenvkName != "" {
-		nameSet[p.moltenvkName] = true
-	}
-	// Preserve symlink aliases (e.g. libvulkan.1.dylib -> libvulkan.1.4.x.dylib)
+	// Preserve symlink aliases (e.g. libfoo.1.dylib -> libfoo.1.4.x.dylib)
 	// whose target is in the player's dependency closure so dlopen finds them.
 	if fwEntries, rerr := os.ReadDir(p.fwDir); rerr == nil {
 		for _, entry := range fwEntries {
@@ -2058,21 +1895,6 @@ func (p *packager) verifyBundle() error {
 		}
 		if _, ok := resolveRegularFile(filepath.Join(p.resDir, "engine", "player-libs.txt")); !ok {
 			return errors.New("missing Contents/Resources/engine/player-libs.txt")
-		}
-	}
-
-	icd := filepath.Join(p.resDir, "vulkan", "icd.d", "MoltenVK_icd.json")
-	if raw, err := os.ReadFile(icd); err == nil {
-		orig, _, rErr := RewriteMoltenVKManifest(raw, "check")
-		if rErr != nil {
-			return fmt.Errorf("%s: %w", icd, rErr)
-		}
-		target := orig
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(icd), target)
-		}
-		if _, ok := resolveRegularFile(target); !ok {
-			return fmt.Errorf("the ICD manifest points at a missing %s", orig)
 		}
 	}
 	return nil

@@ -392,10 +392,6 @@ inline void EnsureMacOSGuiToolPath() {
   extra.emplace_back("/usr/local/bin");
   extra.emplace_back("/usr/local/go/bin");
   extra.emplace_back("/Applications/CMake.app/Contents/bin");
-  if (const char* vulkan_sdk = std::getenv("VULKAN_SDK");
-      vulkan_sdk && *vulkan_sdk) {
-    extra.push_back(std::filesystem::path(vulkan_sdk) / "bin");
-  }
   const char* raw_path = std::getenv("PATH");
   const std::string updated =
       BuildAugmentedToolPath(raw_path ? raw_path : "", extra);

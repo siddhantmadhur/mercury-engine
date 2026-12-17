@@ -27,7 +27,7 @@ func newSetupCmd(app *App) *cobra.Command {
 	var repoRoot string
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Install and configure Mercury Engine build tools, Vulkan/DXC, and WebAssembly support",
+		Short: "Install and configure Mercury Engine build tools and WebAssembly support",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if app.shouldPromptAll(cmd) {
@@ -109,7 +109,7 @@ func newDoctorCmd(app *App) *cobra.Command {
 	var repoRoot string
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Check local build tools, SDKs, DXC, and running editors",
+		Short: "Check local build tools, SDKs, and running editors",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rep := setup.Doctor(repoRoot)
