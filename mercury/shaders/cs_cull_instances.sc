@@ -88,12 +88,16 @@ void main() {
       ivec2 t0 = min(ivec2(lo / texel), mipSize - 1);
       ivec2 t1 = min(ivec2(hi / texel), mipSize - 1);
       if (max(t1.x - t0.x, t1.y - t0.y) < 12) {
+        // The box of a flat wall lies on the wall's own depth, where rounding
+        // alone could hide it: a thing has to be clearly behind to be hidden.
+        float clearDepth = (u_clipParams.y > 0.5) ? nearestDepth * 1.001
+                                                  : nearestDepth - 0.0001;
         bool covered = true;
         for (int y = t0.y; y <= t1.y && covered; ++y) {
           for (int x = t0.x; x <= t1.x && covered; ++x) {
             float hizD = texelFetch(s_hizPyramid, ivec2(x, y), mip).r;
-            covered = (u_clipParams.y > 0.5) ? (nearestDepth < hizD)
-                                             : (nearestDepth > hizD);
+            covered = (u_clipParams.y > 0.5) ? (clearDepth < hizD)
+                                             : (clearDepth > hizD);
           }
         }
         if (covered) visible = false;

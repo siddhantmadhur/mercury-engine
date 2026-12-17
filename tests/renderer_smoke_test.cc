@@ -708,6 +708,7 @@ TEST(RendererSmokeTest, BakedLightFollowsTheLamps) {
   ScopedEnvVar scope("MERCURY_CACHE_DIR", cache.path().string());
   constexpr int kSize = 96;
   DefaultApplication app("BGFX GI Follow", kSize, kSize);
+  app.EnableHeadlessMode(true);
   auto owned = std::make_unique<BounceRoomScene>();
   BounceRoomScene* scene = owned.get();
   app.SetGameScene(std::move(owned));
@@ -1223,22 +1224,36 @@ TEST(RendererSmokeTest, HiZOcclusionAndFrustumCullingSkipsHiddenObjects) {
         tr.SnapInterpolation();
         object_manager_->AddProperty(e, std::move(tr));
         object_manager_->AddProperty(e, std::move(rm));
+        return e;
       };
       // Large visible occluder wall in front of camera
-      spawn({0.0f, 0.0f, 2.0f}, {0.8f, 0.2f, 0.2f, 1.0f}, {4.0f, 4.0f, 1.0f});
+      wall_ = spawn({0.0f, 0.0f, 2.0f}, {0.8f, 0.2f, 0.2f, 1.0f},
+                    {4.0f, 4.0f, 1.0f});
       // Occluded quad directly behind the wall
       spawn({0.0f, 0.0f, -2.0f}, {0.2f, 0.8f, 0.2f, 1.0f}, {0.5f, 0.5f, 1.0f});
       // Behind camera (frustum culled on CPU)
       spawn({0.0f, 0.0f, 50.0f}, {0.2f, 0.2f, 0.9f, 1.0f}, {1.0f, 1.0f, 1.0f});
     }
+    void MoveWall(float z) {
+      auto* t = GetRegistry().try_get<Transform>(wall_);
+      ASSERT_NE(t, nullptr);
+      t->SetPosition(glm::vec3(0.0f, 0.0f, z));
+      t->SnapInterpolation();
+    }
+
     void OnFrame(double) override {}
     void OnTick(double) override {}
     void OnDestroy() override {}
+
+   private:
+    kEntityId wall_{};
   };
 
   DefaultApplication app("BGFX Hi-Z & Frustum Cull", kWidth, kHeight);
   app.EnableHeadlessMode(true);
-  app.SetGameScene(std::make_unique<CullingTestScene>());
+  auto owned = std::make_unique<CullingTestScene>();
+  CullingTestScene* scene = owned.get();
+  app.SetGameScene(std::move(owned));
   ASSERT_TRUE(app.StartHosted());
   app.EnableSceneTexture(true);
   app.SetSceneViewportSize(kWidth, kHeight);
@@ -1252,6 +1267,16 @@ TEST(RendererSmokeTest, HiZOcclusionAndFrustumCullingSkipsHiddenObjects) {
   EXPECT_GE(ext.culled_draws, 1u);
   const auto center = SampleCenter(rgba, w, h);
   EXPECT_GT(center[0], center[1] + 20);
+
+  // A flat wall shares its depth with its own bounds. At these distances
+  // rounding used to make it hide itself.
+  for (const float z : {3.83405f, 3.50458f, 2.96481f, 2.87368f, 2.4671f,
+                        2.20072f, 1.89228f, 1.84321f, 1.00201f, -1.34634f}) {
+    scene->MoveWall(z);
+    ASSERT_TRUE(app.RenderScenePixelsNow(&rgba, &w, &h, &why)) << why;
+    const auto wall = SampleCenter(rgba, w, h);
+    EXPECT_GT(wall[0], wall[1] + 20) << "wall at " << z;
+  }
 }
 
 TEST(RendererSmokeTest, ScriptableRenderPassHookOverridesSettings) {

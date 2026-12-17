@@ -1072,11 +1072,11 @@ size_t BgfxApplication::CopyOffscreenDirect(OffscreenTarget& target,
                                             uint8_t* dst, size_t dst_cap) {
   std::lock_guard<std::mutex> lock(target.mutex);
   if (!target.has_pixels || target.width == 0 || target.height == 0) return 0;
-  if (last_frame_id != 0 && target.frame_id == last_frame_id) return 0;
   const size_t bytes = size_t(target.width) * target.height * 4u;
   width = static_cast<int>(target.width);
   height = static_cast<int>(target.height);
   if (frame_id) *frame_id = target.frame_id;
+  if (last_frame_id != 0 && target.frame_id == last_frame_id) return 0;
   // Without room for the pixels this is a question about their size.
   if (!dst || dst_cap < bytes) return bytes;
 
