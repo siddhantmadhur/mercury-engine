@@ -23,7 +23,7 @@ namespace Mercury::gfx {
 // and the Uber Color Grading + Tonemap + Vignette + sRGB + Dither pass.
 class BgfxPostProcess {
  public:
-  static constexpr uint16_t kViewCount = 18;
+  static constexpr uint16_t kViewCount = 20;
   static constexpr uint32_t kBloomLevels = 6;
 
   bool Init(BgfxShaderLibrary& shaders, BgfxResourceCache& resources);
@@ -60,8 +60,10 @@ class BgfxPostProcess {
  private:
   void EnsureTargets(uint32_t src_w, uint32_t src_h, uint32_t out_w,
                      uint32_t out_h, bool need_taa, bool need_fsr,
-                     bool need_bloom, bool need_fxaa);
+                     bool need_bloom, bool need_fxaa, bool need_lens);
   void DestroyTargets();
+  // Loads the profile's look-up table when it changes.
+  void SyncLut(const RenderSettings& settings);
   // Returns the texture with this frame's exposure.
   bgfx::TextureHandle MeterExposure(bgfx::ViewId view,
                                     bgfx::TextureHandle hdr_color,
@@ -97,6 +99,19 @@ class BgfxPostProcess {
     bgfx::FrameBufferHandle up_fb = BGFX_INVALID_HANDLE;
   };
   std::array<BloomLevel, kBloomLevels> bloom_;
+
+  // Two full-size buffers for depth of field and motion blur to write in turns.
+  std::array<bgfx::TextureHandle, 2> lens_{
+      bgfx::TextureHandle(BGFX_INVALID_HANDLE),
+      bgfx::TextureHandle(BGFX_INVALID_HANDLE)};
+  std::array<bgfx::FrameBufferHandle, 2> lens_fb_{
+      bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE),
+      bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE)};
+  bool has_lens_ = false;
+  std::string lut_path_;
+  bgfx::TextureHandle lut_ = BGFX_INVALID_HANDLE;
+  float lut_size_ = 0.0f;
+  uint64_t frame_ = 0;
 
   // One pixel each, written in turns.
   std::array<bgfx::TextureHandle, 2> exposure_{

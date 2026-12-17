@@ -318,6 +318,20 @@ struct RenderSettings {
   float vignette_intensity = 0.0f;
   float vignette_smoothness = 0.2f;
   glm::vec2 vignette_center = glm::vec2(0.5f);
+  // Tints of dark, middle and bright tones; a = how much brighter (0 = same).
+  glm::vec4 color_shadows = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_midtones = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_highlights = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  std::string color_lut_path;  // an Adobe .cube file
+  float color_lut_strength = 1.0f;
+  float chromatic_aberration = 0.0f;
+  float film_grain = 0.0f;
+  float lens_flare = 0.0f;
+  // Desktop only.
+  float motion_blur = 0.0f;
+  bool depth_of_field = false;
+  float focus_distance = 10.0f;
+  float aperture = 5.6f;  // f-stops: the lower, the shallower
   // Ambient occlusion (on indirect light only) and anti-aliasing run with or
   // without post_processing.
   float ssao_intensity = 0.8f;

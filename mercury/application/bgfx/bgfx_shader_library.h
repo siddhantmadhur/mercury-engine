@@ -40,6 +40,13 @@ struct ShaderUniforms {
   bgfx::UniformHandle exposure_params1 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_exposure = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle ssgi_params = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle lens_params0 = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle lens_params1 = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle lut_params = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle grade_shadows = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle grade_midtones = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle grade_highlights = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_lut = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle fog_limits = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle fog_camera = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_guide = BGFX_INVALID_HANDLE;

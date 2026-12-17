@@ -1560,6 +1560,21 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.vignette_intensity = profile.vignette_intensity;
     settings.vignette_smoothness = profile.vignette_smoothness;
     settings.vignette_center = profile.vignette_center;
+    settings.color_shadows = profile.color_shadows;
+    settings.color_midtones = profile.color_midtones;
+    settings.color_highlights = profile.color_highlights;
+    settings.color_lut_path =
+        profile.color_lut.IsSet()
+            ? project_->Resolve(profile.color_lut.path).string()
+            : std::string{};
+    settings.color_lut_strength = profile.color_lut_strength;
+    settings.chromatic_aberration = profile.chromatic_aberration;
+    settings.film_grain = profile.film_grain;
+    settings.lens_flare = profile.lens_flare;
+    settings.motion_blur = profile.motion_blur;
+    settings.depth_of_field = profile.depth_of_field;
+    settings.focus_distance = profile.focus_distance;
+    settings.aperture = profile.aperture;
     settings.ssao_intensity = profile.ambient_occlusion;
     settings.ssao_radius = profile.ao_radius;
     // Project-level opt-in switches enable features even when an older

@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include "debugger/debugger.h"
+#include "lighting/color_lut.h"
+
 namespace Mercury::gfx {
 
 namespace {
@@ -53,6 +56,8 @@ void BgfxPostProcess::Shutdown() {
     SafeDestroy(exposure_[i]);
   }
   exposure_valid_ = false;
+  SafeDestroy(lut_);
+  lut_path_.clear();
   shaders_ = nullptr;
   resources_ = nullptr;
 }
@@ -90,11 +95,14 @@ glm::vec2 BgfxPostProcess::ComputeTaaJitterNdc(uint64_t frame_index,
 void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
                                     uint32_t out_w, uint32_t out_h,
                                     bool need_taa, bool need_fsr,
-                                    bool need_bloom, bool need_fxaa) {
+                                    bool need_bloom, bool need_fxaa,
+                                    bool need_lens) {
   if (src_w_ == src_w && src_h_ == src_h && out_w_ == out_w &&
       out_h_ == out_h && has_taa_ == need_taa && has_fsr_ == need_fsr &&
       has_bloom_ == need_bloom && has_fxaa_ == need_fxaa &&
-      ((!need_taa && !need_fsr && !need_bloom && !need_fxaa) ||
+      has_lens_ == need_lens &&
+      ((!need_taa && !need_fsr && !need_bloom && !need_fxaa && !need_lens) ||
+       bgfx::isValid(lens_fb_[0]) ||
        bgfx::isValid(sdr_temp_fb_) || bgfx::isValid(taa_fb_) ||
        bgfx::isValid(fsr_rcas_fb_) || bgfx::isValid(bloom_[0].down_fb))) {
     return;
@@ -110,6 +118,7 @@ void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
   has_fsr_ = need_fsr;
   has_bloom_ = need_bloom;
   has_fxaa_ = need_fxaa;
+  has_lens_ = need_lens;
   taa_history_valid_ = false;
 
   const uint64_t rt_clamp =
@@ -166,6 +175,15 @@ void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
     }
   }
 
+  if (need_lens) {
+    for (size_t i = 0; i < 2; ++i) {
+      lens_[i] = bgfx::createTexture2D(static_cast<uint16_t>(src_w),
+                                       static_cast<uint16_t>(src_h), false, 1,
+                                       bgfx::TextureFormat::RGBA16F, rt_clamp);
+      lens_fb_[i] = bgfx::createFrameBuffer(1, &lens_[i], false);
+    }
+  }
+
   if (need_fxaa) {
     sdr_temp_ = bgfx::createTexture2D(static_cast<uint16_t>(out_w),
                                       static_cast<uint16_t>(out_h), false, 1,
@@ -188,10 +206,45 @@ void BgfxPostProcess::DestroyTargets() {
     SafeDestroy(level.up_fb);
     SafeDestroy(level.up);
   }
+  for (size_t i = 0; i < 2; ++i) {
+    SafeDestroy(lens_fb_[i]);
+    SafeDestroy(lens_[i]);
+  }
+  has_lens_ = false;
   SafeDestroy(sdr_temp_fb_);
   SafeDestroy(sdr_temp_);
   src_w_ = src_h_ = out_w_ = out_h_ = 0;
   has_taa_ = has_fsr_ = has_bloom_ = has_fxaa_ = taa_history_valid_ = false;
+}
+
+void BgfxPostProcess::SyncLut(const RenderSettings& settings) {
+  const std::string& path =
+      settings.post_processing ? settings.color_lut_path : std::string();
+  if (path == lut_path_) return;
+  lut_path_ = path;
+  resources_->DeferDestroy(lut_);
+  lut_ = BGFX_INVALID_HANDLE;
+  if (path.empty()) return;
+  ColorLut3D table;
+  std::string error;
+  if (!LoadCubeLut(path, &table, &error) || !table.Valid()) {
+    PDebug::warn("Color look-up table not used: {}", error);
+    return;
+  }
+  const bgfx::Memory* mem =
+      bgfx::alloc(static_cast<uint32_t>(table.data.size() * 4));
+  for (size_t i = 0; i < table.data.size(); ++i) {
+    for (int c = 0; c < 3; ++c) {
+      mem->data[i * 4 + c] = static_cast<uint8_t>(
+          std::lround(std::clamp(table.data[i][c], 0.0f, 1.0f) * 255.0f));
+    }
+    mem->data[i * 4 + 3] = 255;
+  }
+  const uint16_t n = table.dimension;
+  lut_ = bgfx::createTexture3D(
+      n, n, n, false, bgfx::TextureFormat::RGBA8,
+      BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP, mem);
+  lut_size_ = static_cast<float>(n);
 }
 
 bgfx::TextureHandle BgfxPostProcess::MeterExposure(
@@ -275,8 +328,16 @@ void BgfxPostProcess::Execute(
   const bool want_bloom =
       !fast && settings.post_processing && settings.bloom_intensity > 0.001f;
 
+  const bool desktop = !fast && is_main_view && settings.post_processing &&
+                       !shaders_->IsWebGlBackend();
+  const bool want_dof = desktop && settings.depth_of_field;
+  const bool want_motion_blur =
+      desktop && settings.motion_blur > 0.001f && bgfx::isValid(velocity);
+
   EnsureTargets(src_w, src_h, out_w, out_h, want_taa, want_fsr, want_bloom,
-                want_fxaa);
+                want_fxaa, want_dof || want_motion_blur);
+  ++frame_;
+  SyncLut(settings);
 
   const bgfx::Caps* caps = bgfx::getCaps();
   const ShaderUniforms& u = shaders_->Uniforms();
@@ -327,6 +388,69 @@ void BgfxPostProcess::Execute(
     }
   }
 
+  // Lens: depth of field, then motion blur (at scene render resolution)
+  const float src_scr[4] = {static_cast<float>(src_w),
+                            static_cast<float>(src_h),
+                            1.0f / static_cast<float>(src_w),
+                            1.0f / static_cast<float>(src_h)};
+  const float seed = static_cast<float>(frame_ % 64);
+  size_t lens_next = 0;
+  const auto lens_pass = [&](uint16_t view, const char* name,
+                             bgfx::ProgramHandle prog, const float* params) {
+    const bgfx::ViewId v = static_cast<bgfx::ViewId>(base_view + view);
+    bgfx::setViewName(v, name);
+    bgfx::setViewFrameBuffer(v, lens_fb_[lens_next]);
+    bgfx::setViewRect(v, 0, 0, static_cast<uint16_t>(src_w),
+                      static_cast<uint16_t>(src_h));
+    bgfx::setViewTransform(v, &camera.view[0][0], &api_proj[0][0]);
+    bgfx::setUniform(u.clip_params, clip_params);
+    bgfx::setUniform(u.screen_params, src_scr);
+    bgfx::setUniform(u.lens_params0, params);
+    bgfx::setTexture(0, u.s_color, current_hdr);
+    bgfx::setVertexBuffer(0, resources_->FullscreenVb());
+    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+    bgfx::submit(v, prog);
+    current_hdr = lens_[lens_next];
+    lens_next = 1 - lens_next;
+    ++draw_calls;
+  };
+  if (want_dof && bgfx::isValid(lens_fb_[0])) {
+    bgfx::ProgramHandle prog =
+        shaders_->GetProgram("vs_fullscreen", "fs_depth_of_field");
+    if (bgfx::isValid(prog)) {
+      // A full-frame camera with this field of view: the blur circle on its
+      // 24 mm tall sensor, as a share of the picture's height.
+      constexpr float kSensor = 0.024f;
+      const float focal = 0.5f * kSensor * std::abs(camera.projection[1][1]);
+      const float focus =
+          std::max(settings.focus_distance, focal * 2.0f + 0.05f);
+      const float circle = focal * focal /
+                           (std::max(settings.aperture, 0.5f) * (focus - focal));
+      const float height = static_cast<float>(src_h);
+      const float params[4] = {0.5f * circle / kSensor * height, focus,
+                               height * 0.012f, seed};
+      bgfx::setTexture(1, u.s_depth, depth);
+      lens_pass(2, "Depth of Field", prog, params);
+    }
+  }
+  if (want_motion_blur && bgfx::isValid(lens_fb_[0])) {
+    bgfx::ProgramHandle prog =
+        shaders_->GetProgram("vs_fullscreen", "fs_motion_blur");
+    if (bgfx::isValid(prog)) {
+      const float params[4] = {std::clamp(settings.motion_blur, 0.0f, 1.0f),
+                               0.06f, 0.0f, seed};
+      const float taa[4] = {-jitter_ndc.x, -jitter_ndc.y, 0.0f, 0.0f};
+      const float cam_pos[4] = {camera.position.x, camera.position.y,
+                                camera.position.z, camera.near_clip};
+      bgfx::setUniform(u.taa_params, taa);
+      bgfx::setUniform(u.camera_pos, cam_pos);
+      bgfx::setUniform(u.prev_view_proj, &prev_view_proj[0][0]);
+      bgfx::setTexture(1, u.s_velocity, velocity);
+      bgfx::setTexture(2, u.s_depth, depth);
+      lens_pass(3, "Motion Blur", prog, params);
+    }
+  }
+
   // 2. AMD FSR 1 Upscaling (EASU + RCAS)
   if (want_fsr && bgfx::isValid(fsr_easu_fb_) && bgfx::isValid(fsr_rcas_fb_)) {
     bgfx::ProgramHandle p_easu =
@@ -337,7 +461,7 @@ void BgfxPostProcess::Execute(
       const float out_scr[4] = {
           static_cast<float>(out_w), static_cast<float>(out_h),
           1.0f / static_cast<float>(out_w), 1.0f / static_cast<float>(out_h)};
-      const bgfx::ViewId ve = static_cast<bgfx::ViewId>(base_view + 2);
+      const bgfx::ViewId ve = static_cast<bgfx::ViewId>(base_view + 4);
       bgfx::setViewName(ve, "FSR1 EASU");
       bgfx::setViewFrameBuffer(ve, fsr_easu_fb_);
       bgfx::setViewRect(ve, 0, 0, static_cast<uint16_t>(out_w),
@@ -353,7 +477,7 @@ void BgfxPostProcess::Execute(
       bgfx::submit(ve, p_easu);
       ++draw_calls;
 
-      const bgfx::ViewId vr = static_cast<bgfx::ViewId>(base_view + 3);
+      const bgfx::ViewId vr = static_cast<bgfx::ViewId>(base_view + 5);
       bgfx::setViewName(vr, "FSR1 RCAS");
       bgfx::setViewFrameBuffer(vr, fsr_rcas_fb_);
       bgfx::setViewRect(vr, 0, 0, static_cast<uint16_t>(out_w),
@@ -375,7 +499,7 @@ void BgfxPostProcess::Execute(
   // 3. Auto exposure
   bgfx::TextureHandle exposure = resources_->WhiteTexture();
   if (settings.post_processing && settings.auto_exposure) {
-    exposure = MeterExposure(static_cast<bgfx::ViewId>(base_view + 4),
+    exposure = MeterExposure(static_cast<bgfx::ViewId>(base_view + 6),
                              current_hdr, settings);
     ++draw_calls;
   }
@@ -394,7 +518,7 @@ void BgfxPostProcess::Execute(
       for (uint32_t i = 0; i < kBloomLevels; ++i) {
         const uint32_t dw = std::max(1u, sw / 2);
         const uint32_t dh = std::max(1u, sh / 2);
-        const bgfx::ViewId v = static_cast<bgfx::ViewId>(base_view + 5 + i);
+        const bgfx::ViewId v = static_cast<bgfx::ViewId>(base_view + 7 + i);
         bgfx::setViewName(v, "Bloom Downsample");
         bgfx::setViewFrameBuffer(v, bloom_[i].down_fb);
         bgfx::setViewRect(v, 0, 0, static_cast<uint16_t>(dw),
@@ -443,7 +567,7 @@ void BgfxPostProcess::Execute(
         const uint32_t pw = lw[u_idx + 1];
         const uint32_t ph = lh[u_idx + 1];
         const bgfx::ViewId v = static_cast<bgfx::ViewId>(
-            base_view + 5 + kBloomLevels + (kBloomLevels - 2 - u_idx));
+            base_view + 7 + kBloomLevels + (kBloomLevels - 2 - u_idx));
         bgfx::setViewName(v, "Bloom Upsample");
         bgfx::setViewFrameBuffer(v, bloom_[u_idx].up_fb);
         bgfx::setViewRect(v, 0, 0, static_cast<uint16_t>(uw),
@@ -504,6 +628,26 @@ void BgfxPostProcess::Execute(
     bgfx::setTexture(0, u.s_color, current_hdr);
     bgfx::setTexture(1, u.s_bloom, bloom_tex);
     bgfx::setTexture(2, u.s_exposure, exposure);
+    const float lens[4] = {
+        pp ? std::clamp(settings.chromatic_aberration, 0.0f, 1.0f) : 0.0f,
+        pp ? std::clamp(settings.film_grain, 0.0f, 1.0f) : 0.0f,
+        pp && want_bloom ? std::max(settings.lens_flare, 0.0f) : 0.0f, seed};
+    const float lut[4] = {
+        pp && bgfx::isValid(lut_)
+            ? std::clamp(settings.color_lut_strength, 0.0f, 1.0f)
+            : 0.0f,
+        lut_size_, 0.0f, 0.0f};
+    const glm::vec4 neutral(1.0f, 1.0f, 1.0f, 0.0f);
+    bgfx::setUniform(u.lens_params1, lens);
+    bgfx::setUniform(u.lut_params, lut);
+    bgfx::setUniform(u.grade_shadows,
+                     pp ? &settings.color_shadows.x : &neutral.x);
+    bgfx::setUniform(u.grade_midtones,
+                     pp ? &settings.color_midtones.x : &neutral.x);
+    bgfx::setUniform(u.grade_highlights,
+                     pp ? &settings.color_highlights.x : &neutral.x);
+    bgfx::setTexture(3, u.s_lut,
+                     bgfx::isValid(lut_) ? lut_ : resources_->Dummy3dTexture());
     bgfx::setVertexBuffer(0, resources_->FullscreenVb());
     bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
     bgfx::submit(v, p_uber);

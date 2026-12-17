@@ -88,6 +88,13 @@ bool BgfxShaderLibrary::Init() {
   uniforms_.exposure_params1 = vec4_u("u_exposureParams1");
   uniforms_.s_exposure = samp_u("s_exposure");
   uniforms_.ssgi_params = vec4_u("u_ssgiParams");
+  uniforms_.lens_params0 = vec4_u("u_lensParams0");
+  uniforms_.lens_params1 = vec4_u("u_lensParams1");
+  uniforms_.lut_params = vec4_u("u_lutParams");
+  uniforms_.grade_shadows = vec4_u("u_gradeShadows");
+  uniforms_.grade_midtones = vec4_u("u_gradeMidtones");
+  uniforms_.grade_highlights = vec4_u("u_gradeHighlights");
+  uniforms_.s_lut = samp_u("s_lut");
   uniforms_.fog_limits = vec4_u("u_fogLimits");
   uniforms_.fog_camera = vec4_u("u_fogCamera");
   uniforms_.s_guide = samp_u("s_guide");
@@ -212,6 +219,13 @@ void BgfxShaderLibrary::Shutdown() {
   DestroyUniform(uniforms_.exposure_params1);
   DestroyUniform(uniforms_.s_exposure);
   DestroyUniform(uniforms_.ssgi_params);
+  DestroyUniform(uniforms_.lens_params0);
+  DestroyUniform(uniforms_.lens_params1);
+  DestroyUniform(uniforms_.lut_params);
+  DestroyUniform(uniforms_.grade_shadows);
+  DestroyUniform(uniforms_.grade_midtones);
+  DestroyUniform(uniforms_.grade_highlights);
+  DestroyUniform(uniforms_.s_lut);
   DestroyUniform(uniforms_.fog_limits);
   DestroyUniform(uniforms_.fog_camera);
   DestroyUniform(uniforms_.s_guide);

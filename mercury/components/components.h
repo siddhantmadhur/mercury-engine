@@ -1096,6 +1096,18 @@ struct PostProcessProfile {
   float vignette_intensity = 0.0f;
   float vignette_smoothness = 0.2f;
   glm::vec2 vignette_center = glm::vec2(0.5f);
+  glm::vec4 color_shadows = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_midtones = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_highlights = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  AssetRef color_lut;
+  float color_lut_strength = 1.0f;
+  float chromatic_aberration = 0.0f;
+  float film_grain = 0.0f;
+  float lens_flare = 0.0f;
+  float motion_blur = 0.0f;
+  bool depth_of_field = false;
+  float focus_distance = 10.0f;
+  float aperture = 5.6f;
   // Screen-space ambient occlusion, darkening only indirect light.
   float ambient_occlusion = 0.8f;
   float ao_radius = 0.5f;
@@ -1177,6 +1189,31 @@ struct PostProcessProfile {
         .Tooltip("0 turns the vignette off");
     r.Field("vignette_smoothness", vignette_smoothness);
     r.Field("vignette_center", vignette_center);
+    r.Field("color_shadows", color_shadows)
+        .Tooltip("Tint of dark tones (.rgb) and how much brighter (.a)");
+    r.Field("color_midtones", color_midtones)
+        .Tooltip("Tint of middle tones (.rgb) and how much brighter (.a)");
+    r.Field("color_highlights", color_highlights)
+        .Tooltip("Tint of bright tones (.rgb) and how much brighter (.a)");
+    r.Field("color_lut", color_lut, "LUT")
+        .Tooltip("Adobe .cube 3D look-up table applied to the final colors");
+    r.Field("color_lut_strength", color_lut_strength)
+        .Tooltip("How much of the look-up table to apply (0 to 1)");
+    r.Field("chromatic_aberration", chromatic_aberration)
+        .Tooltip("Color fringes toward the edges of the view (0 to 1)");
+    r.Field("film_grain", film_grain).Tooltip("Grain of film stock (0 to 1)");
+    r.Field("lens_flare", lens_flare)
+        .Tooltip("Ghosts and a halo of whatever blooms; needs bloom");
+    r.Field("motion_blur", motion_blur)
+        .Tooltip(
+            "(Native only) Share of the frame the shutter is open; 0 turns it "
+            "off. Needs TAA");
+    r.Field("depth_of_field", depth_of_field)
+        .Tooltip("(Native only) Blur what is out of focus, as a camera does");
+    r.Field("focus_distance", focus_distance)
+        .Tooltip("Meters from the camera to what is in focus");
+    r.Field("aperture", aperture)
+        .Tooltip("F-stop: 1.4 blurs a lot, 16 hardly");
     r.Field("ambient_occlusion", ambient_occlusion)
         .Tooltip(
             "Darkens indirect light in creases and contact areas; 0 turns it "
