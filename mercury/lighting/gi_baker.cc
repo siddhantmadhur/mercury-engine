@@ -47,7 +47,7 @@ constexpr float kLightScale = 100000.0f / 38400.0f;
 constexpr float kRadianceScale = kLightScale / kPi;
 
 constexpr char kGIMagic[4] = {'M', 'G', 'I', '1'};
-constexpr uint32_t kGIVersion = 15;
+constexpr uint32_t kGIVersion = 16;
 
 constexpr int kMaxLevels = 6;
 constexpr uint32_t kBrickBits = 19;
@@ -674,7 +674,7 @@ class Baker {
   void Spread(std::vector<uint8_t>& known, int passes);
   void Smooth(std::vector<ProbeLight>& light) const;
   void FillHanging(std::vector<ProbeLight>& light) const;
-  void FitSurfaces(const std::vector<glm::vec3>& dirs);
+  void FitSurfaces();
   void PlaceReflections(GIVolumeData& out);
 
   size_t CellIndex(const glm::ivec3& c) const {
@@ -1391,7 +1391,7 @@ void Baker::FillHanging(std::vector<ProbeLight>& light) const {
 // Blending probes knows nothing of the walls between them; this is where it
 // learns. The two sides of a wall face opposite ways, so they do not fight over
 // a probe.
-void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
+void Baker::FitSurfaces() {
   struct Spot {
     glm::vec3 position;  // where the shaders look the light up
     glm::vec3 normal;
@@ -1399,6 +1399,7 @@ void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
     glm::vec3 from;  // where the light is gathered
     glm::vec4 light{0.0f};
     float weight = 1.0f;
+    int level = 0;  // of the brick it lies in
     bool tilted = false;
     bool use = false;
   };
@@ -1440,6 +1441,7 @@ void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
             (t * std::cos(turn) + glm::cross(up, t) * std::sin(turn)) * tilt);
         spot.up = up;
         spot.tilted = tilt > 0.0f;
+        spot.level = level;
         spot.from = at + up * (eps_ * 8.0f);
         spot.position = at + spot.normal * (vol_.spacing * 0.25f);
         spots.push_back(spot);
@@ -1447,6 +1449,12 @@ void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
     }
   }
 
+  // Small scenes can afford more rays. Every spot turns them its own way: what
+  // its few rays miss, those of its neighbors find.
+  const double afford =
+      0.75 * cfg_.ray_budget / double(std::max<size_t>(spots.size(), 1));
+  const std::vector<glm::vec3> dirs = FibonacciSphere(static_cast<uint32_t>(
+      std::clamp(afford, double(cfg_.fit_rays), cfg_.fit_rays * 6.0)));
   const uint32_t rays = static_cast<uint32_t>(dirs.size());
   Parallel(spots.size(), [&](size_t i) {
     Spot& spot = spots[i];
@@ -1458,9 +1466,15 @@ void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
     spot.from += spot.up * (roof.Hit() ? roof.t * 0.5f : off);
     glm::vec4 sum(0.0f);
     int back = 0;
+    Random own(static_cast<uint32_t>(i) * 2654435761u + 1u);
+    const float q1 = own.Unit(), q2 = own.Unit() * 2.0f * kPi,
+                q3 = own.Unit() * 2.0f * kPi;
+    const glm::mat3 spin = glm::mat3_cast(
+        glm::quat(std::sqrt(q1) * std::cos(q3), std::sqrt(1.0f - q1) * std::sin(q2),
+                  std::sqrt(1.0f - q1) * std::cos(q2), std::sqrt(q1) * std::sin(q3)));
     for (uint32_t r = 0; r < rays; ++r) {
       // Points of a sphere resting on the surface are cosine-weighted.
-      const glm::vec3 toward = spot.normal + dirs[r] * 0.999f;
+      const glm::vec3 toward = spot.normal + spin * dirs[r] * 0.999f;
       const glm::vec3 d = glm::normalize(toward);
       const RayHit h = Cast(spot.from, d, eps_, ray_max_);
       if (h.Hit() && ShowsBack(h, d)) {
@@ -1474,15 +1488,80 @@ void Baker::FitSurfaces(const std::vector<glm::vec3>& dirs) {
     // Seeing the backs of walls means that nobody sees this side.
     spot.use = back * 32 < static_cast<int>(rays);
     spot.light = sum / float(std::max(1, static_cast<int>(rays) - back));
-    // Eyes judge by ratios: what goes unseen in daylight glows in a dark
-    // corner. So where a bright and a dim surface share a probe, the dim one
-    // wins.
-    const float luma = Luminance(glm::vec3(spot.light));
-    const float ratio = 0.15f / (luma + 0.015f);
-    spot.weight = std::clamp(ratio * ratio, 0.002f, 8.0f);
   });
   const size_t tried = spots.size();
   std::erase_if(spots, [](const Spot& spot) { return !spot.use; });
+
+  // What is left of the noise goes by averaging spots next to each other that
+  // face the same way and see each other. Probes are too coarse for anything
+  // that this blurs.
+  {
+    constexpr float kReach = 1.5f;  // in probe spacings
+    const auto cell_of = [&](const Spot& spot, const glm::ivec3& step) {
+      const float size = vol_.spacing * kReach * float(1 << spot.level);
+      const glm::ivec3 c =
+          glm::ivec3(glm::floor((spot.from - vol_.origin) / size)) + step;
+      uint64_t h = uint64_t(uint32_t(c.x)) * 73856093u;
+      h ^= uint64_t(uint32_t(c.y)) * 19349663u;
+      h ^= uint64_t(uint32_t(c.z)) * 83492791u;
+      return (h ^ (uint64_t(spot.level) << 40)) % (spots.size() + 1);
+    };
+    std::vector<uint32_t> first(spots.size() + 2), order(spots.size());
+    for (const Spot& spot : spots) ++first[cell_of(spot, {}) + 1];
+    for (size_t i = 1; i < first.size(); ++i) first[i] += first[i - 1];
+    std::vector<uint32_t> next = first;
+    for (size_t i = 0; i < spots.size(); ++i) {
+      order[next[cell_of(spots[i], {})]++] = static_cast<uint32_t>(i);
+    }
+    std::vector<glm::vec4> smooth(spots.size());
+    Parallel(spots.size(), [&](size_t i) {
+      const Spot& spot = spots[i];
+      const float reach = vol_.spacing * kReach * float(1 << spot.level);
+      glm::vec4 sum = spot.light;
+      float total = 1.0f;
+      // Different cells may share a bucket; visit each bucket once.
+      std::array<size_t, 27> seen;
+      size_t seen_count = 0;
+      for (int n = 0; n < 27; ++n) {
+        const size_t bucket =
+            cell_of(spot, glm::ivec3(n % 3, n / 3 % 3, n / 9) - 1);
+        if (std::find(seen.begin(), seen.begin() + seen_count, bucket) !=
+            seen.begin() + seen_count) {
+          continue;
+        }
+        seen[seen_count++] = bucket;
+        for (uint32_t k = first[bucket]; k < first[bucket + 1]; ++k) {
+          const Spot& other = spots[order[k]];
+          if (order[k] == i || other.level != spot.level) continue;
+          const glm::vec3 off = other.from - spot.from;
+          const float dist = glm::length(off);
+          const float same = glm::dot(other.normal, spot.normal);
+          if (dist >= reach || same < 0.9f ||
+              std::abs(glm::dot(off, spot.up)) > 0.3f * reach) {
+            continue;
+          }
+          if (dist > eps_ * 4.0f &&
+              Cast(spot.from, off / dist, eps_, dist - eps_).Hit()) {
+            continue;
+          }
+          const float near = 1.0f - dist * dist / (reach * reach);
+          const float w = near * near * (same - 0.9f) * 10.0f;
+          sum += other.light * w;
+          total += w;
+        }
+      }
+      smooth[i] = sum / total;
+    });
+    for (size_t i = 0; i < spots.size(); ++i) {
+      Spot& spot = spots[i];
+      spot.light = smooth[i];
+      // Eyes judge by ratios: what goes unseen in daylight glows in a dark
+      // corner. So where a bright and a dim surface share a probe, the dim one
+      // wins.
+      const float ratio = 0.15f / (Luminance(glm::vec3(spot.light)) + 0.015f);
+      spot.weight = std::clamp(ratio * ratio, 0.002f, 8.0f);
+    }
+  }
   PDebug::info("GI Baker: fitting to {} of {} points", spots.size(), tried);
   // Calls fn(probe, face, weight) for all that the shaders blend for a spot.
   const auto visit = [&](const Spot& spot, auto&& fn) {
@@ -1803,7 +1882,7 @@ bool Baker::Run(GIVolumeData& out, std::string* error) {
     FillHanging(light_);
   }
   const double gathered = seconds();
-  FitSurfaces(FibonacciSphere(cfg_.fit_rays));
+  FitSurfaces();
   const double fitted = seconds();
   if (Cancelled()) {
     if (error) *error = "cancelled";
