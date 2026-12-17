@@ -1231,14 +1231,14 @@ struct PostProcessProfile {
         .Tooltip("Ghosts and a halo of whatever blooms; needs bloom");
     r.Field("motion_blur", motion_blur)
         .Tooltip(
-            "(Native only) Share of the frame the shutter is open; 0 turns it "
+            "(Deferred only) Share of the frame the shutter is open; 0 turns "
+            "it "
             "off. Needs TAA");
     r.Field("depth_of_field", depth_of_field)
-        .Tooltip("(Native only) Blur what is out of focus, as a camera does");
+        .Tooltip("(Deferred only) Blur what is out of focus, as a camera does");
     r.Field("focus_distance", focus_distance)
         .Tooltip("Meters from the camera to what is in focus");
-    r.Field("aperture", aperture)
-        .Tooltip("F-stop: 1.4 blurs a lot, 16 hardly");
+    r.Field("aperture", aperture).Tooltip("F-stop: 1.4 blurs a lot, 16 hardly");
     r.Field("ambient_occlusion", ambient_occlusion)
         .Tooltip(
             "Darkens indirect light in creases and contact areas; 0 turns it "
@@ -1261,7 +1261,8 @@ struct PostProcessProfile {
         .Tooltip("(Native only) Strength of SSCT directional micro-shadows");
     r.Field("screen_space_gi", screen_space_gi)
         .Tooltip(
-            "(Deferred renderer) Light bounces between things on screen, on top "
+            "(Deferred renderer) Light bounces between things on screen, on "
+            "top "
             "of the baked light");
     r.Field("screen_space_gi_intensity", screen_space_gi_intensity)
         .Tooltip("Strength of the light bouncing between things on screen");

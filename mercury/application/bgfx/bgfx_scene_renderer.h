@@ -378,9 +378,9 @@ class BgfxSceneRenderer {
   bool wait_for_gi_ = false;
   // Copy of the still geometry for baking again in other light.
   std::shared_ptr<GIBakeScene> gi_scene_;
-  SceneLighting gi_lights_;       // what the baked light was made with
+  SceneLighting gi_lights_;          // what the baked light was made with
   SceneLighting reflection_lights_;  // what reflections were captured in
-  SceneLighting gi_seen_lights_;  // the latest change
+  SceneLighting gi_seen_lights_;     // the latest change
   std::string gi_sky_path_;
   bool gi_change_seen_ = false;
   std::chrono::steady_clock::time_point gi_change_time_;

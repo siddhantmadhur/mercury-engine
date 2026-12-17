@@ -734,23 +734,21 @@ TEST(RendererSmokeTest, BakedLightFollowsTheLamps) {
   ASSERT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
     if (!read()) return false;
     std::error_code ec;
-    if (baked_at == 0 &&
-        !std::filesystem::is_empty(cache.path() / "gi", ec) && !ec) {
+    if (baked_at == 0 && !std::filesystem::is_empty(cache.path() / "gi", ec) &&
+        !ec) {
       baked_at = frame_id;
     }
     return baked_at > 0 && frame_id > baked_at + 30;
   }));
   EXPECT_LT(middle.g, 4.0f);
   scene->SetLamp(glm::vec3(30.0f));
-  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
-    return read() && middle.g > 12.0f;
-  })) << "the bounce never came: "
-      << middle.g;
+  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60),
+                        [&] { return read() && middle.g > 12.0f; }))
+      << "the bounce never came: " << middle.g;
   scene->SetLamp(glm::vec3(0.0f));
-  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
-    return read() && middle.g < 4.0f;
-  })) << "the bounce stayed: "
-      << middle.g;
+  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60),
+                        [&] { return read() && middle.g < 4.0f; }))
+      << "the bounce stayed: " << middle.g;
 }
 
 void ExpectValidPng(const std::filesystem::path& file) {

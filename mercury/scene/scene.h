@@ -327,7 +327,7 @@ struct RenderSettings {
   float chromatic_aberration = 0.0f;
   float film_grain = 0.0f;
   float lens_flare = 0.0f;
-  // Desktop only.
+  // Deferred pipeline only.
   float motion_blur = 0.0f;
   bool depth_of_field = false;
   float focus_distance = 10.0f;

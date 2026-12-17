@@ -110,8 +110,8 @@ struct MeshGeometry {
 struct SurfaceLayers {
   float clear_coat = 0.0f;  // varnish, car paint: strength 0 to 1
   float clear_coat_roughness = 0.1f;
-  float anisotropy = 0.0f;           // brushed metal, hair: 0 to 1
-  float anisotropy_rotation = 0.0f;  // degrees from the texture's u axis
+  float anisotropy = 0.0f;            // brushed metal, hair: 0 to 1
+  float anisotropy_rotation = 0.0f;   // degrees from the texture's u axis
   glm::vec3 sheen = glm::vec3(0.0f);  // linear; the fuzz of velvet and felt
   float translucency = 0.0f;  // leaves, paper: light passing through, 0 to 1
 };

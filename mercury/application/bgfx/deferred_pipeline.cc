@@ -90,8 +90,8 @@ void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
   h = std::max(1u, h);
   if (bgfx::isValid(gbuffer_fb_) && width_ == w && height_ == h &&
       has_ao_ == need_ao && has_contact_ == need_contact &&
-      has_ssr_ == need_ssr && has_ssgi_ == need_ssgi && has_volumetric_ == need_volumetric &&
-      has_hiz_ == need_hiz) {
+      has_ssr_ == need_ssr && has_ssgi_ == need_ssgi &&
+      has_volumetric_ == need_volumetric && has_hiz_ == need_hiz) {
     return;
   }
   DestroyDeferredTargets();
@@ -138,8 +138,8 @@ void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
     contact_fb_ = bgfx::createFrameBuffer(1, &contact_tex_, false);
   }
   const auto half_buffer = [&] {
-    return bgfx::createTexture2D(hw, hh, false, 1,
-                                 bgfx::TextureFormat::RGBA16F, cs_clamp);
+    return bgfx::createTexture2D(hw, hh, false, 1, bgfx::TextureFormat::RGBA16F,
+                                 cs_clamp);
   };
   if (need_ssgi) {
     guide_ = half_buffer();
@@ -158,8 +158,8 @@ void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
   }
   if (need_volumetric && has_compute) {
     for (bgfx::TextureHandle& tex : froxel_inject_) {
-      tex = bgfx::createTexture3D(
-        160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp);
+      tex = bgfx::createTexture3D(160, 90, 64, false,
+                                  bgfx::TextureFormat::RGBA16F, cs_clamp);
     }
     has_froxel_history_ = false;
     froxel_accum_ = bgfx::createTexture3D(
@@ -238,7 +238,9 @@ void DeferredPipeline::DispatchSsgi(const PipelineFrameInput& input,
   bgfx::ProgramHandle p_trace = input.shaders.GetComputeProgram("cs_ssgi");
   bgfx::ProgramHandle p_blur = input.shaders.GetComputeProgram("cs_ssgi_blur");
   bgfx::ProgramHandle p_guide = input.shaders.GetComputeProgram("cs_guide");
-  if (!bgfx::isValid(p_trace) || !bgfx::isValid(p_guide) || !bgfx::isValid(p_blur)) return;
+  if (!bgfx::isValid(p_trace) || !bgfx::isValid(p_guide) ||
+      !bgfx::isValid(p_blur))
+    return;
   const ShaderUniforms& u = input.shaders.Uniforms();
   const uint32_t gx = (std::max(1u, input.width / 2) + 7) / 8;
   const uint32_t gy = (std::max(1u, input.height / 2) + 7) / 8;
@@ -257,11 +259,11 @@ void DeferredPipeline::DispatchSsgi(const PipelineFrameInput& input,
   bgfx::setImage(2, guide_, 0, bgfx::Access::Write,
                  bgfx::TextureFormat::RGBA16F);
   bgfx::dispatch(trace, p_guide, gx, gy, 1);
-  const float params[4] = {
-      high ? 3.0f : 2.0f, high ? 10.0f : 7.0f,
-      std::max(input.settings.ssao_radius * 4.0f, 0.2f),
-      input.enable_taa_velocity ? static_cast<float>(input.frame_index % 64)
-                                : 0.0f};
+  const float params[4] = {high ? 3.0f : 2.0f, high ? 10.0f : 7.0f,
+                           std::max(input.settings.ssao_radius * 4.0f, 0.2f),
+                           input.enable_taa_velocity
+                               ? static_cast<float>(input.frame_index % 64)
+                               : 0.0f};
   bgfx::setUniform(u.gtao_params, params);
   bgfx::setTexture(0, u.s_guide, guide_);
   bgfx::setTexture(2, u.s_color, prev_hdr_color_);
@@ -349,8 +351,8 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       std::min(input.camera.far_clip, 250.0f));
 
   // 1. Reverse-Z Early Z-Prepass (+ Motion Vectors)
-  pipeline_helpers::RenderPrepass(base + kPrepass, input, lists, shared_, base_proj,
-                                  out.draw_calls);
+  pipeline_helpers::RenderPrepass(base + kPrepass, input, lists, shared_,
+                                  base_proj, out.draw_calls);
 
   // 2. Hi-Z Depth Pyramid + GPU Occlusion/Frustum Culling -> IndirectBuffer
   struct IndirectStaticEntry {
@@ -634,9 +636,10 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   if (ssgi_ready) {
     DispatchSsgi(input, base_proj);
   } else if (need_ao) {
-    pipeline_helpers::DispatchGtao(static_cast<bgfx::ViewId>(base + kOcclusion),
-                                   static_cast<bgfx::ViewId>(base + kOcclusionBlur), input,
-                                   shared_, base_proj, gb1_);
+    pipeline_helpers::DispatchGtao(
+        static_cast<bgfx::ViewId>(base + kOcclusion),
+        static_cast<bgfx::ViewId>(base + kOcclusionBlur), input, shared_,
+        base_proj, gb1_);
   }
 
   if (need_contact && bgfx::isValid(contact_fb_)) {
@@ -813,17 +816,16 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
     bgfx::setTexture(2, u.s_gbuffer2, gb2_);
     bgfx::setTexture(3, u.s_depth, shared_.depth);
     bgfx::setTexture(12, u.s_gbuffer3, gb3_);
-    bgfx::setTexture(4, u.s_gtao,
-                     ssgi_ready ? ssgi_history_[latest_]
-                                : or_white(shared_.gtao));
+    bgfx::setTexture(
+        4, u.s_gtao,
+        ssgi_ready ? ssgi_history_[latest_] : or_white(shared_.gtao));
     bgfx::setTexture(5, u.s_tex_gi_grid, input.resources.GiTexture());
     bgfx::setTexture(6, u.s_tex_reflections,
                      input.resources.ReflectionTexture());
     bgfx::setTexture(7, u.s_tex_ibl_irradiance, or_black_cube(ibl.irradiance));
     bgfx::setTexture(8, u.s_tex_ibl_prefilter, or_black_cube(ibl.prefilter));
     bgfx::setTexture(9, u.s_tex_brdf_lut, input.resources.BrdfLutTexture());
-    bgfx::setTexture(10, u.s_ssr,
-                     reflections);
+    bgfx::setTexture(10, u.s_ssr, reflections);
     bgfx::setTexture(11, u.s_volumetric_fog,
                      need_volumetric && bgfx::isValid(froxel_accum_)
                          ? froxel_accum_
@@ -878,19 +880,20 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
 
   // 7. Skybox + Refraction Copy (+ SSR Prev HDR Copy) + Forward Transparents +
   // Outlines
-  const bgfx::ViewId copy_view = static_cast<bgfx::ViewId>(base + kRefractionCopy);
+  const bgfx::ViewId copy_view =
+      static_cast<bgfx::ViewId>(base + kRefractionCopy);
   pipeline_helpers::RenderSkyboxAndTransparents(
       static_cast<bgfx::ViewId>(base + kSkybox), copy_view,
       static_cast<bgfx::ViewId>(base + kTransparents),
-      static_cast<bgfx::ViewId>(base + kOutlines), input, lists, shared_, base_proj,
-      out.draw_calls,
+      static_cast<bgfx::ViewId>(base + kOutlines), input, lists, shared_,
+      base_proj, out.draw_calls,
       need_volumetric ? froxel_accum_
                       : bgfx::TextureHandle(BGFX_INVALID_HANDLE));
 
   if ((need_ssr || need_ssgi) && bgfx::isValid(prev_hdr_color_)) {
-    pipeline_helpers::CopyWithMips(static_cast<bgfx::ViewId>(base + kHistoryCopy),
-                                   "Color History", input, prev_hdr_fb_,
-                                   shared_.hdr_color);
+    pipeline_helpers::CopyWithMips(
+        static_cast<bgfx::ViewId>(base + kHistoryCopy), "Color History", input,
+        prev_hdr_fb_, shared_.hdr_color);
     has_prev_hdr_ = true;
     has_history_ = ssgi_ready || ssr_ready;
     latest_ = 1 - latest_;

@@ -102,9 +102,9 @@ void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
       has_bloom_ == need_bloom && has_fxaa_ == need_fxaa &&
       has_lens_ == need_lens &&
       ((!need_taa && !need_fsr && !need_bloom && !need_fxaa && !need_lens) ||
-       bgfx::isValid(lens_fb_[0]) ||
-       bgfx::isValid(sdr_temp_fb_) || bgfx::isValid(taa_fb_) ||
-       bgfx::isValid(fsr_rcas_fb_) || bgfx::isValid(bloom_[0].down_fb))) {
+       bgfx::isValid(lens_fb_[0]) || bgfx::isValid(sdr_temp_fb_) ||
+       bgfx::isValid(taa_fb_) || bgfx::isValid(fsr_rcas_fb_) ||
+       bgfx::isValid(bloom_[0].down_fb))) {
     return;
   }
   DestroyTargets();
@@ -329,7 +329,9 @@ void BgfxPostProcess::Execute(
   const bool want_bloom =
       !fast && settings.post_processing && settings.bloom_intensity > 0.001f;
 
+  // Forward+ is for speed, so it goes without these.
   const bool desktop = !fast && is_main_view && settings.post_processing &&
+                       settings.pipeline == RenderPipelineType::kDeferred &&
                        !shaders_->IsWebGlBackend();
   const bool want_dof = desktop && settings.depth_of_field;
   const bool want_motion_blur =
@@ -392,10 +394,9 @@ void BgfxPostProcess::Execute(
   }
 
   // Lens: depth of field, then motion blur (at scene render resolution)
-  const float src_scr[4] = {static_cast<float>(src_w),
-                            static_cast<float>(src_h),
-                            1.0f / static_cast<float>(src_w),
-                            1.0f / static_cast<float>(src_h)};
+  const float src_scr[4] = {
+      static_cast<float>(src_w), static_cast<float>(src_h),
+      1.0f / static_cast<float>(src_w), 1.0f / static_cast<float>(src_h)};
   const float seed = static_cast<float>(frame_ % 64);
   size_t lens_next = 0;
   const auto lens_pass = [&](uint16_t view, const char* name,
@@ -427,8 +428,8 @@ void BgfxPostProcess::Execute(
       const float focal = 0.5f * kSensor * std::abs(camera.projection[1][1]);
       const float focus =
           std::max(settings.focus_distance, focal * 2.0f + 0.05f);
-      const float circle = focal * focal /
-                           (std::max(settings.aperture, 0.5f) * (focus - focal));
+      const float circle =
+          focal * focal / (std::max(settings.aperture, 0.5f) * (focus - focal));
       const float height = static_cast<float>(src_h);
       const float params[4] = {0.5f * circle / kSensor * height, focus,
                                height * 0.012f, seed};

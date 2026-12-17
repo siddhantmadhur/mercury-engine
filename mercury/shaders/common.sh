@@ -19,6 +19,10 @@
 #define BgfxSamplerCube samplerCube
 #define BgfxSampler2DShadow sampler2DShadow
 #define atan2(_y, _x) atan(_y, _x)
+#if BGFX_SHADER_TYPE_COMPUTE
+// shaderc's desktop GLSL has this for the other stages only.
+#define shadow2D(_sampler, _coord) textureLod(_sampler, _coord, 0.0)
+#endif
 #endif
 
 #define PI 3.14159265359

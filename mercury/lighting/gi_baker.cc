@@ -1469,9 +1469,9 @@ void Baker::FitSurfaces() {
     Random own(static_cast<uint32_t>(i) * 2654435761u + 1u);
     const float q1 = own.Unit(), q2 = own.Unit() * 2.0f * kPi,
                 q3 = own.Unit() * 2.0f * kPi;
-    const glm::mat3 spin = glm::mat3_cast(
-        glm::quat(std::sqrt(q1) * std::cos(q3), std::sqrt(1.0f - q1) * std::sin(q2),
-                  std::sqrt(1.0f - q1) * std::cos(q2), std::sqrt(q1) * std::sin(q3)));
+    const glm::mat3 spin = glm::mat3_cast(glm::quat(
+        std::sqrt(q1) * std::cos(q3), std::sqrt(1.0f - q1) * std::sin(q2),
+        std::sqrt(1.0f - q1) * std::cos(q2), std::sqrt(q1) * std::sin(q3)));
     for (uint32_t r = 0; r < rays; ++r) {
       // Points of a sphere resting on the surface are cosine-weighted.
       const glm::vec3 toward = spot.normal + spin * dirs[r] * 0.999f;
