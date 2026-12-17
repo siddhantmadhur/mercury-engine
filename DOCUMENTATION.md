@@ -75,7 +75,7 @@ The player also has options the `mercury` CLI and other automation use; every on
 - `--dump-engine-schema [file|-]` writes the engine's own component types as JSON and exits. `-` or no value means stdout. Unlike `--dump-schema` it needs no project.
 - `--validate [--json]` reports the project's problems as text (or JSON) and exits 1 when there are errors, 0 otherwise.
 - `--inspect-asset res://assets/x.masset` prints one asset of the project as JSON and exits 1 if the asset does not exist.
-- `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver; without one the game runs, warns and draws nothing.
+- `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver on Linux; without one the game runs, warns and draws nothing.
 - `--frames N` steps exactly N frames and exits 0. With `--headless` this plays a game with no display: `mercury_player examples/roll_a_ball/roll_a_ball.mproj --headless --frames 30`. CTest covers it as `mercury_player_headless_frames`.
 - `--metal-hud` sets `MTL_HUD_ENABLED=1` before renderer initialization on macOS so `mercury_player` and game executables show Metal's FPS, GPU, and memory HUD (no-op on other platforms).
 
@@ -453,9 +453,8 @@ cmake --preset debug -DMercury_DIR="$MERCURY_SDK/cmake"
 cmake --build --preset debug
 ```
 
-A Vulkan SDK is required at configure time; the packaged app carries the
-MoltenVK runtime, not the headers. `examples/cpp_hello` is a complete C++
-project: its `src/hello_system.cc` uses the EventBus, `hello_app_hook.cc` reads
+No graphics SDK is needed to build a game. `examples/cpp_hello` is a complete C++
+project: its `Source/hello_system.cc` uses the EventBus, `hello_app_hook.cc` reads
 `--greeting`, and `hello_render.cc` toggles bloom with **F2**.
 
 ## UI Toolkit
@@ -529,7 +528,7 @@ mercury editor package --project examples/pong/pong.mproj
 open examples/pong/Builds/Pong-macos/Pong.app
 ```
 
-It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compression and CRC rules as Build Game) and puts them in `Contents/Resources`. The player, the Vulkan loader (`libvulkan`) and MoltenVK are copied into the bundle, their install names are rewritten to `@rpath`, and a relative `vulkan/icd.d/MoltenVK_icd.json` tells the loader to use the bundled driver, so nothing points at the checkout or Homebrew. The bundle is ad-hoc signed by default; pass `--identity "Developer ID Application: ..."` for a distributable, hardened-runtime signature and `--zip` to also produce a zip for `ditto`/notarization.
+It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compression and CRC rules as Build Game) and puts them in `Contents/Resources`. The player and the libraries it links outside the system (such as Embree) are copied into the bundle and their install names are rewritten to `@rpath`, so nothing points at the checkout or Homebrew. The bundle is ad-hoc signed by default; pass `--identity "Developer ID Application: ..."` for a distributable, hardened-runtime signature and `--zip` to also produce a zip for `ditto`/notarization.
 
 `--target editor` packages the editor instead, as a complete development and packaging install:
 
@@ -537,7 +536,7 @@ It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compre
 mercury editor package --target editor --name "Mercury Editor" --zip
 ```
 
-Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loose UI theme/fonts and compiled materials in `Contents/Resources/ui` and `Contents/Resources/materials`, the Vulkan loader and MoltenVK, and the engine's static libraries in `Contents/Resources/engine/lib`. Play therefore runs the bundled player, and Build Game packages a game without a compiler or the engine checkout: it reuses the bundled Release player and engine resources, then copies the player's runtime libraries (`Contents/Resources/engine/player-libs.txt`) and a `vulkan/icd.d` manifest next to the game so the output folder is self-contained. Pass `--no-engine-libs` to leave the static libraries out of an editor bundle.
+Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loose UI theme/fonts and compiled materials in `Contents/Resources/ui` and `Contents/Resources/materials`, the libraries they link, and the engine's static libraries in `Contents/Resources/engine/lib`. Play therefore runs the bundled player, and Build Game packages a game without a compiler or the engine checkout: it reuses the bundled Release player and engine resources, then copies the player's runtime libraries (`Contents/Resources/engine/player-libs.txt`) next to the game so the output folder is self-contained. Pass `--no-engine-libs` to leave the static libraries out of an editor bundle.
 
 ## Importing a Unity project
 

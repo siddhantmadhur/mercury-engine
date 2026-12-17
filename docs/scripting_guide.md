@@ -13,7 +13,7 @@ the editor.
 |---|---|
 | @ref Mercury::Application | Platform window (GLFW), input polling, frame loop, and fixed-step ticking. |
 | @ref Mercury::BgfxApplication | Renderer implementation on bgfx (`Mercury::DefaultApplication` alias). |
-| @ref Mercury::GameScene | Interface between game state and renderer (no direct Vulkan or GLFW calls). |
+| @ref Mercury::GameScene | Interface between game state and renderer (no direct graphics API or GLFW calls). |
 | @ref Mercury::MapScene | Loads a `.mmap`, owns physics, UI, and audio, and ticks registered behaviours and systems. |
 | @ref Mercury::Project &amp; @ref Mercury::AssetDatabase | `.mproj` settings, `res://` resolution, and `.masset` caching. |
 | @ref Mercury::Behaviour / @ref Mercury::System | Per-node component scripts (`MERCURY_SCRIPT`) and per-scene subsystems (`MERCURY_SYSTEM`). |

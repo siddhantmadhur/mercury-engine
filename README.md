@@ -65,12 +65,12 @@ myself it is difficult to and thus I'm only aiming for desktop platforms with a 
 of graphics backends.
 
 The order of the platform is the order of importance for compatibility.
-For example, Windows has the most support and hence is the first on the list.
+For example, Windows matters most and hence is the first on the list, though it does not work yet.
 If a platform is not on the list then that means supporting is not a goal of this project.
 
 | Platform      | Renderer | Support |
 |---------------|----------|---------|
-| Windows 10/11 | Vulkan   | Yes     |
+| Windows 10/11 | Vulkan   | Not yet |
 | Linux (Fedora) | Vulkan   | Yes     |
 | MacOS         | Metal    | Yes     |
 | SteamOS       | Vulkan   | No [^1] |
@@ -167,7 +167,7 @@ mercury editor package --project examples/pong/pong.mproj
 open examples/pong/Builds/Pong-macos/Pong.app
 ```
 
-The bundle carries the player, MoltenVK, the Vulkan loader and the project's `.mpack`
+The bundle carries the player, the libraries it links and the project's `.mpack`
 archives; it does not read anything from this checkout. See
 [Shipping a game](DOCUMENTATION.md#shipping-a-game).
 
@@ -200,7 +200,8 @@ Debug builds enable `VK_LAYER_KHRONOS_validation` when it is installed.
 
 ### Windows
 
-Windows is not currently supported. The setup scripts print `OS not supported` and exit.
+Windows is not currently supported. The setup scripts print `OS not supported` and exit, and the
+engine has not been built there. Its renderer will use Vulkan, as on Linux.
 
 ## Issues
 
