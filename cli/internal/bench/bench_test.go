@@ -19,8 +19,8 @@ func TestParseMacOSSampleAndSVG(t *testing.T) {
 Call graph:
     100 Thread_1001 DispatchQueue_1: com.apple.main-thread
       100 main  (in app) + 16 [0x1000]
-        80 Mercury::FilamentApplication::Render()  (in app) + 40 [0x1020]
-          50 filament::RenderPass::generateCommands()  (in app) + 12 [0x1040]
+        80 Mercury::BgfxApplication::Render()  (in app) + 40 [0x1020]
+          50 bgfx::Context::submit()  (in app) + 12 [0x1040]
           30 __psynch_cvwait  (in libsystem_kernel.dylib) + 8 [0x7ff0]
         20 VmaBlockMetadata_TLSF::CreateAllocationRequest()  (in app) + 4 [0x1060]
 Total number in stack (recursive counted multiple, when >=5):

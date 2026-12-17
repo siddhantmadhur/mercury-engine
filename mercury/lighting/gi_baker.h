@@ -15,9 +15,9 @@ namespace Mercury {
 class GameScene;
 
 // Baked 3D indirect-bounce irradiance + sky-visibility probe grid.
-// Stored in physical Filament irradiance units (lux) in a single RGBA16F 3D
+// Stored in physical irradiance units (lux) in a single RGBA16F 3D
 // texture (rgb = multi-bounce irradiance, a = raytraced sky visibility [0..1])
-// so lit_*.mat pays only one 3D texture lookup per pixel on Metal, Vulkan,
+// so lit shaders pay only one 3D texture lookup per pixel on Metal, Vulkan,
 // and WebGL2.
 struct GIGridData {
   uint32_t nx = 0;

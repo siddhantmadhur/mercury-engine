@@ -26,7 +26,7 @@ std::string TakeJsonString(char* ptr) {
   return out;
 }
 
-TEST(EditorFfiTest, OpensExampleProjectAndRendersFilamentFrame) {
+TEST(EditorFfiTest, OpensExampleProjectAndRendersAFrame) {
   const auto mproj = std::filesystem::path(MERCURY_SOURCE_DIR) / "examples" /
                      "roll_a_ball" / "roll_a_ball.mproj";
   ASSERT_TRUE(std::filesystem::exists(mproj));
@@ -65,8 +65,8 @@ TEST(EditorFfiTest, OpensExampleProjectAndRendersFilamentFrame) {
       nlohmann::json::parse(TakeJsonString(me_get_hierarchy_json(ctx)));
   EXPECT_EQ(after_undo.size(), before_count);
 
-  // Render headless Filament frames until an offscreen frame arrives (use a
-  // wall-clock deadline like filament_smoke_test so software llvmpipe under CI
+  // Render headless frames until an offscreen frame arrives (use a
+  // wall-clock deadline like renderer_smoke_test so software llvmpipe under CI
   // load has time to JIT-compile shaders and complete readback). On macOS the
   // editor uses zero-copy CVPixelBuffer surfaces instead of CPU readback.
   me_viewport_set_size(ctx, 160, 100);
@@ -140,7 +140,7 @@ TEST(EditorFfiTest, OpensExampleProjectAndRendersFilamentFrame) {
   EXPECT_LT(poll_us / 1000.0, 50.0)
       << "Average me_poll_tick_state took " << (poll_us / 1000.0) << " us";
 
-  // Verify idle settle stops redundant Filament renders on a static scene
+  // Verify idle settle stops redundant renders on a static scene
   // once any in-flight async readback completes.
   const auto settle_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(30);

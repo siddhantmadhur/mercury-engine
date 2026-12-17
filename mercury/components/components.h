@@ -190,7 +190,7 @@ struct CameraComponent {
   float far_clip = 1000.0f;
   glm::vec4 background = glm::vec4(0.1f, 0.1f, 0.1f, 1.0f);
   AssetRef skybox;
-  // Filament's IndirectLight intensity for the skybox, in lux. A bright
+  // Illuminance of the skybox's image-based light, in lux. A bright
   // studio HDR needs far less than a daylight sky.
   float skybox_intensity = 30000.0f;
   bool current = true;
@@ -328,11 +328,9 @@ struct PointLight {
  * The rectangle lies in the node's XY plane, `size` across, and shines along
  * the node's -Z. `color` * `intensity` is the light's radiance, so matching an
  * emissive surface's emission makes it light the scene as brightly as it
- * looks. Filament has no rectangular area light, so the renderer approximates
- * the panel with a wide (hemisphere) spot that carries the panel's Lambertian
- * flux (pi * L * A) and uses a PCSS bulb radius derived from the rectangle's
- * half-diagonal. Shadows soften with the rectangle's size, but the emitted
- * distribution is an approximation, not an exact PolygonFormFactor.
+ * looks. Highlights take the panel's shape; diffuse light comes from its
+ * nearest point, an approximation of the exact polygon integral. Shadows fall
+ * as if from its center.
  */
 struct AreaLight {
   glm::vec4 color = glm::vec4(1.0f);
@@ -1075,13 +1073,12 @@ struct PostProcessProfile {
   // Y).
   bool procedural_sky = false;
   float skybox_rotation = 0.0f;
-  // Mirror and glossy surfaces reflect the rendered scene. Filament marches
+  // Mirror and glossy surfaces reflect the rendered scene by marching
   // the depth buffer; whatever is off screen comes from the IBL.
   bool screen_space_reflections = false;
   float reflection_distance = 5.0f;
   float reflection_thickness = 0.1f;
-  // Filament's PCSS shadows: point and area lights get penumbrae from their
-  // physical size instead of a fixed blur.
+  // Filters shadow edges over a few texels instead of leaving them crisp.
   bool soft_shadows = true;
 
   void Reflect(Reflector& r) {
@@ -1098,11 +1095,11 @@ struct PostProcessProfile {
     r.Field("bloom_intensity", bloom_intensity).Tooltip("0 turns bloom off");
     r.Field("bloom_threshold", bloom_threshold)
         .Tooltip(
-            "0 disables the bloom threshold; any positive value enables "
-            "Filament's fixed 1.0 cutoff (the number itself has no effect)");
+            "Only colors brighter than this glow, easing in around it; 0 lets "
+            "everything glow a little");
     r.Field("bloom_highlight", bloom_highlight)
         .Tooltip(
-            "Filament's brightest value fed to bloom (clamped to 10 or more); "
+            "Brightest value fed to bloom (clamped to 10 or more); "
             "lower values compress highlights and reduce bloom");
     r.Field("bloom_scatter", bloom_scatter)
         .Tooltip("How far the glow spreads, 0 to 1");
@@ -1182,9 +1179,7 @@ struct PostProcessProfile {
     r.Field("reflection_thickness", reflection_thickness)
         .Tooltip("Ray thickness; raise it for thicker geometry");
     r.Field("soft_shadows", soft_shadows)
-        .Tooltip(
-            "Area and point lights cast soft shadows sized by the light "
-            "(Filament's PCSS)");
+        .Tooltip("Smooths shadow edges; off leaves them crisp");
   }
 };
 

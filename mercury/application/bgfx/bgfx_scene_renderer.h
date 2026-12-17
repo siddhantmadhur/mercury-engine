@@ -1,0 +1,339 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#ifndef MERCURY_APPLICATION_BGFX_SCENE_RENDERER_H
+#define MERCURY_APPLICATION_BGFX_SCENE_RENDERER_H
+
+#include <bgfx/bgfx.h>
+
+#include <array>
+#include <cstdint>
+#include <glm/glm.hpp>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "application/bgfx/bgfx_resource_cache.h"
+#include "application/bgfx/bgfx_shader_library.h"
+#include "properties/render_mesh.h"
+#include "scene/scene.h"
+
+namespace Mercury::gfx {
+
+// Whether `world` turns triangle winding around (an odd number of negative
+// scales). Draws under it need BGFX_STATE_FRONT_CCW flipped.
+bool IsMirrored(const glm::mat4& world);
+
+struct FrustumPlanes {
+  glm::vec4 planes[6]{};  // xyz normal (inward), w distance
+  static FrustumPlanes FromViewProj(const glm::mat4& vp);
+  bool IntersectsAabb(const glm::vec3& bmin, const glm::vec3& bmax) const;
+};
+
+struct MaterialSnapshot {
+  glm::vec4 base_color{1.0f};  // linear RGBA
+  glm::vec4 uv_transform{1.0f, 1.0f, 0.0f, 0.0f};
+  glm::vec4 pbr_params{0.0f, 0.5f, 0.5f,
+                       1.0f};                  // metallic, rough, refl, nscale
+  glm::vec4 emissive{0.0f, 0.0f, 0.0f, 1.0f};  // rgb, ao_strength
+  glm::vec4 transmission{0.0f, 1.5f, 0.0f, 0.0f};
+  glm::vec4 transmission_color{1.0f, 1.0f, 1.0f, 0.5f};
+
+  bgfx::TextureHandle tex_base = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle tex_normal = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle tex_orm = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle tex_emissive = BGFX_INVALID_HANDLE;
+  bool transparent = false;
+  bool alpha_masked = false;
+  bool double_sided = false;
+  bool unlit = false;
+  bool additive = false;
+  bool sdf_text = false;
+  bool transmissive = false;
+  uint64_t hash = 0;
+};
+
+struct DrawCommand {
+  const GpuMesh* mesh = nullptr;
+  uint32_t start_index = 0;
+  uint32_t index_count = 0;
+  glm::mat4 world{1.0f};
+  glm::mat4 prev_world{1.0f};  // last frame's, for motion vectors
+  glm::vec3 world_min{0.0f};
+  glm::vec3 world_max{0.0f};
+  MaterialSnapshot mat;
+  const std::vector<glm::mat4>* bones = nullptr;
+  uint32_t rendering_layers = 1;
+  uint16_t blend_order = 16384;
+  bool cast_shadows = true;
+  float view_depth = 0.0f;
+  uint64_t sort_key = 0;
+};
+
+struct InstancedBatch {
+  const GpuMesh* mesh = nullptr;
+  uint32_t start_index = 0;
+  uint32_t index_count = 0;
+  MaterialSnapshot mat;
+  std::vector<glm::mat4> worlds;
+  // How far each instance moved since last frame (its rotation is not kept).
+  std::vector<glm::vec4> motions;
+  glm::vec3 bounds_min{0.0f};
+  glm::vec3 bounds_max{0.0f};
+  uint64_t sort_key = 0;
+};
+
+struct CulledRenderLists {
+  std::vector<InstancedBatch> opaque_batches;
+  std::vector<DrawCommand> opaque_single;  // skinned or unique draws
+  std::vector<DrawCommand> transparent_draws;
+  std::vector<DrawCommand> transmissive_draws;
+  std::vector<DrawCommand> outline_draws;
+  uint32_t total_candidates = 0;
+  uint32_t culled_count = 0;
+};
+
+// Synchronizes GameScene entities, materials, lighting, IBL, 3D GI,
+// LightProbes, CSM shadows, frustum/cluster culling, and auto-instancing for
+// BGFX.
+class BgfxSceneRenderer {
+ public:
+  BgfxSceneRenderer() = default;
+  ~BgfxSceneRenderer();
+
+  bool Init(BgfxShaderLibrary* shaders, BgfxResourceCache* resources);
+  void Shutdown();
+
+  void SetEditorFastMode(bool enabled) { editor_fast_mode_ = enabled; }
+  void SetRenderTextures(
+      const std::unordered_map<std::string, bgfx::TextureHandle>& textures);
+  void SetProbeBackground(const glm::vec4& srgb);
+  void InvalidateProbe() { scene_revision_++; }
+  void SetShowSkyPanorama(bool show) { show_sky_panorama_ = show; }
+
+  void SyncScene(GameScene& game);
+
+  // Frustum + cluster AABB culling and auto-instancing.
+  CulledRenderLists BuildRenderLists(const RenderCamera& cam,
+                                     uint32_t culling_mask,
+                                     bool for_shadows = false,
+                                     bool allow_instancing = true) const;
+
+  // Renders 4 texel-snapped Cascaded Shadow Maps into the shadow atlas.
+  void RenderShadows(bgfx::ViewId base_view, const RenderCamera& main_cam);
+
+  // Uploads per-frame lighting, shadow, GI, fog, and IBL uniforms to `view`.
+  void BindFrameAndLightingUniforms(const RenderCamera& cam,
+                                    const RenderSettings& settings,
+                                    const glm::mat4& prev_view_proj,
+                                    uint32_t width, uint32_t height,
+                                    bool use_clustered,
+                                    float cluster_z_far) const;
+
+  // Submits a single draw command using the provided program & state.
+  void SubmitDraw(
+      bgfx::ViewId view, bgfx::ProgramHandle prog, const DrawCommand& draw,
+      uint64_t state,
+      bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE) const;
+
+  // Submits an auto-instanced batch using an InstanceDataBuffer.
+  void SubmitInstancedBatch(bgfx::ViewId view, bgfx::ProgramHandle prog,
+                            const InstancedBatch& batch, uint64_t state) const;
+
+  // Binds as many of a batch's instances from `offset` on as fit, and returns
+  // how many that is.
+  static uint32_t BindInstances(const InstancedBatch& batch, uint32_t offset);
+
+  // Sub-pixel jitter (NDC) and frame index of a temporally accumulated view;
+  // zeros for one without TAA.
+  void SetTemporal(const glm::vec2& jitter, float frame) {
+    temporal_ = glm::vec4(jitter, 0.0f, frame);
+  }
+
+  // Helper to apply material uniforms & textures for a MaterialSnapshot.
+  void BindMaterial(
+      const MaterialSnapshot& mat,
+      bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE) const;
+
+  // Fills the view behind everything drawn so far with the sky panorama, or
+  // with the sRGB `background` color.
+  void SubmitSky(bgfx::ViewId view, bgfx::ProgramHandle prog,
+                 const glm::vec4& background, bool panorama) const;
+
+  // Updates light_data_tex_ (256x2 RGBA32F) for desktop clustered culling.
+  void EnsureLightDataTexture();
+  bgfx::TextureHandle LightDataTexture() const { return light_data_tex_; }
+  bgfx::TextureHandle ShadowAtlasTexture() const { return shadow_atlas_; }
+  bgfx::TextureHandle LocalShadowTexture() const;
+
+  bool BakeProbesNow(GameScene& game, int override_bounces,
+                     int override_capture_size,
+                     RenderHost::LightProbeBakeResult* out, std::string* why);
+  bool BakeSceneGINow(GameScene& game, const std::string& save_path,
+                      RenderHost::GIBakeResult* out, std::string* why);
+
+  struct ExtendedStats {
+    uint32_t draw_calls = 0;
+    uint32_t culled_draws = 0;
+    uint32_t instanced_batches = 0;
+  };
+  void SetLastFrameDrawStats(const ExtendedStats& ext) { ext_stats_ = ext; }
+  RenderHost::RenderStats GetStats() const;
+  ExtendedStats GetExtendedStats() const { return ext_stats_; }
+
+  bool HasSkyPanorama() const { return show_sky_panorama_ && sky_ibl_.valid; }
+  const IblEnvironment& ActiveIbl() const {
+    return probe_ibl_.valid ? probe_ibl_ : sky_ibl_;
+  }
+  const IblEnvironment& SkyIbl() const { return sky_ibl_; }
+  bool HasProbe() const { return probe_ibl_.valid; }
+  uint32_t ProbeCaptureCount() const { return probe_captures_; }
+  const SceneLighting& CurrentLighting() const { return lighting_; }
+  const RenderSettings& CurrentSettings() const { return settings_; }
+
+ private:
+  struct DrawProxy {
+    const GpuMesh* mesh = nullptr;
+    int material_index = 0;
+    int node = -1;
+    glm::mat4 local{1.0f};
+    glm::mat4 prev_local{1.0f};
+    int skin = -1;
+    bool visible = true;
+    std::vector<glm::mat4> skin_matrices;
+    MaterialSnapshot mat;
+    std::string render_texture;  // a camera's target drawn as the base color
+  };
+
+  struct EntityProxy {
+    std::vector<DrawProxy> draws;
+    std::vector<MaterialSnapshot> materials;
+    glm::mat4 world{1.0f};
+    glm::mat4 prev_world{1.0f};
+    glm::vec3 bounds_min{0.0f};
+    glm::vec3 bounds_max{0.0f};
+    uint32_t structure_revision = 0;
+    uint32_t revision = 0;
+    uint32_t rendering_layers = 1;
+    uint32_t layer_bit = 1;  // the node's layer, for Camera.culling_mask
+    uint16_t blend_order = 16384;
+    bool visible = true;
+    bool cast_shadows = true;
+    uint64_t seen_frame = 0;
+    bool fresh = true;  // draws not placed yet, so nothing to compare with
+  };
+
+  MaterialSnapshot BuildMaterialSnapshot(const RenderMaterial& rm) const;
+  void RebuildProxy(GameScene& game, entt::entity entity, const RenderMesh& rm,
+                    const Transform& tr, EntityProxy& proxy);
+  void SyncLightsAndSky(GameScene& game);
+  void SyncGI(GameScene& game);
+  void SyncProbe(GameScene& game);
+  bool CaptureProbe(const ProbeVolumeData& probe);
+  bool EnsureProbeTargets(uint16_t size);
+  void DestroyProbeTargets();
+
+  // A bounding sphere that a shadow cascade covers.
+  struct ShadowFit {
+    glm::vec3 center{0.0f};
+    float radius = 0.0f;
+  };
+  void RenderProbeShadows(bgfx::ViewId base_view, const glm::vec3& center);
+  void RenderShadowCascades(bgfx::ViewId base_view,
+                            const std::array<ShadowFit, 4>& fits,
+                            float far_distance, uint32_t culling_mask);
+  // Panorama texels to exposed scene units.
+  float SkyScale() const;
+  void EnsureShadowAtlas(uint16_t size);
+  static bgfx::TextureHandle CreateShadowTexture(uint16_t size);
+  void DrawShadowCasters(bgfx::ViewId view, const RenderCamera& cam,
+                         uint32_t culling_mask) const;
+  // Point and area light shadow maps, redrawn only when something changed.
+  void RenderLocalShadows();
+  void UploadLightData();
+  float PointShadowTile(size_t light) const;
+  float AreaShadowTile(size_t light) const;
+
+  BgfxShaderLibrary* shaders_ = nullptr;
+  BgfxResourceCache* resources_ = nullptr;
+
+  std::unordered_map<entt::entity, EntityProxy> proxies_;
+  std::unordered_map<std::string, bgfx::TextureHandle> render_textures_;
+
+  SceneLighting lighting_;
+  RenderSettings settings_;
+
+  // Skybox & IBL
+  IblEnvironment sky_ibl_;
+  IblEnvironment probe_ibl_;
+  std::string skybox_path_;
+  bool procedural_sky_active_ = false;
+  glm::vec3 procedural_sun_dir_{0.0f};
+  glm::vec3 procedural_sun_color_{0.0f};
+  bool show_sky_panorama_ = false;
+
+  // Shadows (4-cascade 2x2 atlas)
+  bgfx::TextureHandle shadow_atlas_ = BGFX_INVALID_HANDLE;
+  bgfx::FrameBufferHandle shadow_fb_ = BGFX_INVALID_HANDLE;
+  uint16_t shadow_atlas_size_ = 0;
+  glm::mat4 shadow_view_projs_[4]{};
+  // x = depth units per world unit, y = world size of a texel.
+  glm::vec4 shadow_cascades_[4]{};
+  float shadow_far_ = 120.0f;
+  bool shadows_active_ = false;
+
+  // Point and area light shadows: a 4x4 grid of perspective maps
+  static constexpr int kLocalShadowTiles = 16;
+  static constexpr uint16_t kLocalShadowAtlasSize = 2048;  // also in common.sh
+  static constexpr size_t kMaxPointShadows = 16;
+  static constexpr size_t kMaxAreaShadows = 8;
+  bgfx::TextureHandle local_atlas_ = BGFX_INVALID_HANDLE;
+  bgfx::FrameBufferHandle local_fb_ = BGFX_INVALID_HANDLE;
+  glm::mat4 local_view_projs_[kLocalShadowTiles]{};
+  glm::vec4 local_params_[kLocalShadowTiles]{};
+  std::array<float, kMaxPointShadows> point_tiles_{};
+  std::array<float, kMaxAreaShadows> area_tiles_{};
+  uint64_t local_shadow_revision_ = 0;
+
+  // Point light data texture for clustered culling (256 x 2 RGBA32F)
+  bgfx::TextureHandle light_data_tex_ = BGFX_INVALID_HANDLE;
+
+  // 3D GI state
+  glm::vec3 gi_bounds_min_{0.0f};
+  glm::vec3 gi_bounds_inv_size_{1.0f};
+  float gi_intensity_ = 1.25f;
+  float gi_sky_occlusion_ = 0.62f;
+  bool gi_active_ = false;
+  bool gi_synced_for_map_ = false;
+  std::string gi_map_key_;
+  uint64_t gi_baked_hash_ = 0;
+
+  // LightProbeVolume state
+  bgfx::TextureHandle probe_cube_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle probe_depth_ = BGFX_INVALID_HANDLE;
+  bgfx::FrameBufferHandle probe_fbs_[6]{
+      BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE,
+      BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
+  uint16_t probe_size_ = 0;
+  float probe_scale_ = 1.0f;
+  ProbeVolumeData probe_values_;
+  glm::vec4 probe_background_{0.0f, 0.0f, 0.0f, 1.0f};
+  bool probe_wanted_ = false;
+  uint32_t probe_captures_ = 0;
+  uint64_t scene_revision_ = 1;
+  uint64_t probe_revision_ = 0;
+  uint64_t probe_seen_revision_ = 0;
+  uint64_t probe_change_frame_ = 0;
+  uint64_t probe_capture_frame_ = 0;
+
+  uint64_t frame_ = 0;
+  glm::vec4 temporal_{0.0f};
+  bool editor_fast_mode_ = false;
+  ExtendedStats ext_stats_;
+};
+
+}  // namespace Mercury::gfx
+
+#endif  // MERCURY_APPLICATION_BGFX_SCENE_RENDERER_H

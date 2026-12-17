@@ -151,7 +151,7 @@ TEST(Reflection, SettingSpriteColorReachesRenderMeshAndBumpsRevision) {
                               mtext::Resource{"res://ignored.masset"}));
   EXPECT_EQ(render->revision, 3u);
 
-  // Out-of-range orders clamp into Filament's 15-bit range.
+  // Out-of-range orders clamp into the 15-bit range.
   ASSERT_TRUE(
       info->set_field(scene, entity, "sorting_order", mtext::Variant(-99999)));
   EXPECT_EQ(render->blend_order, 0u);

@@ -983,8 +983,21 @@ impl BuildPackageView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut cfg = store.update(cx, |s, _| s.engine_mut().get_build_config());
+        if cfg.render_pipeline.is_empty() {
+            cfg.render_pipeline = "deferred".to_string();
+        }
+        cfg.web_supported = cfg.render_pipeline == "forward_plus";
         if let Some(t) = preset_target {
-            cfg.target = t.to_string();
+            if t != "web" || cfg.web_supported {
+                cfg.target = t.to_string();
+            }
+        }
+        if !cfg.web_supported && cfg.target == "web" {
+            cfg.target = if cfg!(target_os = "linux") {
+                "linux".to_string()
+            } else {
+                "macos".to_string()
+            };
         }
         let mk_in = |val: String, ph: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -1145,20 +1158,48 @@ impl Render for BuildPackageView {
                         "Platform Target",
                         div()
                             .flex()
-                            .gap(px(6.0))
-                            .children(
-                                [("macos", "macOS"), ("linux", "Linux"), ("web", "Web (WASM)")]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, (slug, lbl))| {
-                                        let slug_s = slug.to_string();
-                                        pill_choice(("bt", i), lbl, self.cfg.target == slug)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.cfg.target = slug_s.clone();
-                                                cx.notify();
-                                            }))
-                                    }),
-                            ),
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div().flex().gap(px(6.0)).children(
+                                    [("macos", "macOS"), ("linux", "Linux"), ("web", "Web (WASM)")]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, (slug, lbl))| {
+                                            let slug_s = slug.to_string();
+                                            let disabled = slug == "web"
+                                                && self.cfg.render_pipeline != "forward_plus";
+                                            pill_choice(
+                                                ("bt", i),
+                                                lbl,
+                                                !disabled && self.cfg.target == slug,
+                                            )
+                                            .when(disabled, |el| el.opacity(0.4))
+                                            .on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    if slug_s == "web"
+                                                        && this.cfg.render_pipeline
+                                                            != "forward_plus"
+                                                    {
+                                                        return;
+                                                    }
+                                                    this.cfg.target = slug_s.clone();
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        }),
+                                ),
+                            )
+                            .when(self.cfg.render_pipeline != "forward_plus", |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(theme::TEXT_XS))
+                                        .text_color(theme::text_muted())
+                                        .child(
+                                            "Web (WASM) export requires the Forward+ renderer.",
+                                        ),
+                                )
+                            }),
                     ))
                     .child(form_row(
                         "Output Folder",
@@ -1231,6 +1272,33 @@ impl Render for BuildPackageView {
                     .child(form_row("Description", Input::new(&self.desc_in).h(px(32.0))))
                     .child(form_row("Icon (res://)", Input::new(&self.icon_in).h(px(32.0))))
                     .child(section_heading("Rendering Settings"))
+                    .child(form_row(
+                        "Render Pipeline",
+                        div().flex().gap(px(6.0)).children(
+                            [
+                                ("deferred", "Deferred (Desktop)"),
+                                ("forward_plus", "Forward+ (Desktop & Web)"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (slug, lbl))| {
+                                let s = slug.to_string();
+                                pill_choice(("rpipe", i), lbl, self.cfg.render_pipeline == slug)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.cfg.render_pipeline = s.clone();
+                                        this.cfg.web_supported = s == "forward_plus";
+                                        if !this.cfg.web_supported && this.cfg.target == "web" {
+                                            this.cfg.target = if cfg!(target_os = "linux") {
+                                                "linux".to_string()
+                                            } else {
+                                                "macos".to_string()
+                                            };
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                    ))
                     .child(form_row(
                         "Anti-Aliasing",
                         div().flex().gap(px(6.0)).children(aas.into_iter().enumerate().map(

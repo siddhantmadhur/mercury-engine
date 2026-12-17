@@ -48,7 +48,7 @@ struct RenderMaterial {
   float ior = 1.5f;
   glm::vec3 transmission_color = glm::vec3(1.0f);  // linear
   float thickness = 0.0f;
-  float reflectance = 0.5f;  // Filament's dielectric F0 = 0.16 * r^2
+  float reflectance = 0.5f;  // dielectric F0 = 0.16 * r^2
   bool double_sided = false;
   bool unlit = false;
   bool additive = false;
@@ -92,7 +92,7 @@ struct RenderMesh {
   std::vector<RenderSkin> skins;
   bool visible = true;
   bool cast_shadows = true;
-  // Filament's global blend order for this mesh's draws. Only the low 15 bits
+  // Where this mesh's draws fall among transparent ones. Only the low 15 bits
   // are used; the neutral default keeps unsorted meshes and sprites together.
   uint16_t blend_order = 16384;
   // Unity's renderingLayerMask; bit 8 ("Outline") draws an outline.

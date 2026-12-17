@@ -1,0 +1,747 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "application/bgfx/deferred_pipeline.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+
+#include "application/bgfx/bgfx_views.h"
+
+namespace Mercury::gfx {
+
+namespace {
+
+void SafeDestroy(bgfx::TextureHandle& h) {
+  if (bgfx::isValid(h)) {
+    bgfx::destroy(h);
+    h = BGFX_INVALID_HANDLE;
+  }
+}
+
+void SafeDestroy(bgfx::FrameBufferHandle& h) {
+  if (bgfx::isValid(h)) {
+    bgfx::destroy(h);
+    h = BGFX_INVALID_HANDLE;
+  }
+}
+
+void ExtractFrustumPlanes(const glm::mat4& vp, bool homogeneous_depth,
+                          float out_planes[6][4]) {
+  const auto row = [&](int r) {
+    return glm::vec4(vp[0][r], vp[1][r], vp[2][r], vp[3][r]);
+  };
+  const glm::vec4 r0 = row(0);
+  const glm::vec4 r1 = row(1);
+  const glm::vec4 r2 = row(2);
+  const glm::vec4 r3 = row(3);
+
+  glm::vec4 planes[6] = {
+      r3 + r0,                             // Left
+      r3 - r0,                             // Right
+      r3 + r1,                             // Bottom
+      r3 - r1,                             // Top
+      homogeneous_depth ? (r3 + r2) : r2,  // Near
+      r3 - r2,                             // Far
+  };
+  for (int i = 0; i < 6; ++i) {
+    const float len = glm::length(glm::vec3(planes[i]));
+    if (len > 1e-6f) planes[i] /= len;
+    out_planes[i][0] = planes[i].x;
+    out_planes[i][1] = planes[i].y;
+    out_planes[i][2] = planes[i].z;
+    out_planes[i][3] = planes[i].w;
+  }
+}
+
+}  // namespace
+
+bool DeferredPipeline::Init(BgfxShaderLibrary& /*shaders*/,
+                            BgfxResourceCache& /*resources*/) {
+  cull_item_layout_.begin()
+      .add(bgfx::Attrib::Position, 4, bgfx::AttribType::Float)
+      .end();
+  return true;
+}
+
+void DeferredPipeline::Shutdown() {
+  DestroyDeferredTargets();
+  shared_.Destroy();
+  if (bgfx::isValid(cull_items_buf_)) {
+    bgfx::destroy(cull_items_buf_);
+    cull_items_buf_ = BGFX_INVALID_HANDLE;
+  }
+  if (bgfx::isValid(indirect_buf_)) {
+    bgfx::destroy(indirect_buf_);
+    indirect_buf_ = BGFX_INVALID_HANDLE;
+    indirect_capacity_ = 0;
+  }
+}
+
+void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
+                                             bool need_ao, bool need_contact,
+                                             bool need_ssr,
+                                             bool need_volumetric,
+                                             bool need_hiz) {
+  w = std::max(1u, w);
+  h = std::max(1u, h);
+  if (bgfx::isValid(gbuffer_fb_) && width_ == w && height_ == h &&
+      has_ao_ == need_ao && has_contact_ == need_contact &&
+      has_ssr_ == need_ssr && has_volumetric_ == need_volumetric &&
+      has_hiz_ == need_hiz) {
+    return;
+  }
+  DestroyDeferredTargets();
+  if (bgfx::getRendererType() == bgfx::RendererType::Noop) return;
+
+  width_ = w;
+  height_ = h;
+  has_ao_ = need_ao;
+  has_contact_ = need_contact;
+  has_ssr_ = need_ssr;
+  has_volumetric_ = need_volumetric;
+  has_hiz_ = need_hiz;
+  has_prev_hdr_ = false;
+
+  const uint16_t uw = static_cast<uint16_t>(w);
+  const uint16_t uh = static_cast<uint16_t>(h);
+  const uint16_t hw = static_cast<uint16_t>(std::max(1u, w / 2));
+  const uint16_t hh = static_cast<uint16_t>(std::max(1u, h / 2));
+  const uint64_t rt_clamp =
+      BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+  const uint64_t cs_clamp =
+      BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+
+  // Compact 3-RT G-Buffer (16 bytes/px + shared hardware depth)
+  gb0_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA8,
+                               rt_clamp);
+  gb1_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA16F,
+                               rt_clamp);
+  gb2_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA16F,
+                               rt_clamp);
+  bgfx::TextureHandle atts[4] = {gb0_, gb1_, gb2_, shared_.depth};
+  gbuffer_fb_ = bgfx::createFrameBuffer(4, atts, false);
+
+  const uint64_t supported = bgfx::getCaps()->supported;
+  const bool has_compute = (supported & BGFX_CAPS_COMPUTE) != 0;
+
+  if (need_contact) {
+    contact_tex_ = bgfx::createTexture2D(hw, hh, false, 1,
+                                         bgfx::TextureFormat::R8, rt_clamp);
+    contact_fb_ = bgfx::createFrameBuffer(1, &contact_tex_, false);
+  }
+  if (need_ssr) {
+    ssr_tex_ = bgfx::createTexture2D(hw, hh, false, 1,
+                                     bgfx::TextureFormat::RGBA16F, rt_clamp);
+    ssr_fb_ = bgfx::createFrameBuffer(1, &ssr_tex_, false);
+    pipeline_helpers::CreateMippedCopyTarget(w, h, prev_hdr_color_,
+                                             prev_hdr_fb_);
+  }
+  if (need_volumetric && has_compute) {
+    froxel_inject_ = bgfx::createTexture3D(
+        160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp);
+    froxel_accum_ = bgfx::createTexture3D(
+        160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp);
+  }
+  if (need_hiz && has_compute && w >= 16 && h >= 16) {
+    uint32_t mw = hw;
+    uint32_t mh = hh;
+    for (uint32_t i = 0; i < kHiZMips; ++i) {
+      hiz_mips_[i] = bgfx::createTexture2D(
+          static_cast<uint16_t>(mw), static_cast<uint16_t>(mh), false, 1,
+          bgfx::TextureFormat::R32F,
+          cs_clamp | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT);
+      mw = std::max(1u, mw / 2);
+      mh = std::max(1u, mh / 2);
+    }
+    hiz_pyramid_ = bgfx::createTexture2D(
+        hw, hh, true, 1, bgfx::TextureFormat::R32F,
+        BGFX_TEXTURE_BLIT_DST | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP |
+            BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT |
+            BGFX_SAMPLER_MIP_POINT);
+  }
+}
+
+void DeferredPipeline::DestroyDeferredTargets() {
+  SafeDestroy(gbuffer_fb_);
+  SafeDestroy(gb0_);
+  SafeDestroy(gb1_);
+  SafeDestroy(gb2_);
+  SafeDestroy(contact_fb_);
+  SafeDestroy(contact_tex_);
+  SafeDestroy(ssr_fb_);
+  SafeDestroy(ssr_tex_);
+  SafeDestroy(prev_hdr_fb_);
+  SafeDestroy(prev_hdr_color_);
+  SafeDestroy(froxel_inject_);
+  SafeDestroy(froxel_accum_);
+  for (auto& m : hiz_mips_) SafeDestroy(m);
+  SafeDestroy(hiz_pyramid_);
+  width_ = height_ = 0;
+  has_ao_ = has_contact_ = has_ssr_ = has_volumetric_ = has_hiz_ = false;
+  has_prev_hdr_ = false;
+}
+
+PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
+  PipelineOutput out;
+  if (input.width == 0 || input.height == 0) return out;
+
+  const bgfx::Caps* caps = bgfx::getCaps();
+  const bool has_compute = (caps->supported & BGFX_CAPS_COMPUTE) != 0;
+  const bool has_indirect = (caps->supported & BGFX_CAPS_DRAW_INDIRECT) != 0;
+  const bool reverse_z = !caps->homogeneousDepth;
+
+  const bool fast = input.editor_fast_mode;
+  const bool need_ao = pipeline_helpers::WantsAmbientOcclusion(input);
+  const bool need_contact = !fast && input.settings.contact_shadows &&
+                            input.settings.ssct_intensity > 0.001f;
+  const bool need_ssr = !fast && input.settings.screen_space_reflections;
+  const bool need_volumetric = !fast && input.settings.fog_enabled &&
+                               input.settings.volumetric_fog && has_compute;
+  const bool want_gpu_cull = !fast && input.settings.gpu_occlusion_culling &&
+                             has_compute && has_indirect && input.width >= 16 &&
+                             input.height >= 16;
+
+  shared_.Ensure(input.width, input.height, input.enable_taa_velocity,
+                 has_compute, need_ao, input.settings.high_quality_ao);
+  input.scene.SetTemporal(
+      -input.taa_jitter_ndc,  // the projection divides by -z
+
+      input.enable_taa_velocity ? static_cast<float>(input.frame_index % 64)
+                                : 0.0f);
+  EnsureDeferredTargets(input.width, input.height, need_ao, need_contact,
+                        need_ssr, need_volumetric, want_gpu_cull);
+
+  glm::mat4 base_proj = MakeRenderProjection(input.camera.projection, reverse_z,
+                                             caps->homogeneousDepth);
+  if (input.enable_taa_velocity) {
+    base_proj[2][0] += input.taa_jitter_ndc.x;
+    base_proj[2][1] += input.taa_jitter_ndc.y;
+  }
+
+  // Broad-phase CPU frustum + MeshCluster culling & auto-instancing
+  CulledRenderLists lists = input.scene.BuildRenderLists(
+      input.camera, input.camera.culling_mask, false, true);
+  out.culled_draws = lists.culled_count;
+  out.instanced_batches = static_cast<uint32_t>(lists.opaque_batches.size());
+
+  const bgfx::ViewId base = input.base_view;
+  const ShaderUniforms& u = input.shaders.Uniforms();
+
+  // Bind common per-frame uniforms up front for compute & depth passes.
+  input.scene.BindFrameAndLightingUniforms(
+      input.camera, input.settings, input.prev_view_proj, input.width,
+      input.height, bgfx::isValid(shared_.cluster_grid),
+      std::min(input.camera.far_clip, 250.0f));
+
+  // 1. Reverse-Z Early Z-Prepass (+ Motion Vectors)
+  pipeline_helpers::RenderPrepass(base + 0, input, lists, shared_, base_proj,
+                                  out.draw_calls);
+
+  // 2. Hi-Z Depth Pyramid + GPU Occlusion/Frustum Culling -> IndirectBuffer
+  struct IndirectStaticEntry {
+    const InstancedBatch* batch = nullptr;
+    const DrawCommand* single = nullptr;
+  };
+  std::vector<IndirectStaticEntry> indirect_entries;
+  bool use_gpu_indirect = false;
+
+  if (want_gpu_cull && bgfx::isValid(hiz_pyramid_)) {
+    bgfx::ProgramHandle cs_hiz =
+        input.shaders.GetComputeProgram("cs_hiz_downsample");
+    bgfx::ProgramHandle cs_cull =
+        input.shaders.GetComputeProgram("cs_cull_instances");
+
+    if (bgfx::isValid(cs_hiz) && bgfx::isValid(cs_cull)) {
+      for (const InstancedBatch& b : lists.opaque_batches) {
+        if (!b.mat.unlit && !b.mat.alpha_masked && b.mesh &&
+            !b.worlds.empty()) {
+          indirect_entries.push_back({&b, nullptr});
+        }
+      }
+      for (const DrawCommand& dc : lists.opaque_single) {
+        if (!dc.mat.unlit && !dc.mat.alpha_masked && !dc.bones && dc.mesh) {
+          indirect_entries.push_back({nullptr, &dc});
+        }
+      }
+
+      if (!indirect_entries.empty()) {
+        const uint32_t count = static_cast<uint32_t>(indirect_entries.size());
+        if (count > indirect_capacity_ || !bgfx::isValid(indirect_buf_)) {
+          if (bgfx::isValid(indirect_buf_)) bgfx::destroy(indirect_buf_);
+          indirect_capacity_ = std::max(count, 256u);
+          indirect_buf_ = bgfx::createIndirectBuffer(indirect_capacity_);
+        }
+
+        // Pack 4 vec4s per entry for cs_cull_instances.
+        std::vector<glm::vec4> cull_data(count * 4u, glm::vec4(0.0f));
+        for (uint32_t i = 0; i < count; ++i) {
+          const IndirectStaticEntry& e = indirect_entries[i];
+          const glm::vec3 bmin =
+              e.batch ? e.batch->bounds_min : e.single->world_min;
+          const glm::vec3 bmax =
+              e.batch ? e.batch->bounds_max : e.single->world_max;
+          const uint32_t idx_count =
+              e.batch ? e.batch->index_count : e.single->index_count;
+          const uint32_t start_idx =
+              e.batch ? e.batch->start_index : e.single->start_index;
+          const uint32_t inst_count =
+              e.batch ? static_cast<uint32_t>(e.batch->worlds.size()) : 1u;
+
+          cull_data[i * 4u + 0u] =
+              glm::vec4(bmin, static_cast<float>(idx_count));
+          cull_data[i * 4u + 1u] =
+              glm::vec4(bmax, static_cast<float>(start_idx));
+          cull_data[i * 4u + 2u] =
+              glm::vec4(static_cast<float>(inst_count), 0.0f, 0.0f,
+                        static_cast<float>(kHiZMips));
+        }
+
+        const bgfx::Memory* mem = bgfx::copy(
+            cull_data.data(), static_cast<uint32_t>(cull_data.size() * 16));
+        if (!bgfx::isValid(cull_items_buf_)) {
+          cull_items_buf_ = bgfx::createDynamicVertexBuffer(
+              mem, cull_item_layout_,
+              BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_ALLOW_RESIZE);
+        } else {
+          bgfx::update(cull_items_buf_, 0, mem);
+        }
+
+        // Build 4-level Hi-Z mip pyramid across views base+1 .. base+4
+        uint32_t mw = std::max(1u, input.width / 2);
+        uint32_t mh = std::max(1u, input.height / 2);
+        for (uint32_t m = 0; m < kHiZMips; ++m) {
+          const bgfx::ViewId hv = static_cast<bgfx::ViewId>(base + 1 + m);
+          bgfx::setViewName(hv, "Hi-Z Mip");
+          if (m > 0) {
+            bgfx::blit(
+                hv,
+                bgfx::TextureRegion{hiz_pyramid_, static_cast<uint8_t>(m - 1)},
+                bgfx::TextureRegion{hiz_mips_[m - 1]});
+          }
+          input.scene.BindFrameAndLightingUniforms(
+              input.camera, input.settings, input.prev_view_proj, input.width,
+              input.height, false, input.camera.far_clip);
+          bgfx::setTexture(0, u.s_src_depth,
+                           m == 0 ? shared_.depth : hiz_mips_[m - 1]);
+          bgfx::setImage(1, hiz_mips_[m], 0, bgfx::Access::Write,
+                         bgfx::TextureFormat::R32F);
+          bgfx::dispatch(hv, cs_hiz, (mw + 7) / 8, (mh + 7) / 8, 1);
+          mw = std::max(1u, mw / 2);
+          mh = std::max(1u, mh / 2);
+        }
+
+        // Final mip blit + GPU Frustum/Hi-Z occlusion culling into
+        // indirect_buf_
+        const bgfx::ViewId cv = static_cast<bgfx::ViewId>(base + 5);
+        bgfx::setViewName(cv, "GPU Hi-Z Cull");
+        bgfx::blit(cv,
+                   bgfx::TextureRegion{hiz_pyramid_,
+                                       static_cast<uint8_t>(kHiZMips - 1)},
+                   bgfx::TextureRegion{hiz_mips_[kHiZMips - 1]});
+        bgfx::setViewTransform(cv, &input.camera.view[0][0], &base_proj[0][0]);
+        input.scene.BindFrameAndLightingUniforms(
+            input.camera, input.settings, input.prev_view_proj, input.width,
+            input.height, false, input.camera.far_clip);
+
+        const glm::mat4 vp = base_proj * input.camera.view;
+        float planes[6][4];
+        ExtractFrustumPlanes(vp, caps->homogeneousDepth, planes);
+        bgfx::setUniform(u.cull_planes, planes, 6);
+        const float cfg[4] = {
+            static_cast<float>(count),
+            static_cast<float>(std::max(1u, input.width / 2)),
+            static_cast<float>(std::max(1u, input.height / 2)),
+            1.0f,
+        };
+        bgfx::setUniform(u.cull_config, cfg);
+        bgfx::setBuffer(0, cull_items_buf_, bgfx::Access::Read);
+        bgfx::setTexture(1, u.s_hiz_pyramid, hiz_pyramid_);
+        bgfx::setBuffer(2, indirect_buf_, bgfx::Access::Write);
+        bgfx::dispatch(cv, cs_cull, (count + 63) / 64, 1, 1);
+        use_gpu_indirect = true;
+      }
+    }
+  }
+
+  // 3. Compact 3-RT G-Buffer Pass
+  const bgfx::ViewId gbuf_view = static_cast<bgfx::ViewId>(base + 6);
+  bgfx::setViewName(gbuf_view, "G-Buffer");
+  bgfx::setViewFrameBuffer(gbuf_view, gbuffer_fb_);
+  bgfx::setViewRect(gbuf_view, 0, 0, static_cast<uint16_t>(input.width),
+                    static_cast<uint16_t>(input.height));
+  bgfx::setViewClear(gbuf_view, BGFX_CLEAR_COLOR, 0x00000000,
+                     reverse_z ? 0.0f : 1.0f, 0);
+  bgfx::setViewTransform(gbuf_view, &input.camera.view[0][0], &base_proj[0][0]);
+  input.scene.BindFrameAndLightingUniforms(
+      input.camera, input.settings, input.prev_view_proj, input.width,
+      input.height, false, input.camera.far_clip);
+
+  bgfx::ProgramHandle p_gb_static =
+      input.shaders.GetProgram("vs_gbuffer", "fs_gbuffer");
+  bgfx::ProgramHandle p_gb_skinned =
+      input.shaders.GetProgram("vs_gbuffer_skinned", "fs_gbuffer");
+  bgfx::ProgramHandle p_gb_inst =
+      input.shaders.GetProgram("vs_gbuffer_instanced", "fs_gbuffer");
+  bgfx::ProgramHandle p_gb_masked =
+      input.shaders.GetProgram("vs_gbuffer", "fs_gbuffer_masked");
+
+  // Prepass already wrote depth; use >= / <= without writing depth to avoid
+  // overdraw while remaining resilient to 1-ULP invariance differences.
+  const uint64_t gbuf_state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
+                              (reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL
+                                         : BGFX_STATE_DEPTH_TEST_LEQUAL) |
+                              BGFX_STATE_FRONT_CCW;
+
+  if (use_gpu_indirect) {
+    for (uint32_t i = 0; i < static_cast<uint32_t>(indirect_entries.size());
+         ++i) {
+      const IndirectStaticEntry& e = indirect_entries[i];
+      if (e.batch && bgfx::isValid(p_gb_inst)) {
+        uint64_t st = gbuf_state;
+        if (!e.batch->mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+        // The culled draw covers the whole batch, so all of it has to fit.
+        if (bgfx::getAvailInstanceDataBuffer(
+                static_cast<uint32_t>(e.batch->worlds.size()),
+                sizeof(glm::mat4) + sizeof(glm::vec4)) ==
+                e.batch->worlds.size() &&
+            BgfxSceneRenderer::BindInstances(*e.batch, 0) > 0) {
+          input.scene.BindMaterial(e.batch->mat);
+          bgfx::setVertexBuffer(0, e.batch->mesh->vb);
+          bgfx::setIndexBuffer(e.batch->mesh->ib, e.batch->start_index,
+                               e.batch->index_count);
+          bgfx::setState(st);
+          bgfx::submit(gbuf_view, p_gb_inst, indirect_buf_, i, 1);
+        } else {
+          input.scene.SubmitInstancedBatch(gbuf_view, p_gb_inst, *e.batch, st);
+        }
+        ++out.draw_calls;
+        continue;
+      }
+      if (e.single && bgfx::isValid(p_gb_static)) {
+        bgfx::setTransform(&e.single->world[0][0]);
+        input.scene.BindMaterial(e.single->mat);
+        bgfx::setVertexBuffer(0, e.single->mesh->vb);
+        bgfx::setIndexBuffer(e.single->mesh->ib, e.single->start_index,
+                             e.single->index_count);
+        uint64_t st = gbuf_state;
+        if (!e.single->mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+        if (IsMirrored(e.single->world)) st ^= BGFX_STATE_FRONT_CCW;
+        bgfx::setState(st);
+        bgfx::submit(gbuf_view, p_gb_static, indirect_buf_, i, 1);
+        ++out.draw_calls;
+      }
+    }
+    // Alpha-masked and skinned draws (handled without GPU culling)
+    for (const InstancedBatch& b : lists.opaque_batches) {
+      if (b.mat.unlit || !b.mat.alpha_masked) continue;
+      for (const glm::mat4& w : b.worlds) {
+        DrawCommand dc;
+        dc.mesh = b.mesh;
+        dc.start_index = b.start_index;
+        dc.index_count = b.index_count;
+        dc.world = w;
+        dc.mat = b.mat;
+        uint64_t st = gbuf_state;
+        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+        input.scene.SubmitDraw(gbuf_view, p_gb_masked, dc, st);
+        ++out.draw_calls;
+      }
+    }
+    for (const DrawCommand& dc : lists.opaque_single) {
+      if (dc.mat.unlit || (!dc.mat.alpha_masked && !dc.bones)) continue;
+      bgfx::ProgramHandle prog =
+          dc.bones && bgfx::isValid(p_gb_skinned)
+              ? p_gb_skinned
+              : (dc.mat.alpha_masked ? p_gb_masked : p_gb_static);
+      uint64_t st = gbuf_state;
+      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      input.scene.SubmitDraw(gbuf_view, prog, dc, st);
+      ++out.draw_calls;
+    }
+  } else {
+    for (const InstancedBatch& b : lists.opaque_batches) {
+      if (b.mat.unlit) continue;
+      if (b.mat.alpha_masked || !bgfx::isValid(p_gb_inst)) {
+        for (const glm::mat4& w : b.worlds) {
+          DrawCommand dc;
+          dc.mesh = b.mesh;
+          dc.start_index = b.start_index;
+          dc.index_count = b.index_count;
+          dc.world = w;
+          dc.mat = b.mat;
+          uint64_t st = gbuf_state;
+          if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+          input.scene.SubmitDraw(
+              gbuf_view,
+              dc.mat.alpha_masked && bgfx::isValid(p_gb_masked) ? p_gb_masked
+                                                                : p_gb_static,
+              dc, st);
+          ++out.draw_calls;
+        }
+      } else {
+        uint64_t st = gbuf_state;
+        if (!b.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+        input.scene.SubmitInstancedBatch(gbuf_view, p_gb_inst, b, st);
+        ++out.draw_calls;
+      }
+    }
+    for (const DrawCommand& dc : lists.opaque_single) {
+      if (dc.mat.unlit) continue;
+      bgfx::ProgramHandle prog =
+          dc.bones && bgfx::isValid(p_gb_skinned)
+              ? p_gb_skinned
+              : (dc.mat.alpha_masked && bgfx::isValid(p_gb_masked)
+                     ? p_gb_masked
+                     : p_gb_static);
+      uint64_t st = gbuf_state;
+      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      input.scene.SubmitDraw(gbuf_view, prog, dc, st);
+      ++out.draw_calls;
+    }
+  }
+
+  if (input.is_main_view && input.invoke_hooks) {
+    RenderContext ctx{
+        input.settings,    input.camera,    input.settings.pipeline,
+        input.width,       input.height,    gb0_.idx,
+        shared_.depth.idx, gbuffer_fb_.idx, nullptr};
+    input.invoke_hooks(RenderPassEvent::kAfterGBuffer, ctx);
+  }
+
+  // 4. Clustered Light Culling + Screen-Space Passes (GTAO, Contact Shadows,
+  // SSR)
+  pipeline_helpers::DispatchClusteredLightCulling(
+      static_cast<bgfx::ViewId>(base + 7), input, shared_);
+
+  const uint16_t hw = static_cast<uint16_t>(std::max(1u, input.width / 2));
+  const uint16_t hh = static_cast<uint16_t>(std::max(1u, input.height / 2));
+
+  if (need_ao) {
+    pipeline_helpers::DispatchGtao(static_cast<bgfx::ViewId>(base + 8),
+                                   static_cast<bgfx::ViewId>(base + 9), input,
+                                   shared_, base_proj, gb1_);
+  }
+
+  if (need_contact && bgfx::isValid(contact_fb_)) {
+    bgfx::ProgramHandle p_cs =
+        input.shaders.GetProgram("vs_fullscreen", "fs_contact_shadows");
+    if (bgfx::isValid(p_cs)) {
+      const bgfx::ViewId v = static_cast<bgfx::ViewId>(base + 10);
+      bgfx::setViewName(v, "Contact Shadows");
+      bgfx::setViewFrameBuffer(v, contact_fb_);
+      bgfx::setViewRect(v, 0, 0, hw, hh);
+      bgfx::setViewTransform(v, &input.camera.view[0][0], &base_proj[0][0]);
+      input.scene.BindFrameAndLightingUniforms(
+          input.camera, input.settings, input.prev_view_proj, input.width,
+          input.height, false, input.camera.far_clip);
+      bgfx::setTexture(0, u.s_depth, shared_.depth);
+      bgfx::setTexture(1, u.s_gbuffer1, gb1_);
+      bgfx::setVertexBuffer(0, input.resources.FullscreenVb());
+      bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+      bgfx::submit(v, p_cs);
+      ++out.draw_calls;
+    }
+  }
+
+  const bool ssr_ready = need_ssr && has_prev_hdr_ && bgfx::isValid(ssr_fb_);
+  if (ssr_ready) {
+    bgfx::ProgramHandle p_ssr =
+        input.shaders.GetProgram("vs_fullscreen", "fs_ssr");
+    if (bgfx::isValid(p_ssr)) {
+      const bgfx::ViewId v = static_cast<bgfx::ViewId>(base + 11);
+      bgfx::setViewName(v, "Hi-Z SSR");
+      bgfx::setViewFrameBuffer(v, ssr_fb_);
+      bgfx::setViewRect(v, 0, 0, hw, hh);
+      bgfx::setViewTransform(v, &input.camera.view[0][0], &base_proj[0][0]);
+      input.scene.BindFrameAndLightingUniforms(
+          input.camera, input.settings, input.prev_view_proj, input.width,
+          input.height, false, input.camera.far_clip);
+      bgfx::setTexture(0, u.s_color, prev_hdr_color_);
+      bgfx::setTexture(1, u.s_depth, shared_.depth);
+      bgfx::setTexture(2, u.s_gbuffer1, gb1_);
+      bgfx::setVertexBuffer(0, input.resources.FullscreenVb());
+      bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+      bgfx::submit(v, p_ssr);
+      ++out.draw_calls;
+    }
+  }
+
+  // 5. Froxel Volumetric Fog (160 x 90 x 64)
+  if (need_volumetric && bgfx::isValid(froxel_accum_)) {
+    bgfx::ProgramHandle cs_inj =
+        input.shaders.GetComputeProgram("cs_volumetric_fog_inject");
+    bgfx::ProgramHandle cs_int =
+        input.shaders.GetComputeProgram("cs_volumetric_fog_integrate");
+    if (bgfx::isValid(cs_inj) && bgfx::isValid(cs_int)) {
+      const bgfx::ViewId vi = static_cast<bgfx::ViewId>(base + 12);
+      bgfx::setViewName(vi, "Volumetric Fog Inject");
+      bgfx::setViewTransform(vi, &input.camera.view[0][0], &base_proj[0][0]);
+      input.scene.BindFrameAndLightingUniforms(
+          input.camera, input.settings, input.prev_view_proj, input.width,
+          input.height, false, input.camera.far_clip);
+      bgfx::setTexture(0, u.s_tex_shadow_atlas,
+                       bgfx::isValid(input.scene.ShadowAtlasTexture())
+                           ? input.scene.ShadowAtlasTexture()
+                           : input.resources.WhiteTexture());
+      bgfx::setImage(1, froxel_inject_, 0, bgfx::Access::Write,
+                     bgfx::TextureFormat::RGBA16F);
+      bgfx::setTexture(2, u.s_tex_ibl_prefilter,
+                       bgfx::isValid(input.scene.ActiveIbl().prefilter)
+                           ? input.scene.ActiveIbl().prefilter
+                           : input.resources.BlackCubeTexture());
+      bgfx::setTexture(3, u.s_light_data, input.scene.LightDataTexture());
+      bgfx::dispatch(vi, cs_inj, 20, 12, 64);
+
+      const bgfx::ViewId va = static_cast<bgfx::ViewId>(base + 13);
+      bgfx::setViewName(va, "Volumetric Fog Integrate");
+      bgfx::setViewTransform(va, &input.camera.view[0][0], &base_proj[0][0]);
+      input.scene.BindFrameAndLightingUniforms(
+          input.camera, input.settings, input.prev_view_proj, input.width,
+          input.height, false, input.camera.far_clip);
+      bgfx::setTexture(0, u.s_froxel_in, froxel_inject_);
+      bgfx::setImage(1, froxel_accum_, 0, bgfx::Access::Write,
+                     bgfx::TextureFormat::RGBA16F);
+      bgfx::dispatch(va, cs_int, 20, 12, 1);
+    }
+  }
+
+  // 6. Deferred PBR Lighting + Unlit Opaques -> Linear HDR Color
+  const bgfx::ViewId light_view = static_cast<bgfx::ViewId>(base + 14);
+  bgfx::setViewName(light_view, "Deferred Lighting");
+  bgfx::setViewFrameBuffer(light_view, shared_.hdr_fb);
+  bgfx::setViewRect(light_view, 0, 0, static_cast<uint16_t>(input.width),
+                    static_cast<uint16_t>(input.height));
+  bgfx::setViewClear(
+      light_view, BGFX_CLEAR_COLOR,
+      pipeline_helpers::PackLinearClearColor(input.camera.background),
+      reverse_z ? 0.0f : 1.0f, 0);
+  bgfx::setViewTransform(light_view, &input.camera.view[0][0],
+                         &base_proj[0][0]);
+
+  const bool use_clustered = bgfx::isValid(shared_.cluster_grid) &&
+                             bgfx::isValid(shared_.cluster_indices);
+  input.scene.BindFrameAndLightingUniforms(
+      input.camera, input.settings, input.prev_view_proj, input.width,
+      input.height, use_clustered, std::min(input.camera.far_clip, 250.0f));
+
+  // Override volumetric active & SSR enabled flags based on what actually ran
+  bgfx::ProgramHandle p_light =
+      input.shaders.GetProgram("vs_fullscreen", "fs_deferred_lighting");
+  if (bgfx::isValid(p_light)) {
+    const IblEnvironment& ibl = input.scene.ActiveIbl();
+    bgfx::setTexture(0, u.s_gbuffer0, gb0_);
+    bgfx::setTexture(1, u.s_gbuffer1, gb1_);
+    bgfx::setTexture(2, u.s_gbuffer2, gb2_);
+    bgfx::setTexture(3, u.s_depth, shared_.depth);
+    bgfx::setTexture(4, u.s_gtao,
+                     bgfx::isValid(shared_.gtao)
+                         ? shared_.gtao
+                         : input.resources.WhiteTexture());
+    bgfx::setTexture(5, u.s_contact_shadow,
+                     need_contact && bgfx::isValid(contact_tex_)
+                         ? contact_tex_
+                         : input.resources.WhiteTexture());
+    bgfx::setTexture(6, u.s_tex_shadow_atlas,
+                     bgfx::isValid(input.scene.ShadowAtlasTexture())
+                         ? input.scene.ShadowAtlasTexture()
+                         : input.resources.WhiteTexture());
+    bgfx::setTexture(7, u.s_tex_ibl_irradiance,
+                     bgfx::isValid(ibl.irradiance)
+                         ? ibl.irradiance
+                         : input.resources.BlackCubeTexture());
+    bgfx::setTexture(8, u.s_tex_ibl_prefilter,
+                     bgfx::isValid(ibl.prefilter)
+                         ? ibl.prefilter
+                         : input.resources.BlackCubeTexture());
+    bgfx::setTexture(9, u.s_tex_brdf_lut, input.resources.BrdfLutTexture());
+    bgfx::setTexture(10, u.s_ssr,
+                     ssr_ready ? ssr_tex_ : input.resources.BlackTexture());
+    bgfx::setTexture(11, u.s_volumetric_fog,
+                     need_volumetric && bgfx::isValid(froxel_accum_)
+                         ? froxel_accum_
+                         : input.resources.GiDummyTexture());
+    if (use_clustered) {
+      bgfx::setTexture(12, u.s_cluster_grid, shared_.cluster_grid);
+      bgfx::setTexture(13, u.s_cluster_indices, shared_.cluster_indices);
+      bgfx::setTexture(14, u.s_light_data, input.scene.LightDataTexture());
+    } else {
+      bgfx::setTexture(12, u.s_cluster_grid, input.resources.BlackTexture());
+      bgfx::setTexture(13, u.s_cluster_indices, input.resources.BlackTexture());
+      bgfx::setTexture(14, u.s_light_data, input.resources.BlackTexture());
+    }
+    bgfx::setTexture(15, u.s_tex_local_shadow,
+                     input.scene.LocalShadowTexture());
+    bgfx::setVertexBuffer(0, input.resources.FullscreenVb());
+    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+    bgfx::submit(light_view, p_light);
+    ++out.draw_calls;
+  }
+
+  // Render unlit opaques directly on top of HDR + Z-Prepass depth
+  bgfx::ProgramHandle p_unlit =
+      input.shaders.GetProgram("vs_forward", "fs_unlit");
+  if (bgfx::isValid(p_unlit)) {
+    const uint64_t depth_test =
+        reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL : BGFX_STATE_DEPTH_TEST_LEQUAL;
+    for (const InstancedBatch& b : lists.opaque_batches) {
+      if (!b.mat.unlit) continue;
+      for (const glm::mat4& w : b.worlds) {
+        DrawCommand dc;
+        dc.mesh = b.mesh;
+        dc.start_index = b.start_index;
+        dc.index_count = b.index_count;
+        dc.world = w;
+        dc.mat = b.mat;
+        uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_test |
+                      BGFX_STATE_FRONT_CCW;
+        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+        input.scene.SubmitDraw(light_view, p_unlit, dc, st);
+        ++out.draw_calls;
+      }
+    }
+    for (const DrawCommand& dc : lists.opaque_single) {
+      if (!dc.mat.unlit) continue;
+      uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_test |
+                    BGFX_STATE_FRONT_CCW;
+      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      input.scene.SubmitDraw(light_view, p_unlit, dc, st);
+      ++out.draw_calls;
+    }
+  }
+
+  if (input.is_main_view && input.invoke_hooks) {
+    RenderContext ctx{
+        input.settings,    input.camera,       input.settings.pipeline,
+        input.width,       input.height,       shared_.hdr_color.idx,
+        shared_.depth.idx, shared_.hdr_fb.idx, nullptr};
+    input.invoke_hooks(RenderPassEvent::kAfterOpaque, ctx);
+  }
+
+  // 7. Skybox + Refraction Copy (+ SSR Prev HDR Copy) + Forward Transparents +
+  // Outlines
+  const bgfx::ViewId copy_view = static_cast<bgfx::ViewId>(base + 16);
+  pipeline_helpers::RenderSkyboxAndTransparents(
+      static_cast<bgfx::ViewId>(base + 15), copy_view,
+      static_cast<bgfx::ViewId>(base + 17),
+      static_cast<bgfx::ViewId>(base + 18), input, lists, shared_, base_proj,
+      out.draw_calls);
+
+  if (need_ssr && bgfx::isValid(prev_hdr_color_)) {
+    pipeline_helpers::CopyWithMips(static_cast<bgfx::ViewId>(base + 19),
+                                   "SSR History", input, prev_hdr_fb_,
+                                   shared_.hdr_color);
+    has_prev_hdr_ = true;
+  }
+
+  out.hdr_color = shared_.hdr_color;
+  out.depth = shared_.depth;
+  out.velocity = shared_.velocity;
+  out.hdr_fb = shared_.hdr_fb;
+  return out;
+}
+
+}  // namespace Mercury::gfx

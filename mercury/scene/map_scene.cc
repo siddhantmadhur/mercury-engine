@@ -1468,7 +1468,14 @@ RenderSettings MapScene::GetRenderSettings() const {
     if (auto color = p.Get("fog_color")) {
       if (auto c = color->Get<mtext::Color>()) settings.fog_color = c->rgba;
     }
-    // Rendering options the project owns (the editor's Build Game dialog).
+    // Rendering options the project owns (the editor's Project Settings).
+    settings.pipeline = project_->GetRenderPipeline() == "forward_plus"
+                            ? RenderPipelineType::kForwardPlus
+                            : RenderPipelineType::kDeferred;
+    settings.volumetric_fog =
+        p.GetBool("volumetric_fog", settings.volumetric_fog);
+    settings.gpu_occlusion_culling =
+        p.GetBool("gpu_occlusion_culling", settings.gpu_occlusion_culling);
     const std::string aa = project_->GetRenderAntiAliasing();
     settings.anti_aliasing = aa == "none" ? RenderSettings::AntiAliasing::kNone
                              : aa == "fxaa"

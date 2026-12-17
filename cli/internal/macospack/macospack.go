@@ -1090,26 +1090,26 @@ func (p *packager) bundleEngineResources() error {
 	if err != nil {
 		return fmt.Errorf("no compiled materials in %s", p.materialsDir)
 	}
-	var filamats []string
+	var shbins []string
 	for _, entry := range matEntries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".filamat") {
-			filamats = append(filamats, entry.Name())
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".shbin") {
+			shbins = append(shbins, entry.Name())
 		}
 	}
-	sort.Strings(filamats)
-	if len(filamats) == 0 {
+	sort.Strings(shbins)
+	if len(shbins) == 0 {
 		return fmt.Errorf("no compiled materials in %s", p.materialsDir)
 	}
 	matDest := filepath.Join(p.resDir, "materials")
 	if err := os.MkdirAll(matDest, 0o755); err != nil {
 		return err
 	}
-	for _, f := range filamats {
+	for _, f := range shbins {
 		if err := copyFile(filepath.Join(p.materialsDir, f), filepath.Join(matDest, f), 0o644); err != nil {
 			return fmt.Errorf("cannot copy material %s: %w", f, err)
 		}
 	}
-	p.log("Bundled the engine's UI resources (%d files) and %d materials", uiFiles, len(filamats))
+	p.log("Bundled the engine's UI resources (%d files) and %d materials", uiFiles, len(shbins))
 
 	webMats := filepath.Join(p.buildDir, "materials_web")
 	if st, err := os.Stat(webMats); err == nil && st.IsDir() {
@@ -2052,9 +2052,9 @@ func (p *packager) verifyBundle() error {
 				return fmt.Errorf("missing Contents/Resources/%s", req)
 			}
 		}
-		filamats, _ := filepath.Glob(filepath.Join(p.resDir, "materials", "*.filamat"))
-		if len(filamats) == 0 {
-			return errors.New("Contents/Resources/materials has no .filamat files")
+		shbins, _ := filepath.Glob(filepath.Join(p.resDir, "materials", "*.shbin"))
+		if len(shbins) == 0 {
+			return errors.New("Contents/Resources/materials has no .shbin files")
 		}
 		if _, ok := resolveRegularFile(filepath.Join(p.resDir, "engine", "player-libs.txt")); !ok {
 			return errors.New("missing Contents/Resources/engine/player-libs.txt")

@@ -6,7 +6,7 @@
  * mercury_editor_ffi.h
  *
  * C ABI bridge exposing Mercury's toolkit-independent EditorScene, UIBuilder,
- * InputActionsWindow, AnimatorWindow, VcsManager, Profiler, Filament offscreen
+ * InputActionsWindow, AnimatorWindow, VcsManager, Profiler, offscreen
  * rendering, and OverlayCanvas gizmo command stream to the Rust GPUI editor
  * (`editor_gpui/`).
  */

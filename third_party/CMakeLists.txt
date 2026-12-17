@@ -1,9 +1,8 @@
 # Third-party dependencies.
 #
 # Everything is built by this CMake project so Ninja sees every translation
-# unit and can rebuild incrementally. The only dependency with a nested build
-# tree is Filament: its CMake project defines an `assimp` target of its own,
-# which collides with the full Assimp used by the engine.
+# unit and can rebuild incrementally. Under Emscripten, a small host tools
+# ExternalProject builds BGFX's `shaderc` compiler for the host machine.
 
 # --------------------------------------------------------------------------
 # Header-only dependencies
@@ -187,35 +186,75 @@ if (APPLE AND TARGET zlibstatic)
 endif ()
 
 # --------------------------------------------------------------------------
-# Filament
-#
-# Built with its own CMake project in a nested Ninja tree. The build tree is
-# part of the outer build directory, so incremental rebuilds work like any
-# other target, and ccache is used for both trees. Only the targets the engine
-# needs are built: the tools, samples and filamentapp (and its minimal copy of
-# assimp) are skipped.
+# BGFX (cross-platform rendering: Metal / Vulkan / D3D12 / D3D11 / OpenGL / WebGL2)
 # --------------------------------------------------------------------------
 
-include(ExternalProject)
-
-set(FILAMENT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/filament")
-set(FILAMENT_PREFIX "${CMAKE_BINARY_DIR}/_deps/filament")
-set(FILAMENT_BUILD_DIR "${FILAMENT_PREFIX}/build")
-set(FILAMENT_OUTPUT_DIR "${FILAMENT_PREFIX}/out")
+set(BX_AMALGAMATED ON CACHE BOOL "" FORCE)
+set(BGFX_AMALGAMATED OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BGFX_INSTALL OFF CACHE BOOL "" FORCE)
+set(BGFX_CUSTOM_TARGETS OFF CACHE BOOL "" FORCE)
+set(BGFX_CONFIG_VIDEO OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_TOOLS_GEOMETRY OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_TOOLS_TEXTURE OFF CACHE BOOL "" FORCE)
+set(BGFX_BUILD_TOOLS_BIN2C OFF CACHE BOOL "" FORCE)
 
 if (EMSCRIPTEN)
-    set(FILAMENT_HOST_TOOLS_PREFIX "${CMAKE_BINARY_DIR}/_deps/filament-host-tools")
-    set(FILAMENT_HOST_TOOLS_BUILD "${FILAMENT_HOST_TOOLS_PREFIX}/build")
-    set(FILAMENT_HOST_TOOLS_OUT "${FILAMENT_HOST_TOOLS_PREFIX}/out")
-    set(FILAMENT_HOST_TOOLS_EXPORT "${FILAMENT_HOST_TOOLS_PREFIX}/export")
-    file(MAKE_DIRECTORY "${FILAMENT_HOST_TOOLS_EXPORT}")
-    file(RELATIVE_PATH FILAMENT_HOST_TOOLS_REL
-            "${FILAMENT_SOURCE_DIR}" "${FILAMENT_HOST_TOOLS_EXPORT}")
-    set(FILAMENT_MATC "${FILAMENT_HOST_TOOLS_OUT}/bin/matc")
-    set(FILAMENT_RESGEN "${FILAMENT_HOST_TOOLS_OUT}/bin/resgen")
+    set(BGFX_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+    set(BGFX_BUILD_TOOLS_SHADER OFF CACHE BOOL "" FORCE)
+    set(BGFX_CONFIG_MULTITHREADED OFF CACHE BOOL "" FORCE)
+else ()
+    set(BGFX_BUILD_TOOLS ON CACHE BOOL "" FORCE)
+    set(BGFX_BUILD_TOOLS_SHADER ON CACHE BOOL "" FORCE)
+    set(BGFX_CONFIG_MULTITHREADED ON CACHE BOOL "" FORCE)
+endif ()
 
-    # Find host C/C++ compilers (not emcc/em++) to build Filament's host tools
-    # (matc, resgen) needed during the WASM cross-compile.
+# Match bx/bgfx debug config with the engine's Debug vs Release build type.
+if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(BX_CONFIG_DEBUG ON CACHE BOOL "" FORCE)
+    set(BGFX_CONFIG_DEBUG_ANNOTATION ON CACHE BOOL "" FORCE)
+else ()
+    set(BX_CONFIG_DEBUG OFF CACHE BOOL "" FORCE)
+    set(BGFX_CONFIG_DEBUG_ANNOTATION OFF CACHE BOOL "" FORCE)
+endif ()
+
+add_subdirectory(bgfx.cmake EXCLUDE_FROM_ALL)
+
+# Resolve the fetched bx/bimg/bgfx source directories for shader includes and SDK headers.
+# Note: bgfx.cmake's own project(bgfx) sets bgfx_SOURCE_DIR to third_party/bgfx.cmake,
+# so check the FetchContent _deps paths or in-tree checkouts explicitly.
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bx/include/bx/bx.h")
+    set(_MERCURY_BX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bx")
+elseif (EXISTS "${CMAKE_BINARY_DIR}/_deps/bx-src/include/bx/bx.h")
+    set(_MERCURY_BX_DIR "${CMAKE_BINARY_DIR}/_deps/bx-src")
+endif ()
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bimg/include/bimg/bimg.h")
+    set(_MERCURY_BIMG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bimg")
+elseif (EXISTS "${CMAKE_BINARY_DIR}/_deps/bimg-src/include/bimg/bimg.h")
+    set(_MERCURY_BIMG_DIR "${CMAKE_BINARY_DIR}/_deps/bimg-src")
+endif ()
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bgfx/include/bgfx/bgfx.h")
+    set(_MERCURY_BGFX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake/bgfx")
+elseif (EXISTS "${CMAKE_BINARY_DIR}/_deps/bgfx-src/include/bgfx/bgfx.h")
+    set(_MERCURY_BGFX_DIR "${CMAKE_BINARY_DIR}/_deps/bgfx-src")
+endif ()
+set(MERCURY_BX_DIR "${_MERCURY_BX_DIR}" PARENT_SCOPE)
+set(MERCURY_BIMG_DIR "${_MERCURY_BIMG_DIR}" PARENT_SCOPE)
+set(MERCURY_BGFX_DIR "${_MERCURY_BGFX_DIR}" PARENT_SCOPE)
+
+if (EMSCRIPTEN)
+    include(ExternalProject)
+    set(BGFX_HOST_TOOLS_PREFIX "${CMAKE_BINARY_DIR}/_deps/bgfx-host-tools")
+    set(BGFX_HOST_TOOLS_BUILD "${BGFX_HOST_TOOLS_PREFIX}/build")
+    set(BGFX_HOST_TOOLS_OUT "${BGFX_HOST_TOOLS_PREFIX}/out")
+    if (CMAKE_HOST_WIN32)
+        set(BGFX_SHADERC_EXE "${BGFX_HOST_TOOLS_OUT}/bin/shaderc.exe")
+    else ()
+        set(BGFX_SHADERC_EXE "${BGFX_HOST_TOOLS_OUT}/bin/shaderc")
+    endif ()
+
     if (CMAKE_HOST_APPLE)
         set(HOST_C_COMPILER "/usr/bin/cc")
         set(HOST_CXX_COMPILER "/usr/bin/c++")
@@ -224,270 +263,99 @@ if (EMSCRIPTEN)
         find_program(HOST_CXX_COMPILER NAMES clang++ g++ c++ REQUIRED)
     endif ()
 
-    set(FILAMENT_HOST_TOOLS_ARGS "")
+    set(BGFX_HOST_TOOLS_ARGS "")
     if (CMAKE_HOST_APPLE)
-        list(APPEND FILAMENT_HOST_TOOLS_ARGS
+        list(APPEND BGFX_HOST_TOOLS_ARGS
                 "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0")
     endif ()
     if (CCACHE_PROGRAM)
-        list(APPEND FILAMENT_HOST_TOOLS_ARGS
+        list(APPEND BGFX_HOST_TOOLS_ARGS
                 "-DCMAKE_C_COMPILER_LAUNCHER=${CCACHE_PROGRAM}"
                 "-DCMAKE_CXX_COMPILER_LAUNCHER=${CCACHE_PROGRAM}")
     endif ()
 
-    ExternalProject_Add(filament_host_tools
-            PREFIX "${FILAMENT_HOST_TOOLS_PREFIX}"
-            SOURCE_DIR "${FILAMENT_SOURCE_DIR}"
-            BINARY_DIR "${FILAMENT_HOST_TOOLS_BUILD}"
+    ExternalProject_Add(bgfx_host_tools
+            PREFIX "${BGFX_HOST_TOOLS_PREFIX}"
+            SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bgfx.cmake"
+            BINARY_DIR "${BGFX_HOST_TOOLS_BUILD}"
             CMAKE_GENERATOR Ninja
             CMAKE_ARGS
             "-DCMAKE_BUILD_TYPE=Release"
             "-DCMAKE_C_COMPILER=${HOST_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${HOST_CXX_COMPILER}"
             "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-            "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${FILAMENT_HOST_TOOLS_OUT}/lib"
-            "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${FILAMENT_HOST_TOOLS_OUT}/lib"
-            "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${FILAMENT_HOST_TOOLS_OUT}/bin"
-            "-DBUILD_SHARED_LIBS=OFF"
-            "-DFILAMENT_BUILD_FILAMAT=ON"
-            "-DFILAMENT_BUILD_TESTING=OFF"
-            "-DFILAMENT_ENABLE_MATDBG=OFF"
-            "-DFILAMENT_SKIP_SAMPLES=ON"
-            "-DFILAMENT_SKIP_SDL2=ON"
-            "-DFILAMENT_SUPPORTS_METAL=OFF"
-            "-DFILAMENT_SUPPORTS_OPENGL=OFF"
-            "-DFILAMENT_SUPPORTS_VULKAN=OFF"
-            "-DFILAMENT_EXPORT_PREBUILT_EXECUTABLES_DIR=${FILAMENT_HOST_TOOLS_REL}"
-            ${FILAMENT_HOST_TOOLS_ARGS}
-            BUILD_COMMAND "${CMAKE_COMMAND}" --build "${FILAMENT_HOST_TOOLS_BUILD}"
-            --parallel --target matc resgen cmgen filamesh mipgen uberz glslminifier
-            BUILD_BYPRODUCTS "${FILAMENT_MATC}" "${FILAMENT_RESGEN}"
-            "${FILAMENT_HOST_TOOLS_OUT}/bin/cmgen"
-            "${FILAMENT_HOST_TOOLS_EXPORT}/ImportExecutables-Prebuilt.cmake"
+            "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${BGFX_HOST_TOOLS_OUT}/lib"
+            "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${BGFX_HOST_TOOLS_OUT}/lib"
+            "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${BGFX_HOST_TOOLS_OUT}/bin"
+            "-DBX_DIR=${_MERCURY_BX_DIR}"
+            "-DBIMG_DIR=${_MERCURY_BIMG_DIR}"
+            "-DBGFX_DIR=${_MERCURY_BGFX_DIR}"
+            "-DBX_AMALGAMATED=ON"
+            "-DBGFX_BUILD_EXAMPLES=OFF"
+            "-DBGFX_BUILD_EXAMPLE_COMMON=OFF"
+            "-DBGFX_BUILD_TESTS=OFF"
+            "-DBGFX_INSTALL=OFF"
+            "-DBGFX_CUSTOM_TARGETS=OFF"
+            "-DBGFX_CONFIG_VIDEO=OFF"
+            "-DBGFX_BUILD_TOOLS=ON"
+            "-DBGFX_BUILD_TOOLS_SHADER=ON"
+            "-DBGFX_BUILD_TOOLS_GEOMETRY=OFF"
+            "-DBGFX_BUILD_TOOLS_TEXTURE=OFF"
+            "-DBGFX_BUILD_TOOLS_BIN2C=OFF"
+            ${BGFX_HOST_TOOLS_ARGS}
+            BUILD_COMMAND "${CMAKE_COMMAND}" --build "${BGFX_HOST_TOOLS_BUILD}"
+            --parallel --target shaderc
+            BUILD_BYPRODUCTS "${BGFX_SHADERC_EXE}"
             INSTALL_COMMAND ""
             UPDATE_COMMAND ""
             DOWNLOAD_COMMAND "")
 
-    set(FILAMENT_LIBRARY_NAMES
-            filament
-            backend
-            filaflat
-            filabridge
-            filament-iblprefilter
-            geometry
-            utils
-            zstd)
-    set(FILAMENT_BUILD_BYPRODUCTS
-            "${FILAMENT_OUTPUT_DIR}/lib/libfilament.a")
+    add_executable(mercury_shaderc IMPORTED GLOBAL)
+    set_target_properties(mercury_shaderc PROPERTIES
+            IMPORTED_LOCATION "${BGFX_SHADERC_EXE}")
+    add_dependencies(mercury_shaderc bgfx_host_tools)
+    set(BGFX_SHADERC "${BGFX_SHADERC_EXE}" PARENT_SCOPE)
+    set(BGFX_SHADERC_TARGET "mercury_shaderc" PARENT_SCOPE)
 else ()
-    set(FILAMENT_MATC "${FILAMENT_OUTPUT_DIR}/bin/matc")
-    set(FILAMENT_LIBRARY_NAMES
-            filament
-            backend
-            filaflat
-            filabridge
-            filament-iblprefilter
-            geometry
-            ibl
-            image
-            smol-v
-            utils
-            zstd)
-    if (NOT APPLE)
-        list(INSERT FILAMENT_LIBRARY_NAMES 2 bluevk)
-    endif ()
-    set(FILAMENT_BUILD_BYPRODUCTS
-            "${FILAMENT_MATC}"
-            "${FILAMENT_OUTPUT_DIR}/lib/libfilament.a")
+    set(BGFX_SHADERC "$<TARGET_FILE:shaderc>" PARENT_SCOPE)
+    set(BGFX_SHADERC_TARGET "shaderc" PARENT_SCOPE)
 endif ()
 
-set(FILAMENT_LIBRARIES "")
-foreach (LIBRARY ${FILAMENT_LIBRARY_NAMES})
-    add_library(mercury_filament_${LIBRARY} STATIC IMPORTED)
-    set_target_properties(mercury_filament_${LIBRARY} PROPERTIES
-            IMPORTED_LOCATION "${FILAMENT_OUTPUT_DIR}/lib/lib${LIBRARY}.a")
-    list(APPEND FILAMENT_LIBRARIES mercury_filament_${LIBRARY})
-endforeach ()
-
-foreach (LIBRARY ${FILAMENT_LIBRARY_NAMES})
-    if (NOT LIBRARY STREQUAL "filament")
-        list(APPEND FILAMENT_BUILD_BYPRODUCTS
-                "${FILAMENT_OUTPUT_DIR}/lib/lib${LIBRARY}.a")
-    endif ()
-endforeach ()
-
-set(FILAMENT_C_COMPILER_LAUNCHER "")
-set(FILAMENT_CXX_COMPILER_LAUNCHER "")
-if (CCACHE_PROGRAM)
-    set(FILAMENT_C_COMPILER_LAUNCHER "-DCMAKE_C_COMPILER_LAUNCHER=${CCACHE_PROGRAM}")
-    set(FILAMENT_CXX_COMPILER_LAUNCHER "-DCMAKE_CXX_COMPILER_LAUNCHER=${CCACHE_PROGRAM}")
-endif ()
-
-set(FILAMENT_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
-if (NOT FILAMENT_BUILD_TYPE)
-    set(FILAMENT_BUILD_TYPE "Release")
-endif ()
-string(TOUPPER "${FILAMENT_BUILD_TYPE}" FILAMENT_BUILD_TYPE_UPPER)
-
-set(FILAMENT_PLATFORM_ARGS "")
-if (EMSCRIPTEN)
-    list(APPEND FILAMENT_PLATFORM_ARGS
-            "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
-            "-DWASM=1"
-            "-DFILAMENT_BUILD_FILAMAT=OFF"
-            "-DFILAMENT_SUPPORTS_OPENGL=ON"
-            "-DFILAMENT_SUPPORTS_VULKAN=OFF"
-            "-DFILAMENT_SUPPORTS_METAL=OFF"
-            "-DFILAMENT_IMPORT_PREBUILT_EXECUTABLES_DIR=${FILAMENT_HOST_TOOLS_REL}")
+add_library(mercury_bgfx INTERFACE)
+target_link_libraries(mercury_bgfx INTERFACE bgfx bimg bx)
+target_include_directories(mercury_bgfx INTERFACE
+        "${_MERCURY_BGFX_DIR}/include"
+        "${_MERCURY_BIMG_DIR}/include"
+        "${_MERCURY_BX_DIR}/include")
+if (WIN32)
+    target_include_directories(mercury_bgfx INTERFACE "${_MERCURY_BX_DIR}/include/compat/msvc")
 elseif (APPLE)
-    # Use Filament's own upstream macOS deployment target (11.0) rather than
-    # Mercury's 26.0 floor: Filament's Metal backend compiles with -Werror and
-    # still handles PVRTC / MTLGPUFamilyMac1 deprecated in macOS 13–15+.
-    # Older deployment-target static archives link cleanly into macOS 26.0
-    # binaries with zero warnings.
-    list(APPEND FILAMENT_PLATFORM_ARGS
-            "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
-            "-DFILAMENT_BUILD_FILAMAT=ON"
-            "-DFILAMENT_SUPPORTS_METAL=ON"
-            "-DFILAMENT_SUPPORTS_OPENGL=OFF"
-            "-DFILAMENT_SUPPORTS_VULKAN=OFF")
-    if (CMAKE_OSX_ARCHITECTURES)
-        list(APPEND FILAMENT_PLATFORM_ARGS
-                "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
-    endif ()
-else ()
-    list(APPEND FILAMENT_PLATFORM_ARGS
-            "-DFILAMENT_BUILD_FILAMAT=ON"
-            "-DFILAMENT_SUPPORTS_METAL=OFF"
-            "-DFILAMENT_SUPPORTS_OPENGL=OFF"
-            "-DFILAMENT_SUPPORTS_VULKAN=ON")
-endif ()
-
-set(FILAMENT_C_COMPILER "${CMAKE_C_COMPILER}")
-set(FILAMENT_CXX_COMPILER "${CMAKE_CXX_COMPILER}")
-set(FILAMENT_LINUX_ARGS "")
-if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
-    if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        find_program(FILAMENT_CLANG_C clang REQUIRED)
-        find_program(FILAMENT_CLANG_CXX clang++ REQUIRED)
-        set(FILAMENT_C_COMPILER "${FILAMENT_CLANG_C}")
-        set(FILAMENT_CXX_COMPILER "${FILAMENT_CLANG_CXX}")
-    endif ()
-
-    include(CheckCXXSourceCompiles)
-    check_cxx_source_compiles("
-        #include <version>
-        #ifndef _LIBCPP_VERSION
-        #error not libc++
-        #endif
-        int main() { return 0; }
-    " MERCURY_USING_LIBCXX)
-
-    # Filament adds -fPIC to CMAKE_CXX_FLAGS on Linux, but not CMAKE_C_FLAGS,
-    # causing C targets like libzstd.a to fail when linked into shared library
-    # targets such as libmercury_editor_ffi.so on x86_64.
-    list(APPEND FILAMENT_LINUX_ARGS "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
-    string(STRIP "${CMAKE_C_FLAGS} -fPIC" FILAMENT_C_FLAGS)
-    list(APPEND FILAMENT_LINUX_ARGS "-DCMAKE_C_FLAGS=${FILAMENT_C_FLAGS}")
-
-    if (NOT MERCURY_USING_LIBCXX)
-        # Filament defaults to -stdlib=libc++ and static libc++.a on Linux,
-        # which breaks when libc++ is not installed or when Mercury and system
-        # libraries link against libstdc++.
-        list(APPEND FILAMENT_LINUX_ARGS "-DUSE_STATIC_LIBCXX=OFF")
-
-        # libstdc++ 13+ no longer pulls <cstdint> transitively in Filament's
-        # filamat headers, and Filament's -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS
-        # fails -Werror,-Wthread-safety-attributes against libstdc++'s std::mutex.
-        # Undefining it in the per-config flags places -U after CMAKE_CXX_FLAGS.
-        string(STRIP "${CMAKE_CXX_FLAGS} -include cstdint" FILAMENT_CXX_FLAGS)
-        list(APPEND FILAMENT_LINUX_ARGS "-DCMAKE_CXX_FLAGS=${FILAMENT_CXX_FLAGS}")
-
-        string(TOUPPER "${FILAMENT_BUILD_TYPE}" FILAMENT_BUILD_TYPE_UPPER)
-        string(STRIP
-                "${CMAKE_CXX_FLAGS_${FILAMENT_BUILD_TYPE_UPPER}} -U_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS"
-                FILAMENT_CONFIG_CXX_FLAGS)
-        list(APPEND FILAMENT_LINUX_ARGS
-                "-DCMAKE_CXX_FLAGS_${FILAMENT_BUILD_TYPE_UPPER}=${FILAMENT_CONFIG_CXX_FLAGS}")
-    endif ()
-endif ()
-
-set(FILAMENT_EXT_DEPENDS "")
-set(FILAMENT_BUILD_TARGETS filament filament-iblprefilter geometry)
-if (EMSCRIPTEN)
-    list(APPEND FILAMENT_EXT_DEPENDS filament_host_tools)
-else ()
-    list(PREPEND FILAMENT_BUILD_TARGETS matc)
-endif ()
-
-set(FILAMENT_COMPILER_ARGS "")
-if (NOT EMSCRIPTEN)
-    list(APPEND FILAMENT_COMPILER_ARGS
-            "-DCMAKE_C_COMPILER=${FILAMENT_C_COMPILER}"
-            "-DCMAKE_CXX_COMPILER=${FILAMENT_CXX_COMPILER}")
-endif ()
-
-ExternalProject_Add(filament_ext
-        PREFIX "${FILAMENT_PREFIX}"
-        SOURCE_DIR "${FILAMENT_SOURCE_DIR}"
-        BINARY_DIR "${FILAMENT_BUILD_DIR}"
-        DEPENDS ${FILAMENT_EXT_DEPENDS}
-        CMAKE_GENERATOR Ninja
-        CMAKE_ARGS
-        "-DCMAKE_BUILD_TYPE=${FILAMENT_BUILD_TYPE}"
-        "-DCMAKE_INSTALL_PREFIX=${FILAMENT_PREFIX}/install"
-        "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-        "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/lib"
-        "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/lib"
-        "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=${FILAMENT_OUTPUT_DIR}/bin"
-        "-DBUILD_SHARED_LIBS=OFF"
-        "-DFILAMENT_BUILD_TESTING=OFF"
-        "-DFILAMENT_ENABLE_MATDBG=OFF"
-        "-DFILAMENT_SKIP_SAMPLES=ON"
-        "-DFILAMENT_SKIP_SDL2=ON"
-        ${FILAMENT_COMPILER_ARGS}
-        ${FILAMENT_PLATFORM_ARGS}
-        ${FILAMENT_LINUX_ARGS}
-        ${FILAMENT_C_COMPILER_LAUNCHER}
-        ${FILAMENT_CXX_COMPILER_LAUNCHER}
-        BUILD_COMMAND "${CMAKE_COMMAND}" --build "${FILAMENT_BUILD_DIR}"
-        --parallel --target ${FILAMENT_BUILD_TARGETS}
-        BUILD_BYPRODUCTS ${FILAMENT_BUILD_BYPRODUCTS}
-        INSTALL_COMMAND ""
-        UPDATE_COMMAND ""
-        DOWNLOAD_COMMAND "")
-
-# Filament's public headers live in its source tree. The engine only includes
-# filament/, backend/, utils/, geometry/ and filament-iblprefilter/, but the
-# others are cheap to expose and keep upgrades painless.
-set(FILAMENT_INCLUDE_DIRS
-        "${FILAMENT_SOURCE_DIR}/filament/include"
-        "${FILAMENT_SOURCE_DIR}/filament/backend/include"
-        "${FILAMENT_SOURCE_DIR}/libs/utils/include"
-        "${FILAMENT_SOURCE_DIR}/libs/filabridge/include"
-        "${FILAMENT_SOURCE_DIR}/libs/filaflat/include"
-        "${FILAMENT_SOURCE_DIR}/libs/geometry/include"
-        "${FILAMENT_SOURCE_DIR}/libs/ibl/include"
-        "${FILAMENT_SOURCE_DIR}/libs/image/include"
-        "${FILAMENT_SOURCE_DIR}/libs/iblprefilter/include"
-        "${FILAMENT_SOURCE_DIR}/libs/math/include"
-        "${FILAMENT_SOURCE_DIR}/third_party/robin-map/include")
-
-add_library(mercury_filament INTERFACE)
-target_include_directories(mercury_filament INTERFACE ${FILAMENT_INCLUDE_DIRS})
-target_link_libraries(mercury_filament INTERFACE ${FILAMENT_LIBRARIES})
-if (APPLE)
-    target_link_libraries(mercury_filament INTERFACE
-            "-framework CoreFoundation"
-            "-framework CoreVideo"
-            "-framework Foundation"
-            "-framework Metal"
-            "-framework QuartzCore")
+    target_include_directories(mercury_bgfx INTERFACE "${_MERCURY_BX_DIR}/include/compat/osx")
 elseif (UNIX AND NOT EMSCRIPTEN)
-    target_link_libraries(mercury_filament INTERFACE
-            ${CMAKE_DL_LIBS} Threads::Threads)
+    target_include_directories(mercury_bgfx INTERFACE "${_MERCURY_BX_DIR}/include/compat/linux")
 endif ()
-add_library(mercury::filament ALIAS mercury_filament)
+add_library(mercury::bgfx ALIAS mercury_bgfx)
 
-# The material compiler is used by the top-level build.
-set(FILAMENT_MATC "${FILAMENT_MATC}" PARENT_SCOPE)
+# --------------------------------------------------------------------------
+# Zstandard (zstd) for .mpack archive & solid block compression
+# --------------------------------------------------------------------------
+
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+if (EMSCRIPTEN)
+    set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+else ()
+    set(ZSTD_MULTITHREAD_SUPPORT ON CACHE BOOL "" FORCE)
+endif ()
+add_subdirectory(zstd/build/cmake EXCLUDE_FROM_ALL)
+if (TARGET libzstd_static)
+    set_target_properties(libzstd_static PROPERTIES
+            OUTPUT_NAME mercury_zstd
+            POSITION_INDEPENDENT_CODE ON)
+endif ()
+add_library(mercury_zstd INTERFACE)
+target_link_libraries(mercury_zstd INTERFACE libzstd_static)
+target_include_directories(mercury_zstd INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/zstd/lib")

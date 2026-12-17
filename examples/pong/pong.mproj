@@ -16,3 +16,7 @@ target = "pong"
 height = 720
 title = "Pong"
 width = 1280
+
+[[render]]
+[render.props]
+renderer = "forward_plus"

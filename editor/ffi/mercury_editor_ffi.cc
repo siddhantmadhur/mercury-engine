@@ -602,7 +602,7 @@ void me_step_frame(MercuryEditorContext* ctx) {
 
   if (!rev_changed && !continuous && ctx->idle_settle_frames <= 0) {
     // Scene is static: still pump lightweight background tasks / VCS / schema
-    // sync without burning a full Filament 3D render pass.
+    // sync without burning a full 3D render pass.
     scene.OnFrame(0.0);
     if (scene.ViewRevision() != ctx->last_rendered_view_rev ||
         scene.MapRevision() != ctx->last_rendered_map_rev ||
@@ -3823,6 +3823,8 @@ char* me_get_build_config_json(MercuryEditorContext* ctx) {
       {"bundle_id", meta.bundle_id},
       {"description", meta.description},
       {"icon_path", meta.icon_path},
+      {"render_pipeline", proj->GetRenderPipeline()},
+      {"web_supported", proj->IsWebExportSupported()},
       {"render_aa", proj->GetRenderAntiAliasing()},
       {"render_fsr", proj->GetRenderFsr()},
       {"render_fsr_quality", proj->GetRenderFsrQuality()},
@@ -3893,6 +3895,8 @@ char* me_build_game_config_json(MercuryEditorContext* ctx,
   proj->SetPackageDescription(opts.metadata.description);
   proj->SetPackageIcon(opts.metadata.icon_path);
 
+  if (cfg.contains("render_pipeline"))
+    proj->SetRenderPipeline(cfg["render_pipeline"].get<std::string>());
   if (cfg.contains("render_aa"))
     proj->SetRenderAntiAliasing(cfg["render_aa"].get<std::string>());
   if (cfg.contains("render_fsr"))

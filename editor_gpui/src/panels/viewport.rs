@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Live Filament 3D Scene Viewport with GPU-painted SceneView overlays and
+//! Live 3D Scene Viewport with GPU-painted SceneView overlays and
 //! responsive camera/gizmo navigation.
 
 use crate::ffi::{
@@ -171,7 +171,7 @@ impl SceneViewportPanel {
         let last_fid = self.last_frame_id;
         let size_changed = w > 0 && h > 0 && (w, h) != self.last_size;
 
-        // Fast-path check before mutating store: only copy pixels when Filament
+        // Fast-path check before mutating store: only copy pixels when the renderer
         // actually produced a newer frame_id, and only repaint when viewport
         // state changed.
         let (store_fid, view_key) = {
@@ -852,7 +852,7 @@ impl Render for SceneViewportPanel {
                             ),
                     ),
             )
-            // Live Filament 3D framebuffer + GPU OverlayCanvas
+            // Live 3D framebuffer + GPU OverlayCanvas
             .child(
                 div()
                     .flex_1()

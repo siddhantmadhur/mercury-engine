@@ -16,3 +16,7 @@ target = "breakout"
 height = 720
 title = "Breakout"
 width = 1280
+
+[[render]]
+[render.props]
+renderer = "forward_plus"

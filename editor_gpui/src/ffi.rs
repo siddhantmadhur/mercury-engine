@@ -1381,6 +1381,10 @@ pub struct BuildConfigData {
     #[serde(default)]
     pub icon_path: String,
     #[serde(default)]
+    pub render_pipeline: String,
+    #[serde(default)]
+    pub web_supported: bool,
+    #[serde(default)]
     pub render_aa: String,
     #[serde(default)]
     pub render_fsr: bool,

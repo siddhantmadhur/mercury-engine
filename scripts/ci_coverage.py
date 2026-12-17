@@ -30,7 +30,7 @@ COVERAGE_BINARIES = (
     "rpc_tools_test",
     "editor_ffi_test",
     "example_projects_test",
-    "filament_smoke_test",
+    "renderer_smoke_test",
     "mercury_player",
     "roll_a_ball",
 )

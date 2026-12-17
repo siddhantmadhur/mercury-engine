@@ -37,7 +37,8 @@ const mtext::KeySpec kPackageKeys{
     {"title", "publisher", "version", "bundle_id", "description", "icon"}};
 const mtext::KeySpec kRenderKeys{"render",
                                  {},
-                                 {"anti_aliasing",
+                                 {"renderer",
+                                  "anti_aliasing",
                                   "fxaa",
                                   "fsr",
                                   "fsr_quality",
@@ -59,6 +60,7 @@ const mtext::KeySpec kRenderKeys{"render",
                                   "procedural_sky",
                                   "skybox_rotation",
                                   "fog_enabled",
+                                  "volumetric_fog",
                                   "fog_distance",
                                   "fog_density",
                                   "fog_height",
@@ -70,6 +72,7 @@ const mtext::KeySpec kRenderKeys{"render",
                                   "screen_space_reflections",
                                   "reflection_distance",
                                   "reflection_thickness",
+                                  "gpu_occlusion_culling",
                                   "soft_shadows",
                                   "outline_layers",
                                   "outline_width",
@@ -630,6 +633,33 @@ std::vector<std::string> Project::GetBuildLibraries() const {
 bool Project::SetBuildLibraries(const std::vector<std::string>& libs) {
   return WriteValidatedBuildList(GetOrAddSection("build"), "libraries", libs,
                                  &IsValidBuildLibrary);
+}
+
+std::string Project::GetRenderPipeline() const {
+  auto section = document_.Find("render");
+  if (!section) return "deferred";
+  std::string pipeline = section->properties.GetString("renderer");
+  std::transform(
+      pipeline.begin(), pipeline.end(), pipeline.begin(),
+      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (pipeline == "forward_plus" || pipeline == "forward+") {
+    return "forward_plus";
+  }
+  return "deferred";
+}
+
+void Project::SetRenderPipeline(std::string pipeline) {
+  std::transform(
+      pipeline.begin(), pipeline.end(), pipeline.begin(),
+      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  const std::string normalized =
+      (pipeline == "forward_plus" || pipeline == "forward+") ? "forward_plus"
+                                                             : "deferred";
+  GetOrAddSection("render").properties.Set("renderer", normalized);
+}
+
+bool Project::IsWebExportSupported() const {
+  return GetRenderPipeline() == "forward_plus";
 }
 
 std::string Project::GetRenderAntiAliasing() const {

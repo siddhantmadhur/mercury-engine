@@ -26,7 +26,7 @@ Mercury is a game-engine built with C++ for performant games
 
 ## Showcase
 
-Rendered in Mercury's Vulkan/[Filament](https://github.com/google/filament) backend with PBR materials, multi-bounce room-capture light probes, area and directional lights, shadows, and post-processing:
+Rendered in Mercury with PBR materials, multi-bounce room-capture light probes, area and directional lights, shadows, and post-processing:
 
 <table>
   <tr>
@@ -70,15 +70,15 @@ If a platform is not on the list then that means supporting is not a goal of thi
 
 | Platform      | Renderer | Support |
 |---------------|----------|---------|
-| Windows 10/11 | Vulkan   | Yes     |
+| Windows 10/11 | Direct3D 11 | Yes  |
 | Linux (Fedora) | Vulkan   | Yes     |
-| MacOS         | MoltenVK | Yes     |
+| MacOS         | Metal    | Yes     |
 | SteamOS       | Vulkan   | No [^1] |
 
 
-Rendering requires a GPU and driver with Vulkan 1.3 (dynamic rendering). Shaders are
-authored as [Filament](https://github.com/google/filament) materials and
-compiled with `matc` at build time.
+Mercury's renderer runs on [bgfx](https://github.com/bkaradzic/bgfx). A project picks a
+deferred pipeline (desktop) or Forward+ (desktop and Web); see
+[Rendering](DOCUMENTATION.md#rendering).
 
 [^1]: The goal is to have SteamOS specific features like support for those touchpads on the
 SteamDeck or the controllers. Along with support for controller layouts, battery modes and more.
@@ -95,7 +95,7 @@ a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 | Scripting | C++ (`MERCURY_SCRIPT`, `MERCURY_SYSTEM`) | Link gameplay behaviours and systems directly into the game executable |
 | Scene | [EnTT](https://github.com/skypjack/entt), [GLM](https://github.com/g-truc/glm) | Entity-component storage, math |
 | Physics | [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | Rigid bodies, colliders, character controller |
-| Rendering | [Filament](https://github.com/google/filament) (Vulkan), [GLFW](https://www.glfw.org) | Drawing, lighting, shadows, post-processing, window and input |
+| Rendering | [bgfx](https://github.com/bkaradzic/bgfx), [GLFW](https://www.glfw.org) | Drawing, lighting, shadows, post-processing, window and input |
 | Assets | [Assimp](https://github.com/assimp/assimp), [stb](https://github.com/nothings/stb), [nanosvg](https://github.com/memononen/nanosvg), [meshoptimizer](https://github.com/zeux/meshoptimizer) | Models, images, SVG, mesh simplification |
 | UI | [Yoga](https://github.com/facebook/yoga), [tinyxml2](https://github.com/leethomason/tinyxml2) | Flexbox layout, UXML parsing |
 | Audio | [miniaudio](https://miniaudio.io) | Playback with 3D attenuation |

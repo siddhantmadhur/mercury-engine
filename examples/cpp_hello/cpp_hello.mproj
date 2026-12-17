@@ -16,3 +16,7 @@ target = "cpp_hello"
 height = 720
 title = "Mercury C++ Hello"
 width = 1280
+
+[[render]]
+[render.props]
+renderer = "forward_plus"

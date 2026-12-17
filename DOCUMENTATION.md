@@ -23,7 +23,7 @@ Mercury is a C++ engine for producing games, covering windowing, input, renderin
 - **Scenes** (`Mercury::GameScene`) are a state of the game. They manage objects, their properties and physics, and know nothing about drawing or windowing.
 - **Primitives** are the minimum a scene must hand over to get an object on screen. The Application turns them into buffers and draws them. How primitives are batched or pooled (for example one texture atlas to cut draw calls) is up to the scene.
 
-Source layout under `mercury/`: `application` (Filament renderer), `materials` (Filament `.mat` definitions), `scene`, `components`, `physics_engine`, `animation`, `audio`, `input`, `ui`, `scripting`, `serialization`, `project`, `pack` and `os`.
+Source layout under `mercury/`: `application` (renderer), `shaders` (bgfx `.sc` shaders), `scene`, `components`, `physics_engine`, `animation`, `audio`, `input`, `ui`, `scripting`, `serialization`, `project`, `pack` and `os`.
 
 ## Projects and the editor
 
@@ -151,7 +151,7 @@ A node's `position`, `rotation` and `scale` are local: relative to its parent. T
 | `Camera` | Looks along its -Z. `fit_height` makes a 2D camera; also `fov`, clip distances, `background`, `skybox` + `skybox_intensity`, `clear`, `culling_mask`, `depth`, `overlay` (drawn over `base_camera`), `target_texture`, `post_processing` |
 | `DirectionalLight` | Sunlight along its -Z: `color`, `intensity`, `ambient`, `ground_ambient`, `cast_shadows` (see [Lighting](#lighting)) |
 | `PointLight` | Light in every direction: `color`, `intensity`, `range` (Unity's falloff; up to 16 per map). Soft shadows that widen with `radius`; `shadows = "hard"` or `"none"` changes that |
-| `AreaLight` | A glowing rectangle of `size` in the node's XY plane, shining along -Z. `color` * `intensity` is its radiance. The Filament renderer approximates it with a spot light; up to 4 per map |
+| `AreaLight` | A glowing rectangle of `size` in the node's XY plane, shining along -Z. `color` * `intensity` is its radiance. Up to 8 per map, 4 on the Web |
 | `LightProbeVolume` | A room-capture light probe at the node: the renderer draws the scene from it into a cubemap and lights everything with it, so mirrors reflect the room and walls bleed color. `bounces` (captures), `intensity`, `capture_size` (see [Lighting](#lighting)) |
 | `Rigidbody` | Static, kinematic or dynamic motion, `mass`, locked axes, damping, gravity |
 | `BoxCollider`, `SphereCollider`, `CapsuleCollider`, `CylinderCollider`, `PlaneCollider`, `MeshCollider` | Collision shapes, scaled by the Transform, with a `center`; a node may have several. `is_trigger` reports overlaps without pushing |
@@ -164,82 +164,100 @@ A node's `position`, `rotation` and `scale` are local: relative to its parent. T
 
 ## Rendering
 
-Mercury renders with [Filament](https://github.com/google/filament) (Google's
-PBR engine), on its Vulkan backend. Filament owns the GPU: device, swapchain,
-pipeline state, shadow maps and post-processing are the library's, so the
-engine only translates its own world into Filament objects.
+Mercury has its own renderer, built on
+[bgfx](https://github.com/bkaradzic/bgfx), which talks to the platform's
+graphics API: Metal on macOS, Vulkan on Linux, Direct3D 11 on Windows and
+WebGL 2 in the browser. `MERCURY_BGFX_BACKEND` (`metal`, `vulkan`, `opengl`,
+`d3d11`, `d3d12`) picks another one for debugging.
 
-- `mercury/application/filament_application.{h,cc}` — the `Application` and
-  `RenderHost` implementation: Engine/Renderer/SwapChain lifetime, one `View`
-  per output (window, editor viewport, camera preview, UI Builder canvas) and
-  the pixel readbacks the editor copies out.
-- `mercury/application/filament/filament_renderer.{h,cc}` — mirrors the ECS
-  into a Filament `Scene`: `RenderMesh` draws become renderables (with skins),
-  `ImageData` becomes textures, `SceneLighting` becomes a sun, point lights and
-  a constant ambient `IndirectLight`.
-- `mercury/application/filament/filament_ui.{h,cc}` — draws
-  `UI::UIDrawData` with Filament (one renderable per command, textures from
-  `UITextureRegistry`).
-- `mercury/materials/*.mat` — Mercury's material definitions. `matc`
-  (built by `//third_party:filament_build`) compiles them to `.filamat` at
-  build time; the player and editor read them from `mercury/materials` (or
-  from `engine.mpack` in a shipped build).
+A project chooses one of two pipelines in its `.mproj` (the editor's Project
+Settings > Rendering writes it):
+
+```toml
+[[render]]
+[render.props]
+renderer = "deferred"  # or "forward_plus"
+```
+
+| | `deferred` (default) | `forward_plus` |
+|---|---|---|
+| Platforms | Desktop | Desktop and Web |
+| Opaque lighting | G-buffer, lit once per pixel | Lit while drawing |
+| Point lights | 256 | 256, 16 on the Web |
+| Area lights | 8 | 8, 4 on the Web |
+| Ambient occlusion (GTAO) | Yes | Yes, not on the Web |
+| Contact shadows, screen-space reflections, volumetric fog, GPU occlusion culling | Yes | No |
+
+Choosing `deferred` turns off the Web target in Build Game.
+
+- `mercury/application/bgfx_application.{h,cc}` — the `Application` and
+  `RenderHost` implementation: the device, the window, one set of targets per
+  output (window, editor viewport, camera preview, UI Builder canvas, captures)
+  and the pixel readbacks. On macOS the editor viewport is a Metal surface the
+  editor shows without copying.
+- `mercury/application/bgfx/bgfx_scene_renderer` — mirrors the ECS into draw
+  lists: culls them, merges identical meshes into instanced draws, and renders
+  shadow maps and light probes.
+- `mercury/application/bgfx/{deferred,forward_plus}_pipeline` and
+  `render_pipeline_common` — the passes that turn a camera into an HDR image.
+- `mercury/application/bgfx/bgfx_post_process` — anti-aliasing, upscaling,
+  bloom, grading and tonemapping.
+- `mercury/application/bgfx/bgfx_resource_cache` — GPU meshes, textures and
+  image-based light. `bgfx_ui_renderer` draws `UI::UIDrawData`.
+- `mercury/shaders/*.sc` — the shaders. The build compiles them with bgfx's
+  `shaderc` to `<name>.<backend>.shbin`; the player and editor read them from
+  `materials/` (or from `engine.mpack` in a shipped build).
 
 ### Frame outline
 
-1. `FilamentRenderer::SyncScene` reconciles the registry: new/changed
-   `RenderMesh` entities are rebuilt, transforms and bones updated, lights
-   rebuilt when their values changed.
-2. The main camera becomes the window's scene view; the game's
-   `UI::UIDrawData`, when there is one, is drawn by a second view over it
-   (`BlendMode::TRANSLUCENT`).
-3. Editor outputs render into `RenderTarget`s (colour + depth textures) and
-   are copied to the CPU with `Renderer::readPixels`; `CopyScenePixels`,
-   `CopyPreviewPixels` and `CopyUIPreviewPixels` hand those buffers to the
-   editor.
-4. Filament's own passes follow: shadow maps, GTAO/SSAO, bloom, tonemapping
-   and anti-aliasing are all library features enabled through `View` options.
+1. `BgfxSceneRenderer::SyncScene` reconciles the registry: new and changed
+   `RenderMesh` entities are rebuilt, transforms and bones updated. Point and
+   area light shadow maps are redrawn only when something moved.
+2. Each camera draws four cascades of sun shadows and a depth prepass (with
+   motion vectors under TAA), then its opaque geometry, the sky, transparent
+   draws by `blend_order`, and outlines.
+3. Post-processing runs in this order: TAA, FSR 1, bloom, grading and
+   tonemapping, FXAA. The game's UI goes on top.
+
+Draws reach the GPU in the order they are submitted
+(`bgfx::ViewMode::Sequential`). Keep it that way: per-view uniforms are set once,
+before the first draw.
 
 ### Lighting
 
-Materials are Filament's physically-based `lit` model (metallic/roughness,
-image-based ambient). `SceneLighting` maps onto:
+Surfaces are physically based (metallic/roughness, GGX). Light is in exposed
+units: an intensity-1 sun is 100000 lux seen through a 1/38400 exposure.
 
-- **Directional light** → a Filament `SUN` (colour × intensity in lux), with
-  shadow maps.
-- **Point lights** → Filament `POINT` lights (lumens), with per-light shadow
-  bias and bulb radius.
-- **Area lights** → a Filament `SPOT` aimed along the rectangle's normal.
-  Filament has no rectangle light; the spot is the native approximation.
-- **Ambient (`ambient`, `ambient_ground`)** → a constant ambient
-  `IndirectLight` built from spherical harmonics; the two colours are
-  averaged, so the hemispheric gradient the old renderer had is gone.
-- **Skybox panoramas** (`.png`, `.jpg`, `.hdr`) → prefiltered with Filament's
-  `IBLPrefilterContext` into a `Skybox` and an `IndirectLight` with specular
-  reflections and irradiance. `skybox_intensity` is the `IndirectLight`
-  intensity in lux; `clear = "color"` keeps the panorama out of the frame
-  while still using it for image-based light and reflections.
-- **Soft shadows** → Filament's PCSS (`View::setShadowType`); the light's
-  physical size (`radius`, or the area light's rectangle) sets the penumbra.
-
-- **`LightProbeVolume`** → a room-capture probe. The renderer draws the
-  scene from the node's position into the six faces of a cubemap (six
-  Filament `View`s at 90 degrees, rendered with `renderStandaloneView`),
-  filters it with `IBLPrefilterContext` (specular and irradiance) and sets
-  the result as the scene's `IndirectLight`. Each of `bounces` captures is
-  lit by the one before it. While a probe is in the map it replaces the
-  skybox's and the ambient's image-based light (a skybox can still be drawn
-  as the background); the ambient only reaches the final image through the
-  captured bounces, so raise the probe's `intensity` to compensate. It is
-  captured once the scene has been still for a few frames, and again after
-  the scene, its lights or the probe change.
+- **Directional light** → four shadow cascades that move in whole texels, so
+  edges do not crawl as the camera moves.
+- **Point lights** → inverse-square falloff that reaches zero at `range`. The
+  first two that ask for shadows get them (one or none when area lights use up
+  the space).
+- **Area lights** → real rectangles: diffuse light from the nearest point of the
+  panel, and highlights in the panel's shape. Each one that casts shadows takes
+  one of 16 shadow tiles, a point light takes six. Two-sided panels cast shadows
+  only from their front.
+- **Ambient (`ambient`, `ambient_ground`)** → a hemisphere gradient, used when no
+  skybox or probe lights the scene.
+- **Skybox panoramas** (`.png`, `.jpg`, `.hdr`) and the procedural sky → filtered
+  on the GPU into diffuse light and reflections. `skybox_intensity` is in lux;
+  `clear = "color"` keeps the panorama out of the frame while still using it
+  for light and reflections.
+- **`LightProbeVolume`** → a room-capture probe. The renderer draws the scene
+  from the node's position into a cubemap and lights the scene with it. Each of
+  `bounces` captures is lit by the one before it. While a probe is in the map it
+  replaces the skybox's and the ambient's light (a skybox can still be drawn as
+  the background); the ambient only reaches the final image through the captured
+  bounces, so raise the probe's `intensity` to compensate. It is captured once
+  the scene has been still for a few frames, and again after the scene, its
+  lights or the probe change.
 
 ### Post-processing
 
-`RenderSettings`/`PostProcessProfile` are applied to each Filament `View`:
-tonemap and exposure through `ColorGrading`, bloom, vignette, GTAO,
-screen-space reflections (mirrors and glossy surfaces), and PCSS soft
-shadows.
+`RenderSettings`/`PostProcessProfile` drive exposure, white balance, contrast,
+saturation and tonemapping (in that order, in linear Rec.2020), bloom, vignette,
+ambient occlusion, fog, contact shadows and screen-space reflections. Without a
+profile, images are tonemapped with ACES.
 
 Anti-aliasing and upscaling are project options in the `.mproj`'s `[render]`
 section (the editor's Build Game dialog writes them), not part of a profile:
@@ -248,32 +266,20 @@ bool is read only when `anti_aliasing` is absent), and the optional AMD FSR 1
 upscaler, `fsr = true`, with `fsr_quality = "high" | "ultra"`,
 `render_scale` (0.5 to 1, default 0.75) and `fsr_sharpness` (0 to 1, default
 0.9). FSR applies to the window's scene view and the editor's scene viewport
-only; render textures, previews and the UI stay at native resolution. TAA
-adds Filament's motion vectors pass and runs only on the main scene views;
-other views (render textures, previews) use FXAA when the project chose TAA.
-FSR 1 expects a well anti-aliased image, so pair it with TAA.
+only; render textures, previews and the UI stay at native resolution. TAA runs
+only on the main scene views; other views (render textures, previews) use FXAA
+when the project chose TAA. FSR 1 expects a well anti-aliased image, so pair it
+with TAA.
 
-The default anti-aliasing is now TAA (it used to be FXAA), and a
-`PostProcessProfile`'s `antialiasing` key is no longer read; anti-aliasing
-comes only from the project. Filament's motion vectors do not capture skinned
-meshes, so animated characters rely on TAA's neighbourhood clamping and may
-show slight smearing.
+Motion vectors follow each object, but a skinned mesh only moves with its root
+and an instanced one without its rotation, so fast limbs and spinning crowds rely
+on TAA's neighbourhood clipping and may show slight smearing.
 
-Refraction uses Filament's cubemap mode so it also works on
-MoltenVK, where the screen-space refraction pass currently draws nothing.
+### Measuring
 
-### Material notes
-
-- `lit_opaque`, `lit_opaque_double_sided`, `lit_transparent`,
-  `lit_transparent_double_sided`, `unlit` and `text_sdf` are the shipped
-  materials. culling and blending are compile-time material properties, which
-  is why each combination exists.
-- Parameters set per draw: `baseColor` (linear), `baseColorMap` (always
-  bound — Filament panics on unbound samplers), `tiling`, `offset`,
-  `metallic`, `roughness` (`1 - smoothness`) and `emissive`.
-- Material variables (`uiParams`, `uiOutline` in `ui.mat`) come from custom
-  vertex attributes (`CUSTOM0`, `CUSTOM1`); the vertex shader copies them with
-  `getCustom0()` so the fragment can read `variable_*`.
+`MERCURY_BENCH_FRAMES=600 MERCURY_BENCH_OUT=bench.txt MERCURY_DISABLE_VSYNC=1`
+writes frame times and counters, `gpu_ms` among them. Run it in a window: with
+`--headless` nothing is drawn.
 
 ## Scripts
 
@@ -360,10 +366,10 @@ after physics). `OnRegister`/`OnMapLoaded`/`OnTick`/`OnShutdown` receive the
 `MapScene`. `Mercury::AppHook` (registered with `MERCURY_APP_HOOK`) runs
 process-wide setup and reads custom game options; the player accepts unknown
 `--options` only when a hook exists. `scene.GetEventBus()` is a typed
-publish/subscribe bus with RAII subscriptions. `Mercury::RenderHooks` receives
-Filament's `Engine` and `View` around the main render, and a
-`FilamentApplication` exposes `GetEngine`/`GetRenderer`/`GetScene`/`GetView`/
-`GetCamera`. `AssetImporterRegistry` maps extensions to asset types;
+publish/subscribe bus with RAII subscriptions. `Mercury::RenderHooks` runs
+callbacks at points of the frame (`RenderPassEvent`), with a `RenderContext` that
+can change the frame's `RenderSettings` or add a bgfx view of its own.
+`AssetImporterRegistry` maps extensions to asset types;
 `TypeRegistry::SerializeComponent`/`DeserializeComponent` snapshot a component
 (for replication or saves), and `scene.Objects().GetGuid(entity)` /
 `FindByGuid(guid)` give stable entity ids. See `docs/cpp_api.dox` for examples,
@@ -404,7 +410,7 @@ cmake --build --preset debug
 A Vulkan SDK is required at configure time; the packaged app carries the
 MoltenVK runtime, not the headers. `examples/cpp_hello` is a complete C++
 project: its `src/hello_system.cc` uses the EventBus, `hello_app_hook.cc` reads
-`--greeting`, and `hello_render.cc` toggles Filament bloom with **F2**.
+`--greeting`, and `hello_render.cc` toggles bloom with **F2**.
 
 ## UI Toolkit
 

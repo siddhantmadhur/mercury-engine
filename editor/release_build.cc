@@ -686,6 +686,14 @@ void ReleaseBuild::Start(const Project& project, const fs::path& output_dir,
 #endif
 
   if (options_.target == Target::kWeb) {
+    if (!project.IsWebExportSupported()) {
+      Finish(
+          "Web (WASM) export is disabled when using the Deferred renderer. "
+          "Switch Project Settings -> Rendering -> Renderer to Forward+ to "
+          "enable Web builds.",
+          true);
+      return;
+    }
     if (!build_target_.empty()) {
       if (!settings_.IsProjectTrusted(project_root_)) {
         Finish(
@@ -1197,7 +1205,7 @@ ReleaseBuild::PackResult ReleaseBuild::Pack(
   int built = 0;
   for (const auto& entry : fs::directory_iterator(materials, ec)) {
     if (!entry.is_regular_file(ec) || ec ||
-        entry.path().extension() != ".filamat")
+        entry.path().extension() != ".shbin")
       continue;
     engine.Add(std::string(mpack::kEngineMaterialFolder) +
                    entry.path().filename().generic_string(),

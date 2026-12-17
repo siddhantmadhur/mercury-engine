@@ -26,7 +26,7 @@ creates new **2D** or **3D** projects. New projects contain a starter map under 
 | Panel | Role |
 |---|---|
 | Hierarchy | Node tree for the active map. Use **+ Create** or right-click to add empties, 3D primitives, lights, 2D sprites, and cameras. Drag nodes to reparent. |
-| Scene Viewport | Filament viewport with Move, Rotate, and Scale gizmos, Local/Global toggle, 2D/3D camera toggle, and selection framing. |
+| Scene Viewport | 3D viewport with Move, Rotate, and Scale gizmos, Local/Global toggle, 2D/3D camera toggle, and selection framing. |
 | Inspector | Edits the selected node's `Transform`, built-in components, and reflected C++ fields (`Reflect`). Use **+ Add Component** to attach built-in or project scripts. |
 | Project Browser | Project file tree (`res://`). Double-click maps, `.uxml`, `.minput`, or C++ files to open them; **+ Create** adds scripts, maps, materials, and UI files. |
 | Console | Engine, game, and compiler logs with severity and source filters. Clicking a `Source/file.cc:line:col` diagnostic opens that file and line in your external editor. |
@@ -88,7 +88,7 @@ create a `.h`/`.cc` pair for a **C++ Behaviour** (`Source/`), **C++ System** (`S
 ```text
 Builds/MyGame/
   MyGame              game executable (or .app bundle / WebAssembly output)
-  engine.mpack        compiled Filament materials, default UI theme, and fonts
+  engine.mpack        compiled shaders, default UI theme, and fonts
   game.mpack          project maps, assets, UI, textures, and models
   *.mindex            hash indexes mapping res:// paths to archive offsets
 ```

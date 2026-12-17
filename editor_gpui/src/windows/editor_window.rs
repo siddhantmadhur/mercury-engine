@@ -772,7 +772,7 @@ impl Render for EditorWindowView {
                             .flex()
                             .items_center()
                             .gap(px(12.0))
-                            .child(format!("Filament · {backend_badge}"))
+                            .child(format!("BGFX · {backend_badge}"))
                             .child(self.fps_indicator.clone()),
                     ),
             )

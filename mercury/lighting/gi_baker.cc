@@ -36,8 +36,8 @@ namespace Mercury {
 
 namespace {
 
-// Must match FilamentRenderer's photometric anchors so baked GI blends
-// seamlessly with Filament's direct sun and IBL.
+// Must match BgfxSceneRenderer's photometric anchors so baked GI blends
+// seamlessly with the direct sun and IBL.
 constexpr float kSunLuxPerIntensity = 100000.0f;
 constexpr float kPointLumensPerIntensity =
     4.0f * glm::pi<float>() * kSunLuxPerIntensity;

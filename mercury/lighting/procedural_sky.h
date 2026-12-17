@@ -34,13 +34,13 @@ struct ProceduralSkyImage {
   uint32_t width = 0;
   uint32_t height = 0;
   // Linear HDR RGB floats (width * height * 3), top-to-bottom equirectangular
-  // matching Filament's EquirectangularToCubemap convention.
+  // with +X in the middle and azimuth growing toward +Z.
   std::vector<float> rgb;
 };
 
 // Generates a physically grounded Rayleigh + Mie single-scattering HDR sky
-// panorama aligned directly with `params.sun_direction`. Cross-platform (runs
-// identically on Metal, Vulkan, and WebGL2 via Filament's IBL prefilter).
+// panorama aligned directly with `params.sun_direction`. Cross-platform (it
+// runs on the CPU, so every graphics API gets the same sky).
 ProceduralSkyImage BuildProceduralSkyEquirect(
     const ProceduralSkyParams& params);
 

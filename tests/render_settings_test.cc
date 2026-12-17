@@ -282,4 +282,30 @@ TEST(LightingTest, ProceduralSkyProducesSunAlignedHdrPanorama) {
   EXPECT_LT(ibl_max, 3.0f);
 }
 
+TEST(RenderSettings, ParsesRenderPipelineAndWebSupport) {
+  EXPECT_EQ(SettingsFor("").pipeline, RenderPipelineType::kDeferred);
+  EXPECT_EQ(SettingsFor("renderer = \"deferred\"\n").pipeline,
+            RenderPipelineType::kDeferred);
+  EXPECT_EQ(SettingsFor("renderer = \"forward_plus\"\n").pipeline,
+            RenderPipelineType::kForwardPlus);
+
+  const Mercury::test::ScopedTempDir temp("mercury_pipeline_proj");
+  const auto& dir = temp.Path();
+  auto proj = Project::Create(dir / "game.mproj", "PipelineGame");
+  ASSERT_NE(proj, nullptr);
+  EXPECT_EQ(proj->GetRenderPipeline(), "deferred");
+  EXPECT_FALSE(proj->IsWebExportSupported());
+
+  proj->SetRenderPipeline("forward_plus");
+  EXPECT_TRUE(proj->Save());
+  EXPECT_EQ(proj->GetRenderPipeline(), "forward_plus");
+  EXPECT_TRUE(proj->IsWebExportSupported());
+
+  std::string err;
+  auto reloaded = Project::Load(dir / "game.mproj", &err);
+  ASSERT_NE(reloaded, nullptr) << err;
+  EXPECT_EQ(reloaded->GetRenderPipeline(), "forward_plus");
+  EXPECT_TRUE(reloaded->IsWebExportSupported());
+}
+
 }  // namespace

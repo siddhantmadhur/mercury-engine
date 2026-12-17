@@ -245,7 +245,7 @@ impl EditorStore {
         };
 
         // Adaptive deadline-paced frame loop: high-rate (~400Hz ceiling,
-        // naturally paced by Filament's GPU queue) while rendering/interacting,
+        // naturally paced by the GPU queue) while rendering/interacting,
         // relaxing to ~60Hz lightweight idle ticks when static so CPU/GPU stay quiet.
         cx.spawn(async move |this, cx| {
             let mut next_tick = Instant::now();

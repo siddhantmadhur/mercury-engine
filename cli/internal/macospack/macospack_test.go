@@ -259,7 +259,7 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uiDir, "theme.mss"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(matsDir, "pbr.filamat"), []byte("mat"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(matsDir, "pbr.shbin"), []byte("mat"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

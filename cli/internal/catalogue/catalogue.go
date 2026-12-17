@@ -937,7 +937,7 @@ func buildAll() []ToolSpec {
 		),
 		spec(
 			"render_asset_preview",
-			"Renders a standalone .glb/.gltf/.fbx/.obj model, .mprefab prefab, or .masset Material in an isolated offscreen Filament preview scene and returns a PNG plus computed world bounds.",
+			"Renders a standalone .glb/.gltf/.fbx/.obj model, .mprefab prefab, or .masset Material in an isolated offscreen preview scene and returns a PNG plus computed world bounds.",
 			ModeRead,
 			60,
 			objSchema(map[string]any{

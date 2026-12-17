@@ -4,67 +4,57 @@
 
 #include "application/render_hooks.h"
 
+#include <algorithm>
+
 namespace Mercury {
 
 RenderHooks& RenderHooks::Instance() {
-  static RenderHooks hooks;
-  return hooks;
+  static RenderHooks instance;
+  return instance;
+}
+
+int RenderHooks::AddPass(RenderPassEvent event, Callback callback) {
+  if (!callback) return 0;
+  const int id = next_id_++;
+  entries_.push_back({id, event, std::move(callback)});
+  return id;
 }
 
 int RenderHooks::AddPreRender(Callback callback) {
-  const int id = next_id_++;
-  pre_render_.push_back({id, std::move(callback)});
-  return id;
+  return AddPass(RenderPassEvent::kBeforePostProcess, std::move(callback));
 }
 
 int RenderHooks::AddPostRender(Callback callback) {
-  const int id = next_id_++;
-  post_render_.push_back({id, std::move(callback)});
-  return id;
+  return AddPass(RenderPassEvent::kAfterUI, std::move(callback));
 }
 
 void RenderHooks::Remove(int id) {
-  std::erase_if(pre_render_,
-                [id](const Entry& entry) { return entry.id == id; });
-  std::erase_if(post_render_,
-                [id](const Entry& entry) { return entry.id == id; });
+  auto erase_from = [id](std::vector<Entry>& list) {
+    list.erase(
+        std::remove_if(list.begin(), list.end(),
+                       [id](const Entry& entry) { return entry.id == id; }),
+        list.end());
+  };
+  erase_from(entries_);
 }
 
-void RenderHooks::InvokePreRender(filament::Engine& engine,
-                                  filament::View& view) const {
-  // Copy so a callback may register or remove hooks safely, and check the live
-  // list each time: a hook removed by an earlier callback must not run.
-  const std::vector<Entry> hooks = pre_render_;
-  for (const Entry& hook : hooks) {
-    bool registered = false;
-    for (const Entry& live : pre_render_) {
-      if (live.id == hook.id) {
-        registered = true;
-        break;
-      }
+void RenderHooks::Invoke(RenderPassEvent event, RenderContext& ctx) const {
+  const std::vector<Entry> snapshot = entries_;
+  for (const Entry& entry : snapshot) {
+    if (entry.event == event && entry.callback) {
+      entry.callback(ctx);
     }
-    if (registered && hook.callback) hook.callback(engine, view);
   }
 }
 
-void RenderHooks::InvokePostRender(filament::Engine& engine,
-                                   filament::View& view) const {
-  const std::vector<Entry> hooks = post_render_;
-  for (const Entry& hook : hooks) {
-    bool registered = false;
-    for (const Entry& live : post_render_) {
-      if (live.id == hook.id) {
-        registered = true;
-        break;
-      }
-    }
-    if (registered && hook.callback) hook.callback(engine, view);
+size_t RenderHooks::GetPassCount(RenderPassEvent event) const {
+  size_t count = 0;
+  for (const Entry& entry : entries_) {
+    if (entry.event == event) ++count;
   }
+  return count;
 }
 
-void RenderHooks::Clear() {
-  pre_render_.clear();
-  post_render_.clear();
-}
+void RenderHooks::Clear() { entries_.clear(); }
 
 }  // namespace Mercury

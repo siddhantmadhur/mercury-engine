@@ -35,10 +35,10 @@ std::string FormatEditorVersionClipboardText(const EditorVersionInfo& info) {
 
 const std::vector<ThirdPartyCredit>& GetThirdPartyCredits() {
   static const std::vector<ThirdPartyCredit> kCredits = {
-      {"Filament", "Apache License 2.0",
-       "Real-time physically based rendering engine.\n"
-       "Copyright (c) Google LLC / Filament Authors.\n"
-       "Licensed under the Apache License, Version 2.0."},
+      {"BGFX / bx / bimg", "BSD 2-Clause License",
+       "Cross-platform bring-your-own-engine rendering library.\n"
+       "Copyright (c) 2010-2026 Branimir Karadzic.\n"
+       "Licensed under the BSD 2-Clause License."},
       {"EnTT", "MIT License",
        "Entity-Component-System (ECS) library.\n"
        "Copyright (c) 2017-2021 Michele Caini, author of EnTT.\n"
@@ -106,7 +106,7 @@ const std::vector<ThirdPartyCredit>& GetThirdPartyCredits() {
       {"zlib", "zlib License",
        "General-purpose lossless data compression library."},
       {"Zstandard (zstd)", "BSD 3-Clause / GPLv2",
-       "Fast real-time compression algorithm (bundled via Filament)."},
+       "Fast real-time compression algorithm."},
       {"MoltenVK", "Apache License 2.0",
        "Vulkan portability layer over Apple Metal on macOS."},
   };

@@ -720,6 +720,7 @@ const std::vector<std::string>& SupportedSettingKeys() {
                                                 "physics.queries_hit_triggers",
                                                 "layers.names",
                                                 "tags.names",
+                                                "render.renderer",
                                                 "render.anti_aliasing",
                                                 "render.fsr",
                                                 "render.fsr_quality",
@@ -865,6 +866,9 @@ std::optional<json> StoredSetting(const Project& project,
     const glm::vec3 g = project.GetGravity();
     return json::array({g.x, g.y, g.z});
   }
+  if (key == "render.renderer") {
+    return json(project.GetRenderPipeline());
+  }
   if (key == "render.anti_aliasing") {
     return json(project.GetRenderAntiAliasing());
   }
@@ -985,6 +989,17 @@ ToolResult UpdateSettings(Project& project, const json& args) {
         return Error(what + " must be a non-empty string");
       const std::string name = value.get<std::string>();
       pending.push_back({key, [&project, name] { project.SetName(name); }});
+    } else if (key == "render.renderer") {
+      if (!value.is_string())
+        return Error(what + " must be \"deferred\" or \"forward_plus\"");
+      const std::string mode = value.get<std::string>();
+      if (mode != "deferred" && mode != "forward_plus") {
+        const std::string best = Closest(mode, {"deferred", "forward_plus"});
+        return Error("unknown renderer \"" + mode + "\"" + DidYouMean(best),
+                     best);
+      }
+      pending.push_back(
+          {key, [&project, mode] { project.SetRenderPipeline(mode); }});
     } else if (key == "render.anti_aliasing") {
       if (!value.is_string())
         return Error(what + " must be \"none\", \"fxaa\" or \"taa\"");

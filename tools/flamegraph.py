@@ -64,7 +64,7 @@ def color_for_name(name: str, category: str = "") -> str:
         return "#e06c75"
     if "agx" in low or "metal" in low or "iogpu" in low:
         return "#d19a66"
-    if "filament" in low:
+    if "bgfx" in low:
         return "#61afef"
     if "mercury" in low:
         return "#98c379"
@@ -373,7 +373,7 @@ function hashColor(name, cat) {{
   const l = name.toLowerCase();
   if (l.includes('moltenvk') || l.includes('mvk') || l.includes('vk')) return '#e06c75';
   if (l.includes('agx') || l.includes('metal') || l.includes('iogpu')) return '#d19a66';
-  if (l.includes('filament')) return '#61afef';
+  if (l.includes('bgfx')) return '#61afef';
   if (l.includes('mercury')) return '#98c379';
   if (l.includes('vma') || l.includes('malloc')) return '#c678dd';
   let h = 0; for (let i=0;i<name.length;i++) h = (h*31 + name.charCodeAt(i))|0;

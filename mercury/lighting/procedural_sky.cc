@@ -138,7 +138,7 @@ ProceduralSkyImage BuildProceduralSkyEquirect(
   const glm::vec3 norm_tint = sun_tint / max_c;
 
   ParallelFor(img.height, [&](size_t y) {
-    // Filament's EquirectangularToCubemap maps v=0 to zenith (+Y), v=1 to
+    // The renderer maps v=0 to zenith (+Y), v=1 to
     // nadir (-Y), and u in [0, 1] around azimuth phi in [-pi, +pi].
     const float v =
         (static_cast<float>(y) + 0.5f) / static_cast<float>(img.height);

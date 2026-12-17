@@ -869,9 +869,9 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         source->Get(AI_MATKEY_COLOR_SPECULAR, specular);
         const float ks = std::max({specular.r, specular.g, specular.b});
         // Blinn-Phong exponent (Ns) to the GGX alpha the distribution works
-        // in: alpha = sqrt(2 / (Ns + 2)). Filament's
-        // MaterialInputs.roughness is perceptual and its shaders square it
-        // into that alpha (surface_lighting.fs), so every path below passes
+        // in: alpha = sqrt(2 / (Ns + 2)). The
+        // material's roughness is perceptual and the shaders square it
+        // into that alpha, so every path below passes
         // the square root of alpha as the roughness. The old renderer also
         // scaled glossiness by min(1, 4*Ks) (model.ps.hlsl history): with no
         // specular color (Ks 0, common in OBJ exports next to the default Ns)
@@ -894,7 +894,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         const bool refracts = tinted || ni > 1.0f || opacity < 1.0f;
         if ((illum == 4 || illum == 6 || illum == 7) && refracts &&
             (tinted || !textured)) {
-          // Glass. Filament multiplies what passes through by the base
+          // Glass. The renderer multiplies what passes through by the base
           // color, so the base is white and the attenuation is carried by
           // the transmission color alone. Tf is the transmittance over the
           // path, not just a hue: its magnitude is what makes Tf 0.1 gray a
@@ -934,7 +934,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
                         std::min(color.b + specular.b, 1.0f), material.color.a);
           material.metallic = 1.0f;
           // Cap the GGX alpha, not the perceptual roughness, at a polished
-          // 0.1, then hand Filament its perceptual square root (~0.316).
+          // 0.1, then take its perceptual square root (~0.316).
           alpha = std::min(alpha, 0.1f);
           material.smoothness = 1.0f - std::sqrt(alpha);
         } else if (illum >= 2 && !textured && kd_max < 0.05f && ks > 0.25f) {
@@ -947,8 +947,8 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
           // A dielectric keeps the 4% F0 the old Vulkan renderer gave every
           // dielectric (model.ps.hlsl: F0 = lerp(0.04, albedo, metallic)).
           // There Ks only scaled the glossiness (see above), never the
-          // Fresnel, so it must not become Filament reflectance here.
-          // Filament's default reflectance 0.5 is F0 = 0.16 * 0.5^2 = 0.04.
+          // Fresnel, so it must not become reflectance here.
+          // The default reflectance 0.5 is F0 = 0.16 * 0.5^2 = 0.04.
           material.reflectance = 0.5f;
         }
       }

@@ -16,3 +16,7 @@ target = "space_invaders"
 height = 1024
 title = "Space Invaders"
 width = 896
+
+[[render]]
+[render.props]
+renderer = "forward_plus"

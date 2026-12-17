@@ -46,7 +46,7 @@ int ZstdLevelFor(CompressionLevel level) {
   return 3;
 }
 // Small/medium compressible files are batched into solid zstd blocks so
-// similar assets (like compiled .filamat shader variants) share a dictionary.
+// similar assets (like compiled .shbin shaders) share a dictionary.
 constexpr uint64_t kMaxSolidEntryBytes = 1ull << 20;
 constexpr uint64_t kMaxSolidBlockBytes = 4ull << 20;
 constexpr uint64_t kMaxSolidBlockCap = 16ull << 20;

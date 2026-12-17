@@ -24,3 +24,7 @@ gravity = { vec3 = [0.0, -9.81, 0.0] }
 height = 720
 title = "Roll a Ball"
 width = 1280
+
+[[render]]
+[render.props]
+renderer = "forward_plus"

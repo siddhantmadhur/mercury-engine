@@ -12,7 +12,7 @@ the editor.
 | Type | Responsibility |
 |---|---|
 | @ref Mercury::Application | Platform window (GLFW), input polling, frame loop, and fixed-step ticking. |
-| @ref Mercury::FilamentApplication | Filament/Vulkan renderer implementation (`Mercury::DefaultApplication` alias). |
+| @ref Mercury::BgfxApplication | Renderer implementation on bgfx (`Mercury::DefaultApplication` alias). |
 | @ref Mercury::GameScene | Interface between game state and renderer (no direct Vulkan or GLFW calls). |
 | @ref Mercury::MapScene | Loads a `.mmap`, owns physics, UI, and audio, and ticks registered behaviours and systems. |
 | @ref Mercury::Project &amp; @ref Mercury::AssetDatabase | `.mproj` settings, `res://` resolution, and `.masset` caching. |
@@ -134,8 +134,8 @@ Use these extension points for code that spans an entire scene or process:
 - **@ref Mercury::AppHook (`MERCURY_APP_HOOK`)** — process-wide lifecycle (`OnPreInit(args)`,
   `OnInit()`, `OnShutdown()`) for CLI flag parsing or service setup. Skipped during editor builds
   and `--dump-schema`.
-- **@ref Mercury::RenderHooks** — pre-render callback with live `filament::Engine&` and
-  `filament::View&` access on the render thread.
+- **@ref Mercury::RenderHooks** — callbacks at points of the frame (`RenderPassEvent`) that can
+  change its `RenderSettings` or add a bgfx view.
 - **@ref Mercury::TypeRegistry and Stable GUIDs** — `SerializeComponent` / `DeserializeComponent`
   for network or save snapshots, paired with `scene.Objects().GetGuid(entity)` /
   `FindByGuid(guid)`.
