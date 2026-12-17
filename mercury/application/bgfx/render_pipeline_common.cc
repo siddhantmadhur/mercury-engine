@@ -258,6 +258,7 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
                    const CulledRenderLists& lists,
                    SharedPipelineTargets& targets, const glm::mat4& api_proj,
                    uint32_t& draw_calls) {
+  using Use = BgfxSceneRenderer::MaterialUse;
   if (!bgfx::isValid(targets.depth_vel_fb)) return;
   const bgfx::Caps* caps = bgfx::getCaps();
   const bool reverse_z = !caps->homogeneousDepth;
@@ -291,12 +292,14 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
 
   for (const InstancedBatch& batch : lists.opaque_batches) {
     if (batch.mat.alpha_masked || !bgfx::isValid(p_inst)) {
-      for (const glm::mat4& w : batch.worlds) {
+      for (size_t i = 0; i < batch.worlds.size(); ++i) {
         DrawCommand dc;
         dc.mesh = batch.mesh;
         dc.start_index = batch.start_index;
         dc.index_count = batch.index_count;
-        dc.world = w;
+        dc.world = batch.worlds[i];
+        dc.prev_world = batch.worlds[i];
+        dc.prev_world[3] -= batch.motions[i];
         dc.mat = batch.mat;
         uint64_t st = base_state;
         if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
@@ -304,13 +307,13 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
                                dc.mat.alpha_masked && bgfx::isValid(p_masked)
                                    ? p_masked
                                    : p_static,
-                               dc, st);
+                               dc, st, BGFX_INVALID_HANDLE, Use::kDepth);
         ++draw_calls;
       }
     } else {
       uint64_t st = base_state;
       if (!batch.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-      input.scene.SubmitInstancedBatch(view, p_inst, batch, st);
+      input.scene.SubmitInstancedBatch(view, p_inst, batch, st, Use::kDepth);
       ++draw_calls;
     }
   }
@@ -322,7 +325,8 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
                                                               : p_static);
     uint64_t st = base_state;
     if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-    input.scene.SubmitDraw(view, prog, dc, st);
+    input.scene.SubmitDraw(view, prog, dc, st, BGFX_INVALID_HANDLE,
+                           Use::kDepth);
     ++draw_calls;
   }
 }

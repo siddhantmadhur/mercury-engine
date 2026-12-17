@@ -133,14 +133,18 @@ class BgfxSceneRenderer {
                                     float cluster_z_far) const;
 
   // Submits a single draw command using the provided program & state.
-  void SubmitDraw(
-      bgfx::ViewId view, bgfx::ProgramHandle prog, const DrawCommand& draw,
-      uint64_t state,
-      bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE) const;
+  // How much of a material a pass reads. Depth-only passes need no more than an
+  // alpha cutoff does, which is nothing at all for solid surfaces.
+  enum class MaterialUse { kShaded, kDepth };
+  void SubmitDraw(bgfx::ViewId view, bgfx::ProgramHandle prog,
+                  const DrawCommand& draw, uint64_t state,
+                  bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE,
+                  MaterialUse use = MaterialUse::kShaded) const;
 
   // Submits an auto-instanced batch using an InstanceDataBuffer.
   void SubmitInstancedBatch(bgfx::ViewId view, bgfx::ProgramHandle prog,
-                            const InstancedBatch& batch, uint64_t state) const;
+                            const InstancedBatch& batch, uint64_t state,
+                            MaterialUse use = MaterialUse::kShaded) const;
 
   // Binds as many of a batch's instances from `offset` on as fit, and returns
   // how many that is.
@@ -153,6 +157,7 @@ class BgfxSceneRenderer {
   }
 
   // Helper to apply material uniforms & textures for a MaterialSnapshot.
+  void BindDepthMaterial(const MaterialSnapshot& mat) const;
   void BindMaterial(
       const MaterialSnapshot& mat,
       bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE) const;

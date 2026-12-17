@@ -277,9 +277,10 @@ on TAA's neighbourhood clipping and may show slight smearing.
 
 ### Measuring
 
-`MERCURY_BENCH_FRAMES=600 MERCURY_BENCH_OUT=bench.txt MERCURY_DISABLE_VSYNC=1`
-writes frame times and counters, `gpu_ms` among them. Run it in a window: with
-`--headless` nothing is drawn.
+`mercury bench` (or `MERCURY_BENCH_FRAMES=600 MERCURY_BENCH_OUT=bench.txt` on a
+game) writes frame times and counters, `gpu_ms` among them. In a window the
+display can pace frames even with `MERCURY_DISABLE_VSYNC=1`; add `--headless` to
+draw offscreen, without the UI, as fast as the machine can.
 
 ## Scripts
 

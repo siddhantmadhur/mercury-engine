@@ -228,6 +228,15 @@ bool BgfxApplication::OnLoad() {
 #endif
 
   ReadCaptureSettings();
+
+  // Benchmarks need frames to measure. Without a window, draw the scene
+  // offscreen at the window's size; no display holds the frame rate back there.
+  const char* bench = std::getenv("MERCURY_BENCH_FRAMES");
+  if (IsHeadless() && bench && std::strtoull(bench, nullptr, 10) > 0) {
+    EnableSceneTexture(true);
+    SetSceneViewportSize(static_cast<int>(GetWidth()),
+                         static_cast<int>(GetHeight()));
+  }
   return true;
 }
 

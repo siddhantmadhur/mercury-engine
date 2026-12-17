@@ -1388,12 +1388,12 @@ void BgfxSceneRenderer::DrawShadowCasters(bgfx::ViewId v,
         SubmitDraw(v,
                    dc.mat.alpha_masked && bgfx::isValid(p_masked) ? p_masked
                                                                   : p_static,
-                   dc, st);
+                   dc, st, BGFX_INVALID_HANDLE, MaterialUse::kDepth);
       }
     } else {
       uint64_t st = depth_state;
       if (!batch.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-      SubmitInstancedBatch(v, p_inst, batch, st);
+      SubmitInstancedBatch(v, p_inst, batch, st, MaterialUse::kDepth);
     }
   }
   for (const DrawCommand& dc : lists.opaque_single) {
@@ -1404,7 +1404,7 @@ void BgfxSceneRenderer::DrawShadowCasters(bgfx::ViewId v,
                                                               : p_static);
     uint64_t st = depth_state;
     if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-    SubmitDraw(v, prog, dc, st);
+    SubmitDraw(v, prog, dc, st, BGFX_INVALID_HANDLE, MaterialUse::kDepth);
   }
 }
 
@@ -1746,9 +1746,21 @@ void BgfxSceneRenderer::BindMaterial(const MaterialSnapshot& mat,
                        : resources_->BlackCubeTexture());
 }
 
+void BgfxSceneRenderer::BindDepthMaterial(const MaterialSnapshot& mat) const {
+  if (!mat.alpha_masked) return;
+  const ShaderUniforms& u = shaders_->Uniforms();
+  bgfx::setUniform(u.mat_base_color, &mat.base_color.x);
+  bgfx::setUniform(u.mat_uv_transform, &mat.uv_transform.x);
+  bgfx::setUniform(u.mat_transmission_color, &mat.transmission_color.x);
+  bgfx::setTexture(
+      0, u.s_tex_base_color,
+      bgfx::isValid(mat.tex_base) ? mat.tex_base : resources_->WhiteTexture());
+}
+
 void BgfxSceneRenderer::SubmitDraw(bgfx::ViewId view, bgfx::ProgramHandle prog,
                                    const DrawCommand& draw, uint64_t state,
-                                   bgfx::TextureHandle refraction_tex) const {
+                                   bgfx::TextureHandle refraction_tex,
+                                   MaterialUse use) const {
   if (!draw.mesh || !bgfx::isValid(prog)) return;
   if (draw.bones && !draw.bones->empty()) {
     const uint16_t max_b = shaders_->IsWebGlBackend() ? 48 : 64;
@@ -1762,7 +1774,11 @@ void BgfxSceneRenderer::SubmitDraw(bgfx::ViewId view, bgfx::ProgramHandle prog,
                                ? glm::mat4(1.0f)
                                : draw.prev_world * glm::inverse(draw.world);
   bgfx::setUniform(shaders_->Uniforms().motion, &motion[0][0]);
-  BindMaterial(draw.mat, refraction_tex);
+  if (use == MaterialUse::kDepth) {
+    BindDepthMaterial(draw.mat);
+  } else {
+    BindMaterial(draw.mat, refraction_tex);
+  }
   bgfx::setVertexBuffer(0, draw.mesh->vb);
   bgfx::setIndexBuffer(draw.mesh->ib, draw.start_index, draw.index_count);
   // A mirroring transform turns the triangles' winding around. The cull flags
@@ -1775,13 +1791,18 @@ void BgfxSceneRenderer::SubmitDraw(bgfx::ViewId view, bgfx::ProgramHandle prog,
 void BgfxSceneRenderer::SubmitInstancedBatch(bgfx::ViewId view,
                                              bgfx::ProgramHandle prog,
                                              const InstancedBatch& batch,
-                                             uint64_t state) const {
+                                             uint64_t state,
+                                             MaterialUse use) const {
   if (!batch.mesh || batch.worlds.empty() || !bgfx::isValid(prog)) return;
   const uint32_t total = static_cast<uint32_t>(batch.worlds.size());
   for (uint32_t offset = 0; offset < total;) {
     const uint32_t count = BindInstances(batch, offset);
     if (count == 0) break;
-    BindMaterial(batch.mat);
+    if (use == MaterialUse::kDepth) {
+      BindDepthMaterial(batch.mat);
+    } else {
+      BindMaterial(batch.mat);
+    }
     bgfx::setVertexBuffer(0, batch.mesh->vb);
     bgfx::setIndexBuffer(batch.mesh->ib, batch.start_index, batch.index_count);
     bgfx::setState(state);
