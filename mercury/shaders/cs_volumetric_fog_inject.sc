@@ -8,6 +8,11 @@ SAMPLERCUBE(s_texIblPrefilter, 2);
 SAMPLER2D(s_lightData, 3);
 SAMPLER3D(s_texGiGrid, 4);
 SAMPLER2DSHADOW(s_texLocalShadow, 5);
+SAMPLER3D(s_froxelIn, 6);  // last frame's
+
+// x = how much of last frame's fog to keep.
+uniform vec4 u_gtaoParams;
+uniform vec4 u_fogCamera;  // where the camera was last frame
 
 NUM_THREADS(8, 8, 1)
 void main() {
@@ -15,12 +20,11 @@ void main() {
   ivec3 volSize = imageSize(s_froxelOut);
   if (gid.x >= volSize.x || gid.y >= volSize.y || gid.z >= volSize.z) return;
 
-  vec2 uv = (vec2(gid.xy) + 0.5) / vec2(volSize.xy);
-  float nearZ = max(u_cameraPos.w, 0.05);
-  float farZ = max(u_clipParams.w, nearZ + 1.0);
-  // Jitter along the ray hides the slices; TAA averages it out.
-  float zNorm = (float(gid.z) + InterleavedNoise(vec2(gid.xy), u_taaParams.w)) / float(volSize.z);
-  float sliceDist = nearZ * pow(farZ / nearZ, zNorm);
+  // A different spot of every cell each frame, the same spot in all of them, and
+  // the average of many frames: smooth fog from few samples.
+  vec3 jitter = fract(u_taaParams.w * vec3(0.7548777, 0.5698403, 0.6180340) + 0.5);
+  vec2 uv = (vec2(gid.xy) + jitter.xy) / vec2(volSize.xy);
+  float sliceDist = FogDistance(float(gid.z) + jitter.z);
 
   vec3 farWorld = ReconstructWorldPos(uv, (u_clipParams.y > 0.5) ? 0.0 : 1.0, u_invViewProj);
   vec3 viewRay = normalize(farWorld - u_cameraPos.xyz);
@@ -38,7 +42,7 @@ void main() {
   // Forward-scattering haze: shafts glow toward the light (Henyey-Greenstein).
   vec3 Lsun = normalize(-u_sunDir.xyz);
   float sunVis = SampleShadowCascade(s_texShadowAtlas, worldPos, Lsun, Lsun, sliceDist);
-  float g = 0.55;
+  float g = 0.45;
   float cosTheta = dot(viewRay, Lsun);
   float phase = (1.0 - g * g) /
                 (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * cosTheta, 0.05), 1.5));
@@ -64,5 +68,21 @@ void main() {
                                   normalize(toLight), posRange, shadow);
     light += colorTile.rgb * (lit * window * window / (max(distSq, 0.04) * 4.0 * PI));
   }
-  imageStore(s_froxelOut, gid, vec4(light * density, density));
+  vec4 fog = vec4(light * density, density);
+
+  if (u_gtaoParams.x > 0.0) {
+    // Where the middle of this cell was last frame.
+    vec2 mid = (vec2(gid.xy) + 0.5) / vec2(volSize.xy);
+    vec3 midFar = ReconstructWorldPos(mid, (u_clipParams.y > 0.5) ? 0.0 : 1.0, u_invViewProj);
+    vec3 center = u_cameraPos.xyz +
+                  normalize(midFar - u_cameraPos.xyz) * FogDistance(float(gid.z) + 0.5);
+    vec4 was = mul(u_prevViewProj, vec4(center, 1.0));
+    vec3 wasUv = vec3(was.xy / max(was.w, 1e-4) * vec2(0.5, -0.5) + 0.5,
+                      FogSlice(length(center - u_fogCamera.xyz)) / FOG_SLICES);
+    if (was.w > 0.0 && all(greaterThan(wasUv, vec3_splat(0.0))) &&
+        all(lessThan(wasUv, vec3_splat(1.0)))) {
+      fog = mix(fog, texture3DLod(s_froxelIn, wasUv, 0.0), u_gtaoParams.x);
+    }
+  }
+  imageStore(s_froxelOut, gid, fog);
 }

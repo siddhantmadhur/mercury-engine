@@ -1119,6 +1119,7 @@ struct PostProcessProfile {
   bool fog_color_from_ibl = true;
   float fog_in_scattering_start = 12.0f;
   float fog_in_scattering_size = 24.0f;
+  float fog_max_opacity = 0.65f;
   // Baked light bounces and sky visibility.
   bool gi_enabled = true;
   float gi_intensity = 1.0f;
@@ -1229,6 +1230,8 @@ struct PostProcessProfile {
         .Tooltip(
             "Size of directional sun haze in fog (0 = off, ~10-40 = natural "
             "aerial glow)");
+    r.Field("fog_max_opacity", fog_max_opacity)
+        .Tooltip("The most the fog hides of distant views and the sky [0..1]");
     r.Field("gi_enabled", gi_enabled)
         .Tooltip(
             "Enable 3D multi-bounce SH indirect lighting & raytraced sky "

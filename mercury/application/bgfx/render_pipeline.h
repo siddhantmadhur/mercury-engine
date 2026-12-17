@@ -118,7 +118,8 @@ void RenderSkyboxAndTransparents(
     bgfx::ViewId sky_view, bgfx::ViewId copy_view, bgfx::ViewId trans_view,
     bgfx::ViewId outline_view, const PipelineFrameInput& input,
     const CulledRenderLists& lists, SharedPipelineTargets& targets,
-    const glm::mat4& api_proj, uint32_t& draw_calls);
+    const glm::mat4& api_proj, uint32_t& draw_calls,
+    bgfx::TextureHandle sky_fog = BGFX_INVALID_HANDLE);
 
 uint32_t PackLinearClearColor(const glm::vec4& srgb_bg);
 

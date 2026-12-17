@@ -74,10 +74,7 @@ void main() {
   // Froxel volumetric fog, or the analytical height fog.
   if (u_fogParams0.x > 0.5) {
     if (u_fogColor.a > 0.5) {
-      float nearZ = max(u_cameraPos.w, 0.05);
-      float farZ = max(u_clipParams.w, nearZ + 1.0);
-      float zSlice = clamp(log(max(viewDist, nearZ) / nearZ) / log(farZ / nearZ), 0.0, 1.0);
-      vec4 fog = texture3DLod(s_volumetricFog, vec3(topDownUv, zSlice), 0.0);
+      vec4 fog = LimitFog(texture3DLod(s_volumetricFog, FogVolumeUv(topDownUv, viewDist), 0.0));
       color = color * fog.a + fog.rgb;
       transmittance = fog.a;
     } else {

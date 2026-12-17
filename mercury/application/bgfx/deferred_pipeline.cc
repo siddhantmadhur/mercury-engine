@@ -155,8 +155,11 @@ void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
     for (bgfx::TextureHandle& tex : ssr_history_) tex = half_buffer();
   }
   if (need_volumetric && has_compute) {
-    froxel_inject_ = bgfx::createTexture3D(
+    for (bgfx::TextureHandle& tex : froxel_inject_) {
+      tex = bgfx::createTexture3D(
         160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp);
+    }
+    has_froxel_history_ = false;
     froxel_accum_ = bgfx::createTexture3D(
         160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp);
   }
@@ -194,7 +197,7 @@ void DeferredPipeline::DestroyDeferredTargets() {
   for (auto& tex : ssgi_history_) SafeDestroy(tex);
   SafeDestroy(prev_hdr_fb_);
   SafeDestroy(prev_hdr_color_);
-  SafeDestroy(froxel_inject_);
+  for (auto& tex : froxel_inject_) SafeDestroy(tex);
   SafeDestroy(froxel_accum_);
   for (auto& m : hiz_mips_) SafeDestroy(m);
   SafeDestroy(hiz_pyramid_);
@@ -699,7 +702,18 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
           input.height, false, input.camera.far_clip);
       bgfx::setTexture(0, u.s_tex_shadow_atlas,
                        input.scene.ShadowAtlasTexture());
-      bgfx::setImage(1, froxel_inject_, 0, bgfx::Access::Write,
+      froxel_latest_ = 1 - froxel_latest_;
+      // Without TAA nothing varies from frame to frame, so nothing is kept.
+      const float keep[4] = {
+          has_froxel_history_ && input.enable_taa_velocity ? 0.92f : 0.0f, 0.0f,
+          0.0f, 0.0f};
+      const glm::vec4 was(froxel_camera_, 0.0f);
+      bgfx::setUniform(u.gtao_params, keep);
+      bgfx::setUniform(u.fog_camera, &was.x);
+      bgfx::setTexture(6, u.s_froxel_in, froxel_inject_[1 - froxel_latest_]);
+      froxel_camera_ = input.camera.position;
+      has_froxel_history_ = true;
+      bgfx::setImage(1, froxel_inject_[froxel_latest_], 0, bgfx::Access::Write,
                      bgfx::TextureFormat::RGBA16F);
       bgfx::setTexture(2, u.s_tex_ibl_prefilter,
                        bgfx::isValid(input.scene.ActiveIbl().prefilter)
@@ -717,7 +731,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       input.scene.BindFrameAndLightingUniforms(
           input.camera, input.settings, input.prev_view_proj, input.width,
           input.height, false, input.camera.far_clip);
-      bgfx::setTexture(0, u.s_froxel_in, froxel_inject_);
+      bgfx::setTexture(0, u.s_froxel_in, froxel_inject_[froxel_latest_]);
       bgfx::setImage(1, froxel_accum_, 0, bgfx::Access::Write,
                      bgfx::TextureFormat::RGBA16F);
       bgfx::dispatch(va, cs_int, 20, 12, 1);
@@ -864,7 +878,9 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       static_cast<bgfx::ViewId>(base + kSkybox), copy_view,
       static_cast<bgfx::ViewId>(base + kTransparents),
       static_cast<bgfx::ViewId>(base + kOutlines), input, lists, shared_, base_proj,
-      out.draw_calls);
+      out.draw_calls,
+      need_volumetric ? froxel_accum_
+                      : bgfx::TextureHandle(BGFX_INVALID_HANDLE));
 
   if ((need_ssr || need_ssgi) && bgfx::isValid(prev_hdr_color_)) {
     pipeline_helpers::CopyWithMips(static_cast<bgfx::ViewId>(base + kHistoryCopy),

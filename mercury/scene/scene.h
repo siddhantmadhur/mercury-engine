@@ -344,6 +344,7 @@ struct RenderSettings {
   bool fog_color_from_ibl = true;
   float fog_in_scattering_start = 12.0f;
   float fog_in_scattering_size = 24.0f;
+  float fog_max_opacity = 0.65f;
   // Baked light: every bounce off still geometry, and the sky only where it
   // shows. A .mgi next to the map works everywhere; without one, native builds
   // bake in the background the first time a map is loaded, and cache it.

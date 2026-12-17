@@ -11,16 +11,13 @@ void main() {
   ivec3 volSize = imageSize(s_froxelAccum);
   if (xy.x >= volSize.x || xy.y >= volSize.y) return;
 
-  float nearZ = max(u_cameraPos.w, 0.05);
-  float farZ = max(u_clipParams.w, nearZ + 1.0);
   vec3 accumScatter = vec3_splat(0.0);
   float accumTrans = 1.0;
 
-  float prevDist = nearZ;
+  float prevDist = FogNear();
   for (int z = 0; z < 64; ++z) {
     if (z >= volSize.z) break;
-    float zNorm = float(z + 1) / float(volSize.z);
-    float curDist = nearZ * pow(farZ / nearZ, zNorm);
+    float curDist = FogDistance(float(z) + 1.0);
     float stepLen = max(curDist - prevDist, 0.0);
     prevDist = curDist;
 

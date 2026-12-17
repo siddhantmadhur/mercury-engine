@@ -335,7 +335,8 @@ void RenderSkyboxAndTransparents(
     bgfx::ViewId sky_view, bgfx::ViewId copy_view, bgfx::ViewId trans_view,
     bgfx::ViewId outline_view, const PipelineFrameInput& input,
     const CulledRenderLists& lists, SharedPipelineTargets& targets,
-    const glm::mat4& api_proj, uint32_t& draw_calls) {
+    const glm::mat4& api_proj, uint32_t& draw_calls,
+    bgfx::TextureHandle sky_fog) {
   const bgfx::Caps* caps = bgfx::getCaps();
   const bool reverse_z = !caps->homogeneousDepth;
   const ShaderUniforms& u = input.shaders.Uniforms();
@@ -354,6 +355,25 @@ void RenderSkyboxAndTransparents(
       input.scene.SubmitSky(sky_view, p_sky, input.camera.background,
                             input.scene.HasSkyPanorama());
       ++draw_calls;
+      bgfx::ProgramHandle p_fog =
+          bgfx::isValid(sky_fog)
+              ? input.shaders.GetProgram("vs_skybox", "fs_deferred_sky_fog")
+              : bgfx::ProgramHandle(BGFX_INVALID_HANDLE);
+      if (bgfx::isValid(p_fog)) {
+        const float limits[4] = {
+            std::clamp(input.settings.fog_max_opacity, 0.0f, 1.0f), 0.0f, 0.0f,
+            0.0f};
+        bgfx::setUniform(u.fog_limits, limits);
+        bgfx::setTexture(0, u.s_volumetric_fog, sky_fog);
+        bgfx::setVertexBuffer(0, input.resources.FullscreenVb());
+        bgfx::setState(BGFX_STATE_WRITE_RGB |
+                       (reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL
+                                  : BGFX_STATE_DEPTH_TEST_LEQUAL) |
+                       BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                             BGFX_STATE_BLEND_SRC_ALPHA));
+        bgfx::submit(sky_view, p_fog);
+        ++draw_calls;
+      }
     }
   }
 

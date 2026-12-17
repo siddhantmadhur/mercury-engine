@@ -47,6 +47,7 @@ uniform vec4 u_ambientSky;           // rgb = linear sky ambient, w = skybox_rot
 uniform vec4 u_ambientGround;        // rgb = linear ground ambient, w = unused
 uniform vec4 u_fogParams0;           // x = enabled, y = distance, z = density, w = height
 uniform vec4 u_fogParams1;           // x = height_falloff, y = in_scattering_start, z = in_scattering_size, w = color_from_ibl
+uniform vec4 u_fogLimits;            // x = most the fog may hide (0 to 1)
 uniform vec4 u_fogColor;             // rgb = fog color, a = volumetric_active
 uniform vec4 u_lightCounts;          // x = point_count, y = area_count, z = use_clustered (0/1), w = cluster_z_far
 uniform vec4 u_screenParams;         // xy = width, height, zw = 1/width, 1/height
@@ -484,6 +485,31 @@ vec3 FogColor(vec3 viewDir, BgfxSamplerCube envCube) {
          u_sunColor.w;
 }
 
+// The fog volume: 160 x 90 x 64 cells that reach this far, thin slices near the
+// camera and thick ones far away.
+#define FOG_SLICES 64.0
+float FogNear() { return max(u_cameraPos.w, 0.05); }
+float FogFar() { return clamp(u_clipParams.w, FogNear() + 1.0, 250.0); }
+float FogDistance(float slice) {
+  return FogNear() * pow(FogFar() / FogNear(), slice / FOG_SLICES);
+}
+float FogSlice(float dist) {
+  return log(max(dist, FogNear()) / FogNear()) / log(FogFar() / FogNear()) * FOG_SLICES;
+}
+// Coordinate in the accumulated volume, whose cells hold the fog up to their far
+// side.
+vec3 FogVolumeUv(vec2 topDownUv, float dist) {
+  return vec3(topDownUv, clamp((FogSlice(dist) - 0.5) / FOG_SLICES, 0.0, 1.0));
+}
+
+// Keeps fog (rgb = light it adds, a = what gets through) from hiding a view
+// altogether.
+vec4 LimitFog(vec4 fog) {
+  float least = 1.0 - u_fogLimits.x;
+  if (fog.a >= least) return fog;
+  return vec4(fog.rgb * ((1.0 - least) / max(1.0 - fog.a, 1e-4)), least);
+}
+
 // The fog between the camera and a point: rgb = light it adds, a = share of the
 // point's own light that gets through.
 vec4 AnalyticalFog(vec3 worldPos, vec3 camPos, vec3 sunDir, BgfxSamplerCube envCube) {
@@ -507,7 +533,7 @@ vec4 AnalyticalFog(vec3 worldPos, vec3 camPos, vec3 sunDir, BgfxSamplerCube envC
   float inScatter = smoothstep(u_fogParams1.y, u_fogParams1.y + max(u_fogParams1.z, 1.0), dist);
   vec3 fogCol = FogColor(viewDir, envCube) +
                 u_sunColor.rgb * (0.1 * pow(sunAlign, 8.0) * inScatter);
-  return vec4(fogCol * (1.0 - transmittance), transmittance);
+  return LimitFog(vec4(fogCol * (1.0 - transmittance), transmittance));
 }
 
 vec3 ApplyAnalyticalFog(vec3 color, vec3 worldPos, vec3 camPos, vec3 sunDir,

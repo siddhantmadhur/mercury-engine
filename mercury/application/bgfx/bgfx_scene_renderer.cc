@@ -1902,6 +1902,9 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
                              !editor_fast_mode_ && !shaders_->IsWebGlBackend())
                                 ? 1.0f
                                 : 0.0f};
+  const float fog_limits[4] = {std::clamp(settings.fog_max_opacity, 0.0f, 1.0f),
+                               0.0f, 0.0f, 0.0f};
+  bgfx::setUniform(u.fog_limits, fog_limits);
   bgfx::setUniform(u.fog_params0, fog0);
   bgfx::setUniform(u.fog_params1, fog1);
   bgfx::setUniform(u.fog_color, fog_col);

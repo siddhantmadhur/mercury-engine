@@ -96,7 +96,12 @@ class DeferredPipeline final : public IRenderPipeline {
   bgfx::FrameBufferHandle prev_hdr_fb_ = BGFX_INVALID_HANDLE;
 
   // Froxel volumetric fog 3D textures (160 x 90 x 64)
-  bgfx::TextureHandle froxel_inject_ = BGFX_INVALID_HANDLE;
+  // The fog of this frame and the last, in turns.
+  std::array<bgfx::TextureHandle, 2> froxel_inject_{
+      {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}};
+  size_t froxel_latest_ = 0;
+  bool has_froxel_history_ = false;
+  glm::vec3 froxel_camera_{0.0f};
   bgfx::TextureHandle froxel_accum_ = BGFX_INVALID_HANDLE;
 
   // Hi-Z occlusion culling resources

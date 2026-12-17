@@ -1574,6 +1574,7 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.high_quality_ao =
         settings.high_quality_ao || profile.high_quality_ao;
     settings.gi_enabled = settings.gi_enabled && profile.gi_enabled;
+    settings.fog_max_opacity = profile.fog_max_opacity;
     settings.gi_intensity = profile.gi_intensity;
     settings.screen_space_gi = profile.screen_space_gi;
     settings.screen_space_gi_intensity =
