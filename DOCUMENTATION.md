@@ -185,8 +185,13 @@ renderer = "deferred"  # or "forward_plus"
 | Opaque lighting | G-buffer, lit once per pixel | Lit while drawing |
 | Point lights | 256 | 256, 16 on the Web |
 | Area lights | 8 | 8, 4 on the Web |
+| Baked global illumination and reflection probes | Yes | Yes |
+| Shadowed lamps | About 40, with soft edges | About 40, filtered edges |
 | Ambient occlusion (GTAO) | Yes | Yes, not on the Web |
-| Contact shadows, screen-space reflections, volumetric fog, GPU occlusion culling | Yes | No |
+| Auto exposure, bloom, grading, look-up tables, lens flare, grain | Yes | Yes |
+| Screen-space GI and reflections, contact shadows, volumetric fog | Yes | No |
+| Clear coat, brushed metal, cloth, translucent leaves | Yes | No |
+| Depth of field, motion blur, GPU occlusion culling | Yes | No |
 
 Choosing `deferred` turns off the Web target in Build Game.
 
@@ -216,8 +221,8 @@ Choosing `deferred` turns off the Web target in Build Game.
 2. Each camera draws four cascades of sun shadows and a depth prepass (with
    motion vectors under TAA), then its opaque geometry, the sky, transparent
    draws by `blend_order`, and outlines.
-3. Post-processing runs in this order: TAA, FSR 1, bloom, grading and
-   tonemapping, FXAA. The game's UI goes on top.
+3. Post-processing runs in this order: TAA, depth of field, motion blur, FSR 1,
+   auto exposure, bloom, grading and tonemapping, FXAA. The game's UI goes on top.
 
 Draws reach the GPU in the order they are submitted
 (`bgfx::ViewMode::Sequential`). Keep it that way: per-view uniforms are set once,
@@ -230,12 +235,14 @@ units: an intensity-1 sun is 100000 lux seen through a 1/38400 exposure.
 
 - **Directional light** → four shadow cascades that move in whole texels, so
   edges do not crawl as the camera moves.
-- **Point lights** → inverse-square falloff that reaches zero at `range`. The
-  first two that ask for shadows get them (one or none when area lights use up
-  the space).
+- **Point lights** → inverse-square falloff that reaches zero at `range`. Their
+  shadow maps share one atlas and are redrawn only when something near them
+  moves, a few each frame. `shadows = "soft"` widens the edge with distance
+  from what casts it, by the light's `radius`. `flicker_intensity` and a
+  `FlameEffect` make a torch.
 - **Area lights** → real rectangles: diffuse light from the nearest point of the
-  panel, and highlights in the panel's shape. Each one that casts shadows takes
-  one of 16 shadow tiles, a point light takes six. Two-sided panels cast shadows
+  panel, and highlights in the panel's shape. Up to eight cast
+  shadows. Two-sided panels cast shadows
   only from their front.
 - **Ambient (`ambient`, `ambient_ground`)** → a hemisphere gradient, used when no
   skybox or probe lights the scene.
@@ -252,12 +259,49 @@ units: an intensity-1 sun is 100000 lux seen through a 1/38400 exposure.
   the scene has been still for a few frames, and again after the scene, its
   lights or the probe change.
 
+### Global illumination
+
+The first time a map runs, the engine bakes the light that its still geometry
+bounces, on background threads, and keeps the result in the cache folder
+(`gi/*.mgi`). Until then the sky's light stands in. Baking the scene's
+GI from the editor makes a finer bake and saves it next to the map, which then
+wins.
+
+- Light is stored in probes: bricks of 4x4x4, small in rooms and large in the
+  open. Intel Embree traces it; `mercury/lighting/gi_baker` has the details.
+- Up to 16 reflection probes are placed on their own and projected on the room
+  around them. A `LightProbeVolume` takes their place.
+- When the sun, the sky or a lamp changes while playing, the light is baked again
+  in the background, quicker and a little rougher: well under a second for a
+  room, some seconds for a scene of half a million triangles. Scenes above three
+  million triangles keep their first bake. Set `gi_follow_lights = false` in
+  `[render]` to turn this off, and `gi_auto_bake = false` for no bakes at all.
+- Moving objects are lit by the baked light but do not change it. In the deferred
+  pipeline, screen-space GI adds what they bounce and shade.
+
+The GPU API that Mercury uses (bgfx) has no hardware ray tracing, so RTXGI,
+ray-traced reflections and DLSS are not available.
+
+### Material layers
+
+A `Material` can have one of these on top of the plain surface (the first that is
+set); only the deferred pipeline draws them: `clear_coat` with
+`clear_coat_roughness`, `anisotropy` with `anisotropy_rotation`, `sheen`, and
+`translucency`. glTF files bring the first three along, and cutout materials of
+imported models get some translucency, since nearly all are leaves.
+
 ### Post-processing
 
 `RenderSettings`/`PostProcessProfile` drive exposure, white balance, contrast,
 saturation and tonemapping (in that order, in linear Rec.2020), bloom, vignette,
-ambient occlusion, fog, contact shadows and screen-space reflections. Without a
-profile, images are tonemapped with ACES.
+ambient occlusion, fog, contact shadows, screen-space GI and reflections, and the
+lens: `depth_of_field`, `motion_blur`, `lens_flare`, `chromatic_aberration` and
+`film_grain`. `color_lut` takes an Adobe `.cube` table. Without a profile, images
+are tonemapped with ACES.
+
+`auto_exposure` (on in new profiles) adapts to how bright the view is, between
+`auto_exposure_min_ev` and `auto_exposure_max_ev`; `auto_exposure_strength` says
+how much of the difference it makes up.
 
 Anti-aliasing and upscaling are project options in the `.mproj`'s `[render]`
 section (the editor's Build Game dialog writes them), not part of a profile:
