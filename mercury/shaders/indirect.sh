@@ -131,18 +131,19 @@ vec3 SampleReflectionProbe(BgfxSamplerCubeArray reflTex, int i, vec3 worldPos, v
 #endif
 
 // All indirect light a surface sends to the viewer. `reflection` replaces the
-// reflected light by its alpha (a screen-space hit); pass zero for none. `pixel`
+// reflected light by its alpha (a screen-space hit); pass zero for none. `reflectN` is
+// the normal it reflects about. `pixel`
 // is gl_FragCoord.xy. `nearLight` is what surfaces on screen add (over pi); where
 // it is known, occluded light need not be guessed at.
 vec3 EvaluateIndirect(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metallic, float roughness,
-                      float reflectance, float ao, vec3 nearLight, vec4 reflection, vec2 pixel,
+                      float reflectance, float ao, vec3 nearLight, vec4 reflection, vec3 reflectN, vec2 pixel,
                       BgfxSampler3D giTex,
 #if !BGFX_SHADER_LANGUAGE_ESSL
                       BgfxSamplerCubeArray reflTex,
 #endif
                       BgfxSamplerCube irrCube, BgfxSamplerCube prefCube, BgfxSampler2D brdfLut) {
   float NdotV = max(dot(N, V), 1e-4);
-  vec3 R = reflect(-V, N);
+  vec3 R = reflect(-V, reflectN);
   // A rough lobe leans from the mirror direction toward the normal.
   R = normalize(mix(R, N, roughness * roughness * roughness));
   float dielectricF0 = 0.16 * reflectance * reflectance;

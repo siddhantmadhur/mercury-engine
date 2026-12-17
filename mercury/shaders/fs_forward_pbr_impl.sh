@@ -148,7 +148,7 @@ void main() {
   }
 #endif
   color += EvaluateIndirect(v_worldPos, N, V, litAlbedo, metallic, roughness, reflectance, ao,
-                            vec3_splat(0.0), vec4_splat(0.0), gl_FragCoord.xy, s_texGiGrid,
+                            vec3_splat(0.0), vec4_splat(0.0), N, gl_FragCoord.xy, s_texGiGrid,
 #if !BGFX_SHADER_LANGUAGE_ESSL
                             s_texReflections,
 #endif

@@ -64,6 +64,7 @@ uniform vec4 u_matUvTransform;       // xy = tiling, zw = offset
 uniform vec4 u_matPbrParams;         // x = metallic, y = roughness, z = reflectance (F0 scale), w = normal_scale
 uniform vec4 u_matEmissive;          // rgb = linear emissive, w = ao_strength
 uniform vec4 u_matTransmission;      // x = transmission, y = ior, z = thickness, w = has_probe_refraction
+uniform vec4 u_matLayer;             // x = LAYER_*, yzw = its values (layers.sh)
 uniform vec4 u_matTransmissionColor; // rgb = linear tint, w = alpha_cutoff
 uniform vec4 u_outlineColor;         // rgba = outline color, or sky background
 
@@ -142,8 +143,10 @@ vec3 ViewPosFromDistance(vec2 topDownUv, float distance) {
 // Noise that looks random but averages out over any small block of pixels
 // (Jimenez 2014), and over frames when `frame` advances.
 float InterleavedNoise(vec2 pixel, float frame) {
-  pixel += 5.588238 * frame;
-  return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+  // Golden ratio steps from frame to frame, so that a pixel's values spread
+  // evenly over any few frames and average out.
+  return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))) +
+               0.6180340 * frame);
 }
 
 bool IsSkyDepth(float hwDepth) {

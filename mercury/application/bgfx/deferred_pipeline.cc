@@ -117,15 +117,17 @@ void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
   const uint64_t cs_clamp =
       BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
-  // Compact 3-RT G-Buffer (16 bytes/px + shared hardware depth)
+  // Compact 4-RT G-Buffer (24 bytes/px + shared hardware depth)
   gb0_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA8,
                                rt_clamp);
   gb1_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA16F,
                                rt_clamp);
   gb2_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA16F,
                                rt_clamp);
-  bgfx::TextureHandle atts[4] = {gb0_, gb1_, gb2_, shared_.depth};
-  gbuffer_fb_ = bgfx::createFrameBuffer(4, atts, false);
+  gb3_ = bgfx::createTexture2D(uw, uh, false, 1, bgfx::TextureFormat::RGBA8,
+                               rt_clamp);
+  bgfx::TextureHandle atts[5] = {gb0_, gb1_, gb2_, gb3_, shared_.depth};
+  gbuffer_fb_ = bgfx::createFrameBuffer(5, atts, false);
 
   const uint64_t supported = bgfx::getCaps()->supported;
   const bool has_compute = (supported & BGFX_CAPS_COMPUTE) != 0;
@@ -187,6 +189,7 @@ void DeferredPipeline::DestroyDeferredTargets() {
   SafeDestroy(gb0_);
   SafeDestroy(gb1_);
   SafeDestroy(gb2_);
+  SafeDestroy(gb3_);
   SafeDestroy(contact_fb_);
   SafeDestroy(contact_tex_);
   SafeDestroy(ssr_fb_);
@@ -766,6 +769,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
     bgfx::setTexture(0, u.s_gbuffer0, gb0_);
     bgfx::setTexture(1, u.s_gbuffer1, gb1_);
     bgfx::setTexture(2, u.s_gbuffer2, gb2_);
+    bgfx::setTexture(8, u.s_gbuffer3, gb3_);
     bgfx::setTexture(3, u.s_depth, shared_.depth);
     bgfx::setTexture(
         5, u.s_contact_shadow,
@@ -808,6 +812,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
     bgfx::setTexture(1, u.s_gbuffer1, gb1_);
     bgfx::setTexture(2, u.s_gbuffer2, gb2_);
     bgfx::setTexture(3, u.s_depth, shared_.depth);
+    bgfx::setTexture(12, u.s_gbuffer3, gb3_);
     bgfx::setTexture(4, u.s_gtao,
                      ssgi_ready ? ssgi_history_[latest_]
                                 : or_white(shared_.gtao));

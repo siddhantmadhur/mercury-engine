@@ -79,6 +79,7 @@ struct ShaderUniforms {
   bgfx::UniformHandle mat_pbr_params = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle mat_emissive = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle mat_transmission = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle mat_layer = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle mat_transmission_color = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle outline_color = BGFX_INVALID_HANDLE;
 
@@ -110,6 +111,7 @@ struct ShaderUniforms {
 
   bgfx::UniformHandle s_gbuffer0 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_gbuffer1 = BGFX_INVALID_HANDLE;
+  bgfx::UniformHandle s_gbuffer3 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_gbuffer2 = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_depth = BGFX_INVALID_HANDLE;
   bgfx::UniformHandle s_gtao = BGFX_INVALID_HANDLE;

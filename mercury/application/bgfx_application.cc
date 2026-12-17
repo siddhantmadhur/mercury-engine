@@ -864,7 +864,7 @@ void BgfxApplication::Render() {
 
   // 6. Offscreen PNG Capture (headful & headless, with warmup frames for
   // TAA/SSR)
-  constexpr uint64_t kCaptureWarmupFrames = 8;
+  constexpr uint64_t kCaptureWarmupFrames = 40;
   const bool capture_warming =
       main && !capture_path_.empty() &&
       (frame_counter_ + kCaptureWarmupFrames >= capture_frame_);

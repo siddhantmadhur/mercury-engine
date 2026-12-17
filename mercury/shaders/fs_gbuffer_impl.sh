@@ -5,12 +5,13 @@
 /*
  * fs_gbuffer_impl.sh
  *
- * Writes the compact 3-RT Deferred G-Buffer:
+ * Writes the compact 4-RT Deferred G-Buffer:
  *   RT0 (RGBA8):   RGB = baseColor (sRGB/linear), A = material AO
  *   RT1 (RGBA16F): RG = Octahedral world normal, B = roughness, A = metallic
  *   RT2 (RGBA16F): RGB = emissive, A = reflectance
+ *   RT3 (RGBA8):   a material layer (layers.sh)
  */
-#include "common.sh"
+#include "layers.sh"
 
 SAMPLER2D(s_texBaseColor, 0);
 SAMPLER2D(s_texNormal,    1);
@@ -51,9 +52,16 @@ void main() {
   float roughness = clamp(u_matPbrParams.y * orm.g, 0.045, 1.0);
   float metallic = clamp(u_matPbrParams.x * orm.b, 0.0, 1.0);
 
+  vec4 layer = vec4(u_matLayer.yzw, LayerCode(u_matLayer.x));
+  if (int(u_matLayer.x + 0.5) == LAYER_BRUSHED) {
+    float turn = u_matLayer.z;
+    layer.yz = EncodeBrushing(N, T * cos(turn) + B * sin(turn));
+  }
+
   vec3 emissive = u_matEmissive.rgb * texture2D(s_texEmissive, uv).rgb;
 
   gl_FragData[0] = vec4(baseColor.rgb, clamp(ao, 0.0, 1.0));
   gl_FragData[1] = vec4(EncodeOctNormal(N), roughness, metallic);
   gl_FragData[2] = vec4(emissive, clamp(u_matPbrParams.z, 0.0, 1.0));
+  gl_FragData[3] = layer;
 }

@@ -1,6 +1,7 @@
 $input v_texcoord0
 
 #include "indirect.sh"
+#include "layers.sh"
 
 // Adds indirect light and fog to the directly lit scene:
 // result = rgb + scene * alpha.
@@ -16,6 +17,7 @@ SAMPLERCUBE(s_texIblPrefilter,  8);
 SAMPLER2D(s_texBrdfLut,      9);
 SAMPLER2D(s_ssr,             10);
 SAMPLER3D(s_volumetricFog,   11);
+SAMPLER2D(s_gbuffer3,        12);
 
 void main() {
   vec2 sampleUv = v_texcoord0;
@@ -66,9 +68,46 @@ void main() {
     reflection = texture2DLod(s_ssr, sampleUv, 0.0);
     reflection.a *= 1.0 - roughness * 0.85;
   }
+  vec4 layer = texture2DLod(s_gbuffer3, sampleUv, 0.0);
+  int kind = LayerKind(layer);
+  vec3 reflectN = LayerReflectionNormal(kind, layer.rgb, N, V, roughness);
   vec3 color = EvaluateIndirect(worldPos, N, V, gb0.rgb, metallic, roughness, reflectance, ao,
-                                lit ? near.rgb : vec3_splat(0.0), reflection, gl_FragCoord.xy, s_texGiGrid, s_texReflections, s_texIblIrradiance,
-                                s_texIblPrefilter, s_texBrdfLut);
+                                lit ? near.rgb : vec3_splat(0.0), reflection, reflectN, gl_FragCoord.xy, s_texGiGrid,
+                                s_texReflections, s_texIblIrradiance, s_texIblPrefilter,
+                                s_texBrdfLut);
+  if (kind != LAYER_NONE) {
+    float NdotV = max(dot(N, V), 1e-4);
+    color *= LayerBase(kind, layer.rgb, NdotV);
+    // Each layer is a surface of its own to the light around: a coat mirrors it,
+    // fuzz gathers it at grazing angles, and a leaf takes it from behind.
+    vec3 N2 = N;
+    vec3 V2 = V;
+    vec3 albedo2 = vec3_splat(0.04);
+    vec3 gain = vec3_splat(layer.x);
+    float metallic2 = 1.0;
+    float roughness2 = max(layer.y, 0.045);
+    vec4 reflection2 = reflection;
+    if (kind == LAYER_CLOTH || kind == LAYER_TRANSLUCENT) {
+      metallic2 = 0.0;
+      roughness2 = 1.0;
+      reflection2 = vec4_splat(0.0);
+      albedo2 = vec3_splat(1.0);
+      float rim = 1.0 - NdotV;
+      gain = layer.rgb * (0.04 + 0.5 * rim * rim * rim);
+    }
+    if (kind == LAYER_TRANSLUCENT) {
+      N2 = -N;
+      V2 = -N;
+      albedo2 = gb0.rgb;
+      gain = vec3_splat(layer.x * (1.0 - metallic));
+    }
+    if (kind != LAYER_BRUSHED) {
+      color += gain * EvaluateIndirect(worldPos, N2, V2, albedo2, metallic2, roughness2, 0.0, ao,
+                                       vec3_splat(0.0), reflection2, N2, gl_FragCoord.xy,
+                                       s_texGiGrid, s_texReflections, s_texIblIrradiance,
+                                       s_texIblPrefilter, s_texBrdfLut);
+    }
+  }
   float transmittance = 1.0;
 
   // Froxel volumetric fog, or the analytical height fog.

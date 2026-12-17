@@ -43,6 +43,7 @@ struct MaterialSnapshot {
   glm::vec4 emissive{0.0f, 0.0f, 0.0f, 1.0f};  // rgb, ao_strength
   glm::vec4 transmission{0.0f, 1.5f, 0.0f, 0.0f};
   glm::vec4 transmission_color{1.0f, 1.0f, 1.0f, 0.5f};
+  glm::vec4 layer{0.0f};  // kind (layers.sh) and its values
 
   bgfx::TextureHandle tex_base = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle tex_normal = BGFX_INVALID_HANDLE;

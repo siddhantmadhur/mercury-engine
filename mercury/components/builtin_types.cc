@@ -147,6 +147,7 @@ std::vector<RenderMaterial> MakeMeshMaterials(
     result.transmission_color = own->transmission_color;
     result.thickness = own->thickness;
     result.reflectance = own->reflectance;
+    result.layers = own->layers;
     return result;
   };
 

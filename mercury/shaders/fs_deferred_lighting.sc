@@ -1,6 +1,7 @@
 $input v_texcoord0
 
 #include "shadows_soft.sh"
+#include "layers.sh"
 
 // Light straight from the sun, lamps and glowing surfaces. Indirect light comes
 // on top in fs_deferred_indirect.sc.
@@ -12,6 +13,7 @@ SAMPLER2D(s_localShadowDepth, 4);  // the shadow maps again, to read depths
 SAMPLER2D(s_contactShadow,   5);
 SAMPLER2DSHADOW(s_texShadowAtlas,  6);
 SAMPLER2D(s_sunShadowDepth,  7);
+SAMPLER2D(s_gbuffer3,        8);
 SAMPLER2D(s_clusterGrid,     12);
 SAMPLER2D(s_clusterIndices,  13);
 SAMPLER2D(s_lightData,       14);
@@ -45,21 +47,34 @@ void main() {
   vec3 V = toCam / max(viewDist, 1e-5);
 
   float matAo = gb0.a;
+  vec4 layer = texture2DLod(s_gbuffer3, sampleUv, 0.0);
+  int kind = LayerKind(layer);
+  bool leaf = kind == LAYER_TRANSLUCENT;
+  float under = LayerBase(kind, layer.rgb, max(dot(N, V), 1e-4));
   float noise = InterleavedNoise(gl_FragCoord.xy, u_taaParams.w);
   float contactVis = texture2DLod(s_contactShadow, sampleUv, 0.0).r;
 
   // Directional Sun + 4-cascade CSM + Contact Shadows
   vec3 Lsun = normalize(-u_sunDir.xyz);
   float sunShadow = contactVis;
-  if (dot(N, Lsun) > 0.0) {
-    sunShadow *= SoftSunShadow(s_texShadowAtlas, s_sunShadowDepth, worldPos, N, Lsun, viewDist,
+  // Light that shines through a leaf arrives on its other side.
+  vec3 sunN = leaf && dot(N, Lsun) < 0.0 ? -N : N;
+  if (dot(sunN, Lsun) > 0.0) {
+    sunShadow *= SoftSunShadow(s_texShadowAtlas, s_sunShadowDepth, worldPos, sunN, Lsun, viewDist,
                                u_sunShape.x, noise);
     // Cracks the maps of a material know about shade each other too: light at a
     // grazing angle does not get in (Chan 2018).
-    sunShadow *= clamp(dot(N, Lsun) + 2.0 * matAo * matAo - 1.0, 0.0, 1.0);
+    sunShadow *= clamp(dot(sunN, Lsun) + 2.0 * matAo * matAo - 1.0, 0.0, 1.0);
   }
   vec3 color = EvaluatePbrDirect(N, V, Lsun, u_sunColor.rgb * sunShadow,
-                                 albedo, metallic, roughness, reflectance);
+                                 albedo, metallic, roughness, reflectance) * under;
+  if (kind == LAYER_COAT) {
+    color += layer.x * EvaluatePbrDirect(N, V, Lsun, u_sunColor.rgb * sunShadow, vec3_splat(0.04),
+                                         1.0, max(layer.y, 0.045), 0.5);
+  } else if (kind != LAYER_NONE) {
+    color += LayerLight(kind, layer.rgb, N, V, Lsun, albedo, metallic, roughness, reflectance) *
+             u_sunColor.rgb * sunShadow;
+  }
 
   // Local Point Lights (Clustered up to 256 or UBO up to 64)
   if (u_lightCounts.z > 0.5) {
@@ -82,9 +97,14 @@ void main() {
       vec4 colRad = texelFetch(s_lightData, ivec2(lightIdx, 1), 0);
       vec4 shadow = texelFetch(s_lightData, ivec2(lightIdx, 2), 0);
       vec3 light = EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
-                                  reflectance, posRange, colRad, shadow.x);
+                                  reflectance, posRange, colRad, shadow.x) * under;
+      if (kind != LAYER_NONE) {
+        light += LayerPointLight(kind, layer.rgb, worldPos, N, V, albedo, metallic, roughness,
+                                 reflectance, posRange, colRad, shadow.x);
+      }
       if (max(light.r, max(light.g, light.b)) > 4e-4) {
-        color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, colRad.w, worldPos, N,
+        color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, colRad.w, worldPos,
+                               leaf && dot(N, posRange.xyz - worldPos) < 0.0 ? -N : N,
                                posRange, shadow, noise);
       }
     }
@@ -94,10 +114,16 @@ void main() {
       if (i >= pointCount) break;
       vec3 light = EvaluatePointLight(worldPos, N, V, albedo, metallic, roughness,
                                   reflectance, u_pointLightPosRange[i],
-                                  u_pointLightColor[i], u_pointLightShadow[i].x);
+                                  u_pointLightColor[i], u_pointLightShadow[i].x) * under;
+      if (kind != LAYER_NONE) {
+        light += LayerPointLight(kind, layer.rgb, worldPos, N, V, albedo, metallic, roughness,
+                                 reflectance, u_pointLightPosRange[i], u_pointLightColor[i],
+                                 u_pointLightShadow[i].x);
+      }
       if (max(light.r, max(light.g, light.b)) > 4e-4) {
         color += light * SoftPointShadow(s_texLocalShadow, s_localShadowDepth, u_pointLightColor[i].w,
-                               worldPos, N, u_pointLightPosRange[i], u_pointLightShadow[i], noise);
+                               worldPos, leaf && dot(N, u_pointLightPosRange[i].xyz - worldPos) < 0.0 ? -N : N,
+                               u_pointLightPosRange[i], u_pointLightShadow[i], noise);
       }
     }
   }
@@ -106,10 +132,17 @@ void main() {
   int areaCount = int(u_lightCounts.y + 0.5);
   LOOP for (int j = 0; j < MAX_UBO_AREA_LIGHTS; ++j) {
     if (j >= areaCount) break;
-    color += EvaluateAreaLight(worldPos, N, V, albedo, metallic, roughness,
-                               reflectance, u_areaLightPosRange[j],
-                               u_areaLightRight[j], u_areaLightUp[j],
-                               u_areaLightColor[j]) *
+    vec3 light = EvaluateAreaLight(worldPos, N, V, albedo, metallic, roughness,
+                                   reflectance, u_areaLightPosRange[j],
+                                   u_areaLightRight[j], u_areaLightUp[j],
+                                   u_areaLightColor[j]) * under;
+    if (kind == LAYER_COAT) {
+      light += layer.x * EvaluateAreaLight(worldPos, N, V, vec3_splat(0.04), 1.0,
+                                           max(layer.y, 0.045), 0.5, u_areaLightPosRange[j],
+                                           u_areaLightRight[j], u_areaLightUp[j],
+                                           u_areaLightColor[j]);
+    }
+    color += light *
              SampleAreaShadow(s_texLocalShadow, u_areaLightColor[j].w, worldPos, N,
                               u_areaLightPosRange[j].xyz);
   }

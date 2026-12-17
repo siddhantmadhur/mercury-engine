@@ -119,7 +119,7 @@ void BgfxPostProcess::EnsureTargets(uint32_t src_w, uint32_t src_h,
   has_bloom_ = need_bloom;
   has_fxaa_ = need_fxaa;
   has_lens_ = need_lens;
-  taa_history_valid_ = false;
+  taa_frames_ = 0;
 
   const uint64_t rt_clamp =
       BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
@@ -214,7 +214,8 @@ void BgfxPostProcess::DestroyTargets() {
   SafeDestroy(sdr_temp_fb_);
   SafeDestroy(sdr_temp_);
   src_w_ = src_h_ = out_w_ = out_h_ = 0;
-  has_taa_ = has_fsr_ = has_bloom_ = has_fxaa_ = taa_history_valid_ = false;
+  has_taa_ = has_fsr_ = has_bloom_ = has_fxaa_ = false;
+  taa_frames_ = 0;
 }
 
 void BgfxPostProcess::SyncLut(const RenderSettings& settings) {
@@ -358,9 +359,11 @@ void BgfxPostProcess::Execute(
       const float scr[4] = {
           static_cast<float>(src_w), static_cast<float>(src_h),
           1.0f / static_cast<float>(src_w), 1.0f / static_cast<float>(src_h)};
-      // u_taaParams: xy = jitter, z = how much history to keep.
+      // u_taaParams: xy = jitter, z = how much history to keep: a plain
+      // average at first, so that a new view settles quickly.
+      const float n = static_cast<float>(taa_frames_);
       const float taa[4] = {-jitter_ndc.x, -jitter_ndc.y,
-                            taa_history_valid_ ? 0.93f : 0.0f, 0.0f};
+                            std::min(0.93f, n / (n + 1.0f)), 0.0f};
       const float cam_pos[4] = {camera.position.x, camera.position.y,
                                 camera.position.z, camera.near_clip};
       bgfx::setViewTransform(v, &camera.view[0][0], &api_proj[0][0]);
@@ -372,7 +375,7 @@ void BgfxPostProcess::Execute(
       bgfx::setUniform(u.taa_params, taa);
       bgfx::setTexture(0, u.s_color, current_hdr);
       bgfx::setTexture(1, u.s_history,
-                       taa_history_valid_ ? taa_history_ : current_hdr);
+                       taa_frames_ > 0 ? taa_history_ : current_hdr);
       bgfx::setTexture(2, u.s_velocity, velocity);
       bgfx::setVertexBuffer(0, resources_->FullscreenVb());
       bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
@@ -383,7 +386,7 @@ void BgfxPostProcess::Execute(
       bgfx::setViewName(vb, "TAA History Copy");
       bgfx::blit(vb, bgfx::TextureRegion{taa_history_},
                  bgfx::TextureRegion{taa_out_});
-      taa_history_valid_ = true;
+      taa_frames_ = std::min(taa_frames_ + 1, 64u);
       current_hdr = taa_out_;
     }
   }

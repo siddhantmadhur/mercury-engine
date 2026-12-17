@@ -76,6 +76,7 @@ class DeferredPipeline final : public IRenderPipeline {
   bgfx::TextureHandle gb0_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle gb1_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle gb2_ = BGFX_INVALID_HANDLE;
+  bgfx::TextureHandle gb3_ = BGFX_INVALID_HANDLE;
   bgfx::FrameBufferHandle gbuffer_fb_ = BGFX_INVALID_HANDLE;
 
   // Screen-space half-res buffers

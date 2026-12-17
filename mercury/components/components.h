@@ -1010,6 +1010,13 @@ struct MaterialAsset {
   float ior = 1.5f;
   glm::vec4 transmission_color = glm::vec4(1.0f);  // linear
   float thickness = 0.0f;
+  // One layer on top of the surface; the first that is set wins.
+  float clear_coat = 0.0f;
+  float clear_coat_roughness = 0.1f;
+  float anisotropy = 0.0f;
+  float anisotropy_rotation = 0.0f;
+  glm::vec4 sheen = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  float translucency = 0.0f;
   CullMode cull = CullMode::kBack;
   bool unlit = false;
   // Show a camera's RenderTexture (a mirror or a screen) instead of texture.
@@ -1054,6 +1061,24 @@ struct MaterialAsset {
             "Transmissive: distance at which the tint is reached, in world "
             "units "
             "(0 = thin walled)");
+    r.Field("clear_coat", clear_coat)
+        .Tooltip(
+            "(Deferred only) Clear varnish over the surface, as on car paint "
+            "[0..1]");
+    r.Field("clear_coat_roughness", clear_coat_roughness)
+        .Tooltip("Roughness of the varnish [0 = mirror, 1 = matte]");
+    r.Field("anisotropy", anisotropy)
+        .Tooltip(
+            "(Deferred only) Stretches highlights as brushed metal does "
+            "[0..1]");
+    r.Field("anisotropy_rotation", anisotropy_rotation)
+        .Tooltip("Direction of the brushing, in degrees from the texture's u");
+    r.Field("sheen", sheen)
+        .Tooltip("(Deferred only) Color (rgb) of the fuzz on velvet or felt");
+    r.Field("translucency", translucency)
+        .Tooltip(
+            "(Deferred only) Light that passes through leaves, paper or thin "
+            "cloth [0..1]");
     r.Enum("cull", cull, {"back", "front", "off"})
         .Tooltip("Which faces are hidden; off draws both sides");
     r.Field("unlit", unlit).Tooltip("Ignore lights; show the color as is");

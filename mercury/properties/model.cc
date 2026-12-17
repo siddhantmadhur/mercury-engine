@@ -753,6 +753,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
   // ---- Materials
   const fs::path model_dir = fs::path(path).parent_path();
   const bool is_obj = extension == ".obj";
+  const bool is_gltf = extension == ".gltf" || extension == ".glb";
   // MTL's Kd and glTF's base color factor are linear reflectance, as the
   // renderers these files come from use them; ModelMaterial::color is sRGB.
   const bool linear_colors =
@@ -978,6 +979,24 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         if (source->Get(AI_MATKEY_REFRACTI, ior) == AI_SUCCESS && ior > 1.0f)
           material.ior = ior;
       }
+      // glTF's KHR_materials_clearcoat, _sheen and _anisotropy. Other formats
+      // fill these in with defaults that say nothing.
+      if (is_gltf) {
+        SurfaceLayers& layers = material.layers;
+        source->Get(AI_MATKEY_CLEARCOAT_FACTOR, layers.clear_coat);
+        if (layers.clear_coat > 0.0f) {
+          layers.clear_coat_roughness = 0.0f;
+          source->Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR,
+                      layers.clear_coat_roughness);
+        }
+        aiColor3D sheen(0, 0, 0);
+        source->Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheen);
+        layers.sheen = glm::vec3(sheen.r, sheen.g, sheen.b);
+        source->Get(AI_MATKEY_ANISOTROPY_FACTOR, layers.anisotropy);
+        float turn = 0.0f;
+        source->Get(AI_MATKEY_ANISOTROPY_ROTATION, turn);
+        layers.anisotropy_rotation = glm::degrees(turn);
+      }
       if (linear_colors) {
         material.color = glm::vec4(
             LinearToSrgb(material.color.r), LinearToSrgb(material.color.g),
@@ -1048,6 +1067,10 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
                    material.texture && HasCutoutAlpha(*material.texture)) {
           material.alpha_masked = true;
           material.double_sided = true;
+        }
+        // Cutouts seen from both sides are nearly always leaves.
+        if (material.alpha_masked && material.metallic < 0.1f) {
+          material.layers.translucency = 0.4f;
         }
       }
 

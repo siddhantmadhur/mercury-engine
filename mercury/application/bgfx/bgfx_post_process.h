@@ -80,7 +80,7 @@ class BgfxPostProcess {
   bool has_fsr_ = false;
   bool has_bloom_ = false;
   bool has_fxaa_ = false;
-  bool taa_history_valid_ = false;
+  uint32_t taa_frames_ = 0;  // in the history, up to what it keeps
 
   bgfx::TextureHandle taa_out_ = BGFX_INVALID_HANDLE;
   bgfx::TextureHandle taa_history_ = BGFX_INVALID_HANDLE;

@@ -49,6 +49,7 @@ struct RenderMaterial {
   glm::vec3 transmission_color = glm::vec3(1.0f);  // linear
   float thickness = 0.0f;
   float reflectance = 0.5f;  // dielectric F0 = 0.16 * r^2
+  SurfaceLayers layers;
   bool double_sided = false;
   bool unlit = false;
   bool additive = false;

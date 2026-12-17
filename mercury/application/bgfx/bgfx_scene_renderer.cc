@@ -322,6 +322,23 @@ MaterialSnapshot BgfxSceneRenderer::BuildMaterialSnapshot(
   snap.transmission_color =
       glm::vec4(glm::clamp(rm.transmission_color, 0.0f, 1.0f), 0.5f);
 
+  const SurfaceLayers& layers = rm.layers;
+  const auto share = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+  if (layers.clear_coat > 0.0f) {
+    snap.layer = glm::vec4(1.0f, share(layers.clear_coat),
+                           share(layers.clear_coat_roughness), 0.0f);
+  } else if (layers.anisotropy != 0.0f) {
+    // Below zero means across instead of along.
+    const float turn =
+        layers.anisotropy_rotation + (layers.anisotropy < 0.0f ? 90.0f : 0.0f);
+    snap.layer = glm::vec4(2.0f, std::min(std::abs(layers.anisotropy), 0.95f),
+                           glm::radians(turn), 0.0f);
+  } else if (glm::any(glm::greaterThan(layers.sheen, glm::vec3(0.0f)))) {
+    snap.layer = glm::vec4(3.0f, glm::clamp(layers.sheen, 0.0f, 1.0f));
+  } else if (layers.translucency > 0.0f) {
+    snap.layer = glm::vec4(4.0f, share(layers.translucency), 0.0f, 0.0f);
+  }
+
   if (!rm.render_texture.empty()) {
     auto it = render_textures_.find(rm.render_texture);
     snap.tex_base = (it != render_textures_.end()) ? it->second
@@ -378,7 +395,7 @@ MaterialSnapshot BgfxSceneRenderer::BuildMaterialSnapshot(
   // value the shaders read has to be part of it.
   for (const glm::vec4& v :
        {snap.base_color, snap.uv_transform, snap.pbr_params, snap.emissive,
-        snap.transmission, snap.transmission_color}) {
+        snap.transmission, snap.transmission_color, snap.layer}) {
     for (int c = 0; c < 4; ++c) h = HashCombine64(h, FloatBits(v[c]));
   }
   h = HashCombine64(
@@ -2135,6 +2152,7 @@ void BgfxSceneRenderer::BindMaterial(const MaterialSnapshot& mat,
   bgfx::setUniform(u.mat_pbr_params, &mat.pbr_params.x);
   bgfx::setUniform(u.mat_emissive, &mat.emissive.x);
   bgfx::setUniform(u.mat_transmission, &mat.transmission.x);
+  bgfx::setUniform(u.mat_layer, &mat.layer.x);
   bgfx::setUniform(u.mat_transmission_color, &mat.transmission_color.x);
 
   bgfx::setTexture(

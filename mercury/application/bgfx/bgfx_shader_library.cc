@@ -127,6 +127,7 @@ bool BgfxShaderLibrary::Init() {
   uniforms_.mat_pbr_params = vec4_u("u_matPbrParams");
   uniforms_.mat_emissive = vec4_u("u_matEmissive");
   uniforms_.mat_transmission = vec4_u("u_matTransmission");
+  uniforms_.mat_layer = vec4_u("u_matLayer");
   uniforms_.mat_transmission_color = vec4_u("u_matTransmissionColor");
   uniforms_.outline_color = vec4_u("u_outlineColor");
 
@@ -159,6 +160,7 @@ bool BgfxShaderLibrary::Init() {
 
   uniforms_.s_gbuffer0 = samp_u("s_gbuffer0");
   uniforms_.s_gbuffer1 = samp_u("s_gbuffer1");
+  uniforms_.s_gbuffer3 = samp_u("s_gbuffer3");
   uniforms_.s_gbuffer2 = samp_u("s_gbuffer2");
   uniforms_.s_depth = samp_u("s_depth");
   uniforms_.s_gtao = samp_u("s_gtao");
@@ -257,6 +259,7 @@ void BgfxShaderLibrary::Shutdown() {
   DestroyUniform(uniforms_.mat_pbr_params);
   DestroyUniform(uniforms_.mat_emissive);
   DestroyUniform(uniforms_.mat_transmission);
+  DestroyUniform(uniforms_.mat_layer);
   DestroyUniform(uniforms_.mat_transmission_color);
   DestroyUniform(uniforms_.outline_color);
   DestroyUniform(uniforms_.point_light_pos_range);
@@ -284,6 +287,7 @@ void BgfxShaderLibrary::Shutdown() {
   DestroyUniform(uniforms_.s_tex_reflections);
   DestroyUniform(uniforms_.s_gbuffer0);
   DestroyUniform(uniforms_.s_gbuffer1);
+  DestroyUniform(uniforms_.s_gbuffer3);
   DestroyUniform(uniforms_.s_gbuffer2);
   DestroyUniform(uniforms_.s_depth);
   DestroyUniform(uniforms_.s_gtao);

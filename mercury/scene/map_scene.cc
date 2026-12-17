@@ -1954,6 +1954,7 @@ bool MapScene::AttachRuntimeModel(GameObject object,
     dst.transmission_color = src.transmission_color;
     dst.thickness = src.thickness;
     dst.reflectance = src.reflectance;
+    dst.layers = src.layers;
     dst.double_sided = src.double_sided;
     dst.unlit = src.unlit;
     dst.additive = src.additive;
@@ -2909,6 +2910,12 @@ RenderMaterial MapScene::MakeRenderMaterial(const MaterialAsset& material,
     result.transmission_color = glm::vec3(material.transmission_color);
     result.thickness = std::max(material.thickness, 0.0f);
   }
+  result.layers.clear_coat = material.clear_coat;
+  result.layers.clear_coat_roughness = material.clear_coat_roughness;
+  result.layers.anisotropy = material.anisotropy;
+  result.layers.anisotropy_rotation = material.anisotropy_rotation;
+  result.layers.sheen = glm::vec3(material.sheen);
+  result.layers.translucency = material.translucency;
   result.double_sided = material.cull == CullMode::kOff;
   result.unlit = material.unlit;
   return result;
