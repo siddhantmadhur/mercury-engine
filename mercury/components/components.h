@@ -190,7 +190,7 @@ struct CameraComponent {
   float far_clip = 1000.0f;
   glm::vec4 background = glm::vec4(0.1f, 0.1f, 0.1f, 1.0f);
   AssetRef skybox;
-  // Filament's IndirectLight intensity for the skybox, in lux. A bright
+  // Illuminance of the skybox's image-based light, in lux. A bright
   // studio HDR needs far less than a daylight sky.
   float skybox_intensity = 30000.0f;
   bool current = true;
@@ -265,6 +265,9 @@ struct DirectionalLight {
   float shadow_bias = 0.0015f;
   float shadow_normal_bias = 0.035f;
   float shadow_distance = 120.0f;
+  // Half the angle the sun covers, in degrees: shadows blur with distance from
+  // what casts them, more for a larger sun.
+  float angular_radius = 0.6f;
 
   void Reflect(Reflector& r) {
     r.Field("color", color);
@@ -282,6 +285,10 @@ struct DirectionalLight {
             "off)");
     r.Field("shadow_distance", shadow_distance)
         .Tooltip("Shadow coverage distance");
+    r.Field("angular_radius", angular_radius)
+        .Tooltip(
+            "Sun angular radius in degrees; larger values give softer shadows "
+            "away from what casts them (deferred renderer)");
   }
 };
 
@@ -304,8 +311,11 @@ struct PointLight {
   float range = 10.0f;
   LightShadows shadows = LightShadows::kSoft;
   // Size of the bulb: soft shadows widen with it.
-  float radius = 0.05f;
+  float radius = 0.08f;
   float shadow_bias = 0.02f;
+  // Brightness wavers like a torch's.
+  float flicker_intensity = 0.0f;
+  float flicker_speed = 6.0f;
 
   void Reflect(Reflector& r) {
     r.Field("color", color);
@@ -319,6 +329,39 @@ struct PointLight {
             "Distance bias against shadow acne; PCF only (soft shadows off). "
             "Under PCSS the radius sets the softness and shadows selects the "
             "edge");
+    r.Field("flicker_intensity", flicker_intensity)
+        .Tooltip("How much firelight wavers (0 = steady, 0.25 = torch)");
+    r.Field("flicker_speed", flicker_speed)
+        .Tooltip("How fast firelight wavers");
+  }
+};
+
+/**
+ * @brief An animated flame with rising embers, for braziers and torches
+ *
+ * Two crossed planes, or one facing the camera, that glow without lighting
+ * anything: put a PointLight next to it for that.
+ */
+struct FlameEffect {
+  glm::vec3 size = glm::vec3(0.65f, 1.1f, 0.65f);
+  float intensity = 6.0f;
+  glm::vec4 color_core = glm::vec4(1.0f, 0.92f, 0.62f, 1.0f);
+  glm::vec4 color_edge = glm::vec4(1.0f, 0.28f, 0.04f, 1.0f);
+  float speed = 1.0f;
+  float ember_density = 0.6f;
+  bool billboard = true;
+
+  void Reflect(Reflector& r) {
+    r.Field("size", size).Tooltip("Width, height, and depth of the flame");
+    r.Field("intensity", intensity)
+        .Tooltip("Brightness of the flame; bright flames bloom");
+    r.Field("color_core", color_core).Tooltip("Hot inner flame color");
+    r.Field("color_edge", color_edge).Tooltip("Outer flame tip & ember color");
+    r.Field("speed", speed).Tooltip("Flame animation speed multiplier");
+    r.Field("ember_density", ember_density)
+        .Tooltip("Amount of rising glowing embers [0..1]");
+    r.Field("billboard", billboard)
+        .Tooltip("Face the camera instead of using two crossed planes");
   }
 };
 
@@ -328,11 +371,9 @@ struct PointLight {
  * The rectangle lies in the node's XY plane, `size` across, and shines along
  * the node's -Z. `color` * `intensity` is the light's radiance, so matching an
  * emissive surface's emission makes it light the scene as brightly as it
- * looks. Filament has no rectangular area light, so the renderer approximates
- * the panel with a wide (hemisphere) spot that carries the panel's Lambertian
- * flux (pi * L * A) and uses a PCSS bulb radius derived from the rectangle's
- * half-diagonal. Shadows soften with the rectangle's size, but the emitted
- * distribution is an approximation, not an exact PolygonFormFactor.
+ * looks. Highlights take the panel's shape; diffuse light comes from its
+ * nearest point, an approximation of the exact polygon integral. Shadows fall
+ * as if from its center.
  */
 struct AreaLight {
   glm::vec4 color = glm::vec4(1.0f);
@@ -969,6 +1010,13 @@ struct MaterialAsset {
   float ior = 1.5f;
   glm::vec4 transmission_color = glm::vec4(1.0f);  // linear
   float thickness = 0.0f;
+  // One layer on top of the surface; the first that is set wins.
+  float clear_coat = 0.0f;
+  float clear_coat_roughness = 0.1f;
+  float anisotropy = 0.0f;
+  float anisotropy_rotation = 0.0f;
+  glm::vec4 sheen = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  float translucency = 0.0f;
   CullMode cull = CullMode::kBack;
   bool unlit = false;
   // Show a camera's RenderTexture (a mirror or a screen) instead of texture.
@@ -1013,6 +1061,24 @@ struct MaterialAsset {
             "Transmissive: distance at which the tint is reached, in world "
             "units "
             "(0 = thin walled)");
+    r.Field("clear_coat", clear_coat)
+        .Tooltip(
+            "(Deferred only) Clear varnish over the surface, as on car paint "
+            "[0..1]");
+    r.Field("clear_coat_roughness", clear_coat_roughness)
+        .Tooltip("Roughness of the varnish [0 = mirror, 1 = matte]");
+    r.Field("anisotropy", anisotropy)
+        .Tooltip(
+            "(Deferred only) Stretches highlights as brushed metal does "
+            "[0..1]");
+    r.Field("anisotropy_rotation", anisotropy_rotation)
+        .Tooltip("Direction of the brushing, in degrees from the texture's u");
+    r.Field("sheen", sheen)
+        .Tooltip("(Deferred only) Color (rgb) of the fuzz on velvet or felt");
+    r.Field("translucency", translucency)
+        .Tooltip(
+            "(Deferred only) Light that passes through leaves, paper or thin "
+            "cloth [0..1]");
     r.Enum("cull", cull, {"back", "front", "off"})
         .Tooltip("Which faces are hidden; off draws both sides");
     r.Field("unlit", unlit).Tooltip("Ignore lights; show the color as is");
@@ -1038,6 +1104,13 @@ enum class TonemapMode { kNone, kNeutral, kAces, kAgx, kAgxPunchy };
 struct PostProcessProfile {
   TonemapMode tonemap = TonemapMode::kNone;
   float exposure = 1.0f;
+  // Adapts to how bright the view is, as eyes and cameras do.
+  bool auto_exposure = true;
+  float auto_exposure_strength = 0.75f;
+  float auto_exposure_min_ev = -2.0f;
+  float auto_exposure_max_ev = 4.0f;
+  float auto_exposure_speed_up = 1.6f;
+  float auto_exposure_speed_down = 2.8f;
   float color_contrast = 1.0f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
@@ -1048,15 +1121,31 @@ struct PostProcessProfile {
   float vignette_intensity = 0.0f;
   float vignette_smoothness = 0.2f;
   glm::vec2 vignette_center = glm::vec2(0.5f);
+  glm::vec4 color_shadows = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_midtones = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_highlights = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  AssetRef color_lut;
+  float color_lut_strength = 1.0f;
+  float chromatic_aberration = 0.0f;
+  float film_grain = 0.0f;
+  float lens_flare = 0.0f;
+  float motion_blur = 0.0f;
+  bool depth_of_field = false;
+  float focus_distance = 10.0f;
+  float aperture = 5.6f;
   // Screen-space ambient occlusion, darkening only indirect light.
   float ambient_occlusion = 0.8f;
   float ao_radius = 0.5f;
   bool ao_bent_normals = false;
   // Native-only lighting upgrades (opt-in; skipped automatically on WebGL2).
-  bool contact_shadows = false;
+  bool contact_shadows = true;
   bool ssct_enabled = false;
   float ssct_intensity = 0.7f;
   bool high_quality_ao = false;
+  // Light that bounces between things on screen, finer than the baked light and
+  // also off what moves.
+  bool screen_space_gi = true;
+  float screen_space_gi_intensity = 1.0f;
   // Atmospheric height fog (works on Metal, Vulkan, and WebGL2).
   bool fog_enabled = false;
   float fog_distance = 25.0f;
@@ -1067,21 +1156,21 @@ struct PostProcessProfile {
   bool fog_color_from_ibl = true;
   float fog_in_scattering_start = 12.0f;
   float fog_in_scattering_size = 24.0f;
-  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
+  float fog_max_opacity = 0.65f;
+  // Baked light bounces and sky visibility.
   bool gi_enabled = true;
-  float gi_intensity = 1.25f;
-  float gi_sky_occlusion = 0.62f;
+  float gi_intensity = 1.0f;
+  float gi_sky_occlusion = 1.0f;
   // Procedural physical sky (opt-in) & skybox IBL yaw alignment (degrees around
   // Y).
   bool procedural_sky = false;
   float skybox_rotation = 0.0f;
-  // Mirror and glossy surfaces reflect the rendered scene. Filament marches
+  // Mirror and glossy surfaces reflect the rendered scene by marching
   // the depth buffer; whatever is off screen comes from the IBL.
-  bool screen_space_reflections = false;
-  float reflection_distance = 5.0f;
-  float reflection_thickness = 0.1f;
-  // Filament's PCSS shadows: point and area lights get penumbrae from their
-  // physical size instead of a fixed blur.
+  bool screen_space_reflections = true;
+  float reflection_distance = 14.0f;
+  float reflection_thickness = 0.18f;
+  // Filters shadow edges over a few texels instead of leaving them crisp.
   bool soft_shadows = true;
 
   void Reflect(Reflector& r) {
@@ -1089,6 +1178,21 @@ struct PostProcessProfile {
            {"none", "neutral", "aces", "agx", "agx_punchy"});
     r.Field("exposure", exposure)
         .Tooltip("Multiplies the scene before tonemapping");
+    r.Field("auto_exposure", auto_exposure)
+        .Tooltip(
+            "Brighten dark views and darken bright ones, on top of exposure");
+    r.Field("auto_exposure_strength", auto_exposure_strength)
+        .Tooltip(
+            "How fully auto exposure evens out brightness (0 to 1); below 1, "
+            "dark places still look dark");
+    r.Field("auto_exposure_min_ev", auto_exposure_min_ev)
+        .Tooltip("The most auto exposure darkens, in stops (negative)");
+    r.Field("auto_exposure_max_ev", auto_exposure_max_ev)
+        .Tooltip("The most auto exposure brightens, in stops");
+    r.Field("auto_exposure_speed_up", auto_exposure_speed_up)
+        .Tooltip("Stops per second when brightening into the dark");
+    r.Field("auto_exposure_speed_down", auto_exposure_speed_down)
+        .Tooltip("Stops per second when darkening into the light");
     r.Field("color_contrast", color_contrast)
         .Tooltip("Filmic contrast multiplier (1.0 = neutral)");
     r.Field("color_saturation", color_saturation)
@@ -1098,11 +1202,11 @@ struct PostProcessProfile {
     r.Field("bloom_intensity", bloom_intensity).Tooltip("0 turns bloom off");
     r.Field("bloom_threshold", bloom_threshold)
         .Tooltip(
-            "0 disables the bloom threshold; any positive value enables "
-            "Filament's fixed 1.0 cutoff (the number itself has no effect)");
+            "Only colors brighter than this glow, easing in around it; 0 lets "
+            "everything glow a little");
     r.Field("bloom_highlight", bloom_highlight)
         .Tooltip(
-            "Filament's brightest value fed to bloom (clamped to 10 or more); "
+            "Brightest value fed to bloom (clamped to 10 or more); "
             "lower values compress highlights and reduce bloom");
     r.Field("bloom_scatter", bloom_scatter)
         .Tooltip("How far the glow spreads, 0 to 1");
@@ -1110,6 +1214,31 @@ struct PostProcessProfile {
         .Tooltip("0 turns the vignette off");
     r.Field("vignette_smoothness", vignette_smoothness);
     r.Field("vignette_center", vignette_center);
+    r.Field("color_shadows", color_shadows)
+        .Tooltip("Tint of dark tones (.rgb) and how much brighter (.a)");
+    r.Field("color_midtones", color_midtones)
+        .Tooltip("Tint of middle tones (.rgb) and how much brighter (.a)");
+    r.Field("color_highlights", color_highlights)
+        .Tooltip("Tint of bright tones (.rgb) and how much brighter (.a)");
+    r.Field("color_lut", color_lut, "LUT")
+        .Tooltip("Adobe .cube 3D look-up table applied to the final colors");
+    r.Field("color_lut_strength", color_lut_strength)
+        .Tooltip("How much of the look-up table to apply (0 to 1)");
+    r.Field("chromatic_aberration", chromatic_aberration)
+        .Tooltip("Color fringes toward the edges of the view (0 to 1)");
+    r.Field("film_grain", film_grain).Tooltip("Grain of film stock (0 to 1)");
+    r.Field("lens_flare", lens_flare)
+        .Tooltip("Ghosts and a halo of whatever blooms; needs bloom");
+    r.Field("motion_blur", motion_blur)
+        .Tooltip(
+            "(Deferred only) Share of the frame the shutter is open; 0 turns "
+            "it "
+            "off. Needs TAA");
+    r.Field("depth_of_field", depth_of_field)
+        .Tooltip("(Deferred only) Blur what is out of focus, as a camera does");
+    r.Field("focus_distance", focus_distance)
+        .Tooltip("Meters from the camera to what is in focus");
+    r.Field("aperture", aperture).Tooltip("F-stop: 1.4 blurs a lot, 16 hardly");
     r.Field("ambient_occlusion", ambient_occlusion)
         .Tooltip(
             "Darkens indirect light in creases and contact areas; 0 turns it "
@@ -1130,6 +1259,13 @@ struct PostProcessProfile {
             "directional micro-shadows aligned to the sun");
     r.Field("ssct_intensity", ssct_intensity)
         .Tooltip("(Native only) Strength of SSCT directional micro-shadows");
+    r.Field("screen_space_gi", screen_space_gi)
+        .Tooltip(
+            "(Deferred renderer) Light bounces between things on screen, on "
+            "top "
+            "of the baked light");
+    r.Field("screen_space_gi_intensity", screen_space_gi_intensity)
+        .Tooltip("Strength of the light bouncing between things on screen");
     r.Field("high_quality_ao", high_quality_ao)
         .Tooltip(
             "(Native only; skipped on Web) Higher-quality GTAO sampling and "
@@ -1157,6 +1293,8 @@ struct PostProcessProfile {
         .Tooltip(
             "Size of directional sun haze in fog (0 = off, ~10-40 = natural "
             "aerial glow)");
+    r.Field("fog_max_opacity", fog_max_opacity)
+        .Tooltip("The most the fog hides of distant views and the sky [0..1]");
     r.Field("gi_enabled", gi_enabled)
         .Tooltip(
             "Enable 3D multi-bounce SH indirect lighting & raytraced sky "
@@ -1182,9 +1320,7 @@ struct PostProcessProfile {
     r.Field("reflection_thickness", reflection_thickness)
         .Tooltip("Ray thickness; raise it for thicker geometry");
     r.Field("soft_shadows", soft_shadows)
-        .Tooltip(
-            "Area and point lights cast soft shadows sized by the light "
-            "(Filament's PCSS)");
+        .Tooltip("Smooths shadow edges; off leaves them crisp");
   }
 };
 

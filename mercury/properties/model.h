@@ -105,6 +105,17 @@ struct MeshGeometry {
                                               std::vector<uint32_t> indices);
 };
 
+// What some materials have on top of the plain surface. A material shows one of
+// them: the first that is set. The deferred pipeline draws them.
+struct SurfaceLayers {
+  float clear_coat = 0.0f;  // varnish, car paint: strength 0 to 1
+  float clear_coat_roughness = 0.1f;
+  float anisotropy = 0.0f;            // brushed metal, hair: 0 to 1
+  float anisotropy_rotation = 0.0f;   // degrees from the texture's u axis
+  glm::vec3 sheen = glm::vec3(0.0f);  // linear; the fuzz of velvet and felt
+  float translucency = 0.0f;  // leaves, paper: light passing through, 0 to 1
+};
+
 struct ModelMaterial {
   std::string name;
   glm::vec4 color = glm::vec4(1.0f);  // sRGB, like Unity's material colors
@@ -131,9 +142,10 @@ struct ModelMaterial {
   float ior = 1.5f;
   glm::vec3 transmission_color = glm::vec3(1.0f);
   float thickness = 0.0f;
-  // Filament's dielectric specular strength: F0 = 0.16 * reflectance^2, so
+  // Dielectric specular strength: F0 = 0.16 * reflectance^2, so
   // 0.5 (the default) is the usual 4%.
   float reflectance = 0.5f;
+  SurfaceLayers layers;
   // Texture wrap modes: 0 = repeat, 1 = clamp to edge, 2 = mirrored repeat.
   int wrap_s = 0;
   int wrap_t = 0;

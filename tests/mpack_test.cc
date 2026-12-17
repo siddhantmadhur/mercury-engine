@@ -280,7 +280,7 @@ TEST_F(MPackTest, SolidCompressesSimilarFilesAcrossEntries) {
   }
   mpack::Writer writer;
   for (int i = 0; i < 6; i++) {
-    writer.AddBytes("materials/mat_" + std::to_string(i) + ".filamat",
+    writer.AddBytes("materials/mat_" + std::to_string(i) + ".shbin",
                     Bytes(shared + "variant=" + std::to_string(i)));
   }
   std::string error;
@@ -294,7 +294,7 @@ TEST_F(MPackTest, SolidCompressesSimilarFilesAcrossEntries) {
   auto reader = mpack::Reader::Open(dir_ / "engine.mpack", &error);
   ASSERT_TRUE(reader) << error;
   for (int i = 0; i < 6; i++) {
-    const std::string path = "materials/mat_" + std::to_string(i) + ".filamat";
+    const std::string path = "materials/mat_" + std::to_string(i) + ".shbin";
     const mpack::Entry* entry = reader->Find(path);
     ASSERT_NE(entry, nullptr);
     EXPECT_EQ(entry->compression, mpack::Compression::kZstdSolid);

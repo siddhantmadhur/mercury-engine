@@ -144,7 +144,6 @@ func TestSetupDryRunFedoraDnf(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	t.Setenv("VULKAN_SDK", "")
 
 	var buf bytes.Buffer
 	rep, err := Run(Options{
@@ -184,7 +183,6 @@ func TestDoctorHealthyWithOnlyGameBuildTools(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("VULKAN_SDK", "")
 
 	rep := Doctor(t.TempDir())
 	if !rep.Healthy {
@@ -194,12 +192,10 @@ func TestDoctorHealthyWithOnlyGameBuildTools(t *testing.T) {
 	for _, c := range rep.Checks {
 		seen[c.Name] = c.Status
 	}
-	for _, opt := range []string{"go", "dxc"} {
-		if seen[opt] != "warn" {
-			t.Fatalf("expected %s status to be warn when missing, got %q (checks=%+v)", opt, seen[opt], rep.Checks)
-		}
+	if seen["go"] != "warn" {
+		t.Fatalf("expected go status to be warn when missing, got %q (checks=%+v)", seen["go"], rep.Checks)
 	}
-	for _, removed := range []string{"cargo", "cxxbridge"} {
+	for _, removed := range []string{"cargo", "cxxbridge", "dxc"} {
 		if _, ok := seen[removed]; ok {
 			t.Fatalf("did not expect removed check %q in doctor output (checks=%+v)", removed, rep.Checks)
 		}

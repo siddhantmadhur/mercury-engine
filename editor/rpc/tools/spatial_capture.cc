@@ -564,7 +564,7 @@ bool ClipLine(glm::vec2& a, glm::vec2& b, int width, int height) {
 }
 
 // Small software line drawing (DDA with a 2x2 pen) for the overlay boxes. The
-// captured image is RGBA8, so no wx/Filament drawing state is involved.
+// captured image is RGBA8, so no wx/GPU drawing state is involved.
 void DrawLine(std::vector<uint8_t>& rgba, int width, int height, glm::vec2 a,
               glm::vec2 b, const std::array<uint8_t, 4>& color) {
   if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) ||

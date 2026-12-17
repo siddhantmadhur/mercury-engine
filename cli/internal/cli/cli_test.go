@@ -667,7 +667,6 @@ func TestCLIUsageErrorClassification(t *testing.T) {
 
 func TestCLIDoctorNonZeroExitWhenUnhealthy(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("VULKAN_SDK", "")
 
 	out, _, err := runCLI(t, t.TempDir(), "doctor", "--json")
 	if err == nil {

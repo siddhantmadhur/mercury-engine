@@ -111,12 +111,12 @@ fs::path BundleResourcesDir();
 // packaged editor. A shipped game mounts engine.mpack at this path instead.
 fs::path EngineUiResourceDir();
 
-// Where the compiled Filament materials (.filamat) live:
+// Where the compiled BGFX shaders (.shbin) live:
 // <build>/materials in a development build, or Contents/Resources/materials in
 // a packaged editor. A shipped game mounts engine.mpack at this path instead.
 fs::path EngineMaterialDir();
 
-// Where the WebGL2-compiled materials (.filamat) live for Web packaging:
+// Where the WebGL2-compiled BGFX shaders (.essl.shbin) live for Web packaging:
 // <build>/materials_web in a development build, or
 // Contents/Resources/materials_web in a packaged editor.
 fs::path EngineWebMaterialDir();
@@ -158,11 +158,6 @@ EngineSdkPaths MakeEngineSdkPaths(const std::filesystem::path& exe_dir,
                                   const std::filesystem::path& bundle_resources,
                                   const std::filesystem::path& engine_dir,
                                   const std::filesystem::path& build_dir);
-
-// Points the Vulkan loader at the MoltenVK ICD shipped next to the program (in
-// a .app bundle's Resources, or in the game folder that Build Game wrote).
-// Does nothing when the caller already chose driver files.
-void UseBundledVulkanDriver();
 
 // A path the user typed on the command line. Relative paths are resolved by
 // the program's working directory, which is the folder the user ran it from;

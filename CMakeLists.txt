@@ -13,35 +13,17 @@
 cmake_minimum_required(VERSION 3.25)
 
 # The engine's runtime floor is macOS 26.0: std::from_chars for floating point
-# is only available from 26.0 in Apple's libc++, and the prebuilt MoltenVK /
-# Vulkan loader libraries the app bundles are built for 26.0 too.
+# is only available from 26.0 in Apple's libc++.
 # Set this before project() so every compiler invocation is stamped with it.
 if (APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING
             "Minimum supported macOS version")
 endif ()
 
-# Filament refuses to configure with GCC on Linux, so prefer Clang when the
-# user has not picked a compiler explicitly.
-if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
-    if (NOT DEFINED CMAKE_C_COMPILER AND NOT DEFINED ENV{CC})
-        find_program(MERCURY_CLANG_C clang)
-        if (MERCURY_CLANG_C)
-            set(CMAKE_C_COMPILER "${MERCURY_CLANG_C}" CACHE FILEPATH "C compiler")
-        endif ()
-    endif ()
-    if (NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
-        find_program(MERCURY_CLANG_CXX clang++)
-        if (MERCURY_CLANG_CXX)
-            set(CMAKE_CXX_COMPILER "${MERCURY_CLANG_CXX}" CACHE FILEPATH "C++ compiler")
-        endif ()
-    endif ()
-endif ()
-
 project(MercuryEngine VERSION 1.0.0 LANGUAGES C CXX ASM)
 
 # Use lld on Linux when available: linking ~15+ static test/editor/example
-# binaries against Filament, Jolt, Assimp and Go is 5-10x faster than
+# binaries against BGFX, Jolt, Assimp and Go is 5-10x faster than
 # single-threaded GNU BFD ld.
 if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     find_program(MERCURY_LLD_LINKER NAMES ld.lld lld)
@@ -150,9 +132,6 @@ endif ()
 
 if (NOT EMSCRIPTEN)
     find_package(Threads REQUIRED)
-    if (NOT APPLE)
-        find_package(Vulkan REQUIRED)
-    endif ()
     # Optional Intel Embree 4 for fast SIMD/NEON multi-bounce GI probe baking.
     # When absent (e.g. minimal CI or Web), Mercury falls back to Jolt's BVH.
     find_package(embree 4 QUIET)
@@ -161,11 +140,8 @@ endif ()
 # --------------------------------------------------------------------------
 # Third-party dependencies
 #
-# Small libraries are compiled here directly so Ninja gets one incremental
-# target per file. The larger dependencies that ship their own CMake project
-# are added as subdirectories (glfw, assimp, googletest) or built in an
-# isolated Ninja build tree (Filament, whose CMake project also defines an
-# `assimp` target that would collide with ours).
+# Everything is compiled inside this CMake project so Ninja gets one
+# incremental target per file.
 # --------------------------------------------------------------------------
 
 add_subdirectory(third_party)
@@ -184,21 +160,9 @@ list(REMOVE_ITEM MERCURY_ENGINE_SOURCES
 
 add_library(mercury STATIC ${MERCURY_ENGINE_SOURCES})
 
-# Filament builds without RTTI (-fno-rtti), so a translation unit that
-# subclasses filament::backend::VulkanPlatform must match to avoid referencing
-# missing typeinfo symbols for VulkanPlatform.
-if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    set_source_files_properties(
-            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
-            PROPERTIES COMPILE_OPTIONS "-fno-rtti" SKIP_PRECOMPILE_HEADERS ON)
-elseif (MSVC)
-    set_source_files_properties(
-            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/vulkan_platform_glfw.cc"
-            PROPERTIES COMPILE_OPTIONS "/GR-" SKIP_PRECOMPILE_HEADERS ON)
-endif ()
 if (APPLE AND NOT EMSCRIPTEN)
     set_source_files_properties(
-            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/filament/metal_surface_darwin.cc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/mercury/application/bgfx/metal_surface_darwin.cc"
             PROPERTIES COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
 endif ()
 
@@ -212,9 +176,7 @@ target_include_directories(mercury PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/contrib/zlib"
-        "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament/third_party/zstd/lib"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/filament/libs/bluevk/include")
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib")
 target_compile_definitions(mercury PUBLIC
         MERCURY_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -222,17 +184,28 @@ target_compile_definitions(mercury PUBLIC
         MERCURY_MATERIAL_PATH="${CMAKE_BINARY_DIR}/materials"
         MERCURY_ASSET_PATH="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
         MERCURY_UI_RESOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources"
+        MERCURY_GRAPHICS_BGFX=1
+        # glfw3.h includes the system's OpenGL header unless told not to.
+        GLFW_INCLUDE_NONE=1
         GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
 
 if (EMSCRIPTEN)
-    target_compile_definitions(mercury PUBLIC MERCURY_GRAPHICS_WEBGL=1)
+    target_compile_definitions(mercury PUBLIC
+            MERCURY_GRAPHICS_WEBGL=1
+            MERCURY_PLATFORM_WEB=1)
     target_compile_options(mercury PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>)
 elseif (APPLE)
-    target_compile_definitions(mercury PUBLIC MERCURY_GRAPHICS_METAL=1)
+    target_compile_definitions(mercury PUBLIC
+            MERCURY_GRAPHICS_METAL=1
+            MERCURY_PLATFORM_MACOS=1)
+elseif (WIN32)
+    target_compile_definitions(mercury PUBLIC
+            MERCURY_GRAPHICS_VULKAN=1
+            MERCURY_PLATFORM_WINDOWS=1)
 else ()
     target_compile_definitions(mercury PUBLIC
             MERCURY_GRAPHICS_VULKAN=1
-            GLFW_INCLUDE_VULKAN=1)
+            MERCURY_PLATFORM_LINUX=1)
 endif ()
 
 target_link_libraries(mercury PUBLIC
@@ -247,14 +220,12 @@ target_link_libraries(mercury PUBLIC
         mercury_yoga
         assimp
         zlibstatic
+        mercury_zstd
         glfw
-        mercury_filament)
+        mercury_bgfx)
 
 if (NOT EMSCRIPTEN)
     target_link_libraries(mercury PUBLIC Threads::Threads)
-    if (NOT APPLE)
-        target_link_libraries(mercury PUBLIC Vulkan::Vulkan)
-    endif ()
 endif ()
 
 # toml++ stays private: no public engine header includes it, so SDK installs
@@ -322,74 +293,98 @@ if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
             $<$<COMPILE_LANGUAGE:CXX>:<entt/entt.hpp>>)
 endif ()
 
-# Filament's Vulkan backend dlopen()s "libvulkan.1.dylib" by name. Linking the
-# absolute loader is not enough on macOS: dyld would load it, but dlopen would
-# still search the default paths. Add the loader's directory to the run path so
-# the backend finds it.
-if (APPLE AND NOT EMSCRIPTEN AND Vulkan_LIBRARY)
-    get_filename_component(MERCURY_VULKAN_LIBRARY_DIR "${Vulkan_LIBRARY}" DIRECTORY)
-    target_link_options(mercury PUBLIC "-Wl,-rpath,${MERCURY_VULKAN_LIBRARY_DIR}")
-endif ()
-
 include(cmake/Go.cmake)
+include(cmake/MercuryShaders.cmake)
 
-# Link steps need Filament's archives; make a targeted build
-# (`--target mercury_player`) build them even when mercury_materials is not in
-# the requested target set.
-add_dependencies(mercury filament_ext)
-
-# Filament's material compiler (matc) and the engine's .filamat files. Both are
-# build-time products; the player and editor read them from
+# BGFX compiled shaders (<name>.<backend>.shbin). Both native and WebGL2
+# shaders are build-time products; the player and editor read them from
 # ${CMAKE_BINARY_DIR}/materials when running from the build tree.
-file(GLOB MERCURY_MATERIAL_SOURCES CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/mercury/materials/*.mat")
+set(MERCURY_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/mercury/shaders")
+file(GLOB MERCURY_ALL_SHADER_SOURCES CONFIGURE_DEPENDS
+        "${MERCURY_SHADER_DIR}/vs_*.sc"
+        "${MERCURY_SHADER_DIR}/fs_*.sc"
+        "${MERCURY_SHADER_DIR}/cs_*.sc")
+file(GLOB MERCURY_SHADER_HEADERS CONFIGURE_DEPENDS
+        "${MERCURY_SHADER_DIR}/*.sh")
+set(MERCURY_SHADER_VARYING "${MERCURY_SHADER_DIR}/varying.def.sc")
+set(MERCURY_SHADER_INCLUDES
+        "${MERCURY_SHADER_DIR}"
+        "${MERCURY_BGFX_DIR}/src")
+
+# WebGL2 (300_es) uses the Forward+ pipeline and fragment-based IBL, skipping
+# compute shaders and deferred-only screen-space passes.
+set(MERCURY_WEB_SHADER_SOURCES "")
+foreach (_SHADER ${MERCURY_ALL_SHADER_SOURCES})
+    get_filename_component(_NAME "${_SHADER}" NAME_WE)
+    if (_NAME MATCHES "^cs_")
+        continue()
+    endif ()
+    if (_NAME MATCHES "^fs_(gbuffer|deferred|contact_shadows|ssr)")
+        continue()
+    endif ()
+    list(APPEND MERCURY_WEB_SHADER_SOURCES "${_SHADER}")
+endforeach ()
+
 set(MERCURY_MATERIAL_OUTPUT_DIR "${CMAKE_BINARY_DIR}/materials")
 set(MERCURY_MATERIAL_OUTPUTS "")
 if (EMSCRIPTEN)
-    set(MERCURY_MATC_FLAGS -a opengl -p mobile)
+    mercury_compile_bgfx_shaders(
+            OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
+            PLATFORM asm.js
+            PROFILE 300_es
+            SUFFIX essl
+            SHADERS ${MERCURY_WEB_SHADER_SOURCES}
+            VARYING_DEF "${MERCURY_SHADER_VARYING}"
+            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
+            DEPENDS ${MERCURY_SHADER_HEADERS}
+            OUT_FILES_VAR MERCURY_MATERIAL_OUTPUTS)
 elseif (APPLE)
-    set(MERCURY_MATC_FLAGS -a metal -p desktop)
+    mercury_compile_bgfx_shaders(
+            OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
+            PLATFORM osx
+            PROFILE metal
+            SUFFIX mtl
+            SHADERS ${MERCURY_ALL_SHADER_SOURCES}
+            VARYING_DEF "${MERCURY_SHADER_VARYING}"
+            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
+            DEPENDS ${MERCURY_SHADER_HEADERS}
+            OUT_FILES_VAR MERCURY_MATERIAL_OUTPUTS)
 else ()
-    set(MERCURY_MATC_FLAGS -a vulkan -p desktop)
+    if (WIN32)
+        set(_MERCURY_SHADER_PLATFORM windows)
+    else ()
+        set(_MERCURY_SHADER_PLATFORM linux)
+    endif ()
+    mercury_compile_bgfx_shaders(
+            OUTPUT_DIR "${MERCURY_MATERIAL_OUTPUT_DIR}"
+            PLATFORM ${_MERCURY_SHADER_PLATFORM}
+            PROFILE spirv
+            SUFFIX spv
+            SHADERS ${MERCURY_ALL_SHADER_SOURCES}
+            VARYING_DEF "${MERCURY_SHADER_VARYING}"
+            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
+            DEPENDS ${MERCURY_SHADER_HEADERS}
+            OUT_FILES_VAR MERCURY_MATERIAL_OUTPUTS)
 endif ()
-foreach (MATERIAL ${MERCURY_MATERIAL_SOURCES})
-    get_filename_component(MATERIAL_NAME "${MATERIAL}" NAME_WE)
-    set(MATERIAL_OUTPUT "${MERCURY_MATERIAL_OUTPUT_DIR}/${MATERIAL_NAME}.filamat")
-    add_custom_command(
-            OUTPUT "${MATERIAL_OUTPUT}"
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${MERCURY_MATERIAL_OUTPUT_DIR}"
-            COMMAND "${FILAMENT_MATC}" ${MERCURY_MATC_FLAGS} -o "${MATERIAL_OUTPUT}" "${MATERIAL}"
-            DEPENDS "${MATERIAL}" "${FILAMENT_MATC}"
-            COMMENT "MATC ${MATERIAL_NAME}"
-            VERBATIM)
-    list(APPEND MERCURY_MATERIAL_OUTPUTS "${MATERIAL_OUTPUT}")
-endforeach ()
+
 add_custom_target(mercury_materials ALL DEPENDS ${MERCURY_MATERIAL_OUTPUTS})
-add_dependencies(mercury_materials filament_ext)
-# Every consumer of the engine library runs with the .filamat files, so a
-# targeted build (--target mercury_player, an editor or an example) must
-# rebuild them when a .mat changes; the ALL target alone is not enough.
 add_dependencies(mercury mercury_materials)
 
 if (NOT EMSCRIPTEN)
-    # Also precompile WebGL2 materials in host builds so the editor can package
+    # Also precompile WebGL2 shaders in host builds so the editor can package
     # Web builds even from a desktop checkout/app bundle.
     set(MERCURY_WEB_MATERIAL_OUTPUT_DIR "${CMAKE_BINARY_DIR}/materials_web")
-    set(MERCURY_WEB_MATERIAL_OUTPUTS "")
-    foreach (MATERIAL ${MERCURY_MATERIAL_SOURCES})
-        get_filename_component(MATERIAL_NAME "${MATERIAL}" NAME_WE)
-        set(MATERIAL_OUTPUT "${MERCURY_WEB_MATERIAL_OUTPUT_DIR}/${MATERIAL_NAME}.filamat")
-        add_custom_command(
-                OUTPUT "${MATERIAL_OUTPUT}"
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${MERCURY_WEB_MATERIAL_OUTPUT_DIR}"
-                COMMAND "${FILAMENT_MATC}" -a opengl -p mobile -o "${MATERIAL_OUTPUT}" "${MATERIAL}"
-                DEPENDS "${MATERIAL}" "${FILAMENT_MATC}"
-                COMMENT "MATC (WebGL2) ${MATERIAL_NAME}"
-                VERBATIM)
-        list(APPEND MERCURY_WEB_MATERIAL_OUTPUTS "${MATERIAL_OUTPUT}")
-    endforeach ()
+    mercury_compile_bgfx_shaders(
+            OUTPUT_DIR "${MERCURY_WEB_MATERIAL_OUTPUT_DIR}"
+            PLATFORM asm.js
+            PROFILE 300_es
+            SUFFIX essl
+            SHADERS ${MERCURY_WEB_SHADER_SOURCES}
+            VARYING_DEF "${MERCURY_SHADER_VARYING}"
+            INCLUDE_DIRS ${MERCURY_SHADER_INCLUDES}
+            DEPENDS ${MERCURY_SHADER_HEADERS}
+            OUT_FILES_VAR MERCURY_WEB_MATERIAL_OUTPUTS)
     add_custom_target(mercury_materials_web ALL DEPENDS ${MERCURY_WEB_MATERIAL_OUTPUTS})
-    add_dependencies(mercury_materials_web filament_ext)
 endif ()
 
 # --------------------------------------------------------------------------
@@ -679,18 +674,18 @@ if (MERCURY_BUILD_TESTS)
         add_dependencies(example_projects_test mercury_cli)
     endif ()
 
-    mercury_add_test(filament_smoke_test CUSTOM_DISCOVER
-            tests/filament_smoke_test.cc
+    mercury_add_test(renderer_smoke_test CUSTOM_DISCOVER
+            tests/renderer_smoke_test.cc
             tests/test_paths.h)
     if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
         # Software lavapipe spawns multiple JIT threads per process; cap thread
         # count and give each test a 2-slot cost so parallel CTest does not
         # oversubscribe CPU/RAM on CI runners.
-        gtest_discover_tests(filament_smoke_test
+        gtest_discover_tests(renderer_smoke_test
                 DISCOVERY_MODE PRE_TEST
                 PROPERTIES PROCESSORS 2 ENVIRONMENT "LP_NUM_THREADS=1")
     else ()
-        gtest_discover_tests(filament_smoke_test DISCOVERY_MODE PRE_TEST)
+        gtest_discover_tests(renderer_smoke_test DISCOVERY_MODE PRE_TEST)
     endif ()
 
     # An example running headlessly, the way the RPC tools drive games:
@@ -875,22 +870,27 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm/glm/"
         DESTINATION sdk/include/glm COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/"
         DESTINATION sdk/include/stb COMPONENT sdk)
-# Filament's headers (filament/, backend/, utils/, ...).
-foreach (INCLUDE_DIR
-        third_party/filament/filament/include
-        third_party/filament/filament/backend/include
-        third_party/filament/libs/utils/include
-        third_party/filament/libs/filabridge/include
-        third_party/filament/libs/filaflat/include
-        third_party/filament/libs/geometry/include
-        third_party/filament/libs/ibl/include
-        third_party/filament/libs/image/include
-        third_party/filament/libs/iblprefilter/include
-        third_party/filament/libs/math/include
-        third_party/filament/third_party/robin-map/include)
-    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${INCLUDE_DIR}/"
-            DESTINATION sdk/include COMPONENT sdk)
-endforeach ()
+# BGFX / BIMG / BX headers.
+install(DIRECTORY "${MERCURY_BGFX_DIR}/include/"
+        DESTINATION sdk/include COMPONENT sdk)
+install(DIRECTORY "${MERCURY_BIMG_DIR}/include/"
+        DESTINATION sdk/include COMPONENT sdk)
+install(DIRECTORY "${MERCURY_BX_DIR}/include/bx/"
+        DESTINATION sdk/include/bx COMPONENT sdk
+        PATTERN "compat" EXCLUDE)
+if (WIN32)
+    set(_MERCURY_BX_COMPAT "msvc")
+elseif (APPLE)
+    set(_MERCURY_BX_COMPAT "osx")
+elseif (UNIX AND NOT EMSCRIPTEN)
+    set(_MERCURY_BX_COMPAT "linux")
+else ()
+    set(_MERCURY_BX_COMPAT "")
+endif ()
+if (_MERCURY_BX_COMPAT AND EXISTS "${MERCURY_BX_DIR}/include/compat/${_MERCURY_BX_COMPAT}")
+    install(DIRECTORY "${MERCURY_BX_DIR}/include/compat/${_MERCURY_BX_COMPAT}/"
+            DESTINATION sdk/include/bx/compat COMPONENT sdk)
+endif ()
 
 # The in-tree link order; see cmake/MercuryConfig.cmake.in.
 if (EMSCRIPTEN)
@@ -903,14 +903,10 @@ if (EMSCRIPTEN)
             libmercury_yoga.a
             libassimp.a
             libzlibstatic.a
-            libfilament.a
-            libbackend.a
-            libfilaflat.a
-            libfilabridge.a
-            libfilament-iblprefilter.a
-            libgeometry.a
-            libutils.a
-            libzstd.a)
+            libmercury_zstd.a
+            libbgfx.a
+            libbimg.a
+            libbx.a)
 else ()
     set(_MERCURY_LIB_PRE "${CMAKE_STATIC_LIBRARY_PREFIX}")
     set(_MERCURY_LIB_SUF "${CMAKE_STATIC_LIBRARY_SUFFIX}")
@@ -923,10 +919,6 @@ else ()
                     "${_MERCURY_LIB_PRE}unwind${_MERCURY_LIB_SUF}")
         endif ()
     endif ()
-    set(MERCURY_SDK_BLUEVK_ARCHIVE "")
-    if (NOT APPLE)
-        set(MERCURY_SDK_BLUEVK_ARCHIVE "${_MERCURY_LIB_PRE}bluevk${_MERCURY_LIB_SUF}")
-    endif ()
     set(MERCURY_SDK_LIBRARY_NAMES
             "${_MERCURY_LIB_PRE}mercury${_MERCURY_LIB_SUF}"
             ${MERCURY_SDK_SENTRY_ARCHIVE}
@@ -937,56 +929,21 @@ else ()
             "${_MERCURY_LIB_PRE}mercury_yoga${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}assimp${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}zlibstatic${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}mercury_zstd${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}glfw3${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}filament${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}backend${_MERCURY_LIB_SUF}"
-            ${MERCURY_SDK_BLUEVK_ARCHIVE}
-            "${_MERCURY_LIB_PRE}filaflat${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}filabridge${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}filament-iblprefilter${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}geometry${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}ibl${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}image${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}smol-v${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}utils${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}zstd${_MERCURY_LIB_SUF}")
+            "${_MERCURY_LIB_PRE}bgfx${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}bimg${_MERCURY_LIB_SUF}"
+            "${_MERCURY_LIB_PRE}bx${_MERCURY_LIB_SUF}")
 endif ()
-
-# Archives that Filament builds in its own tree; everything else is in
-# ${CMAKE_BINARY_DIR}/lib.
-set(_MERCURY_FILAMENT_PRE "${CMAKE_STATIC_LIBRARY_PREFIX}")
-set(_MERCURY_FILAMENT_SUF "${CMAKE_STATIC_LIBRARY_SUFFIX}")
-if (EMSCRIPTEN)
-    set(_MERCURY_FILAMENT_PRE "lib")
-    set(_MERCURY_FILAMENT_SUF ".a")
-endif ()
-set(MERCURY_FILAMENT_SDK_ARCHIVES
-        "${_MERCURY_FILAMENT_PRE}filament${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}backend${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}bluevk${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}filaflat${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}filabridge${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}filament-iblprefilter${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}geometry${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}ibl${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}image${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}smol-v${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}utils${_MERCURY_FILAMENT_SUF}"
-        "${_MERCURY_FILAMENT_PRE}zstd${_MERCURY_FILAMENT_SUF}")
 
 # Static archives. Install only MERCURY_SDK_LIBRARY_NAMES so editor-only,
-# test, stale, and Filament build-tool archives stay out of the SDK.
+# test, and stale archives stay out of the SDK.
 set(MERCURY_SDK_INSTALL_NAMES ${MERCURY_SDK_LIBRARY_NAMES})
 list(REMOVE_DUPLICATES MERCURY_SDK_INSTALL_NAMES)
 set(MERCURY_SDK_INSTALL_ARCHIVES "")
 foreach (NAME ${MERCURY_SDK_INSTALL_NAMES})
-    if (NAME IN_LIST MERCURY_FILAMENT_SDK_ARCHIVES)
-        list(APPEND MERCURY_SDK_INSTALL_ARCHIVES
-                "${CMAKE_BINARY_DIR}/_deps/filament/out/lib/${NAME}")
-    else ()
-        list(APPEND MERCURY_SDK_INSTALL_ARCHIVES
-                "${CMAKE_BINARY_DIR}/lib/${NAME}")
-    endif ()
+    list(APPEND MERCURY_SDK_INSTALL_ARCHIVES
+            "${CMAKE_BINARY_DIR}/lib/${NAME}")
 endforeach ()
 install(FILES ${MERCURY_SDK_INSTALL_ARCHIVES}
         DESTINATION sdk/lib
@@ -1003,7 +960,7 @@ endif ()
 install(DIRECTORY "${CMAKE_BINARY_DIR}/materials/"
         DESTINATION sdk/materials
         COMPONENT sdk
-        FILES_MATCHING PATTERN "*.filamat")
+        FILES_MATCHING PATTERN "*.shbin")
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources/"
         DESTINATION sdk/ui
         COMPONENT sdk)
@@ -1062,29 +1019,18 @@ if (NOT EMSCRIPTEN)
     list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include")
 endif ()
-foreach (INCLUDE_DIR
-        third_party/filament/filament/include
-        third_party/filament/filament/backend/include
-        third_party/filament/libs/utils/include
-        third_party/filament/libs/filabridge/include
-        third_party/filament/libs/filaflat/include
-        third_party/filament/libs/geometry/include
-        third_party/filament/libs/ibl/include
-        third_party/filament/libs/image/include
-        third_party/filament/libs/iblprefilter/include
-        third_party/filament/libs/math/include
-        third_party/filament/third_party/robin-map/include)
+list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS
+        "${MERCURY_BGFX_DIR}/include"
+        "${MERCURY_BIMG_DIR}/include"
+        "${MERCURY_BX_DIR}/include")
+if (_MERCURY_BX_COMPAT AND EXISTS "${MERCURY_BX_DIR}/include/compat/${_MERCURY_BX_COMPAT}")
     list(APPEND MERCURY_DEV_SDK_INCLUDE_DIRS
-            "${CMAKE_CURRENT_SOURCE_DIR}/${INCLUDE_DIR}")
-endforeach ()
+            "${MERCURY_BX_DIR}/include/compat/${_MERCURY_BX_COMPAT}")
+endif ()
 
 set(MERCURY_DEV_SDK_LIBRARIES "")
 foreach (NAME ${MERCURY_SDK_LIBRARY_NAMES})
-    if (NAME IN_LIST MERCURY_FILAMENT_SDK_ARCHIVES)
-        set(ARCHIVE "${CMAKE_BINARY_DIR}/_deps/filament/out/lib/${NAME}")
-    else ()
-        set(ARCHIVE "${CMAKE_BINARY_DIR}/lib/${NAME}")
-    endif ()
+    set(ARCHIVE "${CMAKE_BINARY_DIR}/lib/${NAME}")
     list(APPEND MERCURY_DEV_SDK_LIBRARIES "${ARCHIVE}")
 endforeach ()
 
@@ -1108,9 +1054,9 @@ if (NOT EMSCRIPTEN)
     string(APPEND _MERCURY_DEV_SDK_CONTENT
             "include(CMakeFindDependencyMacro)\n"
             "find_dependency(Threads)\n")
-    if (NOT APPLE)
+    if (UNIX AND NOT APPLE)
         string(APPEND _MERCURY_DEV_SDK_CONTENT
-                "find_dependency(Vulkan)\n")
+                "find_dependency(X11)\n")
     endif ()
     if (MERCURY_HAS_EMBREE_FLAG)
         string(APPEND _MERCURY_DEV_SDK_CONTENT

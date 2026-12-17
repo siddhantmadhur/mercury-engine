@@ -535,7 +535,7 @@ TEST(Gameplay, ObjMaterialsImportTexturesEmissionAndGloss) {
   EXPECT_TRUE(lamp->double_sided);
   EXPECT_FALSE(stone->double_sided);
   // Stone is illum 2 (the default), Ks 0.5, Ns 200: still glossy. Ns 200
-  // gives GGX alpha sqrt(2 / 202), and Filament's perceptual smoothness is
+  // gives GGX alpha sqrt(2 / 202), and the perceptual smoothness is
   // 1 - sqrt(alpha) = 1 - pow(2 / 202, 0.25) ~ 0.685.
   EXPECT_NEAR(stone->smoothness, 1.0f - std::pow(2.0f / 202.0f, 0.25f), 1e-4f);
   // Kd is linear; material colors are stored sRGB (0.5 linear ~ 0.735).

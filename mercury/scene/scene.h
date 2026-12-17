@@ -207,6 +207,24 @@ struct PointLightData {
   int shadows = 0;            // 0 none, 1 hard, 2 soft (PCSS edge)
   float radius = 0.05f;       // PCSS softness scales with it
   float shadow_bias = 0.02f;  // PCF only
+  float flicker_intensity = 0.0f;
+  float flicker_speed = 6.0f;
+  float flicker_phase = 0.0f;  // so that torches do not waver in step
+};
+
+/**
+ * @brief A FlameEffect as the renderer sees it
+ */
+struct FlameData {
+  glm::vec3 position = glm::vec3(0.0f);  // middle of the base
+  glm::vec3 size = glm::vec3(1.0f);
+  float intensity = 6.0f;
+  glm::vec3 color_core = glm::vec3(1.0f);  // sRGB
+  glm::vec3 color_edge = glm::vec3(1.0f);
+  float speed = 1.0f;
+  float ember_density = 0.0f;
+  float seed = 0.0f;
+  bool billboard = true;
 };
 
 /**
@@ -255,15 +273,22 @@ struct SceneLighting {
   glm::vec3 color = glm::vec3(1.0f);            // color * intensity
   glm::vec3 ambient = glm::vec3(0.2f);          // from above
   glm::vec3 ambient_ground = glm::vec3(0.07f);  // from below
-  // Filament IndirectLight intensity for the skybox, in lux.
+  // Environment IBL intensity for the skybox, in lux.
   float environment_intensity = 30000.0f;
   bool cast_shadows = true;
   float shadow_bias = 0.0015f;        // PCF only
   float shadow_normal_bias = 0.035f;  // PCF only
   float shadow_distance = 120.0f;
-  std::vector<PointLightData> point_lights;  // the renderer uses the first 16
-  std::vector<AreaLightData> area_lights;    // the renderer uses the first 4
+  float sun_angular_radius = 0.6f;  // degrees
+  std::vector<PointLightData> point_lights;
+  std::vector<AreaLightData> area_lights;
+  std::vector<FlameData> flames;
   ProbeVolumeData probes;
+};
+
+enum class RenderPipelineType : uint8_t {
+  kDeferred = 0,
+  kForwardPlus = 1,
 };
 
 /**
@@ -271,40 +296,60 @@ struct SceneLighting {
  * profile plus the renderer's features)
  */
 struct RenderSettings {
+  RenderPipelineType pipeline = RenderPipelineType::kDeferred;
   // Off: the scene renders as before post-processing existed (tonemapped in
   // the lit shader).
   bool post_processing = false;
   int tonemap = 1;  // 0 none, 1 neutral, 2 ACES, 3 AgX, 4 AgX Punchy
   float exposure = 1.0f;
+  bool auto_exposure = false;
+  float auto_exposure_strength = 0.75f;
+  float auto_exposure_min_ev = -2.0f;
+  float auto_exposure_max_ev = 4.0f;
+  float auto_exposure_speed_up = 1.6f;
+  float auto_exposure_speed_down = 2.8f;
   float color_contrast = 1.0f;
   float color_saturation = 1.0f;
   float color_temperature = 0.0f;
   float bloom_intensity = 0.0f;
-  // > 0 enables Filament's threshold, which is fixed at 1.0; the number
-  // itself has no further effect.
   float bloom_threshold = 1.0f;
-  // Filament's BloomOptions::highlight: the brightest value fed to bloom.
-  // The View clamps it to >= 10; lower values compress highlights and
-  // reduce bloom.
   float bloom_highlight = 1000.0f;
   float bloom_scatter = 0.7f;
   float vignette_intensity = 0.0f;
   float vignette_smoothness = 0.2f;
   glm::vec2 vignette_center = glm::vec2(0.5f);
+  // Tints of dark, middle and bright tones; a = how much brighter (0 = same).
+  glm::vec4 color_shadows = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_midtones = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  glm::vec4 color_highlights = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+  std::string color_lut_path;  // an Adobe .cube file
+  float color_lut_strength = 1.0f;
+  float chromatic_aberration = 0.0f;
+  float film_grain = 0.0f;
+  float lens_flare = 0.0f;
+  // Deferred pipeline only.
+  float motion_blur = 0.0f;
+  bool depth_of_field = false;
+  float focus_distance = 10.0f;
+  float aperture = 5.6f;  // f-stops: the lower, the shallower
   // Ambient occlusion (on indirect light only) and anti-aliasing run with or
   // without post_processing.
   float ssao_intensity = 0.8f;
   float ssao_radius = 0.5f;
   int ssao_samples = 12;
   bool ao_bent_normals = false;
-  // Native-only lighting upgrades (macOS Metal / desktop Vulkan; opt-in so
+  // Native-only lighting upgrades (desktop Metal / Vulkan; opt-in so
   // games run fast by default, and always skipped on WebGL2).
   bool contact_shadows = false;
   bool ssct_enabled = false;
   float ssct_intensity = 0.7f;
   bool high_quality_ao = false;
-  // Atmospheric height fog (cross-platform via Filament FogOptions).
+  // Light between things on screen (deferred pipeline).
+  bool screen_space_gi = true;
+  float screen_space_gi_intensity = 1.0f;
+  // Atmospheric height fog & desktop froxel volumetric fog.
   bool fog_enabled = false;
+  bool volumetric_fog = true;
   float fog_distance = 25.0f;
   float fog_density = 0.015f;
   float fog_height = 0.0f;
@@ -313,13 +358,16 @@ struct RenderSettings {
   bool fog_color_from_ibl = true;
   float fog_in_scattering_start = 12.0f;
   float fog_in_scattering_size = 24.0f;
-  // Multi-bounce 3D SH GI probe grid + raytraced sky visibility.
-  // Pre-baked .mgi grids work on Metal, Vulkan, and WebGL2; native builds can
-  // also auto-bake and cache on first load when no .mgi exists.
+  float fog_max_opacity = 0.65f;
+  // Baked light: every bounce off still geometry, and the sky only where it
+  // shows. A .mgi next to the map works everywhere; without one, native builds
+  // bake in the background the first time a map is loaded, and cache it.
   bool gi_enabled = true;
   bool gi_auto_bake = true;
-  float gi_intensity = 1.25f;
-  float gi_sky_occlusion = 0.62f;
+  // Bakes again in the background when the sun or a lamp changes while playing.
+  bool gi_follow_lights = true;
+  float gi_intensity = 1.0f;
+  float gi_sky_occlusion = 1.0f;
   // Physical Rayleigh+Mie procedural sky (opt-in) when a camera clears with
   // skybox and no panorama texture is set, plus Y-axis IBL rotation in degrees.
   bool procedural_sky = false;
@@ -328,20 +376,23 @@ struct RenderSettings {
   // profile.
   enum class AntiAliasing { kNone, kFxaa, kTaa };
   AntiAliasing anti_aliasing = AntiAliasing::kTaa;
-  // AMD FSR 1 (Filament's EASU + RCAS): the window's scene is rendered at
+  // AMD FSR 1 (EASU + RCAS): the window's scene is rendered at
   // render_scale of its size and upscaled. Works best with TAA.
   enum class FsrQuality { kHigh, kUltra };
   bool fsr = false;
   FsrQuality fsr_quality = FsrQuality::kUltra;
   float render_scale = 0.75f;  // 0.5 to 1
   float fsr_sharpness = 0.9f;  // RCAS, 0 to 1
-  // Filament screen-space reflections for mirrors and glossy surfaces.
+  // Screen-space reflections (Hi-Z SSR in Deferred) for mirrors and glossy
+  // surfaces.
   bool screen_space_reflections = false;
   float reflection_distance = 5.0f;
   float reflection_thickness = 0.1f;
-  // Filament's PCSS soft shadows for point and area lights.
+  // Compute Hi-Z occlusion + frustum culling on desktop Deferred.
+  bool gpu_occlusion_culling = true;
+  // PCSS/PCF soft shadows for directional, point and area lights.
   bool soft_shadows = true;
-  // Linework's wide outline around objects on these rendering layers.
+  // Wide outline around objects on these rendering layers.
   uint32_t outline_layers = 0;
   glm::vec4 outline_color = glm::vec4(1.0f);
   float outline_width = 3.0f;

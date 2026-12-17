@@ -753,6 +753,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
   // ---- Materials
   const fs::path model_dir = fs::path(path).parent_path();
   const bool is_obj = extension == ".obj";
+  const bool is_gltf = extension == ".gltf" || extension == ".glb";
   // MTL's Kd and glTF's base color factor are linear reflectance, as the
   // renderers these files come from use them; ModelMaterial::color is sRGB.
   const bool linear_colors =
@@ -869,9 +870,9 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         source->Get(AI_MATKEY_COLOR_SPECULAR, specular);
         const float ks = std::max({specular.r, specular.g, specular.b});
         // Blinn-Phong exponent (Ns) to the GGX alpha the distribution works
-        // in: alpha = sqrt(2 / (Ns + 2)). Filament's
-        // MaterialInputs.roughness is perceptual and its shaders square it
-        // into that alpha (surface_lighting.fs), so every path below passes
+        // in: alpha = sqrt(2 / (Ns + 2)). The
+        // material's roughness is perceptual and the shaders square it
+        // into that alpha, so every path below passes
         // the square root of alpha as the roughness. The old renderer also
         // scaled glossiness by min(1, 4*Ks) (model.ps.hlsl history): with no
         // specular color (Ks 0, common in OBJ exports next to the default Ns)
@@ -894,7 +895,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         const bool refracts = tinted || ni > 1.0f || opacity < 1.0f;
         if ((illum == 4 || illum == 6 || illum == 7) && refracts &&
             (tinted || !textured)) {
-          // Glass. Filament multiplies what passes through by the base
+          // Glass. The renderer multiplies what passes through by the base
           // color, so the base is white and the attenuation is carried by
           // the transmission color alone. Tf is the transmittance over the
           // path, not just a hue: its magnitude is what makes Tf 0.1 gray a
@@ -934,7 +935,7 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
                         std::min(color.b + specular.b, 1.0f), material.color.a);
           material.metallic = 1.0f;
           // Cap the GGX alpha, not the perceptual roughness, at a polished
-          // 0.1, then hand Filament its perceptual square root (~0.316).
+          // 0.1, then take its perceptual square root (~0.316).
           alpha = std::min(alpha, 0.1f);
           material.smoothness = 1.0f - std::sqrt(alpha);
         } else if (illum >= 2 && !textured && kd_max < 0.05f && ks > 0.25f) {
@@ -947,8 +948,8 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
           // A dielectric keeps the 4% F0 the old Vulkan renderer gave every
           // dielectric (model.ps.hlsl: F0 = lerp(0.04, albedo, metallic)).
           // There Ks only scaled the glossiness (see above), never the
-          // Fresnel, so it must not become Filament reflectance here.
-          // Filament's default reflectance 0.5 is F0 = 0.16 * 0.5^2 = 0.04.
+          // Fresnel, so it must not become reflectance here.
+          // The default reflectance 0.5 is F0 = 0.16 * 0.5^2 = 0.04.
           material.reflectance = 0.5f;
         }
       }
@@ -978,6 +979,24 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
         if (source->Get(AI_MATKEY_REFRACTI, ior) == AI_SUCCESS && ior > 1.0f)
           material.ior = ior;
       }
+      // glTF's KHR_materials_clearcoat, _sheen and _anisotropy. Other formats
+      // fill these in with defaults that say nothing.
+      if (is_gltf) {
+        SurfaceLayers& layers = material.layers;
+        source->Get(AI_MATKEY_CLEARCOAT_FACTOR, layers.clear_coat);
+        if (layers.clear_coat > 0.0f) {
+          layers.clear_coat_roughness = 0.0f;
+          source->Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR,
+                      layers.clear_coat_roughness);
+        }
+        aiColor3D sheen(0, 0, 0);
+        source->Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheen);
+        layers.sheen = glm::vec3(sheen.r, sheen.g, sheen.b);
+        source->Get(AI_MATKEY_ANISOTROPY_FACTOR, layers.anisotropy);
+        float turn = 0.0f;
+        source->Get(AI_MATKEY_ANISOTROPY_ROTATION, turn);
+        layers.anisotropy_rotation = glm::degrees(turn);
+      }
       if (linear_colors) {
         material.color = glm::vec4(
             LinearToSrgb(material.color.r), LinearToSrgb(material.color.g),
@@ -985,7 +1004,11 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
       }
       aiColor3D emissive(0, 0, 0);
       source->Get(AI_MATKEY_COLOR_EMISSIVE, emissive);
-      material.emission = glm::vec3(emissive.r, emissive.g, emissive.b);
+      // glTF's KHR_materials_emissive_strength.
+      float strength = 1.0f;
+      source->Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
+      material.emission = glm::vec3(emissive.r, emissive.g, emissive.b) *
+                          std::max(strength, 0.0f);
 
       std::string reference = texture_of(source, aiTextureType_BASE_COLOR);
       aiTextureType tex_slot = aiTextureType_BASE_COLOR;
@@ -1044,6 +1067,10 @@ std::shared_ptr<Model> Model::Import(const std::string& path,
                    material.texture && HasCutoutAlpha(*material.texture)) {
           material.alpha_masked = true;
           material.double_sided = true;
+        }
+        // Cutouts seen from both sides are nearly always leaves.
+        if (material.alpha_masked && material.metallic < 0.1f) {
+          material.layers.translucency = 0.4f;
         }
       }
 

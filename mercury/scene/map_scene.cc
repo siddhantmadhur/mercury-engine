@@ -547,6 +547,8 @@ void MapScene::ApplyEnvironment() {
     lighting_.shadow_bias = light->shadow_bias;
     lighting_.shadow_normal_bias = light->shadow_normal_bias;
     lighting_.shadow_distance = light->shadow_distance;
+    lighting_.sun_angular_radius =
+        std::clamp(light->angular_radius, 0.0f, 10.0f);
     break;
   }
   GatherPointLights();
@@ -567,7 +569,29 @@ void MapScene::GatherPointLights() {
     data.shadows = static_cast<int>(light.shadows);
     data.radius = light.radius;
     data.shadow_bias = light.shadow_bias;
+    data.flicker_intensity = std::clamp(light.flicker_intensity, 0.0f, 1.0f);
+    data.flicker_speed = std::max(light.flicker_speed, 0.0f);
+    data.flicker_phase =
+        static_cast<float>(static_cast<uint32_t>(entity) % 1024u) * 1.6180339f;
     lighting_.point_lights.push_back(data);
+  }
+  lighting_.flames.clear();
+  for (auto [entity, flame, transform] :
+       registry.view<FlameEffect, Transform>().each()) {
+    if (flame.intensity <= 0.0f || !IsActiveInHierarchy(entity)) continue;
+    FlameData data;
+    data.position = transform.GetInterpolatedPosition();
+    data.size =
+        glm::max(glm::abs(flame.size * transform.GetScale()), glm::vec3(0.05f));
+    data.intensity = flame.intensity;
+    data.color_core = glm::vec3(flame.color_core);
+    data.color_edge = glm::vec3(flame.color_edge);
+    data.speed = std::max(flame.speed, 0.0f);
+    data.ember_density = std::clamp(flame.ember_density, 0.0f, 1.0f);
+    data.seed =
+        static_cast<float>(static_cast<uint32_t>(entity) % 64u) * 2.7182818f;
+    data.billboard = flame.billboard;
+    lighting_.flames.push_back(data);
   }
   lighting_.area_lights.clear();
   for (auto [entity, light, transform] :
@@ -1443,6 +1467,8 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.high_quality_ao = project_->GetRenderHighQualityAo();
     settings.gi_enabled = project_->GetRenderGiEnabled();
     settings.gi_auto_bake = p.GetBool("gi_auto_bake", settings.gi_auto_bake);
+    settings.gi_follow_lights =
+        p.GetBool("gi_follow_lights", settings.gi_follow_lights);
     settings.gi_intensity =
         static_cast<float>(p.GetFloat("gi_intensity", settings.gi_intensity));
     settings.gi_sky_occlusion = static_cast<float>(
@@ -1468,7 +1494,14 @@ RenderSettings MapScene::GetRenderSettings() const {
     if (auto color = p.Get("fog_color")) {
       if (auto c = color->Get<mtext::Color>()) settings.fog_color = c->rgba;
     }
-    // Rendering options the project owns (the editor's Build Game dialog).
+    // Rendering options the project owns (the editor's Project Settings).
+    settings.pipeline = project_->GetRenderPipeline() == "forward_plus"
+                            ? RenderPipelineType::kForwardPlus
+                            : RenderPipelineType::kDeferred;
+    settings.volumetric_fog =
+        p.GetBool("volumetric_fog", settings.volumetric_fog);
+    settings.gpu_occlusion_culling =
+        p.GetBool("gpu_occlusion_culling", settings.gpu_occlusion_culling);
     const std::string aa = project_->GetRenderAntiAliasing();
     settings.anti_aliasing = aa == "none" ? RenderSettings::AntiAliasing::kNone
                              : aa == "fxaa"
@@ -1520,9 +1553,30 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.bloom_threshold = profile.bloom_threshold;
     settings.bloom_highlight = profile.bloom_highlight;
     settings.bloom_scatter = profile.bloom_scatter;
+    settings.auto_exposure = profile.auto_exposure;
+    settings.auto_exposure_strength = profile.auto_exposure_strength;
+    settings.auto_exposure_min_ev = profile.auto_exposure_min_ev;
+    settings.auto_exposure_max_ev = profile.auto_exposure_max_ev;
+    settings.auto_exposure_speed_up = profile.auto_exposure_speed_up;
+    settings.auto_exposure_speed_down = profile.auto_exposure_speed_down;
     settings.vignette_intensity = profile.vignette_intensity;
     settings.vignette_smoothness = profile.vignette_smoothness;
     settings.vignette_center = profile.vignette_center;
+    settings.color_shadows = profile.color_shadows;
+    settings.color_midtones = profile.color_midtones;
+    settings.color_highlights = profile.color_highlights;
+    settings.color_lut_path =
+        profile.color_lut.IsSet()
+            ? project_->Resolve(profile.color_lut.path).string()
+            : std::string{};
+    settings.color_lut_strength = profile.color_lut_strength;
+    settings.chromatic_aberration = profile.chromatic_aberration;
+    settings.film_grain = profile.film_grain;
+    settings.lens_flare = profile.lens_flare;
+    settings.motion_blur = profile.motion_blur;
+    settings.depth_of_field = profile.depth_of_field;
+    settings.focus_distance = profile.focus_distance;
+    settings.aperture = profile.aperture;
     settings.ssao_intensity = profile.ambient_occlusion;
     settings.ssao_radius = profile.ao_radius;
     // Project-level opt-in switches enable features even when an older
@@ -1537,7 +1591,11 @@ RenderSettings MapScene::GetRenderSettings() const {
     settings.high_quality_ao =
         settings.high_quality_ao || profile.high_quality_ao;
     settings.gi_enabled = settings.gi_enabled && profile.gi_enabled;
+    settings.fog_max_opacity = profile.fog_max_opacity;
     settings.gi_intensity = profile.gi_intensity;
+    settings.screen_space_gi = profile.screen_space_gi;
+    settings.screen_space_gi_intensity =
+        std::max(profile.screen_space_gi_intensity, 0.0f);
     settings.gi_sky_occlusion = profile.gi_sky_occlusion;
     settings.procedural_sky = settings.procedural_sky || profile.procedural_sky;
     settings.skybox_rotation = profile.skybox_rotation;
@@ -1896,6 +1954,7 @@ bool MapScene::AttachRuntimeModel(GameObject object,
     dst.transmission_color = src.transmission_color;
     dst.thickness = src.thickness;
     dst.reflectance = src.reflectance;
+    dst.layers = src.layers;
     dst.double_sided = src.double_sided;
     dst.unlit = src.unlit;
     dst.additive = src.additive;
@@ -2851,6 +2910,12 @@ RenderMaterial MapScene::MakeRenderMaterial(const MaterialAsset& material,
     result.transmission_color = glm::vec3(material.transmission_color);
     result.thickness = std::max(material.thickness, 0.0f);
   }
+  result.layers.clear_coat = material.clear_coat;
+  result.layers.clear_coat_roughness = material.clear_coat_roughness;
+  result.layers.anisotropy = material.anisotropy;
+  result.layers.anisotropy_rotation = material.anisotropy_rotation;
+  result.layers.sheen = glm::vec3(material.sheen);
+  result.layers.translucency = material.translucency;
   result.double_sided = material.cull == CullMode::kOff;
   result.unlit = material.unlit;
   return result;

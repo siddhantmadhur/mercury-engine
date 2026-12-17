@@ -52,7 +52,7 @@ TEST(EditorVersionTest, IncludesRequiredThirdPartyCredits) {
     }
     return false;
   };
-  EXPECT_TRUE(has_library("Filament"));
+  EXPECT_TRUE(has_library("BGFX / bx / bimg"));
   EXPECT_TRUE(has_library("EnTT"));
   EXPECT_TRUE(has_library("Jolt Physics"));
   EXPECT_TRUE(has_library("Assimp"));

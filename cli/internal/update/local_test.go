@@ -236,8 +236,8 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 	}
 	mustWrite(filepath.Join(buildDir, "bin", "mercury_editor"), "#!/bin/sh\n", 0o755)
 	mustWrite(filepath.Join(buildDir, "bin", "mercury_player"), "#!/bin/sh\n", 0o755)
-	mustWrite(filepath.Join(buildDir, "materials", "pbr.filamat"), "mat", 0o644)
-	mustWrite(filepath.Join(buildDir, "materials_web", "pbr.filamat"), "webmat", 0o644)
+	mustWrite(filepath.Join(buildDir, "materials", "pbr.shbin"), "mat", 0o644)
+	mustWrite(filepath.Join(buildDir, "materials_web", "pbr.shbin"), "webmat", 0o644)
 
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	seedState := State{
@@ -308,8 +308,8 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 	for _, rel := range []string{
 		"mercury_editor",
 		"mercury_player",
-		"materials/pbr.filamat",
-		"materials_web/pbr.filamat",
+		"materials/pbr.shbin",
+		"materials_web/pbr.shbin",
 		"ui/default.uss",
 		"web/index.html",
 		"icon.svg",
@@ -460,9 +460,9 @@ func TestStageLocalEditorReusesPrebuiltSDK(t *testing.T) {
 	repo := initFakeMercuryRepo(t, false)
 	buildDir := filepath.Join(repo, "build", "release")
 	for rel, content := range map[string]string{
-		"bin/mercury_editor":    "#!/bin/sh\n",
-		"bin/mercury_player":    "#!/bin/sh\n",
-		"materials/pbr.filamat": "mat",
+		"bin/mercury_editor":  "#!/bin/sh\n",
+		"bin/mercury_player":  "#!/bin/sh\n",
+		"materials/pbr.shbin": "mat",
 	} {
 		full := filepath.Join(buildDir, rel)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {

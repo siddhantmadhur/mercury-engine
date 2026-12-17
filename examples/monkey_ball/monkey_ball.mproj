@@ -20,3 +20,7 @@ gravity = { vec3 = [0.0, -15.0, 0.0] }
 height = 720
 title = "Super Monkey Ball"
 width = 1280
+
+[[render]]
+[render.props]
+renderer = "forward_plus"

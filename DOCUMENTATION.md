@@ -23,7 +23,7 @@ Mercury is a C++ engine for producing games, covering windowing, input, renderin
 - **Scenes** (`Mercury::GameScene`) are a state of the game. They manage objects, their properties and physics, and know nothing about drawing or windowing.
 - **Primitives** are the minimum a scene must hand over to get an object on screen. The Application turns them into buffers and draws them. How primitives are batched or pooled (for example one texture atlas to cut draw calls) is up to the scene.
 
-Source layout under `mercury/`: `application` (Filament renderer), `materials` (Filament `.mat` definitions), `scene`, `components`, `physics_engine`, `animation`, `audio`, `input`, `ui`, `scripting`, `serialization`, `project`, `pack` and `os`.
+Source layout under `mercury/`: `application` (renderer), `shaders` (bgfx `.sc` shaders), `scene`, `components`, `physics_engine`, `animation`, `audio`, `input`, `ui`, `scripting`, `serialization`, `project`, `pack` and `os`.
 
 ## Projects and the editor
 
@@ -75,7 +75,7 @@ The player also has options the `mercury` CLI and other automation use; every on
 - `--dump-engine-schema [file|-]` writes the engine's own component types as JSON and exits. `-` or no value means stdout. Unlike `--dump-schema` it needs no project.
 - `--validate [--json]` reports the project's problems as text (or JSON) and exits 1 when there are errors, 0 otherwise.
 - `--inspect-asset res://assets/x.masset` prints one asset of the project as JSON and exits 1 if the asset does not exist.
-- `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver, so CI images without one fail at start.
+- `--headless` renders offscreen without a window (same mechanism as the editor's hosted mode); Vulkan still needs a working driver on Linux; without one the game runs, warns and draws nothing.
 - `--frames N` steps exactly N frames and exits 0. With `--headless` this plays a game with no display: `mercury_player examples/roll_a_ball/roll_a_ball.mproj --headless --frames 30`. CTest covers it as `mercury_player_headless_frames`.
 - `--metal-hud` sets `MTL_HUD_ENABLED=1` before renderer initialization on macOS so `mercury_player` and game executables show Metal's FPS, GPU, and memory HUD (no-op on other platforms).
 
@@ -151,7 +151,7 @@ A node's `position`, `rotation` and `scale` are local: relative to its parent. T
 | `Camera` | Looks along its -Z. `fit_height` makes a 2D camera; also `fov`, clip distances, `background`, `skybox` + `skybox_intensity`, `clear`, `culling_mask`, `depth`, `overlay` (drawn over `base_camera`), `target_texture`, `post_processing` |
 | `DirectionalLight` | Sunlight along its -Z: `color`, `intensity`, `ambient`, `ground_ambient`, `cast_shadows` (see [Lighting](#lighting)) |
 | `PointLight` | Light in every direction: `color`, `intensity`, `range` (Unity's falloff; up to 16 per map). Soft shadows that widen with `radius`; `shadows = "hard"` or `"none"` changes that |
-| `AreaLight` | A glowing rectangle of `size` in the node's XY plane, shining along -Z. `color` * `intensity` is its radiance. The Filament renderer approximates it with a spot light; up to 4 per map |
+| `AreaLight` | A glowing rectangle of `size` in the node's XY plane, shining along -Z. `color` * `intensity` is its radiance. Up to 8 per map, 4 on the Web |
 | `LightProbeVolume` | A room-capture light probe at the node: the renderer draws the scene from it into a cubemap and lights everything with it, so mirrors reflect the room and walls bleed color. `bounces` (captures), `intensity`, `capture_size` (see [Lighting](#lighting)) |
 | `Rigidbody` | Static, kinematic or dynamic motion, `mass`, locked axes, damping, gravity |
 | `BoxCollider`, `SphereCollider`, `CapsuleCollider`, `CylinderCollider`, `PlaneCollider`, `MeshCollider` | Collision shapes, scaled by the Transform, with a `center`; a node may have several. `is_trigger` reports overlaps without pushing |
@@ -164,82 +164,145 @@ A node's `position`, `rotation` and `scale` are local: relative to its parent. T
 
 ## Rendering
 
-Mercury renders with [Filament](https://github.com/google/filament) (Google's
-PBR engine), on its Vulkan backend. Filament owns the GPU: device, swapchain,
-pipeline state, shadow maps and post-processing are the library's, so the
-engine only translates its own world into Filament objects.
+Mercury has its own renderer, built on
+[bgfx](https://github.com/bkaradzic/bgfx), which talks to the platform's
+graphics API: Metal on macOS, Vulkan on Linux and Windows, and WebGL 2 in the
+browser. Direct3D and desktop OpenGL are not supported, so a Linux or Windows
+machine needs a Vulkan driver; a game that cannot start one stops with an error.
+`MERCURY_BGFX_BACKEND=noop` runs without drawing, for debugging.
 
-- `mercury/application/filament_application.{h,cc}` — the `Application` and
-  `RenderHost` implementation: Engine/Renderer/SwapChain lifetime, one `View`
-  per output (window, editor viewport, camera preview, UI Builder canvas) and
-  the pixel readbacks the editor copies out.
-- `mercury/application/filament/filament_renderer.{h,cc}` — mirrors the ECS
-  into a Filament `Scene`: `RenderMesh` draws become renderables (with skins),
-  `ImageData` becomes textures, `SceneLighting` becomes a sun, point lights and
-  a constant ambient `IndirectLight`.
-- `mercury/application/filament/filament_ui.{h,cc}` — draws
-  `UI::UIDrawData` with Filament (one renderable per command, textures from
-  `UITextureRegistry`).
-- `mercury/materials/*.mat` — Mercury's material definitions. `matc`
-  (built by `//third_party:filament_build`) compiles them to `.filamat` at
-  build time; the player and editor read them from `mercury/materials` (or
-  from `engine.mpack` in a shipped build).
+A project chooses one of two pipelines in its `.mproj` (the editor's Project
+Settings > Rendering writes it):
+
+```toml
+[[render]]
+[render.props]
+renderer = "deferred"  # or "forward_plus"
+```
+
+| | `deferred` (default) | `forward_plus` |
+|---|---|---|
+| Platforms | Desktop | Desktop and Web |
+| Opaque lighting | G-buffer, lit once per pixel | Lit while drawing |
+| Point lights | 256 | 256, 16 on the Web |
+| Area lights | 8 | 8, 4 on the Web |
+| Baked global illumination and reflection probes | Yes | Yes |
+| Shadowed lamps | About 40, with soft edges | About 40, filtered edges |
+| Ambient occlusion (GTAO) | Yes | Yes, not on the Web |
+| Auto exposure, bloom, grading, look-up tables, lens flare, grain | Yes | Yes |
+| Screen-space GI and reflections, contact shadows, volumetric fog | Yes | No |
+| Clear coat, brushed metal, cloth, translucent leaves | Yes | No |
+| Depth of field, motion blur, GPU occlusion culling | Yes | No |
+
+Choosing `deferred` turns off the Web target in Build Game.
+
+- `mercury/application/bgfx_application.{h,cc}` — the `Application` and
+  `RenderHost` implementation: the device, the window, one set of targets per
+  output (window, editor viewport, camera preview, UI Builder canvas, captures)
+  and the pixel readbacks. On macOS the editor viewport is a Metal surface the
+  editor shows without copying.
+- `mercury/application/bgfx/bgfx_scene_renderer` — mirrors the ECS into draw
+  lists: culls them, merges identical meshes into instanced draws, and renders
+  shadow maps and light probes.
+- `mercury/application/bgfx/{deferred,forward_plus}_pipeline` and
+  `render_pipeline_common` — the passes that turn a camera into an HDR image.
+- `mercury/application/bgfx/bgfx_post_process` — anti-aliasing, upscaling,
+  bloom, grading and tonemapping.
+- `mercury/application/bgfx/bgfx_resource_cache` — GPU meshes, textures and
+  image-based light. `bgfx_ui_renderer` draws `UI::UIDrawData`.
+- `mercury/shaders/*.sc` — the shaders. The build compiles them with bgfx's
+  `shaderc` to `<name>.<backend>.shbin`; the player and editor read them from
+  `materials/` (or from `engine.mpack` in a shipped build).
 
 ### Frame outline
 
-1. `FilamentRenderer::SyncScene` reconciles the registry: new/changed
-   `RenderMesh` entities are rebuilt, transforms and bones updated, lights
-   rebuilt when their values changed.
-2. The main camera becomes the window's scene view; the game's
-   `UI::UIDrawData`, when there is one, is drawn by a second view over it
-   (`BlendMode::TRANSLUCENT`).
-3. Editor outputs render into `RenderTarget`s (colour + depth textures) and
-   are copied to the CPU with `Renderer::readPixels`; `CopyScenePixels`,
-   `CopyPreviewPixels` and `CopyUIPreviewPixels` hand those buffers to the
-   editor.
-4. Filament's own passes follow: shadow maps, GTAO/SSAO, bloom, tonemapping
-   and anti-aliasing are all library features enabled through `View` options.
+1. `BgfxSceneRenderer::SyncScene` reconciles the registry: new and changed
+   `RenderMesh` entities are rebuilt, transforms and bones updated. Point and
+   area light shadow maps are redrawn only when something moved.
+2. Each camera draws four cascades of sun shadows and a depth prepass (with
+   motion vectors under TAA), then its opaque geometry, the sky, transparent
+   draws by `blend_order`, and outlines.
+3. Post-processing runs in this order: TAA, depth of field, motion blur, FSR 1,
+   auto exposure, bloom, grading and tonemapping, FXAA. The game's UI goes on top.
+
+Draws reach the GPU in the order they are submitted
+(`bgfx::ViewMode::Sequential`). Keep it that way: per-view uniforms are set once,
+before the first draw.
 
 ### Lighting
 
-Materials are Filament's physically-based `lit` model (metallic/roughness,
-image-based ambient). `SceneLighting` maps onto:
+Surfaces are physically based (metallic/roughness, GGX). Light is in exposed
+units: an intensity-1 sun is 100000 lux seen through a 1/38400 exposure.
 
-- **Directional light** → a Filament `SUN` (colour × intensity in lux), with
-  shadow maps.
-- **Point lights** → Filament `POINT` lights (lumens), with per-light shadow
-  bias and bulb radius.
-- **Area lights** → a Filament `SPOT` aimed along the rectangle's normal.
-  Filament has no rectangle light; the spot is the native approximation.
-- **Ambient (`ambient`, `ambient_ground`)** → a constant ambient
-  `IndirectLight` built from spherical harmonics; the two colours are
-  averaged, so the hemispheric gradient the old renderer had is gone.
-- **Skybox panoramas** (`.png`, `.jpg`, `.hdr`) → prefiltered with Filament's
-  `IBLPrefilterContext` into a `Skybox` and an `IndirectLight` with specular
-  reflections and irradiance. `skybox_intensity` is the `IndirectLight`
-  intensity in lux; `clear = "color"` keeps the panorama out of the frame
-  while still using it for image-based light and reflections.
-- **Soft shadows** → Filament's PCSS (`View::setShadowType`); the light's
-  physical size (`radius`, or the area light's rectangle) sets the penumbra.
+- **Directional light** → four shadow cascades that move in whole texels, so
+  edges do not crawl as the camera moves.
+- **Point lights** → inverse-square falloff that reaches zero at `range`. Their
+  shadow maps share one atlas and are redrawn only when something near them
+  moves, a few each frame. `shadows = "soft"` widens the edge with distance
+  from what casts it, by the light's `radius`. `flicker_intensity` and a
+  `FlameEffect` make a torch.
+- **Area lights** → real rectangles: diffuse light from the nearest point of the
+  panel, and highlights in the panel's shape. Up to eight cast
+  shadows. Two-sided panels cast shadows
+  only from their front.
+- **Ambient (`ambient`, `ambient_ground`)** → a hemisphere gradient, used when no
+  skybox or probe lights the scene.
+- **Skybox panoramas** (`.png`, `.jpg`, `.hdr`) and the procedural sky → filtered
+  on the GPU into diffuse light and reflections. `skybox_intensity` is in lux;
+  `clear = "color"` keeps the panorama out of the frame while still using it
+  for light and reflections.
+- **`LightProbeVolume`** → a room-capture probe. The renderer draws the scene
+  from the node's position into a cubemap and lights the scene with it. Each of
+  `bounces` captures is lit by the one before it. While a probe is in the map it
+  replaces the skybox's and the ambient's light (a skybox can still be drawn as
+  the background); the ambient only reaches the final image through the captured
+  bounces, so raise the probe's `intensity` to compensate. It is captured once
+  the scene has been still for a few frames, and again after the scene, its
+  lights or the probe change.
 
-- **`LightProbeVolume`** → a room-capture probe. The renderer draws the
-  scene from the node's position into the six faces of a cubemap (six
-  Filament `View`s at 90 degrees, rendered with `renderStandaloneView`),
-  filters it with `IBLPrefilterContext` (specular and irradiance) and sets
-  the result as the scene's `IndirectLight`. Each of `bounces` captures is
-  lit by the one before it. While a probe is in the map it replaces the
-  skybox's and the ambient's image-based light (a skybox can still be drawn
-  as the background); the ambient only reaches the final image through the
-  captured bounces, so raise the probe's `intensity` to compensate. It is
-  captured once the scene has been still for a few frames, and again after
-  the scene, its lights or the probe change.
+### Global illumination
+
+The first time a map runs, the engine bakes the light that its still geometry
+bounces, on background threads, and keeps the result in the cache folder
+(`gi/*.mgi`). Until then the sky's light stands in. Baking the scene's
+GI from the editor makes a finer bake and saves it next to the map, which then
+wins.
+
+- Light is stored in probes: bricks of 4x4x4, small in rooms and large in the
+  open. Intel Embree traces it; `mercury/lighting/gi_baker` has the details.
+- Up to 16 reflection probes are placed on their own and projected on the room
+  around them. A `LightProbeVolume` takes their place.
+- When the sun, the sky or a lamp changes while playing, the light is baked again
+  in the background, quicker and a little rougher: well under a second for a
+  room, some seconds for a scene of half a million triangles. Scenes above three
+  million triangles keep their first bake. Set `gi_follow_lights = false` in
+  `[render]` to turn this off, and `gi_auto_bake = false` for no bakes at all.
+- Moving objects are lit by the baked light but do not change it. In the deferred
+  pipeline, screen-space GI adds what they bounce and shade.
+
+The GPU API that Mercury uses (bgfx) has no hardware ray tracing, so RTXGI,
+ray-traced reflections and DLSS are not available.
+
+### Material layers
+
+A `Material` can have one of these on top of the plain surface (the first that is
+set); only the deferred pipeline draws them: `clear_coat` with
+`clear_coat_roughness`, `anisotropy` with `anisotropy_rotation`, `sheen`, and
+`translucency`. glTF files bring the first three along, and cutout materials of
+imported models get some translucency, since nearly all are leaves.
 
 ### Post-processing
 
-`RenderSettings`/`PostProcessProfile` are applied to each Filament `View`:
-tonemap and exposure through `ColorGrading`, bloom, vignette, GTAO,
-screen-space reflections (mirrors and glossy surfaces), and PCSS soft
-shadows.
+`RenderSettings`/`PostProcessProfile` drive exposure, white balance, contrast,
+saturation and tonemapping (in that order, in linear Rec.2020), bloom, vignette,
+ambient occlusion, fog, contact shadows, screen-space GI and reflections, and the
+lens: `depth_of_field`, `motion_blur`, `lens_flare`, `chromatic_aberration` and
+`film_grain`. `color_lut` takes an Adobe `.cube` table. Without a profile, images
+are tonemapped with ACES.
+
+`auto_exposure` (on in new profiles) adapts to how bright the view is, between
+`auto_exposure_min_ev` and `auto_exposure_max_ev`; `auto_exposure_strength` says
+how much of the difference it makes up.
 
 Anti-aliasing and upscaling are project options in the `.mproj`'s `[render]`
 section (the editor's Build Game dialog writes them), not part of a profile:
@@ -248,32 +311,21 @@ bool is read only when `anti_aliasing` is absent), and the optional AMD FSR 1
 upscaler, `fsr = true`, with `fsr_quality = "high" | "ultra"`,
 `render_scale` (0.5 to 1, default 0.75) and `fsr_sharpness` (0 to 1, default
 0.9). FSR applies to the window's scene view and the editor's scene viewport
-only; render textures, previews and the UI stay at native resolution. TAA
-adds Filament's motion vectors pass and runs only on the main scene views;
-other views (render textures, previews) use FXAA when the project chose TAA.
-FSR 1 expects a well anti-aliased image, so pair it with TAA.
+only; render textures, previews and the UI stay at native resolution. TAA runs
+only on the main scene views; other views (render textures, previews) use FXAA
+when the project chose TAA. FSR 1 expects a well anti-aliased image, so pair it
+with TAA.
 
-The default anti-aliasing is now TAA (it used to be FXAA), and a
-`PostProcessProfile`'s `antialiasing` key is no longer read; anti-aliasing
-comes only from the project. Filament's motion vectors do not capture skinned
-meshes, so animated characters rely on TAA's neighbourhood clamping and may
-show slight smearing.
+Motion vectors follow each object, but a skinned mesh only moves with its root
+and an instanced one without its rotation, so fast limbs and spinning crowds rely
+on TAA's neighbourhood clipping and may show slight smearing.
 
-Refraction uses Filament's cubemap mode so it also works on
-MoltenVK, where the screen-space refraction pass currently draws nothing.
+### Measuring
 
-### Material notes
-
-- `lit_opaque`, `lit_opaque_double_sided`, `lit_transparent`,
-  `lit_transparent_double_sided`, `unlit` and `text_sdf` are the shipped
-  materials. culling and blending are compile-time material properties, which
-  is why each combination exists.
-- Parameters set per draw: `baseColor` (linear), `baseColorMap` (always
-  bound — Filament panics on unbound samplers), `tiling`, `offset`,
-  `metallic`, `roughness` (`1 - smoothness`) and `emissive`.
-- Material variables (`uiParams`, `uiOutline` in `ui.mat`) come from custom
-  vertex attributes (`CUSTOM0`, `CUSTOM1`); the vertex shader copies them with
-  `getCustom0()` so the fragment can read `variable_*`.
+`mercury bench` (or `MERCURY_BENCH_FRAMES=600 MERCURY_BENCH_OUT=bench.txt` on a
+game) writes frame times and counters, `gpu_ms` among them. In a window the
+display can pace frames even with `MERCURY_DISABLE_VSYNC=1`; add `--headless` to
+draw offscreen, without the UI, as fast as the machine can.
 
 ## Scripts
 
@@ -360,10 +412,10 @@ after physics). `OnRegister`/`OnMapLoaded`/`OnTick`/`OnShutdown` receive the
 `MapScene`. `Mercury::AppHook` (registered with `MERCURY_APP_HOOK`) runs
 process-wide setup and reads custom game options; the player accepts unknown
 `--options` only when a hook exists. `scene.GetEventBus()` is a typed
-publish/subscribe bus with RAII subscriptions. `Mercury::RenderHooks` receives
-Filament's `Engine` and `View` around the main render, and a
-`FilamentApplication` exposes `GetEngine`/`GetRenderer`/`GetScene`/`GetView`/
-`GetCamera`. `AssetImporterRegistry` maps extensions to asset types;
+publish/subscribe bus with RAII subscriptions. `Mercury::RenderHooks` runs
+callbacks at points of the frame (`RenderPassEvent`), with a `RenderContext` that
+can change the frame's `RenderSettings` or add a bgfx view of its own.
+`AssetImporterRegistry` maps extensions to asset types;
 `TypeRegistry::SerializeComponent`/`DeserializeComponent` snapshot a component
 (for replication or saves), and `scene.Objects().GetGuid(entity)` /
 `FindByGuid(guid)` give stable entity ids. See `docs/cpp_api.dox` for examples,
@@ -401,10 +453,9 @@ cmake --preset debug -DMercury_DIR="$MERCURY_SDK/cmake"
 cmake --build --preset debug
 ```
 
-A Vulkan SDK is required at configure time; the packaged app carries the
-MoltenVK runtime, not the headers. `examples/cpp_hello` is a complete C++
-project: its `src/hello_system.cc` uses the EventBus, `hello_app_hook.cc` reads
-`--greeting`, and `hello_render.cc` toggles Filament bloom with **F2**.
+No graphics SDK is needed to build a game. `examples/cpp_hello` is a complete C++
+project: its `Source/hello_system.cc` uses the EventBus, `hello_app_hook.cc` reads
+`--greeting`, and `hello_render.cc` toggles bloom with **F2**.
 
 ## UI Toolkit
 
@@ -477,7 +528,7 @@ mercury editor package --project examples/pong/pong.mproj
 open examples/pong/Builds/Pong-macos/Pong.app
 ```
 
-It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compression and CRC rules as Build Game) and puts them in `Contents/Resources`. The player, the Vulkan loader (`libvulkan`) and MoltenVK are copied into the bundle, their install names are rewritten to `@rpath`, and a relative `vulkan/icd.d/MoltenVK_icd.json` tells the loader to use the bundled driver, so nothing points at the checkout or Homebrew. The bundle is ad-hoc signed by default; pass `--identity "Developer ID Application: ..."` for a distributable, hardened-runtime signature and `--zip` to also produce a zip for `ditto`/notarization.
+It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compression and CRC rules as Build Game) and puts them in `Contents/Resources`. The player and the libraries it links outside the system (such as Embree) are copied into the bundle and their install names are rewritten to `@rpath`, so nothing points at the checkout or Homebrew. The bundle is ad-hoc signed by default; pass `--identity "Developer ID Application: ..."` for a distributable, hardened-runtime signature and `--zip` to also produce a zip for `ditto`/notarization.
 
 `--target editor` packages the editor instead, as a complete development and packaging install:
 
@@ -485,7 +536,7 @@ It packs `game.mpack`/`engine.mpack` via the editor (with the same split, compre
 mercury editor package --target editor --name "Mercury Editor" --zip
 ```
 
-Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loose UI theme/fonts and compiled materials in `Contents/Resources/ui` and `Contents/Resources/materials`, the Vulkan loader and MoltenVK, and the engine's static libraries in `Contents/Resources/engine/lib`. Play therefore runs the bundled player, and Build Game packages a game without a compiler or the engine checkout: it reuses the bundled Release player and engine resources, then copies the player's runtime libraries (`Contents/Resources/engine/player-libs.txt`) and a `vulkan/icd.d` manifest next to the game so the output folder is self-contained. Pass `--no-engine-libs` to leave the static libraries out of an editor bundle.
+Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loose UI theme/fonts and compiled materials in `Contents/Resources/ui` and `Contents/Resources/materials`, the libraries they link, and the engine's static libraries in `Contents/Resources/engine/lib`. Play therefore runs the bundled player, and Build Game packages a game without a compiler or the engine checkout: it reuses the bundled Release player and engine resources, then copies the player's runtime libraries (`Contents/Resources/engine/player-libs.txt`) next to the game so the output folder is self-contained. Pass `--no-engine-libs` to leave the static libraries out of an editor bundle.
 
 ## Importing a Unity project
 
@@ -496,5 +547,5 @@ Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loo
 - `cmake --build --preset check` builds and runs the unit tests for the formats, maps, reflection, primitive meshes, rotations, `.mpack` archives, the UI Toolkit (USS, UXML, cascade, layout, events, bindings, drawing) and gameplay (events, triggers, raycasts, CharacterController, prefabs, models, animator controllers, input scripts). `tests/example_projects_test.cc` builds each example's C++ target, loads its schema and checks that every map component, property and resource exists. Each example has an input script in `examples/<name>/tests/` that plays it.
 - `./build/release/bin/editor_smoke <project> <script>` replays scripted input into the editor.
 - `MERCURY_INPUT_SCRIPT=walk.txt` does the same for a game (`120 press w`, `200 look 30 0`, `240 tap f`, `260 capture shot.png`, `300 quit`; a missing folder in a capture path is created; see `mercury/input/input_script.h`), stepping exactly 1/60 s per frame so runs repeat. `dump`, `capture` and `record` paths resolve against the project root and must stay inside it: an absolute path outside the project, or a `..` path that leaves it, is refused with an `escapes the project root` error and nothing is written.
-- `MERCURY_CAPTURE=frame.png` (plus `MERCURY_CAPTURE_FRAME=n` and `MERCURY_CAPTURE_QUIT=1`) on any Mercury program saves a screenshot of a frame. `MERCURY_CAPTURE` and `MERCURY_RECORD` paths follow the same project-root rule.
+- `MERCURY_CAPTURE=frame.png` (plus `MERCURY_CAPTURE_FRAME=n` and `MERCURY_CAPTURE_QUIT=1`) on any Mercury program saves a screenshot of a frame, counted from when the map has loaded. `MERCURY_CAPTURE` and `MERCURY_RECORD` paths follow the same project-root rule.
 - Packaged release builds (games loaded from `.mpack` archives) ignore `MERCURY_CAPTURE*`, `MERCURY_RECORD*` and `MERCURY_INPUT_SCRIPT` on purpose, so environment variables cannot make a shipped game write files. Capture from a dev build or the editor's Play instead.

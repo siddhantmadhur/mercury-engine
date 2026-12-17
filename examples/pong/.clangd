@@ -13,5 +13,5 @@ CompileFlags:
     - '-Isrc'
     - '-Isystem'
     - '-DMERCURY_GRAPHICS_VULKAN=1'
-    - '-DGLFW_INCLUDE_VULKAN=1'
+    - '-DGLFW_INCLUDE_NONE=1'
     - '-DGLM_FORCE_DEPTH_ZERO_TO_ONE=1'

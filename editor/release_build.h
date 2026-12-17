@@ -142,13 +142,12 @@ class ReleaseBuild {
                                const std::filesystem::path& icon_source,
                                std::string* error = nullptr);
 
-  // The runtime support a packaged editor carries for its player: the list of
-  // dylibs it needs and the Vulkan ICD manifest for a plain game folder.
+  // The runtime support a packaged editor carries for its player: the dylibs
+  // it needs.
   struct Runtime {
     std::string
         library_list;  // one dylib file name per line, relative to Frameworks
     std::string frameworks_dir;  // the editor bundle's Contents/Frameworks
-    std::string icd_manifest;    // MoltenVK_icd.json written for a game folder
   };
 
  private:

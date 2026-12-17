@@ -193,6 +193,11 @@ class Project {
   std::vector<std::string> GetBuildLibraries() const;
   bool SetBuildLibraries(const std::vector<std::string>& libs);
   static bool IsValidBuildLibrary(std::string_view lib);
+  // [render] renderer: "deferred" (default, desktop only) or "forward_plus"
+  // (desktop & WebGL2). Selecting "deferred" disables Web export.
+  std::string GetRenderPipeline() const;
+  void SetRenderPipeline(std::string pipeline);
+  bool IsWebExportSupported() const;
   // [render] anti_aliasing: "none", "fxaa" or "taa" (default). A project that
   // only has the legacy `fxaa` bool maps it to "fxaa"/"none".
   std::string GetRenderAntiAliasing() const;

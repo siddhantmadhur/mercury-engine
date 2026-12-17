@@ -8,7 +8,7 @@
  * Tests of the T4 spatial-query and viewport-capture tools: edit-mode world
  * bounds (including the model-node fallback), nodes_in_box, oriented-box rays
  * with layer/inactive filtering, the ViewState save/restore guard, software
- * overlays, PNG output, and a real headless-Filament capture.
+ * overlays, PNG output, and a real headless-BGFX capture.
  */
 
 #include <gtest/gtest.h>
@@ -23,7 +23,6 @@
 #include <thread>
 #include <vector>
 
-#include <filament/Engine.h>
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
 #include <stb/stb_image.h>
@@ -634,7 +633,7 @@ TEST(RpcToolsSpatialCaptureTest, LifetimeTokenExpiresOnDestroyScene) {
   EXPECT_TRUE(token.expired());
 }
 
-TEST(RpcToolsSpatialCaptureTest, HeadlessFilamentCapture) {
+TEST(RpcToolsSpatialCaptureTest, HeadlessRendererCapture) {
   RpcToolFixture fixture;
   std::filesystem::path mproj;
   for (const auto& entry :
@@ -648,7 +647,7 @@ TEST(RpcToolsSpatialCaptureTest, HeadlessFilamentCapture) {
   auto scene = std::make_unique<EditorScene>(mproj);
   app->SetGameScene(std::move(scene));
   if (!app->StartHosted()) {
-    GTEST_SKIP() << "Vulkan/Filament could not initialize headlessly here";
+    GTEST_SKIP() << "BGFX renderer could not initialize headlessly here";
   }
   app->EnableSceneTexture(true);
   app->SetSceneViewportSize(128, 128);
@@ -662,9 +661,7 @@ TEST(RpcToolsSpatialCaptureTest, HeadlessFilamentCapture) {
   bool ready = false;
   while (std::chrono::steady_clock::now() < deadline) {
     app->StepFrame();
-    if (auto* engine = app->GetEngine()) {
-      engine->flushAndWait();
-    }
+    app->FlushAndWait();
     if (app->CopyScenePixels(width, height, pixels, &frame_id) &&
         frame_id > 0) {
       ready = true;
@@ -689,9 +686,7 @@ TEST(RpcToolsSpatialCaptureTest, HeadlessFilamentCapture) {
     EXPECT_EQ(result.images[0].data[0], 137);
   }
   fixture.Scene().SetRenderHost(nullptr);
-  if (auto* engine = app->GetEngine()) {
-    engine->flushAndWait();
-  }
+  app->FlushAndWait();
   app.reset();
 }
 

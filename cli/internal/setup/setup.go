@@ -4,7 +4,7 @@
 
 // Package setup replaces scripts/setup_project.pl and provides `mercury setup`
 // and `mercury doctor` to install and verify Mercury Engine build tools,
-// graphics SDKs, DXC, and WebAssembly support.
+// libraries, and WebAssembly support.
 package setup
 
 import (
@@ -20,14 +20,6 @@ import (
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
 	"git.smadhur.dev/mercury/cli/internal/sdk"
-)
-
-const (
-	DXCVersion         = "v1.9.2609"
-	DXCArchive         = "linux_dxc_2026_09_28.x86_x64.tar.gz"
-	DXCSHA256          = "96faadc7f5c282d2ffda49804beb4c3ee38127bc252b723234e3c5cdf7aa39a1"
-	VulkanSDKVersion   = "1.4.363.0"
-	VulkanSDKMacSHA256 = "163431e0203c8215286a17cf393643ce6b951f77d1b4f74ab30821a1f0beb09b"
 )
 
 // Options configures `mercury setup`.
@@ -186,12 +178,6 @@ func Doctor(repoRoot string) DoctorReport {
 		add("ccache", "warn", "not found (optional, speeds up rebuilds)", "Run `mercury setup` to install ccache.")
 	} else {
 		add("ccache", "ok", path, "")
-	}
-
-	if dxc := findDXC(repoRoot); dxc == "" {
-		add("dxc", "warn", "not found on PATH, VULKAN_SDK, or bin/ (optional; only required when building Mercury Engine from source)", "Run `mercury setup` to download and verify DXC if building Mercury Engine from source.")
-	} else {
-		add("dxc", "ok", dxc, "")
 	}
 
 	if runtime.GOOS == "darwin" {
@@ -359,8 +345,18 @@ func (r *runner) execStep(name string, cmd ...string) error {
 	return nil
 }
 
+func (r *runner) recordSkippedPackages() {
+	r.recordStep(StepResult{
+		Name:   "system-packages",
+		Status: "skipped",
+		Detail: "--skip-system-packages",
+	})
+}
+
 func (r *runner) setupLinux() error {
-	if !r.opts.SkipSystemPackages {
+	if r.opts.SkipSystemPackages {
+		r.recordSkippedPackages()
+	} else {
 		if _, err := exec.LookPath("dnf"); err == nil {
 			if err := r.installDnf(); err != nil {
 				return err
@@ -374,9 +370,6 @@ func (r *runner) setupLinux() error {
 		}
 	}
 
-	if err := r.installDXCLinux(); err != nil {
-		return err
-	}
 	if r.opts.Web {
 		if err := r.setupWeb(); err != nil {
 			return err
@@ -389,10 +382,12 @@ func (r *runner) setupMacOS() error {
 	if _, err := exec.LookPath("brew"); err != nil && !r.opts.DryRun {
 		return errors.New("Homebrew not found. Please install Homebrew from https://brew.sh first")
 	}
-	if !r.opts.SkipSystemPackages {
+	if r.opts.SkipSystemPackages {
+		r.recordSkippedPackages()
+	} else {
 		if err := r.execStep("homebrew-packages",
 			"brew", "install", "cmake", "ninja", "ccache", "pkg-config",
-			"embree", "molten-vk", "vulkan-loader", "vulkan-headers", "rust", "go",
+			"embree", "rust", "go",
 		); err != nil {
 			return err
 		}
@@ -403,9 +398,6 @@ func (r *runner) setupMacOS() error {
 		); err != nil {
 			return err
 		}
-	}
-	if err := r.installDXCMacOS(); err != nil {
-		return err
 	}
 	if r.opts.Web {
 		if err := r.setupWeb(); err != nil {
@@ -428,116 +420,6 @@ func (r *runner) installDnf() error {
 		"wayland-protocols-devel", "freetype-devel", "fontconfig-devel",
 		"rust", "cargo", "libcurl-devel",
 	)
-}
-
-func (r *runner) installDXCLinux() error {
-	if dxc := findDXC(r.repoRoot); dxc != "" {
-		r.recordStep(StepResult{Name: "dxc", Status: "present", Detail: dxc})
-		return nil
-	}
-	if r.goarch != "amd64" {
-		if r.opts.DryRun {
-			r.recordStep(StepResult{
-				Name:   "dxc",
-				Status: "skipped",
-				Detail: fmt.Sprintf("no prebuilt dxc for %s; install LunarG Vulkan SDK and set VULKAN_SDK", r.goarch),
-			})
-			return nil
-		}
-		return fmt.Errorf("no prebuilt dxc for %s; install the LunarG Vulkan SDK and set VULKAN_SDK", r.goarch)
-	}
-	if r.repoRoot == "" {
-		r.recordStep(StepResult{Name: "dxc", Status: "skipped", Detail: "not inside Mercury checkout"})
-		return nil
-	}
-	url := fmt.Sprintf("https://github.com/microsoft/DirectXShaderCompiler/releases/download/%s/%s", DXCVersion, DXCArchive)
-	dest := filepath.Join(r.repoRoot, "bin", "dxc")
-	if r.opts.DryRun {
-		r.recordStep(StepResult{
-			Name:    "dxc-linux",
-			Command: []string{"download+sha256+extract", url, dest},
-			Status:  "planned",
-		})
-		return nil
-	}
-
-	tmpDir, err := os.MkdirTemp("", "mercury-dxc-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	archive := filepath.Join(tmpDir, DXCArchive)
-	r.logf("Downloading dxc %s into %s ...", DXCVersion, dest)
-	if err := sdk.DownloadFile(url, archive); err != nil {
-		return err
-	}
-	if err := sdk.VerifySHA256(archive, DXCSHA256); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
-	}
-	if err := sdk.ExtractArchive(DXCArchive, archive, dest); err != nil {
-		return err
-	}
-	r.steps = append(r.steps, StepResult{Name: "dxc-linux", Status: "ran", Detail: dest})
-	return nil
-}
-
-func (r *runner) installDXCMacOS() error {
-	if dxc := findDXC(r.repoRoot); dxc != "" {
-		r.recordStep(StepResult{Name: "dxc", Status: "present", Detail: dxc})
-		return nil
-	}
-	if r.repoRoot == "" {
-		r.recordStep(StepResult{Name: "dxc", Status: "skipped", Detail: "not inside Mercury checkout"})
-		return nil
-	}
-	url := fmt.Sprintf("https://sdk.lunarg.com/sdk/download/%s/mac/vulkansdk-macos-%s.zip", VulkanSDKVersion, VulkanSDKVersion)
-	dest := filepath.Join(r.repoRoot, "bin", "vulkansdk")
-	if r.opts.DryRun {
-		r.recordStep(StepResult{
-			Name:    "dxc-macos",
-			Command: []string{"download+sha256+install", url, dest},
-			Status:  "planned",
-		})
-		return nil
-	}
-
-	tmpDir, err := os.MkdirTemp("", "mercury-vulkansdk-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	zipPath := filepath.Join(tmpDir, "vulkansdk.zip")
-	r.logf("==> Fetching DXC from LunarG Vulkan SDK %s for macOS...", VulkanSDKVersion)
-	if err := sdk.DownloadFile(url, zipPath); err != nil {
-		return err
-	}
-	if err := sdk.VerifySHA256(zipPath, VulkanSDKMacSHA256); err != nil {
-		return err
-	}
-	extracted := filepath.Join(tmpDir, "extracted")
-	if err := os.MkdirAll(extracted, 0o755); err != nil {
-		return err
-	}
-	if err := sdk.ExtractArchive(zipPath, zipPath, extracted); err != nil {
-		return err
-	}
-	installer := findVulkanInstaller(extracted)
-	if installer == "" {
-		return errors.New("could not locate Vulkan SDK installer executable in archive")
-	}
-	if err := r.execStep("vulkansdk-install",
-		installer, "install",
-		"--root", dest,
-		"--accept-licenses", "--default-answer", "--confirm-command",
-	); err != nil {
-		return err
-	}
-	return nil
 }
 
 func (r *runner) setupWeb() error {
@@ -618,44 +500,6 @@ func checkLibcurlWith(
 	)
 }
 
-func findDXC(repoRoot string) string {
-	if p, err := exec.LookPath("dxc"); err == nil {
-		return p
-	}
-	if vsdk := os.Getenv("VULKAN_SDK"); vsdk != "" {
-		p := filepath.Join(vsdk, "bin", "dxc")
-		if isExecutable(p) {
-			return p
-		}
-	}
-	if repoRoot != "" {
-		for _, cand := range []string{
-			filepath.Join(repoRoot, "bin", "dxc", "bin", "dxc"),
-			filepath.Join(repoRoot, "bin", "vulkansdk", "macOS", "bin", "dxc"),
-		} {
-			if isExecutable(cand) {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
-func findVulkanInstaller(root string) string {
-	var found string
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil || found != "" || info.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(info.Name(), "vulkansdk-macOS-") && info.Mode()&0o111 != 0 {
-			found = path
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return found
-}
-
 func fileExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
@@ -664,9 +508,4 @@ func fileExists(p string) bool {
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
-}
-
-func isExecutable(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
 }

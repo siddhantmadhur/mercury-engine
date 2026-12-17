@@ -74,7 +74,7 @@ AttachFn StoreAsProperty(const char* name) {
   };
 }
 
-// Filament uses only the low 15 bits of a blend order. Bias Unity's signed
+// The renderer sorts by the low 15 bits of a blend order. Bias Unity's signed
 // sorting order into that range, keeping the neutral order in the middle so
 // default sprites and meshes share one level and fall back to depth sorting.
 constexpr int kBlendOrderNeutral = 16384;
@@ -147,6 +147,7 @@ std::vector<RenderMaterial> MakeMeshMaterials(
     result.transmission_color = own->transmission_color;
     result.thickness = own->thickness;
     result.reflectance = own->reflectance;
+    result.layers = own->layers;
     return result;
   };
 
@@ -881,6 +882,13 @@ void RegisterBuiltinTypes() {
                                      "Sunlight along the node's forward (-Z) "
                                      "direction, plus ambient light");
       info.attach = StoreAsProperty<DirectionalLight>("DirectionalLight");
+      registry.RegisterComponent(std::move(info));
+    }
+    {
+      auto info = MakeInfo<FlameEffect>(
+          "FlameEffect", "Rendering",
+          "An animated flame with rising embers, for braziers and torches");
+      info.attach = StoreAsProperty<FlameEffect>("FlameEffect");
       registry.RegisterComponent(std::move(info));
     }
     {

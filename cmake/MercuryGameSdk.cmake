@@ -93,7 +93,9 @@ function(mercury_add_game TARGET)
     target_compile_features(${TARGET} PRIVATE cxx_std_20)
     if (EMSCRIPTEN)
         target_compile_definitions(${TARGET} PRIVATE
+                MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_WEBGL=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
         target_compile_options(${TARGET} PRIVATE
                 "--use-port=contrib.glfw3" "-fwasm-exceptions")
@@ -106,7 +108,9 @@ function(mercury_add_game TARGET)
         endif ()
         if (APPLE)
             target_compile_definitions(${TARGET} PRIVATE
+                    MERCURY_GRAPHICS_BGFX=1
                     MERCURY_GRAPHICS_METAL=1
+                    GLFW_INCLUDE_NONE=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
@@ -119,21 +123,24 @@ function(mercury_add_game TARGET)
                     $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
         elseif (WIN32)
             target_compile_definitions(${TARGET} PRIVATE
+                    MERCURY_GRAPHICS_BGFX=1
                     MERCURY_GRAPHICS_VULKAN=1
-                    GLFW_INCLUDE_VULKAN=1
+                    GLFW_INCLUDE_NONE=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Vulkan::Vulkan Threads::Threads
-                    winhttp dbghelp shlwapi version synchronization)
+                    Threads::Threads
+                    psapi gdi32 user32 winhttp dbghelp shlwapi version synchronization)
         else ()
             target_compile_definitions(${TARGET} PRIVATE
+                    MERCURY_GRAPHICS_BGFX=1
                     MERCURY_GRAPHICS_VULKAN=1
-                    GLFW_INCLUDE_VULKAN=1
+                    GLFW_INCLUDE_NONE=1
                     GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
             target_link_libraries(${TARGET} PRIVATE
                     ${Mercury_LIBRARIES}
-                    Vulkan::Vulkan Threads::Threads ${_MERCURY_SENTRY_LIBS} ${CMAKE_DL_LIBS})
+                    X11::X11
+                    Threads::Threads ${_MERCURY_SENTRY_LIBS} rt ${CMAKE_DL_LIBS})
         endif ()
     endif ()
     if (Mercury_LINK_OPTIONS)
@@ -212,13 +219,21 @@ function(mercury_add_editor_system TARGET)
             "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}")
     if (APPLE)
         target_compile_definitions(${TARGET} PRIVATE
+                MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_METAL=1
+                GLFW_INCLUDE_NONE=1
+                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
+    elseif (WIN32)
+        target_compile_definitions(${TARGET} PRIVATE
+                MERCURY_GRAPHICS_BGFX=1
+                MERCURY_GRAPHICS_VULKAN=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
     else ()
-        target_include_directories(${TARGET} PRIVATE ${Vulkan_INCLUDE_DIRS})
         target_compile_definitions(${TARGET} PRIVATE
+                MERCURY_GRAPHICS_BGFX=1
                 MERCURY_GRAPHICS_VULKAN=1
-                GLFW_INCLUDE_VULKAN=1
+                GLFW_INCLUDE_NONE=1
                 GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
     endif ()
     if (APPLE)

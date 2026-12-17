@@ -6,7 +6,6 @@ package macospack
 
 import (
 	"bytes"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -105,34 +104,14 @@ func TestRenderInfoPlistEscaping(t *testing.T) {
 	}
 }
 
-func TestRewriteMoltenVKManifest(t *testing.T) {
-	raw := []byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../../lib/libMoltenVK.dylib","api_version":"1.2.0"}}`)
-	orig, out, err := RewriteMoltenVKManifest(raw, "../../../Frameworks/libMoltenVK.dylib")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if orig != "../../../lib/libMoltenVK.dylib" {
-		t.Fatalf("unexpected orig: %q", orig)
-	}
-	var decoded struct {
-		ICD map[string]string `json:"ICD"`
-	}
-	if err := json.Unmarshal(out, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if decoded.ICD["library_path"] != "../../../Frameworks/libMoltenVK.dylib" {
-		t.Fatalf("unexpected rewritten path: %v", decoded)
-	}
-}
-
 func TestOtoolParsingAndVersionCmp(t *testing.T) {
 	otoolL := `/tmp/app:
-	@rpath/libvulkan.1.dylib (compatibility version 1.0.0, current version 1.3.280)
+	@rpath/libembree4.4.dylib (compatibility version 1.0.0, current version 1.3.280)
 	/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa (compatibility version 1.0.0, current version 24.0.0)
 	/opt/homebrew/lib/libfoo.dylib (compatibility version 0.0.0, current version 0.0.0)
 `
 	deps := ParseOtoolDependencies(otoolL)
-	if len(deps) != 3 || deps[0] != "@rpath/libvulkan.1.dylib" || !IsSystemLibrary(deps[1]) || IsSystemLibrary(deps[0]) {
+	if len(deps) != 3 || deps[0] != "@rpath/libembree4.4.dylib" || !IsSystemLibrary(deps[1]) || IsSystemLibrary(deps[0]) {
 		t.Fatalf("unexpected deps: %v", deps)
 	}
 
@@ -153,13 +132,13 @@ func TestOtoolParsingAndVersionCmp(t *testing.T) {
 
 func TestMatchBundledRuntimeDylib(t *testing.T) {
 	bundled := map[string]string{
-		"libMoltenVK.dylib":       "/fw/libMoltenVK.dylib",
-		"libvulkan.1.4.363.dylib": "/fw/libvulkan.1.4.363.dylib",
+		"libtbb.dylib":           "/fw/libtbb.dylib",
+		"libembree4.4.1.0.dylib": "/fw/libembree4.4.1.0.dylib",
 	}
-	if got := matchBundledRuntimeDylib("@rpath/libMoltenVK.dylib", bundled); got != "libMoltenVK.dylib" {
+	if got := matchBundledRuntimeDylib("@rpath/libtbb.dylib", bundled); got != "libtbb.dylib" {
 		t.Fatalf("exact match got %q", got)
 	}
-	if got := matchBundledRuntimeDylib("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib", bundled); got != "libvulkan.1.4.363.dylib" {
+	if got := matchBundledRuntimeDylib("/opt/homebrew/opt/embree/lib/libembree4.4.dylib", bundled); got != "libembree4.4.1.0.dylib" {
 		t.Fatalf("versioned match got %q", got)
 	}
 	if got := matchBundledRuntimeDylib("/opt/homebrew/lib/libfoo.1.dylib", bundled); got != "" {
@@ -242,10 +221,7 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	binDir := filepath.Join(buildDir, "bin")
 	matsDir := filepath.Join(buildDir, "materials")
 	uiDir := filepath.Join(repoRoot, "mercury", "ui", "resources")
-	vkDir := filepath.Join(tmp, "vulkan-sdk")
-	icdDir := filepath.Join(vkDir, "etc", "vulkan", "icd.d")
-	vkLibDir := filepath.Join(vkDir, "lib")
-	for _, d := range []string{binDir, matsDir, uiDir, icdDir, vkLibDir, outDir} {
+	for _, d := range []string{binDir, matsDir, uiDir, outDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -259,17 +235,9 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uiDir, "theme.mss"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(matsDir, "pbr.filamat"), []byte("mat"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(matsDir, "pbr.shbin"), []byte("mat"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	mvkPath := filepath.Join(vkLibDir, "libMoltenVK.dylib")
-	compileTestC(t, "int fake_mvk(void) { return 42; }\n", mvkPath, "-shared", "-install_name", "@rpath/libMoltenVK.dylib")
-	icdPath := filepath.Join(icdDir, "MoltenVK_icd.json")
-	if err := os.WriteFile(icdPath, []byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../../lib/libMoltenVK.dylib","api_version":"1.2.0"}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("VULKAN_SDK", vkDir)
 
 	// Serve a mock GitLab project API + PNG avatar to verify default icon fetching.
 	var pngBuf bytes.Buffer
@@ -357,18 +325,18 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 	}
 
 	// Build a library with an external install_name and a versioned symlink,
-	// mirroring Homebrew's libvulkan.1.dylib -> libvulkan.1.4.363.dylib layout.
-	extReal := filepath.Join(extLibDir, "libfakevk.1.4.0.dylib")
-	extSymlink := filepath.Join(extLibDir, "libfakevk.1.dylib")
+	// mirroring Homebrew's libembree4.4.dylib -> libembree4.4.1.0.dylib layout.
+	extReal := filepath.Join(extLibDir, "libfakerun.1.4.0.dylib")
+	extSymlink := filepath.Join(extLibDir, "libfakerun.1.dylib")
 	extInstallName := extSymlink
-	compileTestC(t, "int fake_vk_init(void) { return 7; }\n", extReal, "-shared", "-install_name", extInstallName)
+	compileTestC(t, "int fake_run_init(void) { return 7; }\n", extReal, "-shared", "-install_name", extInstallName)
 	if err := os.Symlink(extReal, extSymlink); err != nil {
 		t.Fatal(err)
 	}
 
 	// Copy only the real versioned library into the editor's Frameworks dir,
 	// matching how macospack bundles runtime libraries.
-	fwLib := filepath.Join(fwDir, "libfakevk.1.4.0.dylib")
+	fwLib := filepath.Join(fwDir, "libfakerun.1.4.0.dylib")
 	fwBytes, err := os.ReadFile(extReal)
 	if err != nil {
 		t.Fatal(err)
@@ -376,24 +344,20 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 	if err := os.WriteFile(fwLib, fwBytes, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("install_name_tool", "-id", "@rpath/libfakevk.1.4.0.dylib", fwLib).CombinedOutput(); err != nil {
+	if out, err := exec.Command("install_name_tool", "-id", "@rpath/libfakerun.1.4.0.dylib", fwLib).CombinedOutput(); err != nil {
 		t.Fatalf("install_name_tool -id failed: %v\n%s", err, out)
 	}
 
 	// Compile a game executable directly against extSymlink so its load
-	// command contains extLibDir/libfakevk.1.dylib (not @rpath).
+	// command contains extLibDir/libfakerun.1.dylib (not @rpath).
 	gameExe := filepath.Join(tmp, "game_exe")
 	// The absolute LC_RPATH mimics a game built against Homebrew or an SDK's
 	// lib folder; it must not survive packaging.
-	compileTestC(t, "int fake_vk_init(void);\nint main(void) { return fake_vk_init() == 7 ? 0 : 1; }\n",
-		gameExe, "-L"+extLibDir, "-lfakevk.1", "-Wl,-rpath,"+extLibDir)
+	compileTestC(t, "int fake_run_init(void);\nint main(void) { return fake_run_init() == 7 ? 0 : 1; }\n",
+		gameExe, "-L"+extLibDir, "-lfakerun.1", "-Wl,-rpath,"+extLibDir)
 
 	listFile := filepath.Join(tmp, "player-libs.txt")
-	if err := os.WriteFile(listFile, []byte("libfakevk.1.4.0.dylib\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	icdFile := filepath.Join(tmp, "MoltenVK_icd.json")
-	if err := os.WriteFile(icdFile, []byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../libfakevk.1.4.0.dylib","api_version":"1.2.0"}}`), 0o644); err != nil {
+	if err := os.WriteFile(listFile, []byte("libfakerun.1.4.0.dylib\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
@@ -414,7 +378,6 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 		Runtime: &RuntimeOptions{
 			LibraryList:   listFile,
 			FrameworksDir: fwDir,
-			ICDManifest:   icdFile,
 		},
 	})
 	if err != nil {
@@ -431,8 +394,8 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("otool -L failed: %v\n%s", err, otoolOut)
 	}
-	if !strings.Contains(string(otoolOut), "@rpath/libfakevk.1.4.0.dylib") {
-		t.Fatalf("bundled executable missing rewritten @rpath/libfakevk.1.4.0.dylib:\n%s", string(otoolOut))
+	if !strings.Contains(string(otoolOut), "@rpath/libfakerun.1.4.0.dylib") {
+		t.Fatalf("bundled executable missing rewritten @rpath/libfakerun.1.4.0.dylib:\n%s", string(otoolOut))
 	}
 	if strings.Contains(string(otoolOut), extLibDir) {
 		t.Fatalf("bundled executable still leaks external library path:\n%s", string(otoolOut))
@@ -456,36 +419,25 @@ func TestCopyDependencyPreservesSymlinkAliasAndArm64AdHocSign(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	extLibDir := filepath.Join(tmp, "homebrew")
-	vkDir := filepath.Join(tmp, "vulkan-sdk")
-	icdDir := filepath.Join(vkDir, "etc", "vulkan", "icd.d")
-	vkLibDir := filepath.Join(vkDir, "lib")
 	packsDir := filepath.Join(tmp, "packs")
 	outDir := filepath.Join(tmp, "out")
-	for _, d := range []string{extLibDir, icdDir, vkLibDir, packsDir, outDir} {
+	for _, d := range []string{extLibDir, packsDir, outDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// Build libfakevk.1.4.0.dylib with symlink libfakevk.1.dylib -> libfakevk.1.4.0.dylib.
-	extReal := filepath.Join(extLibDir, "libfakevk.1.4.0.dylib")
-	extSymlink := filepath.Join(extLibDir, "libfakevk.1.dylib")
-	compileTestC(t, "int fake_vk_init(void) { return 7; }\n", extReal, "-shared", "-install_name", extSymlink)
+	// Build libfakerun.1.4.0.dylib with symlink libfakerun.1.dylib -> libfakerun.1.4.0.dylib.
+	extReal := filepath.Join(extLibDir, "libfakerun.1.4.0.dylib")
+	extSymlink := filepath.Join(extLibDir, "libfakerun.1.dylib")
+	compileTestC(t, "int fake_run_init(void) { return 7; }\n", extReal, "-shared", "-install_name", extSymlink)
 	if err := os.Symlink(extReal, extSymlink); err != nil {
 		t.Fatal(err)
 	}
 
-	mvkPath := filepath.Join(vkLibDir, "libMoltenVK.dylib")
-	compileTestC(t, "int fake_mvk(void) { return 42; }\n", mvkPath, "-shared", "-install_name", "@rpath/libMoltenVK.dylib")
-	if err := os.WriteFile(filepath.Join(icdDir, "MoltenVK_icd.json"),
-		[]byte(`{"file_format_version":"1.0.0","ICD":{"library_path":"../../../lib/libMoltenVK.dylib","api_version":"1.2.0"}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("VULKAN_SDK", vkDir)
-
 	gameExe := filepath.Join(tmp, "game_exe")
-	compileTestC(t, "int fake_vk_init(void);\nint main(void) { return fake_vk_init() == 7 ? 0 : 1; }\n",
-		gameExe, "-L"+extLibDir, "-lfakevk.1")
+	compileTestC(t, "int fake_run_init(void);\nint main(void) { return fake_run_init() == 7 ? 0 : 1; }\n",
+		gameExe, "-L"+extLibDir, "-lfakerun.1")
 
 	for _, f := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
 		if err := os.WriteFile(filepath.Join(packsDir, f), []byte("pack"), 0o644); err != nil {
@@ -507,14 +459,14 @@ func TestCopyDependencyPreservesSymlinkAliasAndArm64AdHocSign(t *testing.T) {
 		t.Fatalf("Package failed: %v", err)
 	}
 
-	// Verify symlink alias libfakevk.1.dylib -> libfakevk.1.4.0.dylib was preserved in Frameworks.
-	aliasPath := filepath.Join(res.AppDir, "Contents", "Frameworks", "libfakevk.1.dylib")
+	// Verify symlink alias libfakerun.1.dylib -> libfakerun.1.4.0.dylib was preserved in Frameworks.
+	aliasPath := filepath.Join(res.AppDir, "Contents", "Frameworks", "libfakerun.1.dylib")
 	lst, err := os.Lstat(aliasPath)
 	if err != nil || lst.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("expected symlink alias %s in Frameworks, err=%v", aliasPath, err)
 	}
 	target, err := os.Readlink(aliasPath)
-	if err != nil || target != "libfakevk.1.4.0.dylib" {
+	if err != nil || target != "libfakerun.1.4.0.dylib" {
 		t.Fatalf("unexpected symlink target %q (err=%v)", target, err)
 	}
 

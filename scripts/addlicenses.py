@@ -72,6 +72,8 @@ EXCLUDE_DIRS = {
 
 def comment_prefix(path: Path) -> str | None:
     ext = path.suffix.lower()
+    if ext == ".sh" and "shaders" in path.parts:
+        return "//"
     if ext in SLASH_EXTENSIONS:
         return "//"
     if ext in HASH_EXTENSIONS:

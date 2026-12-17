@@ -689,5 +689,30 @@ TEST(ReleaseBuildTest,
   }
 }
 
+TEST(ReleaseBuildTest, StartRejectsWebExportWhenPipelineIsDeferred) {
+  const Mercury::test::ScopedTempDir temp("mercury_rb_deferred_web");
+  const fs::path& dir = temp.Path();
+  auto project = Project::Create(dir / "test.mproj", "DeferredWebBlock");
+  ASSERT_NE(project, nullptr);
+  project->SetRenderPipeline("deferred");
+  EXPECT_FALSE(project->IsWebExportSupported());
+
+  Console console;
+  EditorSettings settings;
+  ReleaseBuild release(console, settings);
+  ReleaseBuild::Options opts;
+  opts.target = ReleaseBuild::Target::kWeb;
+  release.Start(*project, dir / "out_web", opts);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (release.IsBusy() && std::chrono::steady_clock::now() < deadline) {
+    release.Update();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(release.IsBusy());
+  EXPECT_FALSE(release.LastBuildSucceeded());
+  EXPECT_NE(release.LastError().find("Deferred"), std::string::npos);
+}
+
 }  // namespace
 }  // namespace Mercury

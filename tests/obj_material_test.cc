@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The MTL -> Filament material mapping, on the benchmark project's Cornell
+// The MTL -> engine material mapping, on the benchmark project's Cornell
 // box and Mori knob: the importer reads the illumination model, Kd, Ks, Ns,
 // Tf and Ni and must come out with a mirror, clear glass, amber glass and
 // metal where the files describe them. The models are skipped when the
@@ -77,7 +77,7 @@ TEST(ObjMaterials, CornellSphereMirrorAndGlass) {
 
   // illum 5, Kd 0.01, Ks 0.95, Ns 1000: a metal tinted by Kd + Ks. Ns 1000
   // gives GGX alpha sqrt(2 / 1002) (inside the 0.1 cap), so the perceptual
-  // roughness Filament wants is its square root.
+  // roughness the renderer wants is its square root.
   const ModelMaterial* mirror = Find(*model, "leftSphere");
   ASSERT_TRUE(mirror);
   EXPECT_FLOAT_EQ(mirror->metallic, 1.0f);
@@ -148,7 +148,7 @@ TEST(ObjMaterials, CornellGlossyDielectricsKeepDefaultF0) {
   if (!model) GTEST_SKIP() << "missing benchmark fixture";
   // illum 2, Ks 0.9 and 0.8: shiny dielectrics. Ks only modulated the old
   // renderer's glossiness, so both keep its constant 4% dielectric F0;
-  // Filament's reflectance 0.5 is F0 = 0.16 * 0.5^2 = 0.04.
+  // The reflectance 0.5 is F0 = 0.16 * 0.5^2 = 0.04.
   const ModelMaterial* sphere = Find(*model, "sphere");
   ASSERT_TRUE(sphere);
   EXPECT_FLOAT_EQ(sphere->metallic, 0.0f);
@@ -157,7 +157,7 @@ TEST(ObjMaterials, CornellGlossyDielectricsKeepDefaultF0) {
   const ModelMaterial* box = Find(*model, "shortBox");
   ASSERT_TRUE(box);
   EXPECT_FLOAT_EQ(box->reflectance, 0.5f);
-  // Ns 40 gives GGX alpha sqrt(2 / 42); Filament's perceptual roughness is
+  // Ns 40 gives GGX alpha sqrt(2 / 42); the perceptual roughness is
   // its square root, pow(2 / 42, 0.25) = 0.467.
   EXPECT_NEAR(Roughness(*sphere), std::pow(2.0f / 42.0f, 0.25f), 1e-4f);
 }
@@ -298,7 +298,7 @@ TEST(ObjMaterials, SyntheticMtlMapping) {
     const ModelMaterial* plastic = Find(*model, "plastic");
     ASSERT_TRUE(plastic);
     // Ks only modulated glossiness historically; a dielectric keeps its 4%
-    // F0 whatever Ks says, i.e. Filament reflectance 0.5.
+    // F0 whatever Ks says, i.e. reflectance 0.5.
     EXPECT_FLOAT_EQ(plastic->reflectance, 0.5f);
     // Ns 50 -> alpha sqrt(2 / 52), perceptual pow(2 / 52, 0.25) = 0.443,
     // scaled by the historical Ks gloss factor min(1, 4*0.04) = 0.16:
@@ -367,7 +367,7 @@ TEST(ObjMaterials, SyntheticMtlMapping) {
     EXPECT_NEAR(Roughness(*bright), std::pow(2.0f / 1002.0f, 0.25f), 1e-4f);
 
     // illum 3 with a weak Ks is a dielectric, not a metal, and keeps the
-    // historical 4% F0 (Filament reflectance 0.5).
+    // historical 4% F0 (reflectance 0.5).
     const ModelMaterial* weak = Find(*model, "weakmetal");
     ASSERT_TRUE(weak);
     EXPECT_FLOAT_EQ(weak->metallic, 0.0f);
