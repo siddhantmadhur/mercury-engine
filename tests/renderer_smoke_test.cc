@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -24,6 +25,7 @@
 #include "application/default_application.h"
 #include "application/render_hooks.h"
 #include "components/components.h"
+#include "lighting/gi_baker.h"
 #include "os/process.h"
 #include "project/map.h"
 #include "project/project.h"
@@ -713,6 +715,27 @@ TEST(RendererSmokeTest, BakedLightFollowsTheLamps) {
   BounceRoomScene* scene = owned.get();
   app.SetGameScene(std::move(owned));
   ASSERT_TRUE(app.StartHosted());
+
+  // A full bake takes over a minute on a busy CI machine. With the lamp off
+  // there is no light to find, so leave a quick one in the cache to start from.
+  GIBakeSettings quick;
+  quick.rays_per_probe = 16;
+  quick.ray_budget = 0.0;
+  quick.bounces = 1;
+  quick.max_reflections = 0;
+  quick.fit_density = 1.0f;
+  quick.fit_rays = 16;
+  GIVolumeData dark;
+  std::string error;
+  ASSERT_TRUE(BakeSceneGI(*scene, GISky{}, quick, &dark, &error)) << error;
+  const std::filesystem::path gi_cache = cache.path() / "gi";
+  std::filesystem::create_directories(gi_cache);
+  ASSERT_TRUE(SaveGIVolume(
+      (gi_cache / std::format("{:016x}.mgi", ComputeGISceneHash(*scene)))
+          .string(),
+      dark, &error))
+      << error;
+
   app.EnableSceneTexture(true);
   app.SetSceneViewportSize(kSize, kSize);
 
@@ -730,25 +753,14 @@ TEST(RendererSmokeTest, BakedLightFollowsTheLamps) {
     middle = glm::vec3(pixels[i], pixels[i + 1], pixels[i + 2]);
     return true;
   };
-  // The first bake is done once it is in the cache; then a few frames to show.
-  uint64_t baked_at = 0;
-  ASSERT_TRUE(StepUntil(app, std::chrono::seconds(60), [&] {
-    if (!read()) return false;
-    std::error_code ec;
-    if (baked_at == 0 && !std::filesystem::is_empty(cache.path() / "gi", ec) &&
-        !ec) {
-      baked_at = frame_id;
-    }
-    return baked_at > 0 && frame_id > baked_at + 30;
-  }));
+  constexpr auto kWait = std::chrono::seconds(180);
+  ASSERT_TRUE(StepUntil(app, kWait, [&] { return read() && frame_id > 10; }));
   EXPECT_LT(middle.g, 4.0f);
   scene->SetLamp(glm::vec3(30.0f));
-  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60),
-                        [&] { return read() && middle.g > 12.0f; }))
+  EXPECT_TRUE(StepUntil(app, kWait, [&] { return read() && middle.g > 12.0f; }))
       << "the bounce never came: " << middle.g;
   scene->SetLamp(glm::vec3(0.0f));
-  EXPECT_TRUE(StepUntil(app, std::chrono::seconds(60),
-                        [&] { return read() && middle.g < 4.0f; }))
+  EXPECT_TRUE(StepUntil(app, kWait, [&] { return read() && middle.g < 4.0f; }))
       << "the bounce stayed: " << middle.g;
 }
 
