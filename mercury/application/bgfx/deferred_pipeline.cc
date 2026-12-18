@@ -347,9 +347,11 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   const ShaderUniforms& u = input.shaders.Uniforms();
 
   // Bind common per-frame uniforms up front for compute & depth passes.
+  const bool has_point_lights =
+      !input.scene.CurrentLighting().point_lights.empty();
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
-      input.height, bgfx::isValid(shared_.cluster_grid),
+      input.height, has_point_lights && bgfx::isValid(shared_.cluster_grid),
       std::min(input.camera.far_clip, 250.0f));
 
   // 1. Reverse-Z Early Z-Prepass (+ Motion Vectors) with material-agnostic
@@ -752,7 +754,8 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   bgfx::setViewTransform(light_view, &input.camera.view[0][0],
                          &base_proj[0][0]);
 
-  const bool use_clustered = bgfx::isValid(shared_.cluster_grid) &&
+  const bool use_clustered = has_point_lights &&
+                             bgfx::isValid(shared_.cluster_grid) &&
                              bgfx::isValid(shared_.cluster_indices);
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,

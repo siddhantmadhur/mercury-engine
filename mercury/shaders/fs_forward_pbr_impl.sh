@@ -85,7 +85,7 @@ void main() {
                                  litAlbedo, metallic, roughness, reflectance);
 
 #if !BGFX_SHADER_LANGUAGE_ESSL
-  if (u_lightCounts.z > 0.5) {
+  if (u_lightCounts.x > 0.5 && u_lightCounts.z > 0.5) {
     vec2 screenUv = gl_FragCoord.xy * u_screenParams.zw;
     if (u_clipParams.z > 0.5) screenUv.y = 1.0 - screenUv.y;
     int cx = clamp(int(screenUv.x * 16.0), 0, 15);

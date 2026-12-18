@@ -454,9 +454,11 @@ void RenderSkyboxAndTransparents(
     bgfx::setViewTransform(trans_view, &input.camera.view[0][0],
                            &api_proj[0][0]);
 
-    const bool use_clustered = bgfx::isValid(targets.cluster_grid) &&
-                               bgfx::isValid(targets.cluster_indices) &&
-                               !input.shaders.IsWebGlBackend();
+    const bool use_clustered =
+        !input.scene.CurrentLighting().point_lights.empty() &&
+        bgfx::isValid(targets.cluster_grid) &&
+        bgfx::isValid(targets.cluster_indices) &&
+        !input.shaders.IsWebGlBackend();
     input.scene.BindFrameAndLightingUniforms(
         input.camera, input.settings, input.prev_view_proj, input.width,
         input.height, use_clustered, std::min(input.camera.far_clip, 250.0f));

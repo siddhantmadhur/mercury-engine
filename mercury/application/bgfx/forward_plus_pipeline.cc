@@ -69,7 +69,9 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
   }
 
   // 2. Compute 3D Clustered Light Culling (desktop)
-  const bool use_clustered = has_compute &&
+  const bool has_point_lights =
+      !input.scene.CurrentLighting().point_lights.empty();
+  const bool use_clustered = has_compute && has_point_lights &&
                              bgfx::isValid(shared_.cluster_grid) &&
                              bgfx::isValid(shared_.cluster_indices);
   if (use_clustered) {

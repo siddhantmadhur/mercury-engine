@@ -1576,4 +1576,46 @@ TEST_P(BothPipelinesTest, CameraDrawsOnlyTheLayersInItsMask) {
   EXPECT_GT(at(0.75f, 0.5f).r, 60.0f);
 }
 
+TEST_P(BothPipelinesTest, RemovingLastPointLightClearsClusteredLight) {
+  DefaultApplication app("BGFX Zero Point Lights", kWidth, kHeight);
+  app.EnableHeadlessMode(true);
+  auto owned = std::make_unique<SmokeScene>();
+  SmokeScene* scene = owned.get();
+  scene->settings_.pipeline = GetParam();
+  scene->settings_.anti_aliasing = RenderSettings::AntiAliasing::kNone;
+  scene->settings_.soft_shadows = false;
+  scene->settings_.gi_enabled = false;
+  scene->settings_.gi_auto_bake = false;
+  app.SetGameScene(std::move(owned));
+  ASSERT_TRUE(app.StartHosted());
+  app.EnableSceneTexture(true);
+  app.SetSceneViewportSize(kWidth, kHeight);
+
+  // Dark ambient & no sun so the point light is the sole source of light.
+  auto& lighting = scene->GetLighting();
+  lighting.color = glm::vec3(0.0f);
+  lighting.ambient = glm::vec3(0.0f);
+  lighting.ambient_ground = glm::vec3(0.0f);
+  PointLightData pl;
+  pl.position = glm::vec3(0.0f, 0.0f, 2.0f);
+  pl.color = glm::vec3(8.0f, 8.0f, 8.0f);
+  pl.range = 10.0f;
+  lighting.point_lights.push_back(pl);
+
+  std::vector<uint8_t> lit_px, dark_px;
+  int w = 0, h = 0;
+  std::string why;
+  ASSERT_TRUE(app.RenderScenePixelsNow(&lit_px, &w, &h, &why)) << why;
+  const auto lit_c = SampleCenter(lit_px, w, h);
+  EXPECT_GT(lit_c[0], 60) << "quad should be brightly lit by point light";
+
+  // Remove the last point light; clustered light buffers must not leak ghost
+  // light from the previous frame.
+  lighting.point_lights.clear();
+  ASSERT_TRUE(app.RenderScenePixelsNow(&dark_px, &w, &h, &why)) << why;
+  const auto dark_c = SampleCenter(dark_px, w, h);
+  EXPECT_LT(dark_c[0], 15)
+      << "quad stayed lit after removing the last point light";
+}
+
 }  // namespace

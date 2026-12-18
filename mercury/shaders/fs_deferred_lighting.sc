@@ -77,7 +77,7 @@ void main() {
   }
 
   // Local Point Lights (Clustered up to 256 or UBO up to 64)
-  if (u_lightCounts.z > 0.5) {
+  if (u_lightCounts.x > 0.5 && u_lightCounts.z > 0.5) {
     int cx = clamp(int(topDownUv.x * 16.0), 0, 15);
     int cy = clamp(int(topDownUv.y * 9.0), 0, 8);
     float nearZ = max(u_cameraPos.w, 0.05);
