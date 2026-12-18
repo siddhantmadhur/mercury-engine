@@ -70,7 +70,7 @@ create a `.h`/`.cc` pair for a **C++ Behaviour** (`Source/`), **C++ System** (`S
   `compile_commands.json` after CMake configure so clangd resolves engine and project headers.
 - **Workspace Trust:** Because CMake builds and `Extensions/` modules execute project code, the
   editor prompts for trust once per project before running native builds or VCS commands. Change
-  trust decisions under **Project &gt; Trust Editor Systems...**.
+  trust decisions under **Project &gt; Trust Project…**.
 - Game code never loads inside the editor process. After compiling, the editor runs the built game
   executable with `--dump-schema` to read reflected component definitions.
 
@@ -100,10 +100,10 @@ Builds/MyGame/
 | File | New/Open/Save Map, Set Main Map, Build Game, Preferences, Close Project |
 | Edit | Undo, Redo, Duplicate, Delete |
 | GameObject | Empty Node, 3D Objects, Lights, 2D Sprite, Camera |
-| Project | Build Project, Play / Stop, Open in IDE, Reload Systems, Trust Editor Systems |
-| Build | Build &amp; Package, Package for macOS / Linux / Web (WebAssembly) |
-| Window | Toggle panels, Pop out UI Builder / Input Actions, Dock All, Reset Layout |
-| Help | Crash Reports, About Mercury Editor |
+| Project | Build Project, Play / Stop, Bake Scene GI (.mgi), Open in IDE, Metal Performance HUD on Play, Trust Project…, Migrate Project Structure… |
+| Build | Build &amp; Package, Package for macOS / Linux / Web (WebAssembly), Build Project Scripts |
+| Window | Hierarchy, Version Control, Inspector, Agent Activity, Project Browser, Console, UI Builder, Input Actions, Animator, Flamegraph Profiler, Camera Preview, Reset Window Layout |
+| Help | Check for Updates…, Crash Reports, About Mercury Editor |
 
 | Shortcut | Action |
 |---|---|

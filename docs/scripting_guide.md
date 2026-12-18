@@ -53,11 +53,11 @@ class Health : public Mercury::Behaviour {
     r.Field("currentHealth", current_);
   }
   void ReflectMethods(Mercury::MethodReflector& m) override {
-    m.Method("TakeDamage", &Health::TakeDamage);
+    m.Method("TakeDamage", [this](float amount) { TakeDamage(amount); });
   }
   void TakeDamage(float amount) {
     current_ -= amount;
-    if (current_ <= 0.0f) on_defeated_.Invoke(GetScene());
+    if (current_ <= 0.0f) on_defeated_.Invoke();
   }
 
  private:
@@ -69,7 +69,7 @@ class Health : public Mercury::Behaviour {
 
 Reflected field types include `bool`, `int`, `float`, `std::string`, `glm::vec2`, `glm::vec3`,
 `Mercury::Color`, `Mercury::NodeRef`, `Mercury::AssetRef`, `r.Enum(...)`, `Mercury::Event`, and
-`std::vector<T>`. Register a reflected struct as a custom `.masset` type with
+`std::vector<T>` (`int`, `float`, `std::string`, `NodeRef`, or `AssetRef`). Register a reflected struct as a custom `.masset` type with
 `MERCURY_DATA_ASSET(MyStruct)`.
 
 ### Objects, Components, Physics, and Input {#cpp_gameplay}
@@ -173,13 +173,11 @@ class MyTool : public Mercury::EditorUI::EditorExtension {
 MERCURY_EDITOR_EXTENSION(MyTool);
 ```
 
-`EditorContext` exposes `AddPanel`, `AddMenuItem`, `AddInspector`, `AddProjectMenuItem`,
-`AddViewportTool`, and `AddAssetImporter`.
+`EditorContext` exposes `GetConsole()`, `GetScene()`, `GetSettings()`, `AddMenuItem`,
+`AddProjectMenuItem`, and `AddAssetImporter`.
 
-@warning Do not call `wxEvtHandler::Bind` directly on an editor-owned object with a lambda from a
-reloadable module. Always use `ctx.Bind(...)` and register top-level windows with
-`ctx.TrackWindow(...)` so **Project &gt; Reload Systems** unbinds handlers before unloading the
-module.
+@warning Exceptions thrown by extension callbacks are caught and logged; repeated failures fault
+and disable the extension.
 
 ## Build Settings, SDK, and CLI Builds {#cpp_cmake}
 

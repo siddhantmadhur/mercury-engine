@@ -11,7 +11,7 @@ projects, and packages releases.
 Install `mercury` on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash
+curl -fsSL https://reocelot.com/mercury/install.sh | bash
 ```
 
 The script fetches the latest release from GitHub Releases, verifies its SHA-256 digest against
@@ -19,8 +19,8 @@ The script fetches the latest release from GitHub Releases, verifies its SHA-256
 updating your shell profile if needed). Pin a version or override the install directory:
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0.6
-curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
+curl -fsSL https://reocelot.com/mercury/install.sh | bash -s -- 1.0.6
+curl -fsSL https://reocelot.com/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 ```
 
 Prebuilt binaries are also published on
@@ -89,7 +89,7 @@ Command groups:
 | Scripts and builds | `script`, `build`, `validate`, `api`, `guides` |
 | Playtesting | `play` (`start`, `stop`, `input`, `dump`, `capture`, `record`, `inspect`) |
 | Debugging | `capture`, `console`, `panel`, `profile`, `crashes`, `light-probes` |
-| Project inspection | `project` (`structure`, `schema`), `resources` |
+| Project inspection & batching | `project` (`structure`, `schema`), `resources`, `batch`, `jobs`, `checkpoint` |
 
 Pass `--help` to any subcommand for its flags, and `--json` for machine-readable output. When
 multiple editor windows are open, select one with `--project <name>`.

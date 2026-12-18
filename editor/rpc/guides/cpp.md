@@ -8,7 +8,7 @@ Mercury games are written in C++. A project names a CMake target in its `.mproj`
 target = "my_game"
 ```
 
-The editor builds that target with the SDK it is running from, then runs the resulting executable from `.mercury/build/debug/bin/<target>` (or the release equivalent). `get_editor_state`'s `build` block reports `target`, `cpp_active`, `build_dir`, `executable`, `sdk_cmake_dir`, `trusted`, and the exact `configure_command` / `build_command`. `play_start` and `inspect_runtime_entity` use the same executable, so project C++ components are present in Play and in headless dumps. A C++ project must be trusted first (Project > Trust Editor Systems); `play_start` and `build_scripts` fail with a `suggestion` naming that menu item until it is.
+The editor builds that target with the SDK it is running from, then runs the resulting executable from `.mercury/build/debug/bin/<target>` (or the release equivalent). `get_editor_state`'s `build` block reports `target`, `cpp_active`, `build_dir`, `executable`, `sdk_cmake_dir`, `trusted`, and the exact `configure_command` / `build_command`. `play_start` and `inspect_runtime_entity` use the same executable, so project C++ components are present in Play and in headless dumps. A C++ project must be trusted first (Project > Trust Project…); `play_start` and `build_scripts` fail with a `suggestion` naming that menu item until it is.
 
 ## Components: Behaviour and System
 
@@ -46,7 +46,7 @@ Lifecycle callbacks, in order:
 
 Do not call engine APIs from a constructor; use `Awake` or `OnStart`.
 
-A `Mercury::System` runs scene-wide logic in phases (`kPreFrame`, `kOnFrame`, `kPostPhysics`, and so on). Register it with `MERCURY_SYSTEM`. Systems are the right place for work that spans many objects; Behaviours are the right place for per-object state.
+A `Mercury::System` runs scene-wide logic in phases (`kPreTick`, `kTick`, `kPostTick`, `kPostPhysics`). Register it with `MERCURY_SYSTEM`. Systems are the right place for work that spans many objects; Behaviours are the right place for per-object state.
 
 ### Game-facing calls
 
@@ -56,7 +56,7 @@ A `Mercury::System` runs scene-wide logic in phases (`kPreFrame`, `kOnFrame`, `k
 | `GetComponent<T>()` | A component on this object |
 | `GetScene().Find("A/B")` | Find by path from the root |
 | `GetScene().FindWithTag("Player")` | Find by tag |
-| `GetScene().Instantiate(prefab, pos, rot, parent)` | Clone a prefab |
+| `GetScene().InstantiatePrefab(res_path, pos, rot, parent)` | Clone a prefab (or `Instantiate(prefab, ...)` on `Behaviour`) |
 | `GetScene().CreateGameObject(name, parent)` | New empty object |
 | `GetScene().Destroy(object)` | Destroy at end of frame |
 | `GetScene().LoadMap("res://Content/Maps/x.mmap")` | Replace the map (safe during callbacks) |
@@ -77,7 +77,7 @@ auto* move = GetInputActions()->Find("Player/Move");
 const glm::vec2 axis = move->ReadValue<glm::vec2>();
 ```
 
-`ReadValue<T>()` supports `bool`, `float`, `glm::vec2` and `glm::vec3`. Actions update once per rendered frame, while `OnTick` runs zero to several times per frame; read input in `OnFrame` for camera/look and in `OnTick` for movement that must match physics. Key repeat never starts a fresh press: `WasPressedThisFrame` is true only for the initial press.
+`ReadValue<T>()` supports `bool`, `float`, and `glm::vec2`. Actions update once per rendered frame, while `OnTick` runs zero to several times per frame; read input in `OnFrame` for camera/look and in `OnTick` for movement that must match physics. Key repeat never starts a fresh press: `WasPressedThisFrame` is true only for the initial press.
 
 ## Physics
 
@@ -94,9 +94,10 @@ Trigger pairing rules:
 A melee attack is one overlap query:
 
 ```cpp
-for (const auto& hit : GetScene().Physics().OverlapSphere(
-         GetTransform()->GetPosition() + forward, 1.25f)) {
-  if (auto* health = hit.entity.GetComponent<Health>()) health->Damage(1);
+for (Mercury::kEntityId id : GetScene().Physics().OverlapSphere(
+         GetTransform().GetPosition() + forward, 1.25f)) {
+  Mercury::GameObject target{&GetScene(), id};
+  if (auto* health = target.GetBehaviour<Health>()) health->Damage(1);
 }
 ```
 
@@ -246,7 +247,7 @@ Valid transition condition operators are `"if"`, `"ifnot"` (2-element `[param, o
 - `--map res://Content/Maps/name.mmap`
 - `--headless` (no window; still renders offscreen)
 - `--frames N` (exit after N simulated frames; frames count from map ready)
-- `--dump-schema`, `--dump-engine-schema`, `--validate [--json]`, `--inspect-asset res://...`
+- `--dump-schema`, `--dump-engine-schema`, `--validate [--json]`, `--inspect-asset res://...`, `--user-dir <dir>`, `--metal-hud`, `--no-crash-reporting`
 
 `MERCURY_INPUT_SCRIPT=<file>` replays one command per line, `<frame> <command> ...`:
 

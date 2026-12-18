@@ -36,7 +36,7 @@ mercury bench ./MyGame
 
 Never try to bypass these:
 1. **Scene & project edits:** Write/Exec editor commands are blocked until the user sets **File > Preferences > CLI / gRPC → Access Mode: Allow Scene Edits** and approves your client identity (**Read only** / **Assets & scripts** / **Full**; local per-project consent, not an OS security boundary). If a call returns `waiting for the user to approve ...` or `{"rejected": true, "note": ...}` (when Review mode is enabled), surface the message/note to the user.
-2. **Building / playing C++ projects:** The user must trust the project once via **Project > Trust Editor Systems**. Inspect `mercury editor state --json` (`build.trusted`) first.
+2. **Building / playing C++ projects:** The user must trust the project once via **Project > Trust Project…**. Inspect `mercury editor state --json` (`build.trusted`) first.
 
 ## Query Anything Live (Never Guess)
 

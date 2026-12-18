@@ -35,7 +35,7 @@ Extensions/*.cc, *.h            editor extension modules (optional)
 
   [[ext_resource]]
   id = "1"
-  path = "res://assets/white.masset"
+  path = "res://Content/Materials/white.masset"
   type = "Material"
 
   [[node]]
@@ -50,7 +50,7 @@ Extensions/*.cc, *.h            editor extension modules (optional)
 - Values in files are `true`, `3`, `1.5`, `"text"`, `{ vec2 = [x, y] }`, `{ vec3 = [x, y, z] }`, `{ color = [r, g, b, a] }`, `{ path = "Walls/Left" }`, `{ ext = "1" }` (an `[[ext_resource]]` id), `{ res = "res://..." }` or plain arrays. Fields left at their default value are omitted. Comments start with `#` but are not kept when the editor saves.
 - `res://` paths are relative to the folder that holds the `.mproj`. Every path you pass to a command or read from a resource uses `res://`.
 - Other files: `.mprefab` (a node tree in the map format; a node with `instance = "res://gun.mprefab"` copies it), `.manim` (an animator controller), `.minput` (input actions: `[[action]]` sections with `bindings` such as `"<Keyboard>/space"`, and `[[map]]` sections for the action maps), `.uxml` and `.uss` (UI documents and style sheets), `.mimport` (import settings next to a model).
-- `.mproj` sections and their `[tag.props]` keys: `[[physics]]` (`gravity`, `tick_rate`, `queries_hit_triggers`), `[[layers]]` (`names`, an array whose index is the layer), `[[tags]]` (`names`, custom tags in addition to the built-ins), `[[render]]` (`anti_aliasing`, `fsr`, `fsr_quality`, `render_scale`, `fsr_sharpness`), `[[input]]` (`actions` names the `.minput`), `[[import]]` (`model_convention`), `[[build]]` (`target`, `systems_target`, `output`) and `[[window]]` (`title`, `width`, `height`). A node gets a layer and a tag with `layer =` and `tag =` on its `[[node]]` line. `mercury editor resources read mercury://guides/cpp` has a complete format-2 example.
+- `.mproj` sections and their `[tag.props]` keys: `[[physics]]` (`gravity`, `tick_rate`, `queries_hit_triggers`), `[[layers]]` (`names`, an array whose index is the layer), `[[tags]]` (`names`, custom tags in addition to the built-ins), `[[render]]` (`renderer`, `anti_aliasing`, `fsr`, `fsr_quality`, `render_scale`, `fsr_sharpness`, `gi_auto_bake`, `gi_follow_lights`, etc.), `[[input]]` (`actions` names the `.minput`), `[[import]]` (`model_convention`), `[[build]]` (`target`, `systems_target`, `output`) and `[[window]]` (`title`, `width`, `height`). A node gets a layer and a tag with `layer =` and `tag =` on its `[[node]]` line. `mercury editor resources read mercury://guides/cpp` has a complete format-2 example.
 - A map root has no `parent`. `.` means the root only in a child's `parent =` path or a component's `node =` path; a root with `parent = "."` is an error. Keys in the wrong table are accepted, but `mercury editor validate` reports them (with a line number) as errors, along with unknown keys.
 
 ## Coordinates and units

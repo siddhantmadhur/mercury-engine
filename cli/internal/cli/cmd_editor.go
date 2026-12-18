@@ -23,7 +23,7 @@ type editorLaunchOpts struct {
 
 func bindEditorLaunchFlags(cmd *cobra.Command, opts *editorLaunchOpts) {
 	f := cmd.Flags()
-	f.StringVar(&opts.mapPath, "map", "", "Map resource path to open on launch (e.g. res://maps/main.mmap)")
+	f.StringVar(&opts.mapPath, "map", "", "Map resource path to open on launch (e.g. res://Content/Maps/main.mmap)")
 	f.BoolVarP(&opts.detach, "detach", "d", false, "Launch the editor in the background and return immediately")
 	f.StringVar(&opts.editorBin, "editor-bin", "", "Path to the mercury_editor binary (or set MERCURY_EDITOR_BIN)")
 }
