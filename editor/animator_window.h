@@ -88,6 +88,7 @@ class AnimatorWindow {
   bool RenameParameter(int index, const std::string& new_name);
   void SetParameterType(int index, AnimatorParameter::Type type);
   void SetParameterDefault(int index, float value, bool coalesced = false);
+  void MoveParameter(int index, int delta);
   void RemoveParameter(int index);
 
   // --- Layers ---
@@ -95,6 +96,7 @@ class AnimatorWindow {
   bool RenameLayer(int index, const std::string& new_name);
   void SetLayerWeight(int index, float weight, bool coalesced = false);
   void SetLayerAdditive(int index, bool additive);
+  void MoveLayer(int index, int delta);
   void RemoveLayer(int index);
 
   // --- Graph positions & layout ---
@@ -167,6 +169,8 @@ class AnimatorWindow {
   static const char* ParamTypeLabel(AnimatorParameter::Type type);
   static const char* BlendModeLabel(AnimatorState::Blend blend);
   static const char* ConditionModeLabel(AnimatorCondition::Mode mode);
+  static bool IsModeValidForParam(AnimatorParameter::Type type,
+                                  AnimatorCondition::Mode mode);
 
  private:
   AnimatorLayer* MutableLayer(int layer_idx);

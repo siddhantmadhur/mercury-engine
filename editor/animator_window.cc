@@ -119,6 +119,20 @@ void AnimatorWindow::Undo() {
   controller_ = std::move(snap.controller);
   layer_ = snap.layer;
   selection_ = snap.selection;
+  EnsureLayerDefaults();
+  if (selection_.kind == Selection::Kind::kState) {
+    const auto* l = SelectedLayer();
+    if (!l || selection_.index < 0 ||
+        selection_.index >= static_cast<int>(l->states.size())) {
+      selection_ = {};
+    }
+  } else if (selection_.kind == Selection::Kind::kTransition) {
+    const auto* l = SelectedLayer();
+    if (!l || selection_.index < 0 ||
+        selection_.index >= static_cast<int>(l->transitions.size())) {
+      selection_ = {};
+    }
+  }
   last_committed_ = {controller_, layer_, selection_};
   dirty_ = true;
   RefreshModelInfo();
@@ -135,6 +149,20 @@ void AnimatorWindow::Redo() {
   controller_ = std::move(snap.controller);
   layer_ = snap.layer;
   selection_ = snap.selection;
+  EnsureLayerDefaults();
+  if (selection_.kind == Selection::Kind::kState) {
+    const auto* l = SelectedLayer();
+    if (!l || selection_.index < 0 ||
+        selection_.index >= static_cast<int>(l->states.size())) {
+      selection_ = {};
+    }
+  } else if (selection_.kind == Selection::Kind::kTransition) {
+    const auto* l = SelectedLayer();
+    if (!l || selection_.index < 0 ||
+        selection_.index >= static_cast<int>(l->transitions.size())) {
+      selection_ = {};
+    }
+  }
   last_committed_ = {controller_, layer_, selection_};
   dirty_ = true;
   RefreshModelInfo();
@@ -154,9 +182,7 @@ void AnimatorWindow::CommitEdit() {
   edit_open_ = false;
   if (!edit_dirty_) return;
   edit_dirty_ = false;
-  if (layer_ == last_committed_.layer &&
-      selection_ == last_committed_.selection &&
-      controller_.SaveToString() == last_committed_.controller.SaveToString()) {
+  if (controller_.SaveToString() == last_committed_.controller.SaveToString()) {
     return;
   }
   Checkpoint();
@@ -372,7 +398,13 @@ void AnimatorWindow::SetStatePos(int layer_idx, int state_idx, glm::vec2 pos,
                                  bool coalesced) {
   AnimatorLayer* layer = MutableLayer(layer_idx);
   if (!layer || state_idx < 0 ||
-      state_idx >= static_cast<int>(layer->states.size())) {
+      state_idx >= static_cast<int>(layer->states.size()) ||
+      !std::isfinite(pos.x) || !std::isfinite(pos.y)) {
+    return;
+  }
+  if (layer->states[state_idx].editor_pos &&
+      layer->states[state_idx].editor_pos->x == pos.x &&
+      layer->states[state_idx].editor_pos->y == pos.y) {
     return;
   }
   layer->states[state_idx].editor_pos = pos;
@@ -381,7 +413,9 @@ void AnimatorWindow::SetStatePos(int layer_idx, int state_idx, glm::vec2 pos,
 
 void AnimatorWindow::SetEntryPos(int layer_idx, glm::vec2 pos, bool coalesced) {
   AnimatorLayer* layer = MutableLayer(layer_idx);
-  if (!layer) return;
+  if (!layer || !std::isfinite(pos.x) || !std::isfinite(pos.y)) return;
+  const glm::vec2 cur = layer->entry_pos.value_or(kDefaultEntryPos);
+  if (layer->entry_pos && cur.x == pos.x && cur.y == pos.y) return;
   layer->entry_pos = pos;
   MarkChanged(coalesced);
 }
@@ -389,7 +423,9 @@ void AnimatorWindow::SetEntryPos(int layer_idx, glm::vec2 pos, bool coalesced) {
 void AnimatorWindow::SetAnyStatePos(int layer_idx, glm::vec2 pos,
                                     bool coalesced) {
   AnimatorLayer* layer = MutableLayer(layer_idx);
-  if (!layer) return;
+  if (!layer || !std::isfinite(pos.x) || !std::isfinite(pos.y)) return;
+  const glm::vec2 cur = layer->any_state_pos.value_or(kDefaultAnyStatePos);
+  if (layer->any_state_pos && cur.x == pos.x && cur.y == pos.y) return;
   layer->any_state_pos = pos;
   MarkChanged(coalesced);
 }
@@ -567,8 +603,35 @@ void AnimatorWindow::SetParameterDefault(int index, float value,
       !std::isfinite(value)) {
     return;
   }
-  params[index].default_value = value;
+  float normalized = value;
+  switch (params[index].type) {
+    case AnimatorParameter::Type::kTrigger:
+      normalized = 0.0f;
+      break;
+    case AnimatorParameter::Type::kBool:
+      normalized = value != 0.0f ? 1.0f : 0.0f;
+      break;
+    case AnimatorParameter::Type::kInt:
+      normalized = std::round(value);
+      break;
+    case AnimatorParameter::Type::kFloat:
+      break;
+  }
+  if (params[index].default_value == normalized) return;
+  params[index].default_value = normalized;
   MarkChanged(coalesced);
+}
+
+void AnimatorWindow::MoveParameter(int index, int delta) {
+  auto& params = controller_.MutableParameters();
+  if (index < 0 || index >= static_cast<int>(params.size())) return;
+  const int target = index + delta;
+  if (target < 0 || target >= static_cast<int>(params.size()) ||
+      target == index) {
+    return;
+  }
+  std::swap(params[index], params[target]);
+  MarkChanged(false);
 }
 
 void AnimatorWindow::RemoveParameter(int index) {
@@ -637,6 +700,23 @@ void AnimatorWindow::SetLayerAdditive(int index, bool additive) {
   AnimatorLayer* layer = MutableLayer(index);
   if (!layer || layer->additive == additive) return;
   layer->additive = additive;
+  MarkChanged(false);
+}
+
+void AnimatorWindow::MoveLayer(int index, int delta) {
+  auto& layers = controller_.MutableLayers();
+  if (index < 0 || index >= static_cast<int>(layers.size())) return;
+  const int target = index + delta;
+  if (target < 0 || target >= static_cast<int>(layers.size()) ||
+      target == index) {
+    return;
+  }
+  std::swap(layers[index], layers[target]);
+  if (layer_ == index) {
+    layer_ = target;
+  } else if (layer_ == target) {
+    layer_ = index;
+  }
   MarkChanged(false);
 }
 
@@ -1218,6 +1298,25 @@ const char* AnimatorWindow::ConditionModeLabel(AnimatorCondition::Mode mode) {
       return "Not Equal (!=)";
   }
   return "If (true)";
+}
+
+bool AnimatorWindow::IsModeValidForParam(AnimatorParameter::Type type,
+                                         AnimatorCondition::Mode mode) {
+  switch (type) {
+    case AnimatorParameter::Type::kBool:
+    case AnimatorParameter::Type::kTrigger:
+      return mode == AnimatorCondition::Mode::kIf ||
+             mode == AnimatorCondition::Mode::kIfNot;
+    case AnimatorParameter::Type::kFloat:
+      return mode == AnimatorCondition::Mode::kGreater ||
+             mode == AnimatorCondition::Mode::kLess;
+    case AnimatorParameter::Type::kInt:
+      return mode == AnimatorCondition::Mode::kGreater ||
+             mode == AnimatorCondition::Mode::kLess ||
+             mode == AnimatorCondition::Mode::kEquals ||
+             mode == AnimatorCondition::Mode::kNotEqual;
+  }
+  return true;
 }
 
 }  // namespace Mercury

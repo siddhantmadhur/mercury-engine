@@ -3627,8 +3627,10 @@ void me_anim_set_transition_exit_time(MercuryEditorContext* ctx, int trans_idx,
   if (!ctx || !ctx->scene) return;
   auto& aw = ctx->scene->AnimatorRef();
   const int li = aw.SelectedLayerIndex();
+  aw.BeginEdit();
   aw.SetTransitionHasExitTime(li, trans_idx, has_exit_time != 0);
-  aw.SetTransitionExitTime(li, trans_idx, exit_time, false);
+  aw.SetTransitionExitTime(li, trans_idx, exit_time, true);
+  aw.CommitEdit();
 }
 
 int me_anim_add_condition(MercuryEditorContext* ctx, int trans_idx) {
@@ -3650,6 +3652,14 @@ void me_anim_set_condition(MercuryEditorContext* ctx, int trans_idx,
   if (!ctx || !ctx->scene || !param) return;
   auto& aw = ctx->scene->AnimatorRef();
   const int li = aw.SelectedLayerIndex();
+  const auto* layer = aw.SelectedLayer();
+  if (!layer || trans_idx < 0 ||
+      trans_idx >= static_cast<int>(layer->transitions.size())) {
+    return;
+  }
+  const auto& conds = layer->transitions[trans_idx].conditions;
+  if (cond_idx < 0 || cond_idx >= static_cast<int>(conds.size())) return;
+
   using M = Mercury::AnimatorCondition::Mode;
   const M m = mode_id == 1   ? M::kIfNot
               : mode_id == 2 ? M::kGreater
@@ -3657,9 +3667,110 @@ void me_anim_set_condition(MercuryEditorContext* ctx, int trans_idx,
               : mode_id == 4 ? M::kEquals
               : mode_id == 5 ? M::kNotEqual
                              : M::kIf;
-  aw.SetConditionParameter(li, trans_idx, cond_idx, param);
-  aw.SetConditionMode(li, trans_idx, cond_idx, m);
-  aw.SetConditionThreshold(li, trans_idx, cond_idx, threshold, false);
+
+  const bool param_changed = (conds[cond_idx].parameter != param);
+  aw.BeginEdit();
+  if (param_changed) {
+    aw.SetConditionParameter(li, trans_idx, cond_idx, param);
+    // Keep caller's requested mode only if it is valid for the new parameter.
+    for (const auto& p : aw.Controller().Parameters()) {
+      if (p.name == param) {
+        if (Mercury::AnimatorWindow::IsModeValidForParam(p.type, m)) {
+          aw.SetConditionMode(li, trans_idx, cond_idx, m);
+        }
+        break;
+      }
+    }
+  } else {
+    aw.SetConditionMode(li, trans_idx, cond_idx, m);
+  }
+  aw.SetConditionThreshold(li, trans_idx, cond_idx, threshold, true);
+  aw.CommitEdit();
+}
+
+// Animator UX helpers
+void me_anim_begin_edit(MercuryEditorContext* ctx) {
+  if (ctx && ctx->scene) ctx->scene->AnimatorRef().BeginEdit();
+}
+
+void me_anim_commit_edit(MercuryEditorContext* ctx) {
+  if (ctx && ctx->scene) ctx->scene->AnimatorRef().CommitEdit();
+}
+
+void me_anim_set_entry_pos(MercuryEditorContext* ctx, float x, float y,
+                           int coalesced) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.SetEntryPos(aw.SelectedLayerIndex(), {x, y}, coalesced != 0);
+}
+
+void me_anim_set_any_state_pos(MercuryEditorContext* ctx, float x, float y,
+                               int coalesced) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.SetAnyStatePos(aw.SelectedLayerIndex(), {x, y}, coalesced != 0);
+}
+
+void me_anim_move_param(MercuryEditorContext* ctx, int param_idx, int delta) {
+  if (ctx && ctx->scene) {
+    ctx->scene->AnimatorRef().MoveParameter(param_idx, delta);
+  }
+}
+
+void me_anim_set_param_type(MercuryEditorContext* ctx, int param_idx,
+                            int type_id) {
+  if (!ctx || !ctx->scene) return;
+  using T = Mercury::AnimatorParameter::Type;
+  const T t = type_id == 1   ? T::kInt
+              : type_id == 2 ? T::kBool
+              : type_id == 3 ? T::kTrigger
+                             : T::kFloat;
+  ctx->scene->AnimatorRef().SetParameterType(param_idx, t);
+}
+
+void me_anim_move_layer(MercuryEditorContext* ctx, int layer_idx, int delta) {
+  if (ctx && ctx->scene) {
+    ctx->scene->AnimatorRef().MoveLayer(layer_idx, delta);
+  }
+}
+
+void me_anim_remove_state(MercuryEditorContext* ctx, int state_idx) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.RemoveState(aw.SelectedLayerIndex(), state_idx);
+}
+
+int me_anim_duplicate_state(MercuryEditorContext* ctx, int state_idx) {
+  if (!ctx || !ctx->scene) return -1;
+  auto& aw = ctx->scene->AnimatorRef();
+  return aw.DuplicateState(aw.SelectedLayerIndex(), state_idx);
+}
+
+void me_anim_remove_transition(MercuryEditorContext* ctx, int trans_idx) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.RemoveTransition(aw.SelectedLayerIndex(), trans_idx);
+}
+
+void me_anim_move_transition(MercuryEditorContext* ctx, int trans_idx,
+                             int delta) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.MoveTransition(aw.SelectedLayerIndex(), trans_idx, delta);
+}
+
+void me_anim_set_transition_fixed_duration(MercuryEditorContext* ctx,
+                                           int trans_idx, int fixed) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.SetTransitionFixedDuration(aw.SelectedLayerIndex(), trans_idx, fixed != 0);
+}
+
+void me_anim_set_transition_offset(MercuryEditorContext* ctx, int trans_idx,
+                                     float offset) {
+  if (!ctx || !ctx->scene) return;
+  auto& aw = ctx->scene->AnimatorRef();
+  aw.SetTransitionOffset(aw.SelectedLayerIndex(), trans_idx, offset, false);
 }
 
 // --- Version Control (Git / Lore) -------------------------------------------

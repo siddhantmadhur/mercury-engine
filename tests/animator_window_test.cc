@@ -148,3 +148,131 @@ TEST(AnimatorWindowTest, RemovingStateRemapsTransitionIndicesAndUndoRestores) {
   win.Redo();
   EXPECT_EQ(win.Controller().Layers()[0].states.size(), 2u);
 }
+
+TEST(AnimatorWindowTest, DragCoalescingAndEntryAnyStatePositionsUndoCleanly) {
+  const fs::path parent = FreshDir("animator_window_drag");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "AnimDrag", true, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+  auto project = Project::Load(mproj, &error);
+  ASSERT_NE(project, nullptr) << error;
+
+  const fs::path manim = project->GetRoot() / "animations" / "drag.manim";
+  ASSERT_TRUE(Templates::CreateAnimatorController(manim));
+
+  Console console;
+  AnimatorWindow win(console);
+  win.SetProject(project);
+  ASSERT_TRUE(win.Open("res://animations/drag.manim"));
+
+  const glm::vec2 orig_entry = win.EntryPos(0);
+  const glm::vec2 orig_any = win.AnyStatePos(0);
+
+  // NaN positions are rejected without dirtying the controller.
+  win.SetEntryPos(0, glm::vec2(NAN, 10.0f));
+  win.SetAnyStatePos(0, glm::vec2(10.0f, INFINITY));
+  EXPECT_FALSE(win.IsDirty());
+
+  // Multi-frame coalesced drag produces exactly ONE undo step.
+  win.BeginEdit();
+  win.SetEntryPos(0, orig_entry + glm::vec2(10.0f, 5.0f), true);
+  win.SetEntryPos(0, orig_entry + glm::vec2(40.0f, 20.0f), true);
+  win.SetEntryPos(0, orig_entry + glm::vec2(100.0f, 60.0f), true);
+  win.CommitEdit();
+  EXPECT_FLOAT_EQ(win.EntryPos(0).x, orig_entry.x + 100.0f);
+  EXPECT_FLOAT_EQ(win.EntryPos(0).y, orig_entry.y + 60.0f);
+
+  win.Undo();
+  EXPECT_FLOAT_EQ(win.EntryPos(0).x, orig_entry.x);
+  EXPECT_FLOAT_EQ(win.EntryPos(0).y, orig_entry.y);
+  EXPECT_FALSE(win.CanUndo());
+
+  // Zero-delta edit does not mark dirty or push undo.
+  win.SetAnyStatePos(0, glm::vec2(80.0f, 260.0f), false);
+  EXPECT_FLOAT_EQ(win.AnyStatePos(0).x, 80.0f);
+  win.BeginEdit();
+  win.SetAnyStatePos(0, glm::vec2(80.0f, 260.0f), true);
+  win.CommitEdit();
+  win.Undo();
+  EXPECT_FLOAT_EQ(win.AnyStatePos(0).x, orig_any.x);
+
+  // DeleteSelected protects Entry and Any State.
+  win.Select({AnimatorWindow::Selection::Kind::kEntry, 0});
+  win.DeleteSelected();
+  win.Select({AnimatorWindow::Selection::Kind::kAnyState, 0});
+  win.DeleteSelected();
+  EXPECT_EQ(win.Controller().Layers()[0].states.size(), 1u);
+}
+
+TEST(AnimatorWindowTest, ReorderParamsLayersTransitionsAndNormalizeDefaults) {
+  const fs::path parent = FreshDir("animator_window_reorder");
+  std::string error;
+  const fs::path mproj =
+      Templates::CreateProject(parent, "AnimReorder", true, &error);
+  ASSERT_FALSE(mproj.empty()) << error;
+  auto project = Project::Load(mproj, &error);
+  ASSERT_NE(project, nullptr) << error;
+
+  const fs::path manim = project->GetRoot() / "animations" / "reorder.manim";
+  ASSERT_TRUE(Templates::CreateAnimatorController(manim));
+
+  Console console;
+  AnimatorWindow win(console);
+  win.SetProject(project);
+  ASSERT_TRUE(win.Open("res://animations/reorder.manim"));
+
+  const int p_f = win.AddParameter(AnimatorParameter::Type::kFloat, "Speed");
+  const int p_i = win.AddParameter(AnimatorParameter::Type::kInt, "Combo");
+  const int p_b = win.AddParameter(AnimatorParameter::Type::kBool, "Grounded");
+  const int p_t = win.AddParameter(AnimatorParameter::Type::kTrigger, "Attack");
+
+  // Type-specific default normalization.
+  win.SetParameterDefault(p_i, 2.7f);
+  EXPECT_FLOAT_EQ(win.Controller().Parameters()[p_i].default_value, 3.0f);
+  win.SetParameterDefault(p_b, 5.0f);
+  EXPECT_FLOAT_EQ(win.Controller().Parameters()[p_b].default_value, 1.0f);
+  win.SetParameterDefault(p_t, 1.0f);
+  EXPECT_FLOAT_EQ(win.Controller().Parameters()[p_t].default_value, 0.0f);
+  win.SetParameterDefault(p_f, 1.25f);
+  EXPECT_FLOAT_EQ(win.Controller().Parameters()[p_f].default_value, 1.25f);
+
+  // Condition mode validation helper.
+  EXPECT_TRUE(AnimatorWindow::IsModeValidForParam(
+      AnimatorParameter::Type::kBool, AnimatorCondition::Mode::kIf));
+  EXPECT_FALSE(AnimatorWindow::IsModeValidForParam(
+      AnimatorParameter::Type::kBool, AnimatorCondition::Mode::kGreater));
+  EXPECT_TRUE(AnimatorWindow::IsModeValidForParam(
+      AnimatorParameter::Type::kFloat, AnimatorCondition::Mode::kLess));
+  EXPECT_FALSE(AnimatorWindow::IsModeValidForParam(
+      AnimatorParameter::Type::kFloat, AnimatorCondition::Mode::kIf));
+  EXPECT_TRUE(AnimatorWindow::IsModeValidForParam(
+      AnimatorParameter::Type::kInt, AnimatorCondition::Mode::kEquals));
+
+  // Reorder parameters.
+  win.MoveParameter(p_f, 1);
+  EXPECT_EQ(win.Controller().Parameters()[0].name, "Combo");
+  EXPECT_EQ(win.Controller().Parameters()[1].name, "Speed");
+
+  // Reorder layers keeps SelectedLayerIndex following the moved layer.
+  const int l1 = win.AddLayer("UpperBody");
+  ASSERT_EQ(win.SelectedLayerIndex(), l1);
+  win.MoveLayer(l1, -1);
+  EXPECT_EQ(win.SelectedLayerIndex(), 0);
+  EXPECT_EQ(win.Controller().Layers()[0].name, "UpperBody");
+
+  // Bidirectional + self transitions + transition reordering.
+  const int a = win.AddState(0, "Idle", glm::vec2(200.0f, 100.0f));
+  const int b = win.AddState(0, "Run", glm::vec2(440.0f, 100.0f));
+  const int t0 = win.AddTransition(0, a, b);
+  const int t1 = win.AddTransition(0, b, a);
+  const int t2 = win.AddTransition(0, a, a);
+  ASSERT_EQ(t0, 0);
+  ASSERT_EQ(t1, 1);
+  ASSERT_EQ(t2, 2);
+  win.Select({AnimatorWindow::Selection::Kind::kTransition, t2});
+  win.MoveTransition(0, t2, -1);
+  EXPECT_EQ(win.CurrentSelection().index, 1);
+  EXPECT_EQ(win.Controller().Layers()[0].transitions[1].from, a);
+  EXPECT_EQ(win.Controller().Layers()[0].transitions[1].to, a);
+}

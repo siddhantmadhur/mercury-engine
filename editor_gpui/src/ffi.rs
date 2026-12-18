@@ -526,6 +526,38 @@ unsafe extern "C" {
         mode_id: c_int,
         threshold: c_float,
     );
+    // Animator UX helpers
+    fn me_anim_begin_edit(ctx: *mut MercuryEditorContext);
+    fn me_anim_commit_edit(ctx: *mut MercuryEditorContext);
+    fn me_anim_set_entry_pos(
+        ctx: *mut MercuryEditorContext,
+        x: c_float,
+        y: c_float,
+        coalesced: c_int,
+    );
+    fn me_anim_set_any_state_pos(
+        ctx: *mut MercuryEditorContext,
+        x: c_float,
+        y: c_float,
+        coalesced: c_int,
+    );
+    fn me_anim_move_param(ctx: *mut MercuryEditorContext, param_idx: c_int, delta: c_int);
+    fn me_anim_set_param_type(ctx: *mut MercuryEditorContext, param_idx: c_int, type_id: c_int);
+    fn me_anim_move_layer(ctx: *mut MercuryEditorContext, layer_idx: c_int, delta: c_int);
+    fn me_anim_remove_state(ctx: *mut MercuryEditorContext, state_idx: c_int);
+    fn me_anim_duplicate_state(ctx: *mut MercuryEditorContext, state_idx: c_int) -> c_int;
+    fn me_anim_remove_transition(ctx: *mut MercuryEditorContext, trans_idx: c_int);
+    fn me_anim_move_transition(ctx: *mut MercuryEditorContext, trans_idx: c_int, delta: c_int);
+    fn me_anim_set_transition_fixed_duration(
+        ctx: *mut MercuryEditorContext,
+        trans_idx: c_int,
+        fixed: c_int,
+    );
+    fn me_anim_set_transition_offset(
+        ctx: *mut MercuryEditorContext,
+        trans_idx: c_int,
+        offset: c_float,
+    );
 
     // VCS
     fn me_vcs_get_state_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
@@ -3352,6 +3384,59 @@ impl MercuryEngine {
                 me_anim_set_condition(self.raw, trans_idx, cond_idx, c.as_ptr(), mode_id, threshold);
             }
         }
+    }
+
+    // Animator UX helpers
+    pub fn anim_begin_edit(&mut self) {
+        unsafe { me_anim_begin_edit(self.raw) };
+    }
+
+    pub fn anim_commit_edit(&mut self) {
+        unsafe { me_anim_commit_edit(self.raw) };
+    }
+
+    pub fn anim_set_entry_pos(&mut self, x: f32, y: f32, coalesced: bool) {
+        unsafe { me_anim_set_entry_pos(self.raw, x, y, i32::from(coalesced)) };
+    }
+
+    pub fn anim_set_any_state_pos(&mut self, x: f32, y: f32, coalesced: bool) {
+        unsafe { me_anim_set_any_state_pos(self.raw, x, y, i32::from(coalesced)) };
+    }
+
+    pub fn anim_move_param(&mut self, param_idx: i32, delta: i32) {
+        unsafe { me_anim_move_param(self.raw, param_idx, delta) };
+    }
+
+    pub fn anim_set_param_type(&mut self, param_idx: i32, type_id: i32) {
+        unsafe { me_anim_set_param_type(self.raw, param_idx, type_id) };
+    }
+
+    pub fn anim_move_layer(&mut self, layer_idx: i32, delta: i32) {
+        unsafe { me_anim_move_layer(self.raw, layer_idx, delta) };
+    }
+
+    pub fn anim_remove_state(&mut self, state_idx: i32) {
+        unsafe { me_anim_remove_state(self.raw, state_idx) };
+    }
+
+    pub fn anim_duplicate_state(&mut self, state_idx: i32) -> i32 {
+        unsafe { me_anim_duplicate_state(self.raw, state_idx) }
+    }
+
+    pub fn anim_remove_transition(&mut self, trans_idx: i32) {
+        unsafe { me_anim_remove_transition(self.raw, trans_idx) };
+    }
+
+    pub fn anim_move_transition(&mut self, trans_idx: i32, delta: i32) {
+        unsafe { me_anim_move_transition(self.raw, trans_idx, delta) };
+    }
+
+    pub fn anim_set_transition_fixed_duration(&mut self, trans_idx: i32, fixed: bool) {
+        unsafe { me_anim_set_transition_fixed_duration(self.raw, trans_idx, i32::from(fixed)) };
+    }
+
+    pub fn anim_set_transition_offset(&mut self, trans_idx: i32, offset: f32) {
+        unsafe { me_anim_set_transition_offset(self.raw, trans_idx, offset) };
     }
 
     // --- VCS ---
