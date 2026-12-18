@@ -103,6 +103,8 @@ Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI 
 | `mercury editor play control` | Persistent JSON-lines live control loop over stdin/stdout (single warm gRPC connection) |
 | `mercury editor play input "<cmd>"` | Send live input (`press`, `release`, `tap`, `hold`, `mouse`, `move`, `click`, `look`, `scroll`, `type`, `pad`, `release_all`, `wait map`) |
 | `mercury editor play dump` | Dump live world transforms, rigidbodies, reflected script fields, and UI text |
+| `mercury editor play reload status\|asset\|script` | Live hot-reload watcher status, asset reload (`[res://path]\|--all`), or C++ module reload (`--dylib`, `--build-arg`) |
+| `mercury editor play tune get\|set\|material\|overrides` | Live-edit running entity fields, `.masset` materials (`--persist`), and `list\|revert\|revert-all\|commit` overrides |
 | `mercury editor play capture [--width W --height H] -o frame.png` | Capture next Play frame as PNG (optional GPU resize) |
 | `mercury editor play record ...` | Record a 30 fps H.264 MP4 gameplay clip via `ffmpeg` |
 | `mercury editor play stop` | Stop the running Play session |

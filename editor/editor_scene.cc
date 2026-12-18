@@ -1256,7 +1256,7 @@ bool EditorScene::CreateScript(Templates::ScriptKind kind,
     console_.Info("Created " + file.string() + ". Play to run the system.");
   } else if (kind == Templates::ScriptKind::kCppEditorSystem) {
     console_.Info("Created " + file.string() +
-                  ". Project > Reload Systems builds and loads it.");
+                  ". Project > Build Project builds it.");
   } else {
     console_.Info("Created " + file.string() +
                   ". Build to add it to the Add Component menu.");

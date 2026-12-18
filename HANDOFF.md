@@ -15,7 +15,7 @@ Mercury is an open-source (MPL-2.0) C++20 game engine, desktop editor, and CLI:
 - **Scene / Math:** EnTT + GLM
 - **UI:** Yoga flexbox + tinyxml2 (`.uxml` / `.uss`)
 - **Audio:** miniaudio
-- **Scripting:** Native C++20 (`Mercury::Behaviour`, `Mercury::System`, `EditorExtension`) compiled into the game executable via CMake + Ninja (no hot reload; Play restarts the game)
+- **Scripting:** Native C++20 (`Mercury::Behaviour`, `Mercury::System`, `EditorExtension`) compiled via CMake + Ninja, with safe lifetime-checked refs (`BehaviourRef<T>`, `ComponentRef<T>`, `AssetHandle<T>`) and live hot-reload (`MERCURY_HOT_RELOAD=1`) for assets, property tuning, and reloadable C++ script modules
 
 A Mercury project is a directory containing a `.mproj` file (layout v2):
 
@@ -52,7 +52,7 @@ mercury skill install
 
 ### Option A: Connect via MCP (Recommended for IDE & Desktop Agents)
 
-`mercury mcp` is a thin stdio MCP server generated directly from Mercury's 54-tool catalogue. It exposes all editor tools (with `readOnlyHint` / `destructiveHint` annotations), inline PNG captures, `mercury://` resources, and live project guides as MCP prompts, and connects lazily to the running editor on every call (so restarting the editor never breaks your session).
+`mercury mcp` is a thin stdio MCP server generated directly from Mercury's 61-tool catalogue. It exposes all editor tools (with `readOnlyHint` / `destructiveHint` annotations), inline PNG captures, `mercury://` resources, and live project guides as MCP prompts, and connects lazily to the running editor on every call (so restarting the editor never breaks your session).
 
 Register Mercury automatically in your client:
 
@@ -68,7 +68,7 @@ Useful flags:
 
 - `--dry-run` — preview the merged config without writing to disk.
 - `--force` — overwrite an existing `mercury` entry (refused by default).
-- `--tools=full` (default) — expose all 54 tools directly.
+- `--tools=full` (default) — expose all 61 tools directly.
 - `--tools=search` — expose 3 compact meta-tools (`list_tool_groups`, `describe_tool`, `call_tool`) to minimize context token usage.
 - `--tool-groups=scene,assets,play` / `--exclude-tool-groups=package` — filter exposed groups (`scene`, `assets`, `scripts`, `play`, `test`, `debug`, `docs`, `package`).
 - `--max-call-secs=50` — wait up to N seconds on long-running tools while sending MCP progress notifications before handing back a background `job_id` to poll with `wait_job`.
@@ -167,7 +167,8 @@ mercury test ./MyGame [--filter ...] [--junit out.xml] [--json] # Run saved .mte
 - **Transforms:** Map and tool `Transform` values (`position`, `rotation`, `scale`) are **local** to the parent node. Rotation is Euler degrees `(pitch, yaw, roll)` applied `X -> Y -> Z` (`R = Rz * Ry * Rx`).
 - **Paths:** All asset/map paths use `res://` relative to the `.mproj` folder. Node selectors accept `{"uid": 42}` or `{"path": "Root/Child"}`.
 - **File formats:** `.mproj`, `.mmap`, `.masset`, `.mprefab`, `.mtest` use TOML format 2 (`format = 2`). Fields left at default values are omitted on save.
-- **No C++ hot reload:** After editing `Source/*.{h,cc}`, run `build_scripts` (`mercury editor build`) and restart Play.
+- **Live hot-reload & tuning:** Editor Play sets `MERCURY_HOT_RELOAD=1` for live asset reloads (materials, textures, models, shaders, audio, `.uxml`/`.uss`, `.minput`, `.mprefab`, `.manim`), live property/material editing, and reloadable C++ modules (`.dylib`/`.so`/`.dll`). Drive via `mercury editor play reload status|asset|script` and `mercury editor play tune get|set|material|overrides`, or MCP/RPC tools `hot_reload_status`, `hot_reload_asset`, `hot_reload_script` (requires project trust), `live_get_property`, `live_set_property`, `live_set_material`, and `live_overrides`. For static executable edits in `Source/*.{h,cc}`, run `build_scripts` (`mercury editor build`) and restart Play.
+- **Safe cross-frame refs:** Include `<scripting/safe_refs.h>` and prefer `BehaviourRef<T>`, `ComponentRef<T>`, and `AssetHandle<T>` (via `GetBehaviourRef`, `GetComponentRef`, `GetTransformRef`, `GetSelfRef`, `FindObjectRefsOfType`) over raw pointers stored across frames.
 - **Lifecycle:** Never call engine APIs in a `Behaviour` constructor; use `Awake()` or `OnStart()`. Fixed physics logic goes in `OnTick(double dt)`; input/visual polling in `OnFrame(double dt)`.
 
 ---

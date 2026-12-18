@@ -72,6 +72,31 @@ Reflected field types include `bool`, `int`, `float`, `std::string`, `glm::vec2`
 `std::vector<T>` (`int`, `float`, `std::string`, `NodeRef`, or `AssetRef`). Register a reflected struct as a custom `.masset` type with
 `MERCURY_DATA_ASSET(MyStruct)`.
 
+### Safe Cross-Frame Handles {#cpp_safe_refs}
+
+Raw pointers from `GetComponent<T>()`, `GetBehaviour<B>()`, `GetTransform()`, and `FindObjectsOfType<B>()` can dangle when entities or scenes are destroyed or EnTT pools reallocate. When caching references across frames, prefer the handles in `<scripting/safe_refs.h>`:
+
+- `BehaviourRef<T>` — via `GetBehaviourRef<B>()`, `GetSelfRef()`, or `scene.FindObjectRefsOfType<B>()`. Expires as soon as the behaviour begins destruction.
+- `ComponentRef<T>` — via `GetComponentRef<T>()` or `GetTransformRef()`. Re-resolves safely by generational entity ID across EnTT pool reallocations, removal, and scene teardown.
+- `AssetHandle<T>` — weak handle to a cached asset with its `res://` path (`Lock()` returns `std::shared_ptr<const T>`).
+
+### Live Hot-Reload & Property Tuning {#cpp_hot_reload}
+
+Play sessions launched by the editor set `MERCURY_HOT_RELOAD=1` (also supported when running a game binary directly with `MERCURY_HOT_RELOAD=1`). `HotReloadManager` watches project files on a background thread and swaps reloaded state at safe `MapScene::OnFrame` boundaries:
+
+- **Assets:** materials (`.masset`), textures, models, shaders (`.shbin`), audio (`.wav`, `.ogg`, `.mp3`, `.flac`, `.maudio`), UI (`.uxml`, `.uss`), input actions (`.minput`), prefabs (`.mprefab`), and animators (`.manim`).
+- **Reloadable C++ script modules (`.dylib`/`.so`/`.dll`):** export behaviours using:
+
+```cpp
+#include <hot_reload/script_module_abi.h>
+
+MERCURY_HOT_RELOAD_MODULE_BEGIN()
+  MERCURY_HOT_RELOAD_REGISTER(PlayerController)
+MERCURY_HOT_RELOAD_MODULE_END()
+```
+
+- **CLI / MCP control:** `mercury editor play reload status|asset|script` and `mercury editor play tune get|set|material|overrides` wrap the 7 RPC/MCP tools `hot_reload_status`, `hot_reload_asset`, `hot_reload_script` (requires a trusted project), `live_get_property`, `live_set_property`, `live_set_material`, and `live_overrides`.
+
 ### Objects, Components, Physics, and Input {#cpp_gameplay}
 
 ```cpp

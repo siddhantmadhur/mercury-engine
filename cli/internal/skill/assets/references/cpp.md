@@ -10,7 +10,7 @@ A C++ game project declares its CMake target in `<name>.mproj`:
 target = "my_game"
 ```
 
-The editor builds into `.mercury/build/debug/bin/<target>` (or `release`) and runs the binary with `--dump-schema` to refresh `.mercury/scripts.mschema`. There is **no hot reload** for game code; Play restarts the game process.
+The editor builds into `.mercury/build/debug/bin/<target>` (or `release`) and runs the binary with `--dump-schema` to refresh `.mercury/scripts.mschema`. Play enables live hot-reload (`MERCURY_HOT_RELOAD=1`) for assets (materials, textures, models, shaders, audio, `.uxml`/`.uss`, `.minput`, `.mprefab`, `.manim`), live property/material tuning, and reloadable C++ script modules (`.dylib`/`.so`/`.dll` exporting `MERCURY_HOT_RELOAD_MODULE_BEGIN()` / `MERCURY_HOT_RELOAD_REGISTER(Type)` / `MERCURY_HOT_RELOAD_MODULE_END()`). Trigger reloads and tuning via `mercury editor play reload ...` and `mercury editor play tune ...` (or rebuild and restart Play for static executable changes).
 
 ## `Mercury::Behaviour` (Per-Object Gameplay)
 
@@ -69,8 +69,11 @@ Query exact signatures anytime with `mercury editor api search <Symbol>` or `mer
 
 | Call | Purpose |
 |---|---|
-| `GetTransform()` | This object's `Transform` |
-| `GetComponent<T>()` | Component on this object |
+| `GetTransform()` / `GetTransformRef()` | This object's `Transform` (or lifetime-checked `ComponentRef<Transform>`) |
+| `GetComponent<T>()` / `GetComponentRef<T>()` | Component on this object (prefer `*Ref` when storing across frames) |
+| `GetBehaviour<B>()` / `GetBehaviourRef<B>()` | Behaviour on this object (or `GetSelfRef()` on `Behaviour`) |
+| `FindObjectRefsOfType<B>()` | All live behaviours of type `B` as `std::vector<BehaviourRef<B>>` |
+| `AssetHandle<T>` | Weak handle to a cached asset with its `res://` path (`Lock()`) |
 | `GetScene().Find("A/B")` | Find node by path from root |
 | `GetScene().FindWithTag("Player")` | Find node by tag |
 | `GetScene().InstantiatePrefab(res_path, pos, rot, parent)` | Clone a `.mprefab` (or `Instantiate(prefab, ...)` on `Behaviour`) |

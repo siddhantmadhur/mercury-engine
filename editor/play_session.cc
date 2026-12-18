@@ -139,7 +139,7 @@ void PlaySession::Begin(const Project& project, bool run) {
     if (!settings_.IsProjectTrusted(project_root_)) {
       Finish(
           "This project is not trusted, so its C++ build was not run. Use "
-          "Project > Trust Editor Systems and accept the prompt first.",
+          "Project > Trust Project… and accept the prompt first.",
           true);
       return;
     }
