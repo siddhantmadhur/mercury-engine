@@ -76,4 +76,17 @@ TEST(RpcToolsHotReloadTest, RejectsInvalidArguments) {
   EXPECT_FALSE(bad_ov.ok);
 }
 
+TEST(RpcToolsHotReloadTest, ScriptReloadRequiresProjectTrust) {
+  RpcToolFixture fixture;
+  // Project is untrusted by default in the throwaway test config dir.
+  ToolResult r = fixture.CallTool(
+      "hot_reload_script",
+      {{"dylib", "/tmp/evil.dylib"}, {"build_command", {"/bin/true"}}},
+      /*allow_edits=*/true);
+  EXPECT_FALSE(r.ok);
+  const std::string err = r.result.value("error", std::string{});
+  EXPECT_NE(err.find("not trusted"), std::string::npos) << r.result.dump();
+  EXPECT_NE(err.find("Trust Project"), std::string::npos) << r.result.dump();
+}
+
 }  // namespace Mercury::rpc::testing

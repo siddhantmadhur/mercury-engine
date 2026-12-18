@@ -21,6 +21,7 @@
 #include <string>
 
 #include "editor_scene.h"
+#include "editor_settings.h"
 #include "os/filesystem.h"
 #include "play_session.h"
 #include "project/project.h"
@@ -191,6 +192,19 @@ void HotReloadAssetTool(EditorScene& scene, const json& args, ToolDone done) {
 }
 
 void HotReloadScriptTool(EditorScene& scene, const json& args, ToolDone done) {
+  auto project = scene.GetProject();
+  if (!project) {
+    done(Fail("no project is open"));
+    return;
+  }
+  // Building or dlopen()-ing native gameplay code runs project code in the
+  // process; enforce the same trust gate as play_start and build_scripts.
+  if (!scene.Settings().IsProjectTrusted(project->GetRoot())) {
+    done(Fail(
+        "this project is not trusted, so its C++ script module was not built "
+        "or loaded. Use Project > Trust Project… in the editor, then retry."));
+    return;
+  }
   json req = {{"action", "reload_script"}};
   if (args.contains("dylib") && !args.at("dylib").is_null()) {
     if (!args.at("dylib").is_string()) {
