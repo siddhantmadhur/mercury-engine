@@ -729,6 +729,10 @@ if (MERCURY_BUILD_TESTS)
         gtest_discover_tests(renderer_smoke_test DISCOVERY_MODE PRE_TEST)
     endif ()
 
+    add_executable(deferred_bench tests/deferred_bench.cc)
+    set_target_properties(deferred_bench PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    target_link_libraries(deferred_bench PRIVATE mercury)
+
     # An example running headlessly, the way the RPC tools drive games:
     # load the project, step 30 frames and exit 0 (--headless --frames).
     add_test(NAME mercury_player_headless_frames

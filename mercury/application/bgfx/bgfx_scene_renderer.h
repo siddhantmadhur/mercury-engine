@@ -30,9 +30,11 @@ namespace Mercury::gfx {
 bool IsMirrored(const glm::mat4& world);
 
 struct FrustumPlanes {
-  glm::vec4 planes[6]{};  // xyz normal (inward), w distance
+  glm::vec4 planes[6]{};      // xyz normal (inward), w distance
+  glm::vec4 abs_planes[6]{};  // |nx|, |ny|, |nz|, 0 for branchless AABB test
   static FrustumPlanes FromViewProj(const glm::mat4& vp);
   bool IntersectsAabb(const glm::vec3& bmin, const glm::vec3& bmax) const;
+  bool IntersectsSphere(const glm::vec3& center, float radius) const;
 };
 
 struct MaterialSnapshot {
@@ -63,15 +65,16 @@ struct DrawCommand {
   const GpuMesh* mesh = nullptr;
   uint32_t start_index = 0;
   uint32_t index_count = 0;
-  glm::mat4 world{1.0f};
-  glm::mat4 prev_world{1.0f};  // last frame's, for motion vectors
+  const glm::mat4* world = nullptr;
+  const glm::mat4* motion = nullptr;  // prev_world * inverse(world)
   glm::vec3 world_min{0.0f};
   glm::vec3 world_max{0.0f};
-  MaterialSnapshot mat;
+  const MaterialSnapshot* mat = nullptr;
   const std::vector<glm::mat4>* bones = nullptr;
   uint32_t rendering_layers = 1;
   uint16_t blend_order = 16384;
   bool cast_shadows = true;
+  bool is_mirrored = false;
   float view_depth = 0.0f;
   uint64_t sort_key = 0;
 };
@@ -80,10 +83,9 @@ struct InstancedBatch {
   const GpuMesh* mesh = nullptr;
   uint32_t start_index = 0;
   uint32_t index_count = 0;
-  MaterialSnapshot mat;
-  std::vector<glm::mat4> worlds;
-  // How far each instance moved since last frame (its rotation is not kept).
-  std::vector<glm::vec4> motions;
+  const MaterialSnapshot* mat = nullptr;
+  uint32_t instance_offset = 0;
+  uint32_t instance_count = 0;
   glm::vec3 bounds_min{0.0f};
   glm::vec3 bounds_max{0.0f};
   uint64_t sort_key = 0;
@@ -91,12 +93,35 @@ struct InstancedBatch {
 
 struct CulledRenderLists {
   std::vector<InstancedBatch> opaque_batches;
+  std::vector<glm::mat4> batch_worlds;
+  std::vector<glm::vec4> batch_motions;
+  // Depth-only instanced batches (solid opaque draws grouped by mesh +
+  // double_sided, ignoring material — cuts Z-Prepass draw calls massively when
+  // materials are unique).
+  std::vector<InstancedBatch> depth_batches;
+  std::vector<glm::mat4> depth_worlds;
+  std::vector<glm::vec4> depth_motions;
   std::vector<DrawCommand> opaque_single;  // skinned or unique draws
   std::vector<DrawCommand> transparent_draws;
   std::vector<DrawCommand> transmissive_draws;
   std::vector<DrawCommand> outline_draws;
   uint32_t total_candidates = 0;
   uint32_t culled_count = 0;
+
+  void Clear() {
+    opaque_batches.clear();
+    batch_worlds.clear();
+    batch_motions.clear();
+    depth_batches.clear();
+    depth_worlds.clear();
+    depth_motions.clear();
+    opaque_single.clear();
+    transparent_draws.clear();
+    transmissive_draws.clear();
+    outline_draws.clear();
+    total_candidates = 0;
+    culled_count = 0;
+  }
 };
 
 // Synchronizes GameScene entities, materials, lighting, IBL, 3D GI,
@@ -124,7 +149,13 @@ class BgfxSceneRenderer {
   void SetWaitForGI(bool wait) { wait_for_gi_ = wait; }
   bool IsBakingGI() const { return gi_job_.valid(); }
 
-  // Frustum + cluster AABB culling and auto-instancing.
+  // Frustum + cluster AABB culling and auto-instancing (zero-alloc reuse).
+  void BuildRenderListsInto(CulledRenderLists& out, const RenderCamera& cam,
+                            uint32_t culling_mask, bool for_shadows = false,
+                            bool allow_instancing = true,
+                            float cull_sphere_radius = 0.0f) const;
+  // Builds material-agnostic solid opaque batches for Z-Prepass.
+  void BuildDepthBatches(CulledRenderLists& lists) const;
   CulledRenderLists BuildRenderLists(const RenderCamera& cam,
                                      uint32_t culling_mask,
                                      bool for_shadows = false,
@@ -133,13 +164,17 @@ class BgfxSceneRenderer {
   // Renders 4 texel-snapped Cascaded Shadow Maps into the shadow atlas.
   void RenderShadows(bgfx::ViewId base_view, const RenderCamera& main_cam);
 
+  // Uniform upload granularity so compute/helper passes skip unused light,
+  // shadow, and reflection uniforms.
+  enum class UniformTier : uint8_t { kCameraOnly, kFull };
+  void BindClipParamsOnly(float far_clip = 1.0f) const;
+
   // Uploads per-frame lighting, shadow, GI, fog, and IBL uniforms to `view`.
-  void BindFrameAndLightingUniforms(const RenderCamera& cam,
-                                    const RenderSettings& settings,
-                                    const glm::mat4& prev_view_proj,
-                                    uint32_t width, uint32_t height,
-                                    bool use_clustered,
-                                    float cluster_z_far) const;
+  void BindFrameAndLightingUniforms(
+      const RenderCamera& cam, const RenderSettings& settings,
+      const glm::mat4& prev_view_proj, uint32_t width, uint32_t height,
+      bool use_clustered, float cluster_z_far,
+      UniformTier tier = UniformTier::kFull) const;
 
   // Submits a single draw command using the provided program & state.
   // How much of a material a pass reads. Depth-only passes need no more than an
@@ -149,15 +184,34 @@ class BgfxSceneRenderer {
                   const DrawCommand& draw, uint64_t state,
                   bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE,
                   MaterialUse use = MaterialUse::kShaded) const;
+  void SubmitDrawWithMaterial(
+      bgfx::ViewId view, bgfx::ProgramHandle prog, const DrawCommand& draw,
+      const MaterialSnapshot& mat, uint64_t state,
+      bgfx::TextureHandle refraction_tex = BGFX_INVALID_HANDLE,
+      MaterialUse use = MaterialUse::kShaded) const;
+  void SubmitRawDraw(bgfx::ViewId view, bgfx::ProgramHandle prog,
+                     const GpuMesh* mesh, uint32_t start_index,
+                     uint32_t index_count, const glm::mat4& world,
+                     const glm::mat4* motion, const MaterialSnapshot& mat,
+                     uint64_t state,
+                     MaterialUse use = MaterialUse::kShaded) const;
 
   // Submits an auto-instanced batch using an InstanceDataBuffer.
   void SubmitInstancedBatch(bgfx::ViewId view, bgfx::ProgramHandle prog,
+                            const CulledRenderLists& lists,
                             const InstancedBatch& batch, uint64_t state,
                             MaterialUse use = MaterialUse::kShaded) const;
+  void SubmitDepthBatch(bgfx::ViewId view, bgfx::ProgramHandle prog,
+                        const CulledRenderLists& lists,
+                        const InstancedBatch& batch, uint64_t state) const;
 
   // Binds as many of a batch's instances from `offset` on as fit, and returns
   // how many that is.
-  static uint32_t BindInstances(const InstancedBatch& batch, uint32_t offset);
+  static uint32_t BindInstances(const CulledRenderLists& lists,
+                                const InstancedBatch& batch, uint32_t offset);
+  static uint32_t BindDepthInstances(const CulledRenderLists& lists,
+                                     const InstancedBatch& batch,
+                                     uint32_t offset);
 
   // Sub-pixel jitter (NDC) and frame index of a temporally accumulated view;
   // zeros for one without TAA.
@@ -220,26 +274,45 @@ class BgfxSceneRenderer {
   const RenderSettings& CurrentSettings() const { return settings_; }
 
  private:
+  struct WorldAabb {
+    glm::vec3 min{0.0f};
+    glm::vec3 max{0.0f};
+  };
+
   struct DrawProxy {
     const GpuMesh* mesh = nullptr;
     int material_index = 0;
     int node = -1;
     glm::mat4 local{1.0f};
     glm::mat4 prev_local{1.0f};
+    glm::mat4 world{1.0f};
+    glm::mat4 prev_world{1.0f};
+    glm::mat4 motion{1.0f};  // prev_world * inverse(world)
+    glm::vec3 world_min{0.0f};
+    glm::vec3 world_max{0.0f};
+    glm::vec4 move_delta{0.0f};  // world[3] - prev_world[3]
     int skin = -1;
     bool visible = true;
+    bool is_mirrored = false;
+    bool world_dirty = true;
     std::vector<glm::mat4> skin_matrices;
     MaterialSnapshot mat;
     std::string render_texture;  // a camera's target drawn as the base color
   };
 
   struct EntityProxy {
+    entt::entity entity = entt::null;
     std::vector<DrawProxy> draws;
     std::vector<MaterialSnapshot> materials;
     glm::mat4 world{1.0f};
     glm::mat4 prev_world{1.0f};
+    glm::vec3 last_pos{0.0f};
+    glm::quat last_rot{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 last_scale{1.0f};
     glm::vec3 bounds_min{0.0f};
     glm::vec3 bounds_max{0.0f};
+    glm::vec3 world_min{0.0f};
+    glm::vec3 world_max{0.0f};
     uint32_t structure_revision = 0;
     uint32_t revision = 0;
     uint32_t rendering_layers = 1;
@@ -247,8 +320,19 @@ class BgfxSceneRenderer {
     uint16_t blend_order = 16384;
     bool visible = true;
     bool cast_shadows = true;
+    bool has_pose_or_node = false;
+    bool has_skinned = false;
+    bool has_render_texture = false;
     uint64_t seen_frame = 0;
     bool fresh = true;  // draws not placed yet, so nothing to compare with
+  };
+
+  struct SortEntry {
+    uint64_t sort_key = 0;
+    uint32_t proxy_idx = 0;
+    uint32_t draw_idx = 0;
+    int32_t cluster_idx = -1;  // -1 = whole mesh
+    float view_depth = 0.0f;
   };
 
   MaterialSnapshot BuildMaterialSnapshot(const RenderMaterial& rm) const;
@@ -285,9 +369,9 @@ class BgfxSceneRenderer {
     bool valid = false;
     bool fresh = false;  // good for this frame as it is
   };
+  void MarkDirtyShadowAabb(const glm::vec3& bmin, const glm::vec3& bmax);
   void KeepShadowCascades(std::array<ShadowFit, 4>& fits,
                           uint32_t culling_mask);
-  bool HasAnimatedCasters() const;
   void RenderProbeShadows(bgfx::ViewId base_view, const glm::vec3& center);
   void RenderShadowCascades(bgfx::ViewId base_view,
                             const std::array<ShadowFit, 4>& fits,
@@ -297,10 +381,12 @@ class BgfxSceneRenderer {
   void EnsureShadowAtlas(uint16_t size);
   static bgfx::TextureHandle CreateShadowTexture(uint16_t size);
   void DrawShadowCasters(bgfx::ViewId view, const RenderCamera& cam,
-                         uint32_t culling_mask) const;
+                         uint32_t culling_mask,
+                         float cull_sphere_radius = 0.0f) const;
   // Point and area light shadow maps, redrawn only when something changed.
   void RenderLocalShadows();
   void UploadLightData();
+  void RefreshReflectionUniformCache();
   float PointShadowTile(size_t light) const;
   float PointFaceTangent() const;
   float AreaShadowTile(size_t light) const;
@@ -310,8 +396,47 @@ class BgfxSceneRenderer {
   BgfxShaderLibrary* shaders_ = nullptr;
   BgfxResourceCache* resources_ = nullptr;
 
-  std::unordered_map<entt::entity, EntityProxy> proxies_;
+  // Compact 32-byte per-proxy culling record kept in lockstep with proxies_ so
+  // frustum culling streams sequentially through L1 cache.
+  struct CullProxy {
+    glm::vec3 world_min{0.0f};
+    uint32_t layer_bit = 1;
+    glm::vec3 world_max{0.0f};
+    uint32_t flags = 0;  // bit 0: visible, bit 1: cast_shadows, bit 2: outline
+  };
+
+  // Flat contiguous proxy storage for cache-friendly culling/sync iteration.
+  std::vector<EntityProxy> proxies_;
+  std::vector<CullProxy> cull_proxies_;
+  std::unordered_map<entt::entity, uint32_t> proxy_index_;
   std::unordered_map<std::string, bgfx::TextureHandle> render_textures_;
+  uint32_t render_texture_proxy_count_ = 0;
+  bool has_animated_casters_ = false;
+  bool probe_valid_last_ = false;
+
+  // Reusable culling & sorting scratch buffers (zero per-frame heap allocs).
+  mutable std::vector<SortEntry> sort_entries_;
+  mutable std::vector<SortEntry> depth_sort_entries_;
+  mutable CulledRenderLists shadow_lists_;
+  mutable CulledRenderLists probe_lists_;
+
+  // Dirty shadow caster tracking for surgical cascade & local-tile updates.
+  std::vector<WorldAabb> dirty_shadow_aabbs_;
+  bool dirty_all_shadows_ = true;
+  uint64_t shadow_revision_ = 1;
+  bool local_lights_changed_ = true;
+
+  // Cached light upload buffer & dirty tracking.
+  std::array<glm::vec4, 256 * 3> light_data_cpu_{};
+  bool light_data_dirty_ = true;
+  bool any_light_flickers_ = false;
+  std::array<glm::vec4, 16> refl_center_cache_{};
+  std::array<glm::vec4, 16> refl_box_min_cache_{};
+  std::array<glm::vec4, 16> refl_box_max_cache_{};
+  std::array<glm::vec4, 32> refl_luma_cache_{};
+  float refl_luma_scale_cache_ = -1.0f;
+  size_t refl_count_cache_ = 0;
+  bool refl_cache_dirty_ = true;
 
   SceneLighting lighting_;
   RenderSettings settings_;

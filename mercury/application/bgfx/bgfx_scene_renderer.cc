@@ -33,12 +33,6 @@ namespace {
 constexpr uint64_t kProbeQuietFrames = 3;
 constexpr uint64_t kProbeMinInterval = 30;
 
-glm::mat4 TransformToMat4(const Transform& tr) {
-  return glm::translate(glm::mat4(1.0f), tr.GetInterpolatedPosition()) *
-         glm::mat4_cast(tr.GetInterpolatedRotationQuat()) *
-         glm::scale(glm::mat4(1.0f), tr.GetInterpolatedScale());
-}
-
 // Mercury's light intensities are Unity-like multipliers around 1. They are
 // anchored at a 100000 lux sun seen by a camera at f/16, 1/125 s, ISO 100,
 // whose exposure is 1/38400; the scene is rendered in those exposed units.
@@ -197,18 +191,38 @@ FrustumPlanes FrustumPlanes::FromViewProj(const glm::mat4& vp) {
   for (int i = 0; i < 6; ++i) {
     const float len = glm::length(glm::vec3(f.planes[i]));
     if (len > 1e-6f) f.planes[i] /= len;
+    f.abs_planes[i] = glm::vec4(std::abs(f.planes[i].x),
+                                std::abs(f.planes[i].y),
+                                std::abs(f.planes[i].z), 0.0f);
   }
   return f;
 }
 
 bool FrustumPlanes::IntersectsAabb(const glm::vec3& bmin,
                                    const glm::vec3& bmax) const {
+  const float cx = (bmin.x + bmax.x) * 0.5f;
+  const float cy = (bmin.y + bmax.y) * 0.5f;
+  const float cz = (bmin.z + bmax.z) * 0.5f;
+  const float ex = (bmax.x - bmin.x) * 0.5f;
+  const float ey = (bmax.y - bmin.y) * 0.5f;
+  const float ez = (bmax.z - bmin.z) * 0.5f;
   for (int i = 0; i < 6; ++i) {
     const glm::vec4& p = planes[i];
-    const glm::vec3 pv(p.x >= 0.0f ? bmax.x : bmin.x,
-                       p.y >= 0.0f ? bmax.y : bmin.y,
-                       p.z >= 0.0f ? bmax.z : bmin.z);
-    if (glm::dot(glm::vec3(p), pv) + p.w < 0.0f) return false;
+    const glm::vec4& ap = abs_planes[i];
+    const float d = p.x * cx + p.y * cy + p.z * cz + p.w;
+    const float r = ap.x * ex + ap.y * ey + ap.z * ez;
+    if (d + r < 0.0f) return false;
+  }
+  return true;
+}
+
+bool FrustumPlanes::IntersectsSphere(const glm::vec3& center,
+                                     float radius) const {
+  for (int i = 0; i < 6; ++i) {
+    const glm::vec4& p = planes[i];
+    if (p.x * center.x + p.y * center.y + p.z * center.z + p.w < -radius) {
+      return false;
+    }
   }
   return true;
 }
@@ -236,6 +250,15 @@ void BgfxSceneRenderer::Shutdown() {
   reflections_ready_ = 0;
   reflections_pending_ = false;
   proxies_.clear();
+  cull_proxies_.clear();
+  proxy_index_.clear();
+  dirty_shadow_aabbs_.clear();
+  render_texture_proxy_count_ = 0;
+  has_animated_casters_ = false;
+  dirty_all_shadows_ = true;
+  local_lights_changed_ = true;
+  light_data_dirty_ = true;
+  refl_cache_dirty_ = true;
   if (resources_) {
     resources_->RetireIbl(sky_ibl_);
     resources_->RetireIbl(probe_ibl_);
@@ -267,8 +290,25 @@ void BgfxSceneRenderer::Shutdown() {
 
 void BgfxSceneRenderer::SetRenderTextures(
     const std::unordered_map<std::string, bgfx::TextureHandle>& textures) {
+  if (textures.empty() && render_textures_.empty()) return;
+  if (render_texture_proxy_count_ == 0) {
+    render_textures_ = textures;
+    return;
+  }
+  bool changed = (textures.size() != render_textures_.size());
+  if (!changed) {
+    for (const auto& [k, h] : textures) {
+      auto it = render_textures_.find(k);
+      if (it == render_textures_.end() || it->second.idx != h.idx) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
   render_textures_ = textures;
-  for (auto& [ent, proxy] : proxies_) {
+  for (EntityProxy& proxy : proxies_) {
+    if (!proxy.has_render_texture) continue;
     for (DrawProxy& draw : proxy.draws) {
       if (draw.render_texture.empty()) continue;
       auto it = render_textures_.find(draw.render_texture);
@@ -407,18 +447,35 @@ MaterialSnapshot BgfxSceneRenderer::BuildMaterialSnapshot(
   return snap;
 }
 
-void BgfxSceneRenderer::RebuildProxy(GameScene& /*game*/,
-                                     entt::entity /*entity*/,
+void BgfxSceneRenderer::MarkDirtyShadowAabb(const glm::vec3& bmin,
+                                            const glm::vec3& bmax) {
+  shadow_revision_++;
+  if (dirty_all_shadows_) return;
+  if (dirty_shadow_aabbs_.size() >= 64) {
+    dirty_all_shadows_ = true;
+    dirty_shadow_aabbs_.clear();
+    return;
+  }
+  dirty_shadow_aabbs_.push_back({bmin, bmax});
+}
+
+void BgfxSceneRenderer::RebuildProxy(GameScene& /*game*/, entt::entity entity,
                                      const RenderMesh& rm, const Transform& tr,
                                      EntityProxy& proxy) {
+  proxy.entity = entity;
   proxy.draws.clear();
   proxy.materials.clear();
   proxy.fresh = true;
+  proxy.has_pose_or_node = false;
+  proxy.has_skinned = false;
+  proxy.has_render_texture = false;
   proxy.materials.reserve(rm.materials.size());
   for (const RenderMaterial& m : rm.materials) {
+    if (!m.render_texture.empty()) proxy.has_render_texture = true;
     proxy.materials.push_back(BuildMaterialSnapshot(m));
   }
 
+  proxy.draws.reserve(rm.draws.size());
   for (const RenderDraw& rd : rm.draws) {
     if (!rd.geometry) continue;
     const GpuMesh* gpu = resources_->GetOrUploadMesh(rd.geometry);
@@ -428,12 +485,21 @@ void BgfxSceneRenderer::RebuildProxy(GameScene& /*game*/,
     dp.material_index = rd.material;
     dp.node = rd.node;
     dp.local = rd.local;
+    dp.prev_local = rd.local;
     dp.skin = rd.skin;
     dp.visible = rd.visible;
+    dp.world_dirty = true;
+    if (rd.node >= 0 || rd.skin >= 0 || gpu->skinned) {
+      proxy.has_pose_or_node = true;
+    }
+    if (gpu->skinned && rd.skin >= 0) {
+      proxy.has_skinned = true;
+    }
     if (rd.material >= 0 &&
         static_cast<size_t>(rd.material) < proxy.materials.size()) {
       dp.mat = proxy.materials[rd.material];
       dp.render_texture = rm.materials[rd.material].render_texture;
+      if (!dp.render_texture.empty()) proxy.has_render_texture = true;
     } else {
       dp.mat = BuildMaterialSnapshot(RenderMaterial{});
     }
@@ -442,10 +508,17 @@ void BgfxSceneRenderer::RebuildProxy(GameScene& /*game*/,
 
   proxy.structure_revision = rm.structure_revision;
   proxy.revision = rm.revision;
-  proxy.world = TransformToMat4(tr);
+  proxy.last_pos = tr.GetInterpolatedPosition();
+  proxy.last_rot = tr.GetInterpolatedRotationQuat();
+  proxy.last_scale = tr.GetInterpolatedScale();
+  proxy.world = glm::translate(glm::mat4(1.0f), proxy.last_pos) *
+                glm::mat4_cast(proxy.last_rot) *
+                glm::scale(glm::mat4(1.0f), proxy.last_scale);
   proxy.prev_world = proxy.world;
   proxy.bounds_min = rm.bounds_min;
   proxy.bounds_max = rm.bounds_max;
+  TransformAabb(proxy.world, proxy.bounds_min, proxy.bounds_max,
+                proxy.world_min, proxy.world_max);
   proxy.rendering_layers = rm.rendering_layers;
   proxy.blend_order = rm.blend_order;
   proxy.visible = rm.visible;
@@ -460,90 +533,277 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
   settings_ = game.GetRenderSettings();
   auto& reg = game.GetRegistry();
 
+  // Clear per-frame dirty shadow list from the previous frame.
+  dirty_shadow_aabbs_.clear();
+  dirty_all_shadows_ = false;
+  has_animated_casters_ = false;
+  const bool probe_valid_now = probe_ibl_.valid;
+  const bool probe_changed = (probe_valid_now != probe_valid_last_);
+  probe_valid_last_ = probe_valid_now;
+
+  uint32_t rt_proxy_count = 0;
+
   for (auto [entity, mesh, transform] :
        reg.view<RenderMesh, Transform>().each()) {
     const bool active = mesh.visible && !reg.all_of<InactiveTag>(entity);
-    auto it = proxies_.find(entity);
-    if (it == proxies_.end()) {
+    const glm::vec3 cur_pos = transform.GetInterpolatedPosition();
+    const glm::quat cur_rot = transform.GetInterpolatedRotationQuat();
+    const glm::vec3 cur_scale = transform.GetInterpolatedScale();
+
+    auto idx_it = proxy_index_.find(entity);
+    uint32_t pidx = 0;
+    bool need_world_update = false;
+    bool shadow_changed = false;
+    glm::vec3 old_wmin(0.0f), old_wmax(0.0f);
+    bool had_old_shadow = false;
+
+    if (idx_it == proxy_index_.end()) {
+      pidx = static_cast<uint32_t>(proxies_.size());
       EntityProxy proxy;
       RebuildProxy(game, entity, mesh, transform, proxy);
       proxy.visible = active;
       proxy.seen_frame = frame_;
-      it = proxies_.emplace(entity, std::move(proxy)).first;
+      proxies_.push_back(std::move(proxy));
+      cull_proxies_.emplace_back();
+      proxy_index_.emplace(entity, pidx);
       scene_revision_++;
+      need_world_update = true;
+      shadow_changed = active && mesh.cast_shadows;
     } else {
-      EntityProxy& proxy = it->second;
+      pidx = idx_it->second;
+      EntityProxy& proxy = proxies_[pidx];
       proxy.seen_frame = frame_;
+      old_wmin = proxy.world_min;
+      old_wmax = proxy.world_max;
+      had_old_shadow = proxy.visible && proxy.cast_shadows;
+
       if (proxy.structure_revision != mesh.structure_revision) {
         RebuildProxy(game, entity, mesh, transform, proxy);
-        scene_revision_++;
-      } else if (proxy.revision != mesh.revision) {
-        proxy.materials.clear();
-        for (const RenderMaterial& m : mesh.materials) {
-          proxy.materials.push_back(BuildMaterialSnapshot(m));
-        }
-        for (size_t i = 0; i < proxy.draws.size() && i < mesh.draws.size();
-             ++i) {
-          proxy.draws[i].visible = mesh.draws[i].visible;
-          const int mi = mesh.draws[i].material;
-          proxy.draws[i].material_index = mi;
-          if (mi >= 0 && static_cast<size_t>(mi) < proxy.materials.size()) {
-            proxy.draws[i].mat = proxy.materials[mi];
-            proxy.draws[i].render_texture = mesh.materials[mi].render_texture;
-          }
-        }
-        proxy.revision = mesh.revision;
-        proxy.rendering_layers = mesh.rendering_layers;
-        proxy.blend_order = mesh.blend_order;
-        proxy.cast_shadows = mesh.cast_shadows;
-        scene_revision_++;
-      }
-
-      const glm::mat4 world = TransformToMat4(transform);
-      proxy.prev_world = proxy.world;
-      if (world != proxy.world || active != proxy.visible) {
-        proxy.world = world;
         proxy.visible = active;
         scene_revision_++;
+        need_world_update = true;
+        shadow_changed = had_old_shadow || (active && mesh.cast_shadows);
+      } else {
+        if (proxy.revision != mesh.revision) {
+          proxy.has_render_texture = false;
+          proxy.materials.clear();
+          for (const RenderMaterial& m : mesh.materials) {
+            if (!m.render_texture.empty()) proxy.has_render_texture = true;
+            proxy.materials.push_back(BuildMaterialSnapshot(m));
+          }
+          for (size_t i = 0; i < proxy.draws.size() && i < mesh.draws.size();
+               ++i) {
+            proxy.draws[i].visible = mesh.draws[i].visible;
+            const int mi = mesh.draws[i].material;
+            proxy.draws[i].material_index = mi;
+            if (mi >= 0 && static_cast<size_t>(mi) < proxy.materials.size()) {
+              proxy.draws[i].mat = proxy.materials[mi];
+              proxy.draws[i].render_texture = mesh.materials[mi].render_texture;
+            }
+            proxy.draws[i].world_dirty = true;
+          }
+          if (proxy.cast_shadows != mesh.cast_shadows) {
+            shadow_changed = true;
+          }
+          proxy.revision = mesh.revision;
+          proxy.rendering_layers = mesh.rendering_layers;
+          proxy.blend_order = mesh.blend_order;
+          proxy.cast_shadows = mesh.cast_shadows;
+          scene_revision_++;
+          need_world_update = true;
+        }
+
+        const bool xform_changed =
+            (cur_pos != proxy.last_pos) || (cur_rot != proxy.last_rot) ||
+            (cur_scale != proxy.last_scale);
+        proxy.prev_world = proxy.world;
+        if (xform_changed) {
+          proxy.last_pos = cur_pos;
+          proxy.last_rot = cur_rot;
+          proxy.last_scale = cur_scale;
+          proxy.world = glm::translate(glm::mat4(1.0f), cur_pos) *
+                        glm::mat4_cast(cur_rot) *
+                        glm::scale(glm::mat4(1.0f), cur_scale);
+          scene_revision_++;
+          need_world_update = true;
+          if (active && mesh.cast_shadows) shadow_changed = true;
+        }
+        if (active != proxy.visible) {
+          proxy.visible = active;
+          scene_revision_++;
+          if (had_old_shadow || (active && mesh.cast_shadows)) {
+            shadow_changed = true;
+          }
+        }
+        if (mesh.bounds_min != proxy.bounds_min ||
+            mesh.bounds_max != proxy.bounds_max) {
+          proxy.bounds_min = mesh.bounds_min;
+          proxy.bounds_max = mesh.bounds_max;
+          need_world_update = true;
+          if (active && mesh.cast_shadows) shadow_changed = true;
+        }
       }
-      proxy.bounds_min = mesh.bounds_min;
-      proxy.bounds_max = mesh.bounds_max;
     }
 
-    // Update pose matrices & draw local transforms
-    EntityProxy& proxy = it->second;
+    EntityProxy& proxy = proxies_[pidx];
+    if (proxy.has_render_texture) rt_proxy_count++;
+
     const NodeInfo* info = reg.try_get<NodeInfo>(entity);
     proxy.layer_bit =
         1u << (info ? static_cast<uint32_t>(info->layer) & 31u : 0u);
+
     const ModelPose* pose = nullptr;
-    if (mesh.pose_entity != entt::null && reg.valid(mesh.pose_entity)) {
-      pose = reg.try_get<ModelPose>(mesh.pose_entity);
-    }
-    if (!pose) {
-      pose = reg.try_get<ModelPose>(entity);
-    }
-    for (size_t i = 0; i < proxy.draws.size() && i < mesh.draws.size(); ++i) {
-      DrawProxy& dp = proxy.draws[i];
-      const RenderDraw& rd = mesh.draws[i];
-      const glm::mat4 local = mesh.DrawMatrix(rd, pose);
-      dp.prev_local = proxy.fresh ? local : dp.local;
-      dp.local = local;
-      if (dp.mesh && dp.mesh->skinned && rd.skin >= 0) {
-        mesh.SkinMatrices(rd, pose, dp.skin_matrices);
-        // Entity space to world space: skinned draws have no other transform.
-        for (glm::mat4& bone : dp.skin_matrices) bone = proxy.world * bone;
-      } else {
-        dp.skin_matrices.clear();
+    if (proxy.has_pose_or_node) {
+      if (mesh.pose_entity != entt::null && reg.valid(mesh.pose_entity)) {
+        pose = reg.try_get<ModelPose>(mesh.pose_entity);
+      }
+      if (!pose) {
+        pose = reg.try_get<ModelPose>(entity);
       }
     }
+
+    const bool entity_moved = (proxy.prev_world != proxy.world);
+    const bool update_draws =
+        proxy.fresh || need_world_update || entity_moved || pose != nullptr ||
+        probe_changed;
+
+    if (update_draws) {
+      glm::vec3 emin(0.0f), emax(0.0f);
+      bool has_bounds = false;
+      for (size_t i = 0; i < proxy.draws.size() && i < mesh.draws.size(); ++i) {
+        DrawProxy& dp = proxy.draws[i];
+        const RenderDraw& rd = mesh.draws[i];
+        bool local_changed = false;
+        if (pose != nullptr || rd.node >= 0) {
+          const glm::mat4 local = mesh.DrawMatrix(rd, pose);
+          dp.prev_local = proxy.fresh ? local : dp.local;
+          if (local != dp.local || proxy.fresh) {
+            dp.local = local;
+            local_changed = true;
+          }
+        } else {
+          dp.prev_local = dp.local;
+        }
+
+        const bool draw_needs_xform =
+            proxy.fresh || need_world_update || entity_moved || local_changed ||
+            dp.world_dirty || !dp.skin_matrices.empty();
+        if (draw_needs_xform) {
+          dp.prev_world =
+              proxy.fresh ? (proxy.world * dp.local) : dp.world;
+          dp.world = proxy.world * dp.local;
+          dp.move_delta = dp.world[3] - dp.prev_world[3];
+          dp.motion = (dp.prev_world == dp.world)
+                          ? glm::mat4(1.0f)
+                          : (dp.prev_world * glm::inverse(dp.world));
+          dp.is_mirrored = IsMirrored(dp.world);
+          dp.world_dirty = false;
+          if (dp.mesh && dp.mesh->skinned && rd.skin >= 0) {
+            mesh.SkinMatrices(rd, pose, dp.skin_matrices);
+            for (glm::mat4& bone : dp.skin_matrices) bone = proxy.world * bone;
+            TransformAabb(proxy.world, proxy.bounds_min, proxy.bounds_max,
+                          dp.world_min, dp.world_max);
+          } else if (dp.mesh) {
+            dp.skin_matrices.clear();
+            TransformAabb(dp.world, dp.mesh->bounds_min, dp.mesh->bounds_max,
+                          dp.world_min, dp.world_max);
+          }
+        } else if (dp.prev_world != dp.world) {
+          // Object came to rest this frame: clear stale motion vector once.
+          dp.prev_world = dp.world;
+          dp.move_delta = glm::vec4(0.0f);
+          dp.motion = glm::mat4(1.0f);
+        }
+
+        if (dp.mat.transmissive && dp.mesh) {
+          const glm::vec3 size = dp.mesh->bounds_max - dp.mesh->bounds_min;
+          ResolveRefraction(glm::length(glm::vec3(dp.world[0])) * size.x,
+                            glm::length(glm::vec3(dp.world[1])) * size.y,
+                            glm::length(glm::vec3(dp.world[2])) * size.z,
+                            probe_valid_now, dp.mat);
+        }
+
+        if (dp.visible && dp.mesh) {
+          if (!has_bounds) {
+            emin = dp.world_min;
+            emax = dp.world_max;
+            has_bounds = true;
+          } else {
+            emin = glm::min(emin, dp.world_min);
+            emax = glm::max(emax, dp.world_max);
+          }
+        }
+      }
+      if (has_bounds) {
+        proxy.world_min = emin;
+        proxy.world_max = emax;
+      } else {
+        TransformAabb(proxy.world, proxy.bounds_min, proxy.bounds_max,
+                      proxy.world_min, proxy.world_max);
+      }
+    } else if (proxy.prev_world != proxy.world) {
+      // Came to rest: sync draw prev_world & motion once.
+      for (DrawProxy& dp : proxy.draws) {
+        dp.prev_world = dp.world;
+        dp.move_delta = glm::vec4(0.0f);
+        dp.motion = glm::mat4(1.0f);
+      }
+    } else {
+      // Fast steady-state clear of previous frame's motion delta if it moved
+      // last frame and stopped this frame.
+      for (DrawProxy& dp : proxy.draws) {
+        if (dp.prev_world != dp.world) {
+          dp.prev_world = dp.world;
+          dp.move_delta = glm::vec4(0.0f);
+          dp.motion = glm::mat4(1.0f);
+        }
+      }
+    }
+
+    if (shadow_changed) {
+      if (had_old_shadow) MarkDirtyShadowAabb(old_wmin, old_wmax);
+      if (proxy.visible && proxy.cast_shadows) {
+        MarkDirtyShadowAabb(proxy.world_min, proxy.world_max);
+      }
+    }
+    if (proxy.visible && proxy.cast_shadows && proxy.has_skinned) {
+      has_animated_casters_ = true;
+    }
+    CullProxy& cp = cull_proxies_[pidx];
+    cp.world_min = proxy.world_min;
+    cp.world_max = proxy.world_max;
+    cp.layer_bit = proxy.layer_bit;
+    const uint32_t dc_clamped =
+        std::min<uint32_t>(static_cast<uint32_t>(proxy.draws.size()), 0xFFFFu);
+    cp.flags = (proxy.visible ? 1u : 0u) | (proxy.cast_shadows ? 2u : 0u) |
+               ((proxy.rendering_layers & settings_.outline_layers) != 0 ? 4u
+                                                                         : 0u) |
+               (dc_clamped << 8);
     proxy.fresh = false;
   }
 
-  std::erase_if(proxies_, [&](const auto& item) {
-    if (item.second.seen_frame == frame_) return false;
+  // Swap-and-pop dead proxies to keep `proxies_` and `cull_proxies_` packed.
+  for (size_t i = 0; i < proxies_.size();) {
+    if (proxies_[i].seen_frame == frame_) {
+      ++i;
+      continue;
+    }
+    if (proxies_[i].visible && proxies_[i].cast_shadows) {
+      MarkDirtyShadowAabb(proxies_[i].world_min, proxies_[i].world_max);
+    }
     scene_revision_++;
-    return true;
-  });
+    proxy_index_.erase(proxies_[i].entity);
+    const size_t last = proxies_.size() - 1;
+    if (i != last) {
+      proxies_[i] = std::move(proxies_[last]);
+      cull_proxies_[i] = cull_proxies_[last];
+      proxy_index_[proxies_[i].entity] = static_cast<uint32_t>(i);
+    }
+    proxies_.pop_back();
+    cull_proxies_.pop_back();
+  }
+
+  render_texture_proxy_count_ = rt_proxy_count;
 
   SyncLightsAndSky(game);
   SyncGI(game);
@@ -555,16 +815,32 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
 
 void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
   const SceneLighting& l = game.GetLighting();
+  const bool local_changed =
+      !SameLights(l.point_lights, lighting_.point_lights) ||
+      !SameLights(l.area_lights, lighting_.area_lights);
   if (l.direction != lighting_.direction || l.color != lighting_.color ||
       l.ambient != lighting_.ambient ||
       l.ambient_ground != lighting_.ambient_ground ||
       l.environment_intensity != lighting_.environment_intensity ||
-      l.cast_shadows != lighting_.cast_shadows ||
-      !SameLights(l.point_lights, lighting_.point_lights) ||
-      !SameLights(l.area_lights, lighting_.area_lights)) {
+      l.cast_shadows != lighting_.cast_shadows || local_changed) {
     scene_revision_++;
   }
+  if (l.direction != lighting_.direction ||
+      l.cast_shadows != lighting_.cast_shadows) {
+    dirty_all_shadows_ = true;
+  }
+  if (local_changed) {
+    local_lights_changed_ = true;
+    light_data_dirty_ = true;
+  }
   lighting_ = l;
+  any_light_flickers_ = false;
+  for (const PointLightData& p : lighting_.point_lights) {
+    if (p.flicker_intensity > 1e-4f) {
+      any_light_flickers_ = true;
+      break;
+    }
+  }
 
   const std::string& sky_path = game.GetSkyboxPath();
   const glm::vec3 sun_dir = SafeNorm(
@@ -618,22 +894,27 @@ void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
 }
 
 void BgfxSceneRenderer::UploadLightData() {
-  // Upload 256x3 RGBA32F light data texture for desktop clustered culling.
-  if (bgfx::isValid(light_data_tex_) && !lighting_.point_lights.empty()) {
-    const size_t n = std::min<size_t>(lighting_.point_lights.size(), 256);
-    std::vector<glm::vec4> data(256 * 3, glm::vec4(0.0f));
-    for (size_t i = 0; i < n; ++i) {
-      const PointLightData& p = lighting_.point_lights[i];
-      data[i] = glm::vec4(p.position, std::max(p.range, 0.01f));
-      data[256 + i] =
-          glm::vec4(p.color * (kLightScale * Flicker(p)), PointShadowTile(i));
-      data[512 + i] = PointShadowValues(p);
-    }
-    bgfx::updateTexture2D(
-        light_data_tex_, 0, 0, 0, 0, 256, 3,
-        bgfx::copy(data.data(),
-                   static_cast<uint32_t>(data.size() * sizeof(glm::vec4))));
+  // Upload 256x3 RGBA32F light data texture only when lights changed or flicker.
+  if (!bgfx::isValid(light_data_tex_) || lighting_.point_lights.empty()) {
+    return;
   }
+  if (!light_data_dirty_ && !any_light_flickers_) return;
+  const size_t n = std::min<size_t>(lighting_.point_lights.size(), 256);
+  std::fill(light_data_cpu_.begin(), light_data_cpu_.begin() + n,
+            glm::vec4(0.0f));
+  for (size_t i = 0; i < n; ++i) {
+    const PointLightData& p = lighting_.point_lights[i];
+    light_data_cpu_[i] = glm::vec4(p.position, std::max(p.range, 0.01f));
+    light_data_cpu_[256 + i] =
+        glm::vec4(p.color * (kLightScale * Flicker(p)), PointShadowTile(i));
+    light_data_cpu_[512 + i] = PointShadowValues(p);
+  }
+  bgfx::updateTexture2D(
+      light_data_tex_, 0, 0, 0, 0, 256, 3,
+      bgfx::copy(light_data_cpu_.data(),
+                 static_cast<uint32_t>(light_data_cpu_.size() *
+                                       sizeof(glm::vec4))));
+  light_data_dirty_ = false;
 }
 
 void BgfxSceneRenderer::ClearGI() {
@@ -676,6 +957,7 @@ bool BgfxSceneRenderer::ApplyGI(GIVolumeData&& volume) {
   if (!keep_reflections) reflections_ready_ = 0;
   reflections_next_ = 0;
   reflections_pending_ = !gi_volume_.reflections.empty();
+  refl_cache_dirty_ = true;
   scene_revision_++;
   return true;
 }
@@ -1102,39 +1384,39 @@ bool BgfxSceneRenderer::CaptureRoom(const glm::vec3& center, uint16_t size,
       bgfx::setViewTransform(v, &cam.view[0][0], &api_proj[0][0]);
       bgfx::touch(v);
 
-      const CulledRenderLists lists =
-          BuildRenderLists(cam, 0xffffffffu, false, false);
+      BuildRenderListsInto(probe_lists_, cam, 0xffffffffu, false, false);
       BindFrameAndLightingUniforms(cam, settings, api_proj * cam.view,
                                    probe_size_, probe_size_, false, kFar);
 
-      for (const DrawCommand& dc : lists.opaque_single) {
+      for (const DrawCommand& dc : probe_lists_.opaque_single) {
+        if (!dc.mat) continue;
         bgfx::ProgramHandle prog = p_opaque;
-        if (dc.mat.unlit) {
+        if (dc.mat->unlit) {
           prog = p_unlit;
         } else if (dc.bones && bgfx::isValid(p_skinned)) {
           prog = p_skinned;
-        } else if (dc.mat.alpha_masked && bgfx::isValid(p_masked)) {
+        } else if (dc.mat->alpha_masked && bgfx::isValid(p_masked)) {
           prog = p_masked;
         }
         uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                          BGFX_STATE_WRITE_Z | depth_test | front_face;
-        if (!dc.mat.double_sided) state |= BGFX_STATE_CULL_CCW;
+        if (!dc.mat->double_sided) state |= BGFX_STATE_CULL_CCW;
         if (!shaders_->IsWebGlBackend()) {
           bgfx::setTexture(11, u.s_cluster_grid, resources_->BlackTexture());
           bgfx::setTexture(12, u.s_cluster_indices, resources_->BlackTexture());
           bgfx::setTexture(13, u.s_light_data, resources_->BlackTexture());
           bgfx::setTexture(15, u.s_gtao, resources_->WhiteTexture());
         }
-        DrawCommand captured = dc;
+        MaterialSnapshot captured_mat = *dc.mat;
         // The mirror image of a lamp is a pinpoint far too bright to filter: it
         // would come back as specks on everything the probe lights.
-        captured.mat.pbr_params.y = std::max(dc.mat.pbr_params.y, 0.3f);
+        captured_mat.pbr_params.y = std::max(dc.mat->pbr_params.y, 0.3f);
         if (!emission) {
           // An area light stands for the glow of these surfaces.
-          captured.mat.emissive =
-              glm::vec4(0.0f, 0.0f, 0.0f, dc.mat.emissive.w);
+          captured_mat.emissive =
+              glm::vec4(0.0f, 0.0f, 0.0f, dc.mat->emissive.w);
         }
-        SubmitDraw(v, prog, captured, state);
+        SubmitDrawWithMaterial(v, prog, dc, captured_mat, state);
       }
 
       if (bgfx::isValid(p_sky)) {
@@ -1252,189 +1534,418 @@ bool BgfxSceneRenderer::BakeProbesNow(GameScene& game, int override_bounces,
   return true;
 }
 
-CulledRenderLists BgfxSceneRenderer::BuildRenderLists(
-    const RenderCamera& cam, uint32_t culling_mask, bool for_shadows,
-    bool allow_instancing) const {
-  CulledRenderLists out;
+void BgfxSceneRenderer::BuildRenderListsInto(CulledRenderLists& out,
+                                             const RenderCamera& cam,
+                                             uint32_t culling_mask,
+                                             bool for_shadows,
+                                             bool allow_instancing,
+                                             float cull_sphere_radius) const {
+  out.Clear();
   const glm::mat4 vp = cam.projection * cam.view;
   const FrustumPlanes frustum = FrustumPlanes::FromViewProj(vp);
+  const bool use_sphere_cull = (cull_sphere_radius > 0.0f);
+  const float sphere_r_sq = cull_sphere_radius * cull_sphere_radius;
 
-  std::vector<DrawCommand> opaque_candidates;
-  opaque_candidates.reserve(proxies_.size());
+  sort_entries_.clear();
+  if (sort_entries_.capacity() < proxies_.size()) {
+    sort_entries_.reserve(proxies_.size());
+  }
 
-  for (const auto& [entity, proxy] : proxies_) {
-    if (!proxy.visible) continue;
-    if (for_shadows && !proxy.cast_shadows) continue;
-    if ((proxy.layer_bit & culling_mask) == 0 &&
-        (proxy.rendering_layers & settings_.outline_layers) == 0) {
+  const uint32_t outline_mask = settings_.outline_layers;
+  const bool check_outlines = (!for_shadows && outline_mask != 0);
+
+  const uint32_t proxy_count = static_cast<uint32_t>(cull_proxies_.size());
+  for (uint32_t pi = 0; pi < proxy_count; ++pi) {
+    // Stream 32-byte CullProxy records sequentially in L1 cache; culled
+    // proxies never touch the full EntityProxy array.
+    const CullProxy& cp = cull_proxies_[pi];
+    if ((cp.flags & 1u) == 0) continue;
+    if (for_shadows && (cp.flags & 2u) == 0) continue;
+    const bool in_mask = (cp.layer_bit & culling_mask) != 0;
+    const bool in_outline = check_outlines && ((cp.flags & 4u) != 0);
+    if (!in_mask && !in_outline) continue;
+
+    if (use_sphere_cull) {
+      const glm::vec3 q = glm::clamp(cam.position, cp.world_min, cp.world_max);
+      const glm::vec3 d = q - cam.position;
+      if (glm::dot(d, d) > sphere_r_sq) {
+        const uint32_t dc_cnt = cp.flags >> 8;
+        out.total_candidates += dc_cnt;
+        out.culled_count += dc_cnt;
+        continue;
+      }
+    }
+
+    if (!frustum.IntersectsAabb(cp.world_min, cp.world_max)) {
+      const uint32_t dc_cnt = cp.flags >> 8;
+      out.total_candidates += dc_cnt;
+      out.culled_count += dc_cnt;
       continue;
     }
 
-    for (const DrawProxy& dp : proxy.draws) {
+    const EntityProxy& proxy = proxies_[pi];
+    const uint32_t draw_count = static_cast<uint32_t>(proxy.draws.size());
+    for (uint32_t di = 0; di < draw_count; ++di) {
+      const DrawProxy& dp = proxy.draws[di];
       if (!dp.visible || !dp.mesh) continue;
       if (for_shadows && dp.mat.transparent) continue;
 
-      const glm::mat4 draw_world = proxy.world * dp.local;
-      glm::vec3 wmin, wmax;
-      if (dp.skin_matrices.empty()) {
-        TransformAabb(draw_world, dp.mesh->bounds_min, dp.mesh->bounds_max,
-                      wmin, wmax);
-      } else {
-        TransformAabb(proxy.world, proxy.bounds_min, proxy.bounds_max, wmin,
-                      wmax);
-      }
-
-      if (!frustum.IntersectsAabb(wmin, wmax)) {
-        out.total_candidates++;
-        out.culled_count++;
-        continue;
-      }
-
-      const glm::vec3 center = (wmin + wmax) * 0.5f;
-      const float depth = glm::length(center - cam.position);
-
-      auto emit_slice = [&](uint32_t start_idx, uint32_t idx_cnt,
-                            const glm::vec3& smin, const glm::vec3& smax) {
-        out.total_candidates++;
-        DrawCommand cmd;
-        cmd.mesh = dp.mesh;
-        cmd.start_index = start_idx;
-        cmd.index_count = idx_cnt;
-        cmd.world = draw_world;
-        cmd.prev_world = proxy.prev_world * dp.prev_local;
-        cmd.world_min = smin;
-        cmd.world_max = smax;
-        cmd.mat = dp.mat;
-        if (cmd.mat.transmissive) {
-          const glm::vec3 size = dp.mesh->bounds_max - dp.mesh->bounds_min;
-          ResolveRefraction(glm::length(glm::vec3(draw_world[0])) * size.x,
-                            glm::length(glm::vec3(draw_world[1])) * size.y,
-                            glm::length(glm::vec3(draw_world[2])) * size.z,
-                            probe_ibl_.valid, cmd.mat);
+      if (draw_count > 1) {
+        if (use_sphere_cull) {
+          const glm::vec3 q =
+              glm::clamp(cam.position, dp.world_min, dp.world_max);
+          const glm::vec3 d = q - cam.position;
+          if (glm::dot(d, d) > sphere_r_sq) {
+            out.total_candidates++;
+            out.culled_count++;
+            continue;
+          }
         }
-        cmd.bones = dp.skin_matrices.empty() ? nullptr : &dp.skin_matrices;
-        cmd.rendering_layers = proxy.rendering_layers;
-        cmd.blend_order = proxy.blend_order;
-        cmd.cast_shadows = proxy.cast_shadows;
-        cmd.view_depth = depth;
+        if (!frustum.IntersectsAabb(dp.world_min, dp.world_max)) {
+          out.total_candidates++;
+          out.culled_count++;
+          continue;
+        }
+      }
 
-        const uint64_t qdepth =
-            static_cast<uint64_t>(std::clamp(depth * 100.0f, 0.0f, 1048575.0f));
+      // Shadows don't sort front-to-back, so skip sqrt per draw entirely.
+      float depth = 0.0f;
+      if (!for_shadows) {
+        const glm::vec3 center = (dp.world_min + dp.world_max) * 0.5f;
+        depth = glm::length(center - cam.position);
+      }
+
+      auto emit_slice = [&](int32_t cluster_idx, uint32_t start_idx,
+                            uint32_t idx_cnt, const glm::vec3& smin,
+                            const glm::vec3& smax) {
+        out.total_candidates++;
         const uint64_t mesh_id = dp.mesh->vb.idx & 0xFFFull;
         const uint64_t mat_id = dp.mat.hash & 0xFFFFFFFull;
 
-        if (!for_shadows &&
-            (proxy.rendering_layers & settings_.outline_layers) != 0) {
+        if (in_outline) {
+          DrawCommand cmd;
+          cmd.mesh = dp.mesh;
+          cmd.start_index = start_idx;
+          cmd.index_count = idx_cnt;
+          cmd.world = &dp.world;
+          cmd.motion = &dp.motion;
+          cmd.world_min = smin;
+          cmd.world_max = smax;
+          cmd.mat = &dp.mat;
+          cmd.bones = dp.skin_matrices.empty() ? nullptr : &dp.skin_matrices;
+          cmd.rendering_layers = proxy.rendering_layers;
+          cmd.blend_order = proxy.blend_order;
+          cmd.cast_shadows = proxy.cast_shadows;
+          cmd.is_mirrored = dp.is_mirrored;
+          cmd.view_depth = depth;
           out.outline_draws.push_back(cmd);
         }
 
-        if ((proxy.layer_bit & culling_mask) == 0) return;
+        if (!in_mask) return;
 
-        if (cmd.mat.transmissive && !for_shadows) {
-          cmd.sort_key =
-              (uint64_t(cmd.blend_order & 0x7FFFu) << 49) |
-              ((0x1FFFFFFull - std::min<uint64_t>(qdepth, 0x1FFFFFFull))
-               << 24) |
-              (mat_id & 0xFFFFFFull);
-          out.transmissive_draws.push_back(std::move(cmd));
-        } else if (cmd.mat.transparent && !for_shadows) {
+        if ((dp.mat.transmissive || dp.mat.transparent) && !for_shadows) {
+          const uint64_t qdepth = static_cast<uint64_t>(
+              std::clamp(depth * 100.0f, 0.0f, 1048575.0f));
+          DrawCommand cmd;
+          cmd.mesh = dp.mesh;
+          cmd.start_index = start_idx;
+          cmd.index_count = idx_cnt;
+          cmd.world = &dp.world;
+          cmd.motion = &dp.motion;
+          cmd.world_min = smin;
+          cmd.world_max = smax;
+          cmd.mat = &dp.mat;
+          cmd.bones = dp.skin_matrices.empty() ? nullptr : &dp.skin_matrices;
+          cmd.rendering_layers = proxy.rendering_layers;
+          cmd.blend_order = proxy.blend_order;
+          cmd.cast_shadows = proxy.cast_shadows;
+          cmd.is_mirrored = dp.is_mirrored;
+          cmd.view_depth = depth;
           const uint64_t inv_d =
               0x1FFFFFFull - std::min<uint64_t>(qdepth, 0x1FFFFFFull);
           cmd.sort_key = (uint64_t(cmd.blend_order & 0x7FFFu) << 49) |
                          (inv_d << 24) | (mat_id & 0xFFFFFFull);
-          out.transparent_draws.push_back(std::move(cmd));
+          if (dp.mat.transmissive) {
+            out.transmissive_draws.push_back(cmd);
+          } else {
+            out.transparent_draws.push_back(cmd);
+          }
+        } else if (for_shadows) {
+          // Solid opaque shadow depth ignores material completely: group by
+          // (alpha_masked, double_sided, mesh, slice) so unique-material meshes
+          // collapse into minimal instanced shadow draws!
+          const uint64_t ds = dp.mat.double_sided ? 1ull : 0ull;
+          const uint64_t sort_key =
+              dp.mat.alpha_masked
+                  ? ((1ull << 60) | ((mat_id & 0xFFFFFFFull) << 32) |
+                     (mesh_id << 20))
+                  : ((ds << 56) | (mesh_id << 32) |
+                     (uint64_t(start_idx & 0xFFFFu) << 16) |
+                     uint64_t(idx_cnt & 0xFFFFu));
+          sort_entries_.push_back({sort_key, pi, di, cluster_idx, 0.0f});
         } else {
+          const uint64_t qdepth = static_cast<uint64_t>(
+              std::clamp(depth * 100.0f, 0.0f, 1048575.0f));
           const uint64_t bucket =
-              (cmd.mat.unlit ? 2ull : (cmd.mat.alpha_masked ? 1ull : 0ull));
-          cmd.sort_key = (bucket << 60) | ((mat_id & 0xFFFFFFFull) << 32) |
-                         (mesh_id << 20) | (qdepth & 0xFFFFFull);
-          opaque_candidates.push_back(std::move(cmd));
+              (dp.mat.unlit ? 2ull : (dp.mat.alpha_masked ? 1ull : 0ull));
+          const uint64_t sort_key = (bucket << 60) |
+                                    ((mat_id & 0xFFFFFFFull) << 32) |
+                                    (mesh_id << 20) | (qdepth & 0xFFFFFull);
+          sort_entries_.push_back({sort_key, pi, di, cluster_idx, depth});
         }
       };
 
       if (!dp.mesh->clusters.empty() && !dp.mesh->skinned) {
-        for (const MeshCluster& cl : dp.mesh->clusters) {
+        const auto& clusters = dp.mesh->clusters;
+        for (int32_t ci = 0; ci < static_cast<int32_t>(clusters.size()); ++ci) {
+          const MeshCluster& cl = clusters[ci];
           glm::vec3 cmin, cmax;
-          TransformAabb(draw_world, cl.bounds_min, cl.bounds_max, cmin, cmax);
+          TransformAabb(dp.world, cl.bounds_min, cl.bounds_max, cmin, cmax);
           if (!frustum.IntersectsAabb(cmin, cmax)) {
             out.total_candidates++;
             out.culled_count++;
             continue;
           }
-          emit_slice(cl.first_index, cl.index_count, cmin, cmax);
+          emit_slice(ci, cl.first_index, cl.index_count, cmin, cmax);
         }
       } else {
-        emit_slice(0, dp.mesh->index_count, wmin, wmax);
+        emit_slice(-1, 0, dp.mesh->index_count, dp.world_min, dp.world_max);
       }
     }
   }
 
-  // Draw commands are big, so sort their keys and look them up in that order.
-  std::vector<std::pair<uint64_t, uint32_t>> order(opaque_candidates.size());
-  for (uint32_t n = 0; n < order.size(); ++n) {
-    order[n] = {opaque_candidates[n].sort_key, n};
-  }
-  std::sort(order.begin(), order.end());
-  const auto candidate = [&](size_t n) -> DrawCommand& {
-    return opaque_candidates[order[n].second];
-  };
-  const auto by_key = [](const DrawCommand& a, const DrawCommand& b) {
-    return a.sort_key < b.sort_key;
-  };
-  std::stable_sort(out.transparent_draws.begin(), out.transparent_draws.end(),
-                   by_key);
-  std::stable_sort(out.transmissive_draws.begin(), out.transmissive_draws.end(),
-                   by_key);
+  // Sort compact 24-byte entries in L1 cache.
+  std::sort(sort_entries_.begin(), sort_entries_.end(),
+            [](const SortEntry& a, const SortEntry& b) {
+              return a.sort_key < b.sort_key;
+            });
 
-  // Auto-instancing: group contiguous static opaque candidates sharing
-  // (mesh, start_index, index_count, material hash) when count >= 2.
-  const bool instancing_supported = allow_instancing;
+  if (out.transparent_draws.size() > 1 || out.transmissive_draws.size() > 1) {
+    const auto by_key = [](const DrawCommand& a, const DrawCommand& b) {
+      return a.sort_key < b.sort_key;
+    };
+    std::stable_sort(out.transparent_draws.begin(), out.transparent_draws.end(),
+                     by_key);
+    std::stable_sort(out.transmissive_draws.begin(),
+                     out.transmissive_draws.end(), by_key);
+  }
+
+  const auto make_cmd = [&](const SortEntry& se) -> DrawCommand {
+    const EntityProxy& proxy = proxies_[se.proxy_idx];
+    const DrawProxy& dp = proxy.draws[se.draw_idx];
+    DrawCommand cmd;
+    cmd.mesh = dp.mesh;
+    if (se.cluster_idx >= 0) {
+      const MeshCluster& cl = dp.mesh->clusters[se.cluster_idx];
+      cmd.start_index = cl.first_index;
+      cmd.index_count = cl.index_count;
+      TransformAabb(dp.world, cl.bounds_min, cl.bounds_max, cmd.world_min,
+                    cmd.world_max);
+    } else {
+      cmd.start_index = 0;
+      cmd.index_count = dp.mesh->index_count;
+      cmd.world_min = dp.world_min;
+      cmd.world_max = dp.world_max;
+    }
+    cmd.world = &dp.world;
+    cmd.motion = &dp.motion;
+    cmd.mat = &dp.mat;
+    cmd.bones = dp.skin_matrices.empty() ? nullptr : &dp.skin_matrices;
+    cmd.rendering_layers = proxy.rendering_layers;
+    cmd.blend_order = proxy.blend_order;
+    cmd.cast_shadows = proxy.cast_shadows;
+    cmd.is_mirrored = dp.is_mirrored;
+    cmd.view_depth = se.view_depth;
+    cmd.sort_key = se.sort_key;
+    return cmd;
+  };
+
+  // Auto-instancing into contiguous flat batch arena vectors.
+  const size_t total_entries = sort_entries_.size();
   size_t i = 0;
-  while (i < opaque_candidates.size()) {
-    const DrawCommand& first = candidate(i);
-    if (!instancing_supported || first.bones != nullptr ||
-        IsMirrored(first.world)) {
-      out.opaque_single.push_back(std::move(candidate(i)));
+  while (i < total_entries) {
+    const SortEntry& se0 = sort_entries_[i];
+    const DrawProxy& dp0 = proxies_[se0.proxy_idx].draws[se0.draw_idx];
+    const uint32_t s0 =
+        se0.cluster_idx >= 0 ? dp0.mesh->clusters[se0.cluster_idx].first_index
+                             : 0;
+    const uint32_t c0 =
+        se0.cluster_idx >= 0 ? dp0.mesh->clusters[se0.cluster_idx].index_count
+                             : dp0.mesh->index_count;
+    const bool depth_agnostic_shadow =
+        for_shadows && !dp0.mat.alpha_masked;
+
+    if (!allow_instancing || !dp0.skin_matrices.empty() || dp0.is_mirrored) {
+      out.opaque_single.push_back(make_cmd(se0));
       ++i;
       continue;
     }
+
     size_t j = i + 1;
-    while (j < opaque_candidates.size()) {
-      const DrawCommand& next = candidate(j);
-      if (next.bones != nullptr || next.mesh != first.mesh ||
-          next.start_index != first.start_index ||
-          next.index_count != first.index_count ||
-          next.mat.hash != first.mat.hash || IsMirrored(next.world)) {
+    while (j < total_entries) {
+      const SortEntry& se1 = sort_entries_[j];
+      const DrawProxy& dp1 = proxies_[se1.proxy_idx].draws[se1.draw_idx];
+      if (!dp1.skin_matrices.empty() || dp1.mesh != dp0.mesh ||
+          dp1.is_mirrored) {
         break;
       }
+      if (depth_agnostic_shadow) {
+        if (dp1.mat.alpha_masked ||
+            dp1.mat.double_sided != dp0.mat.double_sided) {
+          break;
+        }
+      } else if (dp1.mat.hash != dp0.mat.hash) {
+        break;
+      }
+      const uint32_t s1 =
+          se1.cluster_idx >= 0 ? dp1.mesh->clusters[se1.cluster_idx].first_index
+                               : 0;
+      const uint32_t c1 =
+          se1.cluster_idx >= 0 ? dp1.mesh->clusters[se1.cluster_idx].index_count
+                               : dp1.mesh->index_count;
+      if (s1 != s0 || c1 != c0) break;
       ++j;
     }
+
     const size_t run = j - i;
     if (run >= 2) {
-      InstancedBatch batch;
-      batch.mesh = first.mesh;
-      batch.start_index = first.start_index;
-      batch.index_count = first.index_count;
-      batch.mat = first.mat;
-      batch.sort_key = first.sort_key;
-      batch.bounds_min = first.world_min;
-      batch.bounds_max = first.world_max;
-      batch.worlds.reserve(run);
-      batch.motions.reserve(run);
-      for (size_t k = i; k < j; ++k) {
-        batch.worlds.push_back(candidate(k).world);
-        batch.motions.push_back(candidate(k).world[3] -
-                                candidate(k).prev_world[3]);
-        batch.bounds_min = glm::min(batch.bounds_min, candidate(k).world_min);
-        batch.bounds_max = glm::max(batch.bounds_max, candidate(k).world_max);
+      const uint32_t base_offset =
+          static_cast<uint32_t>(out.batch_worlds.size());
+      glm::vec3 bmin = dp0.world_min;
+      glm::vec3 bmax = dp0.world_max;
+      if (se0.cluster_idx >= 0) {
+        const MeshCluster& cl = dp0.mesh->clusters[se0.cluster_idx];
+        TransformAabb(dp0.world, cl.bounds_min, cl.bounds_max, bmin, bmax);
       }
-      out.opaque_batches.push_back(std::move(batch));
+      for (size_t k = i; k < j; ++k) {
+        const SortEntry& sek = sort_entries_[k];
+        const DrawProxy& dpk = proxies_[sek.proxy_idx].draws[sek.draw_idx];
+        out.batch_worlds.push_back(dpk.world);
+        out.batch_motions.push_back(dpk.move_delta);
+        if (sek.cluster_idx >= 0) {
+          glm::vec3 cmin, cmax;
+          const MeshCluster& cl = dpk.mesh->clusters[sek.cluster_idx];
+          TransformAabb(dpk.world, cl.bounds_min, cl.bounds_max, cmin, cmax);
+          bmin = glm::min(bmin, cmin);
+          bmax = glm::max(bmax, cmax);
+        } else {
+          bmin = glm::min(bmin, dpk.world_min);
+          bmax = glm::max(bmax, dpk.world_max);
+        }
+      }
+      InstancedBatch batch;
+      batch.mesh = dp0.mesh;
+      batch.start_index = s0;
+      batch.index_count = c0;
+      batch.mat = &dp0.mat;
+      batch.instance_offset = base_offset;
+      batch.instance_count = static_cast<uint32_t>(run);
+      batch.bounds_min = bmin;
+      batch.bounds_max = bmax;
+      batch.sort_key = se0.sort_key;
+      out.opaque_batches.push_back(batch);
     } else {
-      out.opaque_single.push_back(std::move(candidate(i)));
+      out.opaque_single.push_back(make_cmd(se0));
     }
     i = j;
   }
+}
 
+void BgfxSceneRenderer::BuildDepthBatches(CulledRenderLists& lists) const {
+  lists.depth_batches.clear();
+  lists.depth_worlds.clear();
+  lists.depth_motions.clear();
+
+  // Only needed when there are multiple opaque batches/singles that can be
+  // merged across materials (saves work in the already-fully-instanced case).
+  struct DepthRef {
+    uint64_t key;
+    const GpuMesh* mesh;
+    uint32_t start_index;
+    uint32_t index_count;
+    const MaterialSnapshot* mat;
+    uint32_t batch_idx;  // UINT32_MAX = single draw
+    uint32_t single_idx;
+  };
+  static thread_local std::vector<DepthRef> refs;
+  refs.clear();
+  refs.reserve(lists.opaque_batches.size() + lists.opaque_single.size());
+
+  // Note: only merge already-instanced `opaque_batches` across materials so
+  // Z-Prepass and G-Buffer both run the exact same instanced vertex transform
+  // (preventing 1-ULP depth-test holes between instanced & non-instanced VS on
+  // Metal/AGX fast-math). Shadow passes ignore G-Buffer invariance and merge
+  // everything including unique-material singles.
+  for (uint32_t bi = 0; bi < static_cast<uint32_t>(lists.opaque_batches.size());
+       ++bi) {
+    const InstancedBatch& b = lists.opaque_batches[bi];
+    if (!b.mat || b.mat->alpha_masked || !b.mesh) continue;
+    const uint64_t ds = b.mat->double_sided ? 1ull : 0ull;
+    const uint64_t key = (ds << 56) | (uint64_t(b.mesh->vb.idx & 0xFFFFu) << 32) |
+                         (uint64_t(b.start_index & 0xFFFFu) << 16) |
+                         uint64_t(b.index_count & 0xFFFFu);
+    refs.push_back(
+        {key, b.mesh, b.start_index, b.index_count, b.mat, bi, UINT32_MAX});
+  }
+
+  std::sort(refs.begin(), refs.end(),
+            [](const DepthRef& a, const DepthRef& b) { return a.key < b.key; });
+
+  size_t i = 0;
+  while (i < refs.size()) {
+    size_t j = i + 1;
+    while (j < refs.size() && refs[j].key == refs[i].key &&
+           refs[j].mesh == refs[i].mesh &&
+           refs[j].start_index == refs[i].start_index &&
+           refs[j].index_count == refs[i].index_count) {
+      ++j;
+    }
+    const uint32_t base_off = static_cast<uint32_t>(lists.depth_worlds.size());
+    for (size_t k = i; k < j; ++k) {
+      const DepthRef& r = refs[k];
+      if (r.batch_idx != UINT32_MAX) {
+        const InstancedBatch& b = lists.opaque_batches[r.batch_idx];
+        lists.depth_worlds.insert(
+            lists.depth_worlds.end(),
+            lists.batch_worlds.begin() + b.instance_offset,
+            lists.batch_worlds.begin() + b.instance_offset + b.instance_count);
+        lists.depth_motions.insert(
+            lists.depth_motions.end(),
+            lists.batch_motions.begin() + b.instance_offset,
+            lists.batch_motions.begin() + b.instance_offset + b.instance_count);
+      } else {
+        const DrawCommand& dc = lists.opaque_single[r.single_idx];
+        lists.depth_worlds.push_back(*dc.world);
+        if (dc.motion) {
+          // Extract translation delta for instanced velocity (prev_p - cur_p):
+          // motion = prev_world * inv(world), so prev_p = motion * cur_p.
+          const glm::vec4 cur_p = (*dc.world)[3];
+          const glm::vec4 prev_p = (*dc.motion) * cur_p;
+          lists.depth_motions.push_back(cur_p - prev_p);
+        } else {
+          lists.depth_motions.push_back(glm::vec4(0.0f));
+        }
+      }
+    }
+    const uint32_t cnt =
+        static_cast<uint32_t>(lists.depth_worlds.size()) - base_off;
+    InstancedBatch db;
+    db.mesh = refs[i].mesh;
+    db.start_index = refs[i].start_index;
+    db.index_count = refs[i].index_count;
+    db.mat = refs[i].mat;
+    db.instance_offset = base_off;
+    db.instance_count = cnt;
+    lists.depth_batches.push_back(db);
+    i = j;
+  }
+}
+
+CulledRenderLists BgfxSceneRenderer::BuildRenderLists(
+    const RenderCamera& cam, uint32_t culling_mask, bool for_shadows,
+    bool allow_instancing) const {
+  CulledRenderLists out;
+  BuildRenderListsInto(out, cam, culling_mask, for_shadows, allow_instancing);
   return out;
 }
 
@@ -1519,15 +2030,23 @@ void BgfxSceneRenderer::RenderShadows(bgfx::ViewId base_view,
 }
 
 // Decides which cascades can be used again. Each one is drawn a little larger
-// than needed, so it serves until the camera leaves that margin or something in
-// the scene changes. While things move, the two far cascades take turns.
+// than needed, so it serves until the camera leaves that margin or a
+// shadow-casting object overlapping that cascade changes.
 void BgfxSceneRenderer::KeepShadowCascades(std::array<ShadowFit, 4>& fits,
                                            uint32_t culling_mask) {
   const bool same_light =
       cascade_light_ == lighting_.direction && cascade_mask_ == culling_mask;
   cascade_light_ = lighting_.direction;
   cascade_mask_ = culling_mask;
-  const bool animated = HasAnimatedCasters();
+  const bool animated = has_animated_casters_;
+  const bool any_dirty_aabb = !dirty_shadow_aabbs_.empty();
+  const glm::vec3 sun_dir = SafeNorm(
+      lighting_.direction, glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f)));
+  const glm::vec3 up_ref = std::abs(sun_dir.y) > 0.99f
+                               ? glm::vec3(0.0f, 0.0f, 1.0f)
+                               : glm::vec3(0.0f, 1.0f, 0.0f);
+  const glm::mat3 to_light =
+      glm::mat3(glm::lookAtRH(glm::vec3(0.0f), sun_dir, up_ref));
   constexpr float kMargin[4] = {1.1f, 1.15f, 1.2f, 1.2f};
   for (int c = 0; c < 4; ++c) {
     CachedCascade& kept = cascades_[c];
@@ -1535,25 +2054,39 @@ void BgfxSceneRenderer::KeepShadowCascades(std::array<ShadowFit, 4>& fits,
         glm::distance(kept.fit.center, fits[c].center) + fits[c].radius <=
             kept.fit.radius &&
         kept.fit.radius <= fits[c].radius * kMargin[c] * 1.1f;
-    const bool changed = animated || kept.revision != scene_revision_;
+
+    bool changed = animated || dirty_all_shadows_;
+    if (!changed && kept.revision != shadow_revision_ && any_dirty_aabb) {
+      const glm::vec3 lc = to_light * kept.fit.center;
+      const float r = kept.fit.radius;
+      for (const WorldAabb& box : dirty_shadow_aabbs_) {
+        const glm::vec3 bc = (box.min + box.max) * 0.5f;
+        const glm::vec3 be = (box.max - box.min) * 0.5f;
+        const glm::vec3 lbc = to_light * bc;
+        // Conservative XY extent in light space.
+        const float ex = std::abs(to_light[0][0]) * be.x +
+                         std::abs(to_light[1][0]) * be.y +
+                         std::abs(to_light[2][0]) * be.z;
+        const float ey = std::abs(to_light[0][1]) * be.x +
+                         std::abs(to_light[1][1]) * be.y +
+                         std::abs(to_light[2][1]) * be.z;
+        if (std::abs(lbc.x - lc.x) <= r + ex &&
+            std::abs(lbc.y - lc.y) <= r + ey) {
+          changed = true;
+          break;
+        }
+      }
+    }
     const bool my_turn = c < 2 || frame_ % 2 == static_cast<uint64_t>(c - 2);
     if (kept.valid && same_light && covers && (!changed || !my_turn)) {
       fits[c] = kept.fit;
       kept.fresh = true;
+      if (!changed) kept.revision = shadow_revision_;
       continue;
     }
     fits[c].radius = std::ceil(fits[c].radius * kMargin[c] * 16.0f) / 16.0f;
-    kept = {fits[c], scene_revision_, true, false};
+    kept = {fits[c], shadow_revision_, true, false};
   }
-}
-
-bool BgfxSceneRenderer::HasAnimatedCasters() const {
-  return std::any_of(proxies_.begin(), proxies_.end(), [](const auto& item) {
-    return item.second.visible && item.second.cast_shadows &&
-           std::any_of(
-               item.second.draws.begin(), item.second.draws.end(),
-               [](const DrawProxy& d) { return !d.skin_matrices.empty(); });
-  });
 }
 
 void BgfxSceneRenderer::RenderProbeShadows(bgfx::ViewId base_view,
@@ -1641,7 +2174,8 @@ void BgfxSceneRenderer::RenderShadowCascades(
 
 void BgfxSceneRenderer::DrawShadowCasters(bgfx::ViewId v,
                                           const RenderCamera& cam,
-                                          uint32_t culling_mask) const {
+                                          uint32_t culling_mask,
+                                          float cull_sphere_radius) const {
   bgfx::ProgramHandle p_static = shaders_->GetProgram("vs_depth", "fs_depth");
   bgfx::ProgramHandle p_skinned =
       shaders_->GetProgram("vs_depth_skinned", "fs_depth");
@@ -1652,43 +2186,43 @@ void BgfxSceneRenderer::DrawShadowCasters(bgfx::ViewId v,
   if (!bgfx::isValid(p_static)) return;
 
   const bool reverse_z = !bgfx::getCaps()->homogeneousDepth;
-  const CulledRenderLists lists =
-      BuildRenderLists(cam, culling_mask, true, true);
+  BuildRenderListsInto(shadow_lists_, cam, culling_mask, true, true,
+                       cull_sphere_radius);
   const uint64_t depth_state = BGFX_STATE_WRITE_Z |
                                (reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL
                                           : BGFX_STATE_DEPTH_TEST_LEQUAL) |
                                BGFX_STATE_FRONT_CCW;
 
-  for (const InstancedBatch& batch : lists.opaque_batches) {
-    if (batch.mat.alpha_masked || !bgfx::isValid(p_inst)) {
-      for (const glm::mat4& w : batch.worlds) {
-        DrawCommand dc;
-        dc.mesh = batch.mesh;
-        dc.start_index = batch.start_index;
-        dc.index_count = batch.index_count;
-        dc.world = w;
-        dc.mat = batch.mat;
-        uint64_t st = depth_state;
-        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        SubmitDraw(v,
-                   dc.mat.alpha_masked && bgfx::isValid(p_masked) ? p_masked
-                                                                  : p_static,
-                   dc, st, BGFX_INVALID_HANDLE, MaterialUse::kDepth);
+  for (const InstancedBatch& batch : shadow_lists_.opaque_batches) {
+    if (!batch.mat) continue;
+    if (batch.mat->alpha_masked || !bgfx::isValid(p_inst)) {
+      const uint64_t st =
+          depth_state | (batch.mat->double_sided ? 0 : BGFX_STATE_CULL_CCW);
+      const bgfx::ProgramHandle prog =
+          batch.mat->alpha_masked && bgfx::isValid(p_masked) ? p_masked
+                                                             : p_static;
+      for (uint32_t k = 0; k < batch.instance_count; ++k) {
+        const glm::mat4& w =
+            shadow_lists_.batch_worlds[batch.instance_offset + k];
+        SubmitRawDraw(v, prog, batch.mesh, batch.start_index, batch.index_count,
+                      w, nullptr, *batch.mat, st, MaterialUse::kDepth);
       }
     } else {
       uint64_t st = depth_state;
-      if (!batch.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-      SubmitInstancedBatch(v, p_inst, batch, st, MaterialUse::kDepth);
+      if (!batch.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      SubmitInstancedBatch(v, p_inst, shadow_lists_, batch, st,
+                           MaterialUse::kDepth);
     }
   }
-  for (const DrawCommand& dc : lists.opaque_single) {
+  for (const DrawCommand& dc : shadow_lists_.opaque_single) {
+    if (!dc.mat) continue;
     bgfx::ProgramHandle prog =
         dc.bones && bgfx::isValid(p_skinned)
             ? p_skinned
-            : (dc.mat.alpha_masked && bgfx::isValid(p_masked) ? p_masked
-                                                              : p_static);
+            : (dc.mat->alpha_masked && bgfx::isValid(p_masked) ? p_masked
+                                                               : p_static);
     uint64_t st = depth_state;
-    if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+    if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
     SubmitDraw(v, prog, dc, st, BGFX_INVALID_HANDLE, MaterialUse::kDepth);
   }
 }
@@ -1719,14 +2253,17 @@ void BgfxSceneRenderer::RenderLocalShadows() {
     tiles += 6;
   }
 
-  // Still scenes keep the maps they have. Skinned meshes move without changing
-  // the scene revision.
-  const bool moved = points != point_tiles_ || areas != area_tiles_ ||
-                     local_shadow_revision_ != scene_revision_ ||
-                     HasAnimatedCasters();
+  // Still scenes keep the maps they have. When only a few shadow-casters move,
+  // only tiles whose light range and face cone overlap them are marked dirty.
+  const bool tiles_changed = (points != point_tiles_ || areas != area_tiles_);
+  const bool all_dirty =
+      tiles_changed || local_lights_changed_ || dirty_all_shadows_ ||
+      has_animated_casters_ || local_dirty_.size() != static_cast<size_t>(tiles);
+  if (tiles_changed) light_data_dirty_ = true;
+  local_lights_changed_ = false;
   point_tiles_ = points;
   area_tiles_ = areas;
-  local_shadow_revision_ = scene_revision_;
+  local_shadow_revision_ = shadow_revision_;
   if (tiles == 0) {
     local_dirty_.clear();
     return;
@@ -1735,6 +2272,7 @@ void BgfxSceneRenderer::RenderLocalShadows() {
   int grid = 4;
   while (grid * grid < tiles) grid += 2;
   const uint16_t size = small || grid == 4 ? 2048 : 4096;
+  bool atlas_reset = false;
   if (!bgfx::isValid(local_fb_) || local_atlas_size_ != size) {
     if (bgfx::isValid(local_fb_)) bgfx::destroy(local_fb_);
     resources_->DeferDestroy(local_atlas_);
@@ -1744,11 +2282,75 @@ void BgfxSceneRenderer::RenderLocalShadows() {
     local_fb_ = bgfx::createFrameBuffer(1, &local_atlas_, false);
     local_atlas_size_ = size;
     local_dirty_.clear();
+    atlas_reset = true;
   }
-  if (grid != local_grid_) local_dirty_.clear();
+  if (grid != local_grid_) {
+    local_dirty_.clear();
+    atlas_reset = true;
+  }
   local_grid_ = grid;
-  if (moved || local_dirty_.size() != static_cast<size_t>(tiles)) {
+
+  // Faces in cubemap order, matching PointShadowCoord in common.sh.
+  static const glm::vec3 kDirs[6] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
+                                     {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+  if (all_dirty || atlas_reset) {
     local_dirty_.assign(static_cast<size_t>(tiles), 1);
+  } else if (!dirty_shadow_aabbs_.empty()) {
+    auto aabb_hits_sphere = [](const WorldAabb& b, const glm::vec3& c,
+                               float r) {
+      const glm::vec3 q = glm::clamp(c, b.min, b.max);
+      const glm::vec3 d = q - c;
+      return glm::dot(d, d) <= r * r;
+    };
+    for (size_t i = 0; i < areas.size(); ++i) {
+      if (areas[i] < 0.0f) continue;
+      const int tile = static_cast<int>(areas[i]);
+      if (local_dirty_[tile]) continue;
+      const AreaLightData& a = lighting_.area_lights[i];
+      for (const WorldAabb& b : dirty_shadow_aabbs_) {
+        if (aabb_hits_sphere(b, a.position, a.range)) {
+          local_dirty_[tile] = 1;
+          break;
+        }
+      }
+    }
+    for (size_t i = 0; i < points.size(); ++i) {
+      if (points[i] < 0.0f) continue;
+      const int base_tile = static_cast<int>(points[i]);
+      const PointLightData& p = lighting_.point_lights[i];
+      for (const WorldAabb& b : dirty_shadow_aabbs_) {
+        if (!aabb_hits_sphere(b, p.position, p.range)) continue;
+        // Exact axis-aligned cube-face check (with small margin for the
+        // slightly >90 deg filter border).
+        const glm::vec3 lo = b.min - p.position;
+        const glm::vec3 hi = b.max - p.position;
+        const float margin = 1.05f;
+        for (int face = 0; face < 6; ++face) {
+          if (local_dirty_[base_tile + face]) continue;
+          const glm::vec3& dir = kDirs[face];
+          const bool hits_face =
+              (dir.x > 0.5f && hi.x >= 0.0f &&
+               lo.y <= hi.x * margin && hi.y >= -hi.x * margin &&
+               lo.z <= hi.x * margin && hi.z >= -hi.x * margin) ||
+              (dir.x < -0.5f && lo.x <= 0.0f &&
+               lo.y <= -lo.x * margin && hi.y >= lo.x * margin &&
+               lo.z <= -lo.x * margin && hi.z >= lo.x * margin) ||
+              (dir.y > 0.5f && hi.y >= 0.0f &&
+               lo.x <= hi.y * margin && hi.x >= -hi.y * margin &&
+               lo.z <= hi.y * margin && hi.z >= -hi.y * margin) ||
+              (dir.y < -0.5f && lo.y <= 0.0f &&
+               lo.x <= -lo.y * margin && hi.x >= lo.y * margin &&
+               lo.z <= -lo.y * margin && hi.z >= lo.y * margin) ||
+              (dir.z > 0.5f && hi.z >= 0.0f &&
+               lo.x <= hi.z * margin && hi.x >= -hi.z * margin &&
+               lo.y <= hi.z * margin && hi.y >= -hi.z * margin) ||
+              (dir.z < -0.5f && lo.z <= 0.0f &&
+               lo.x <= -lo.z * margin && hi.x >= lo.z * margin &&
+               lo.y <= -lo.z * margin && hi.y >= lo.z * margin);
+          if (hits_face) local_dirty_[base_tile + face] = 1;
+        }
+      }
+    }
   }
   if (std::none_of(local_dirty_.begin(), local_dirty_.end(),
                    [](uint8_t d) { return d != 0; })) {
@@ -1781,13 +2383,9 @@ void BgfxSceneRenderer::RenderLocalShadows() {
     bgfx::setViewClear(v, BGFX_CLEAR_DEPTH, 0, reverse_z ? 0.0f : 1.0f, 0);
     bgfx::setViewTransform(v, &cam.view[0][0], &api_proj[0][0]);
     bgfx::touch(v);
-    DrawShadowCasters(v, cam, 0xffffffffu);
+    DrawShadowCasters(v, cam, 0xffffffffu, range);
     return api_proj * cam.view;
   };
-
-  // Faces in cubemap order, matching PointShadowCoord in common.sh.
-  static const glm::vec3 kDirs[6] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
-                                     {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
   const auto draw = [&](int tile) {
     for (size_t i = 0; i < areas.size(); ++i) {
       if (areas[i] < 0.0f || static_cast<int>(areas[i]) != tile) continue;
@@ -1911,36 +2509,25 @@ bgfx::TextureHandle BgfxSceneRenderer::LocalShadowTexture() const {
   return bgfx::isValid(local_atlas_) ? local_atlas_ : no_shadow_;
 }
 
+void BgfxSceneRenderer::BindClipParamsOnly(float far_clip) const {
+  const ShaderUniforms& u = shaders_->Uniforms();
+  const bgfx::Caps* caps = bgfx::getCaps();
+  const bool reverse_z = !caps->homogeneousDepth;
+  const float clip_params[4] = {
+      caps->homogeneousDepth ? 1.0f : 0.0f, reverse_z ? 1.0f : 0.0f,
+      caps->originBottomLeft ? 1.0f : 0.0f, std::max(far_clip, 1.0f)};
+  bgfx::setUniform(u.clip_params, clip_params);
+}
+
 void BgfxSceneRenderer::BindFrameAndLightingUniforms(
     const RenderCamera& cam, const RenderSettings& settings,
     const glm::mat4& prev_view_proj, uint32_t width, uint32_t height,
-    bool use_clustered, float cluster_z_far) const {
+    bool use_clustered, float cluster_z_far, UniformTier tier) const {
   const ShaderUniforms& u = shaders_->Uniforms();
   const bgfx::Caps* caps = bgfx::getCaps();
   const bool reverse_z = !caps->homogeneousDepth;
 
   bgfx::setUniform(u.prev_view_proj, &prev_view_proj[0][0]);
-  bgfx::setUniform(u.shadow_view_proj, &shadow_view_projs_[0][0][0], 4);
-  bgfx::setUniform(u.shadow_cascades, &shadow_cascades_[0].x, 4);
-  bgfx::setUniform(u.local_shadow_view_proj, &local_view_projs_[0][0][0],
-                   kMaxAreaShadows);
-  bgfx::setUniform(u.local_shadow_params, &local_params_[0].x, kMaxAreaShadows);
-  const uint16_t local_size = std::max<uint16_t>(local_atlas_size_, 1);
-  const float local_atlas[4] = {static_cast<float>(local_grid_),
-                                1.0f / static_cast<float>(local_size),
-                                PointFaceTangent(),
-                                static_cast<float>(local_size / local_grid_) /
-                                    static_cast<float>(local_size)};
-  bgfx::setUniform(u.local_shadow_atlas, local_atlas);
-
-  const float inv_atlas = shadow_atlas_size_ > 0
-                              ? (1.0f / static_cast<float>(shadow_atlas_size_))
-                              : (1.0f / 2048.0f);
-  const float shadow_params[4] = {
-      std::clamp(lighting_.shadow_bias, 0.0f, 0.05f),  // world units
-      std::clamp(lighting_.shadow_normal_bias * 25.0f, 0.25f, 2.5f),  // texels
-      (!editor_fast_mode_ && settings.soft_shadows) ? 1.0f : 0.0f, inv_atlas};
-  bgfx::setUniform(u.shadow_params, shadow_params);
 
   const float cam_pos[4] = {cam.position.x, cam.position.y, cam.position.z,
                             std::max(cam.near_clip, 0.05f)};
@@ -1951,11 +2538,82 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
       caps->originBottomLeft ? 1.0f : 0.0f, std::max(cam.far_clip, 1.0f)};
   bgfx::setUniform(u.clip_params, clip_params);
 
+  const float scr[4] = {static_cast<float>(std::max(1u, width)),
+                        static_cast<float>(std::max(1u, height)),
+                        1.0f / static_cast<float>(std::max(1u, width)),
+                        1.0f / static_cast<float>(std::max(1u, height))};
+  bgfx::setUniform(u.screen_params, scr);
+
+  const float ao[4] = {editor_fast_mode_
+                           ? 0.0f
+                           : std::clamp(settings.ssao_intensity, 0.0f, 2.0f),
+                       std::max(settings.ssao_radius, 0.05f),
+                       (!editor_fast_mode_ && settings.post_processing &&
+                        settings.screen_space_reflections)
+                           ? 1.0f
+                           : 0.0f,
+                       std::max(settings.reflection_distance, 0.1f)};
+  bgfx::setUniform(u.ao_params, ao);
+
+  const float ssr[4] = {
+      std::max(settings.reflection_thickness, 0.01f),
+      (!editor_fast_mode_ && settings.contact_shadows) ? 1.0f : 0.0f,
+      std::clamp(settings.ssct_intensity, 0.0f, 2.0f),
+      HasSkyPanorama() ? 1.0f : 0.0f};
+  bgfx::setUniform(u.ssr_params, ssr);
+  bgfx::setUniform(u.taa_params, &temporal_.x);
+
   const glm::vec3 sun_dir = SafeNorm(
       lighting_.direction, glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f)));
   const float cast_sh = shadows_active_ ? shadow_far_ : 0.0f;
   const float sun_dir_v[4] = {sun_dir.x, sun_dir.y, sun_dir.z, cast_sh};
   bgfx::setUniform(u.sun_dir, sun_dir_v);
+
+#if defined(__EMSCRIPTEN__)
+  constexpr size_t kMaxPointUbo = 16;
+  constexpr size_t kMaxAreaUbo = 4;
+#else
+  const size_t kMaxPointUbo = shaders_->IsWebGlBackend() ? 16 : 64;
+  const size_t kMaxAreaUbo = shaders_->IsWebGlBackend() ? 4 : 8;
+#endif
+  const size_t p_count = std::min(lighting_.point_lights.size(),
+                                  use_clustered ? size_t{256} : kMaxPointUbo);
+  const size_t a_count = std::min(lighting_.area_lights.size(), kMaxAreaUbo);
+
+  const float lcounts[4] = {static_cast<float>(p_count),
+                            static_cast<float>(a_count),
+                            use_clustered ? 1.0f : 0.0f, cluster_z_far};
+  bgfx::setUniform(u.light_counts, lcounts);
+
+  if (tier == UniformTier::kCameraOnly) {
+    return;
+  }
+
+  bgfx::setUniform(u.shadow_view_proj, &shadow_view_projs_[0][0][0], 4);
+  bgfx::setUniform(u.shadow_cascades, &shadow_cascades_[0].x, 4);
+  if (local_atlas_size_ > 0) {
+    bgfx::setUniform(u.local_shadow_view_proj, &local_view_projs_[0][0][0],
+                     kMaxAreaShadows);
+    bgfx::setUniform(u.local_shadow_params, &local_params_[0].x,
+                     kMaxAreaShadows);
+    const uint16_t local_size = std::max<uint16_t>(local_atlas_size_, 1);
+    const float local_atlas[4] = {
+        static_cast<float>(local_grid_), 1.0f / static_cast<float>(local_size),
+        PointFaceTangent(),
+        static_cast<float>(local_size / local_grid_) /
+            static_cast<float>(local_size)};
+    bgfx::setUniform(u.local_shadow_atlas, local_atlas);
+  }
+
+  const float inv_atlas = shadow_atlas_size_ > 0
+                              ? (1.0f / static_cast<float>(shadow_atlas_size_))
+                              : (1.0f / 2048.0f);
+  const float shadow_params[4] = {
+      std::clamp(lighting_.shadow_bias, 0.0f, 0.05f),  // world units
+      std::clamp(lighting_.shadow_normal_bias * 25.0f, 0.25f, 2.5f),  // texels
+      (!editor_fast_mode_ && settings.soft_shadows) ? 1.0f : 0.0f, inv_atlas};
+  bgfx::setUniform(u.shadow_params, shadow_params);
+
   const float sun_shape[4] = {std::tan(glm::radians(std::clamp(
                                   lighting_.sun_angular_radius, 0.0f, 10.0f))),
                               0.0f, 0.0f, 0.0f};
@@ -2022,21 +2680,33 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   bgfx::setUniform(u.probe_center, &box_center.x);
 
   if (reflections > 0) {
-    std::array<glm::vec4, 16> center{}, lo{}, hi{};
-    std::array<glm::vec4, 32> luma{};
-    for (size_t i = 0; i < std::min<size_t>(reflections, 16); ++i) {
-      const GIReflectionProbe& p = gi_volume_.reflections[i];
-      center[i] = glm::vec4(p.position, 0.0f);
-      lo[i] = glm::vec4(p.box_min, 0.0f);
-      hi[i] = glm::vec4(p.box_max, 0.0f);
-      const auto& l = p.luminance;
-      luma[i * 2] = glm::vec4(l[0], l[2], l[4], 0.0f) * gi_params.x;
-      luma[i * 2 + 1] = glm::vec4(l[1], l[3], l[5], 0.0f) * gi_params.x;
+    auto* self = const_cast<BgfxSceneRenderer*>(this);
+    if (refl_cache_dirty_ || refl_count_cache_ != reflections ||
+        refl_luma_scale_cache_ != gi_params.x) {
+      self->refl_center_cache_.fill(glm::vec4(0.0f));
+      self->refl_box_min_cache_.fill(glm::vec4(0.0f));
+      self->refl_box_max_cache_.fill(glm::vec4(0.0f));
+      self->refl_luma_cache_.fill(glm::vec4(0.0f));
+      const size_t n = std::min<size_t>(reflections, 16);
+      for (size_t i = 0; i < n; ++i) {
+        const GIReflectionProbe& p = gi_volume_.reflections[i];
+        self->refl_center_cache_[i] = glm::vec4(p.position, 0.0f);
+        self->refl_box_min_cache_[i] = glm::vec4(p.box_min, 0.0f);
+        self->refl_box_max_cache_[i] = glm::vec4(p.box_max, 0.0f);
+        const auto& l = p.luminance;
+        self->refl_luma_cache_[i * 2] =
+            glm::vec4(l[0], l[2], l[4], 0.0f) * gi_params.x;
+        self->refl_luma_cache_[i * 2 + 1] =
+            glm::vec4(l[1], l[3], l[5], 0.0f) * gi_params.x;
+      }
+      self->refl_count_cache_ = reflections;
+      self->refl_luma_scale_cache_ = gi_params.x;
+      self->refl_cache_dirty_ = false;
     }
-    bgfx::setUniform(u.refl_center, center.data(), 16);
-    bgfx::setUniform(u.refl_box_min, lo.data(), 16);
-    bgfx::setUniform(u.refl_box_max, hi.data(), 16);
-    bgfx::setUniform(u.refl_luma, luma.data(), 32);
+    bgfx::setUniform(u.refl_center, refl_center_cache_.data(), 16);
+    bgfx::setUniform(u.refl_box_min, refl_box_min_cache_.data(), 16);
+    bgfx::setUniform(u.refl_box_max, refl_box_max_cache_.data(), 16);
+    bgfx::setUniform(u.refl_luma, refl_luma_cache_.data(), 32);
   }
 
   const float fog0[4] = {
@@ -2060,52 +2730,11 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   bgfx::setUniform(u.fog_params1, fog1);
   bgfx::setUniform(u.fog_color, fog_col);
 
-  const float scr[4] = {static_cast<float>(std::max(1u, width)),
-                        static_cast<float>(std::max(1u, height)),
-                        1.0f / static_cast<float>(std::max(1u, width)),
-                        1.0f / static_cast<float>(std::max(1u, height))};
-  bgfx::setUniform(u.screen_params, scr);
-
-  const float ao[4] = {editor_fast_mode_
-                           ? 0.0f
-                           : std::clamp(settings.ssao_intensity, 0.0f, 2.0f),
-                       std::max(settings.ssao_radius, 0.05f),
-                       (!editor_fast_mode_ && settings.post_processing &&
-                        settings.screen_space_reflections)
-                           ? 1.0f
-                           : 0.0f,
-                       std::max(settings.reflection_distance, 0.1f)};
-  bgfx::setUniform(u.ao_params, ao);
-
-  const float ssr[4] = {
-      std::max(settings.reflection_thickness, 0.01f),
-      (!editor_fast_mode_ && settings.contact_shadows) ? 1.0f : 0.0f,
-      std::clamp(settings.ssct_intensity, 0.0f, 2.0f),
-      HasSkyPanorama() ? 1.0f : 0.0f};
-  bgfx::setUniform(u.ssr_params, ssr);
-  bgfx::setUniform(u.taa_params, &temporal_.x);
-
-#if defined(__EMSCRIPTEN__)
-  constexpr size_t kMaxPointUbo = 16;
-  constexpr size_t kMaxAreaUbo = 4;
-#else
-  const size_t kMaxPointUbo = shaders_->IsWebGlBackend() ? 16 : 64;
-  const size_t kMaxAreaUbo = shaders_->IsWebGlBackend() ? 4 : 8;
-#endif
-  const size_t p_count = std::min(lighting_.point_lights.size(),
-                                  use_clustered ? size_t{256} : kMaxPointUbo);
-  const size_t a_count = std::min(lighting_.area_lights.size(), kMaxAreaUbo);
-
-  const float lcounts[4] = {static_cast<float>(p_count),
-                            static_cast<float>(a_count),
-                            use_clustered ? 1.0f : 0.0f, cluster_z_far};
-  bgfx::setUniform(u.light_counts, lcounts);
-
   if (p_count > 0 && !use_clustered) {
     const size_t ubo_n = std::min(p_count, kMaxPointUbo);
-    std::vector<glm::vec4> pos_r(kMaxPointUbo, glm::vec4(0.0f));
-    std::vector<glm::vec4> shadow(kMaxPointUbo, glm::vec4(0.0f));
-    std::vector<glm::vec4> col_r(kMaxPointUbo, glm::vec4(0.0f));
+    std::array<glm::vec4, 64> pos_r{};
+    std::array<glm::vec4, 64> shadow{};
+    std::array<glm::vec4, 64> col_r{};
     for (size_t i = 0; i < ubo_n; ++i) {
       const auto& p = lighting_.point_lights[i];
       pos_r[i] = glm::vec4(p.position, std::max(p.range, 0.01f));
@@ -2122,10 +2751,10 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
   }
 
   if (a_count > 0) {
-    std::vector<glm::vec4> pos_r(kMaxAreaUbo, glm::vec4(0.0f));
-    std::vector<glm::vec4> right_v(kMaxAreaUbo, glm::vec4(0.0f));
-    std::vector<glm::vec4> up_v(kMaxAreaUbo, glm::vec4(0.0f));
-    std::vector<glm::vec4> col_v(kMaxAreaUbo, glm::vec4(0.0f));
+    std::array<glm::vec4, 8> pos_r{};
+    std::array<glm::vec4, 8> right_v{};
+    std::array<glm::vec4, 8> up_v{};
+    std::array<glm::vec4, 8> col_v{};
     for (size_t i = 0; i < a_count; ++i) {
       const auto& a = lighting_.area_lights[i];
       pos_r[i] = glm::vec4(a.position, std::max(a.range, 0.01f));
@@ -2206,47 +2835,81 @@ void BgfxSceneRenderer::SubmitDraw(bgfx::ViewId view, bgfx::ProgramHandle prog,
                                    const DrawCommand& draw, uint64_t state,
                                    bgfx::TextureHandle refraction_tex,
                                    MaterialUse use) const {
+  if (!draw.mat) return;
+  SubmitDrawWithMaterial(view, prog, draw, *draw.mat, state, refraction_tex,
+                         use);
+}
+
+void BgfxSceneRenderer::SubmitDrawWithMaterial(
+    bgfx::ViewId view, bgfx::ProgramHandle prog, const DrawCommand& draw,
+    const MaterialSnapshot& mat, uint64_t state,
+    bgfx::TextureHandle refraction_tex, MaterialUse use) const {
   if (!draw.mesh || !bgfx::isValid(prog)) return;
   if (draw.bones && !draw.bones->empty()) {
     const uint16_t max_b = shaders_->IsWebGlBackend() ? 48 : 64;
     const uint16_t count =
         static_cast<uint16_t>(std::min<size_t>(draw.bones->size(), max_b));
     bgfx::setTransform(draw.bones->data(), count);
-  } else {
-    bgfx::setTransform(&draw.world[0][0]);
+  } else if (draw.world) {
+    bgfx::setTransform(&(*draw.world)[0][0]);
   }
-  const glm::mat4 motion = draw.prev_world == draw.world
-                               ? glm::mat4(1.0f)
-                               : draw.prev_world * glm::inverse(draw.world);
+  static const glm::mat4 kIdentity(1.0f);
+  const glm::mat4& motion = draw.motion ? *draw.motion : kIdentity;
   bgfx::setUniform(shaders_->Uniforms().motion, &motion[0][0]);
   if (use == MaterialUse::kDepth) {
-    BindDepthMaterial(draw.mat);
+    BindDepthMaterial(mat);
   } else {
-    BindMaterial(draw.mat, refraction_tex);
+    BindMaterial(mat, refraction_tex);
   }
   bgfx::setVertexBuffer(0, draw.mesh->vb);
   bgfx::setIndexBuffer(draw.mesh->ib, draw.start_index, draw.index_count);
   // A mirroring transform turns the triangles' winding around. The cull flags
   // name a side (CULL_CCW is the back), so they stay as they are.
-  if (IsMirrored(draw.world)) state ^= BGFX_STATE_FRONT_CCW;
+  if (draw.is_mirrored) state ^= BGFX_STATE_FRONT_CCW;
+  bgfx::setState(state);
+  bgfx::submit(view, prog);
+}
+
+void BgfxSceneRenderer::SubmitRawDraw(
+    bgfx::ViewId view, bgfx::ProgramHandle prog, const GpuMesh* mesh,
+    uint32_t start_index, uint32_t index_count, const glm::mat4& world,
+    const glm::mat4* motion, const MaterialSnapshot& mat, uint64_t state,
+    MaterialUse use) const {
+  if (!mesh || !bgfx::isValid(prog)) return;
+  bgfx::setTransform(&world[0][0]);
+  static const glm::mat4 kIdentity(1.0f);
+  const glm::mat4& m = motion ? *motion : kIdentity;
+  bgfx::setUniform(shaders_->Uniforms().motion, &m[0][0]);
+  if (use == MaterialUse::kDepth) {
+    BindDepthMaterial(mat);
+  } else {
+    BindMaterial(mat);
+  }
+  bgfx::setVertexBuffer(0, mesh->vb);
+  bgfx::setIndexBuffer(mesh->ib, start_index, index_count);
+  if (IsMirrored(world)) state ^= BGFX_STATE_FRONT_CCW;
   bgfx::setState(state);
   bgfx::submit(view, prog);
 }
 
 void BgfxSceneRenderer::SubmitInstancedBatch(bgfx::ViewId view,
                                              bgfx::ProgramHandle prog,
+                                             const CulledRenderLists& lists,
                                              const InstancedBatch& batch,
                                              uint64_t state,
                                              MaterialUse use) const {
-  if (!batch.mesh || batch.worlds.empty() || !bgfx::isValid(prog)) return;
-  const uint32_t total = static_cast<uint32_t>(batch.worlds.size());
+  if (!batch.mesh || !batch.mat || batch.instance_count == 0 ||
+      !bgfx::isValid(prog)) {
+    return;
+  }
+  const uint32_t total = batch.instance_count;
   for (uint32_t offset = 0; offset < total;) {
-    const uint32_t count = BindInstances(batch, offset);
+    const uint32_t count = BindInstances(lists, batch, offset);
     if (count == 0) break;
     if (use == MaterialUse::kDepth) {
-      BindDepthMaterial(batch.mat);
+      BindDepthMaterial(*batch.mat);
     } else {
-      BindMaterial(batch.mat);
+      BindMaterial(*batch.mat);
     }
     bgfx::setVertexBuffer(0, batch.mesh->vb);
     bgfx::setIndexBuffer(batch.mesh->ib, batch.start_index, batch.index_count);
@@ -2256,19 +2919,65 @@ void BgfxSceneRenderer::SubmitInstancedBatch(bgfx::ViewId view,
   }
 }
 
-uint32_t BgfxSceneRenderer::BindInstances(const InstancedBatch& batch,
+uint32_t BgfxSceneRenderer::BindInstances(const CulledRenderLists& lists,
+                                          const InstancedBatch& batch,
                                           uint32_t offset) {
   constexpr uint16_t kStride = sizeof(glm::mat4) + sizeof(glm::vec4);
-  const uint32_t count = bgfx::getAvailInstanceDataBuffer(
-      static_cast<uint32_t>(batch.worlds.size()) - offset, kStride);
+  const uint32_t count =
+      bgfx::getAvailInstanceDataBuffer(batch.instance_count - offset, kStride);
   if (count == 0) return 0;
   bgfx::InstanceDataBuffer idb;
   bgfx::allocInstanceDataBuffer(&idb, count, kStride);
   uint8_t* dst = idb.data;
+  const glm::mat4* worlds =
+      lists.batch_worlds.data() + batch.instance_offset + offset;
+  const glm::vec4* motions =
+      lists.batch_motions.data() + batch.instance_offset + offset;
   for (uint32_t i = 0; i < count; ++i, dst += kStride) {
-    std::memcpy(dst, &batch.worlds[offset + i], sizeof(glm::mat4));
-    std::memcpy(dst + sizeof(glm::mat4), &batch.motions[offset + i],
-                sizeof(glm::vec4));
+    std::memcpy(dst, &worlds[i], sizeof(glm::mat4));
+    std::memcpy(dst + sizeof(glm::mat4), &motions[i], sizeof(glm::vec4));
+  }
+  bgfx::setInstanceDataBuffer(&idb);
+  return count;
+}
+
+void BgfxSceneRenderer::SubmitDepthBatch(bgfx::ViewId view,
+                                         bgfx::ProgramHandle prog,
+                                         const CulledRenderLists& lists,
+                                         const InstancedBatch& batch,
+                                         uint64_t state) const {
+  if (!batch.mesh || batch.instance_count == 0 || !bgfx::isValid(prog)) {
+    return;
+  }
+  const uint32_t total = batch.instance_count;
+  for (uint32_t offset = 0; offset < total;) {
+    const uint32_t count = BindDepthInstances(lists, batch, offset);
+    if (count == 0) break;
+    bgfx::setVertexBuffer(0, batch.mesh->vb);
+    bgfx::setIndexBuffer(batch.mesh->ib, batch.start_index, batch.index_count);
+    bgfx::setState(state);
+    bgfx::submit(view, prog);
+    offset += count;
+  }
+}
+
+uint32_t BgfxSceneRenderer::BindDepthInstances(const CulledRenderLists& lists,
+                                               const InstancedBatch& batch,
+                                               uint32_t offset) {
+  constexpr uint16_t kStride = sizeof(glm::mat4) + sizeof(glm::vec4);
+  const uint32_t count =
+      bgfx::getAvailInstanceDataBuffer(batch.instance_count - offset, kStride);
+  if (count == 0) return 0;
+  bgfx::InstanceDataBuffer idb;
+  bgfx::allocInstanceDataBuffer(&idb, count, kStride);
+  uint8_t* dst = idb.data;
+  const glm::mat4* worlds =
+      lists.depth_worlds.data() + batch.instance_offset + offset;
+  const glm::vec4* motions =
+      lists.depth_motions.data() + batch.instance_offset + offset;
+  for (uint32_t i = 0; i < count; ++i, dst += kStride) {
+    std::memcpy(dst, &worlds[i], sizeof(glm::mat4));
+    std::memcpy(dst + sizeof(glm::mat4), &motions[i], sizeof(glm::vec4));
   }
   bgfx::setInstanceDataBuffer(&idb);
   return count;

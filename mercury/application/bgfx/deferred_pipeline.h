@@ -116,6 +116,15 @@ class DeferredPipeline final : public IRenderPipeline {
   bgfx::IndirectBufferHandle indirect_buf_ = BGFX_INVALID_HANDLE;
   uint32_t indirect_capacity_ = 0;
 
+  // Reusable per-frame CPU scratch buffers (zero heap churn)
+  struct IndirectStaticEntry {
+    const InstancedBatch* batch = nullptr;
+    const DrawCommand* single = nullptr;
+  };
+  CulledRenderLists lists_;
+  std::vector<IndirectStaticEntry> indirect_entries_;
+  std::vector<glm::vec4> cull_data_;
+
   // Cached screen-space states
   bool has_ao_ = false;
   bool has_contact_ = false;
