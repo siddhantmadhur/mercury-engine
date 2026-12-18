@@ -19,8 +19,12 @@ Editor-targeting flags on `mercury editor <subcommand>`:
 |---|---|
 | `mercury new <name> [--2d\|--3d] [--dir <path>]` | Scaffold a new layout-v2 Mercury project |
 | `mercury build [dir-or-mproj] [--config debug\|release]` | Compile a C++ game project from the terminal |
-| `mercury package` | Package a release build (macOS `.app`, Web) |
+| `mercury test [dir-or-mproj] [--filter ...] [--junit out.xml]` | Run saved `.mtest` gameplay test suites headlessly |
+| `mercury package [--target macos\|player\|linux\|web\|editor]` | Package a release build (macOS `.app`, Linux, Web, or editor) |
 | `mercury editor [project.mproj] [-d]` | Launch Mercury Editor (or Project Launcher) |
+| `mercury mcp [--tools=full\|search]` / `mercury mcp configure <client>` | Run stdio MCP server or register it in an agent client |
+| `mercury examples search <query>` / `show <id>` | Search official example C++ & asset snippets offline |
+| `mercury feedback on\|off\|status\|list\|send` | Opt-in agent defect/gap feedback reporting |
 | `mercury bench [dir-or-mproj]` | Run map benchmarks with profiling & captures |
 | `mercury flamegraph <input>` | Generate HTML/SVG flamegraphs from profiles |
 | `mercury migrate [dir-or-mproj]` | Migrate legacy layout-v1 projects to v2 |
@@ -43,6 +47,7 @@ Use these to query anything about the running editor, project, scene, schemas, o
 | `mercury editor state` | Open project, active map, selection, camera, console summary, `build.trusted` |
 | `mercury editor tools [name]` | List every available RPC tool or inspect one tool's JSON schema |
 | `mercury editor call <tool> [json\|@file\|-]` | Invoke any RPC tool directly with raw JSON arguments (supports `--background`) |
+| `mercury editor batch <json\|@file\|->` | Chain multiple RPC tools in one call with `{"$from": "..."}` references |
 | `mercury editor jobs list\|get\|wait <id>` | List, inspect, or wait (`--max-secs 50`) for background RPC jobs (10-minute retention) |
 | `mercury editor checkpoint create\|list\|restore` | Snapshot or restore Git-backed projects via `refs/mercury/checkpoints/<n>` (`restore` requires `--yes` non-interactively) |
 | `mercury editor project structure` | All project files grouped by kind (`res://` paths) |
@@ -102,5 +107,6 @@ Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI 
 | `mercury editor play record ...` | Record a 30 fps H.264 MP4 gameplay clip via `ffmpeg` |
 | `mercury editor play stop` | Stop the running Play session |
 | `mercury editor play inspect --frames N` | Run headlessly for 1–3600 frames with optional input script & dumps |
+| `mercury editor play test` / `play profile` | Run headless gameplay tests or simulation frame profiling (supports `--background`) |
 
 Run `mercury <command> --help` for exact flags on any subcommand.

@@ -75,6 +75,7 @@ names = ["Enemy", "Pickup"]
 
 [[render]]
 [render.props]
+renderer = "deferred"  # or "forward_plus"
 anti_aliasing = "taa"
 fsr = false
 

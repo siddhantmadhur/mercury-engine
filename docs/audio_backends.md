@@ -25,7 +25,8 @@ DSP backend behind `IAudioBackend` (`mercury/audio/audio_backend.h`).
 
 ### Null (`"null"`)
 
-No-op backend for headless servers or projects that disable audio with `[modules] audio = "none"`.
+No-op backend for headless servers or code paths that pass `"null"` as the backend name to
+`AudioSystem::Initialize(..., backend_name)`.
 
 ## Optional Custom Backends (FMOD) {#audio_plugins}
 
@@ -35,17 +36,18 @@ and Emscripten without external SDK downloads.
 
 Projects with an FMOD license can register a custom backend through `AudioBackendRegistry`:
 
-1. Set `[modules] audio = "fmod"` and add `[[plugin]] name = "fmod" path = "plugins/fmod"` in
-   `.mproj`.
-2. Implement `Mercury::IAudioBackend` wrapping `FMOD::System` or `FMOD::Studio::System`, bridging
+1. Implement `Mercury::IAudioBackend` wrapping `FMOD::System` or `FMOD::Studio::System`, bridging
    `FMOD_FILE_OPEN_CALLBACK` to `Mercury::os::ReadBytes` so `.mpack` archives load.
-3. Register the backend in `MERCURY_APP_HOOK::OnPreInit`:
+2. Register the backend in `MERCURY_APP_HOOK::OnPreInit`:
 
 ```cpp
 Mercury::AudioBackendRegistry::Instance().Register(
     "fmod", [] { return std::make_unique<FmodAudioBackend>(); });
 Mercury::AudioBackendRegistry::Instance().SetPreferred("fmod");
 ```
+
+*(Note: declarative `[modules]` / `[[plugin]]` `.mproj` keys are not currently parsed by
+`Mercury::Project`; select custom backends via `AudioBackendRegistry::SetPreferred`.)*
 
 `AudioSystem::SetBusVolume`, `TransitionToSnapshot`, and `SetParameter` map directly onto FMOD
 Studio buses, snapshots, and RTPC parameters.

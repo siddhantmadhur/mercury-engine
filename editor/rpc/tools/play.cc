@@ -209,7 +209,7 @@ ToolResult PlayStart(EditorScene& scene, const json& args) {
         "project is not trusted to run native code; open the editor "
         "and confirm the trust prompt");
     result.result["suggestion"] =
-        "use Project > Trust Editor Systems in the editor, then retry";
+        "use Project > Trust Project… in the editor, then retry";
     return result;
   }
 
@@ -777,7 +777,7 @@ void InspectRuntimeEntityTool(EditorScene& scene, const json& args,
         "project is not trusted to run native code; open the editor and "
         "confirm the trust prompt");
     result.result["suggestion"] =
-        "use Project > Trust Editor Systems in the editor, then retry";
+        "use Project > Trust Project… in the editor, then retry";
     done(std::move(result));
     return;
   }

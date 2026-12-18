@@ -1,6 +1,6 @@
 # Mercury Engine Documentation
 
-How Mercury works, from the application loop to the renderer. For what Mercury is, how to build it and its license, see the [README](README.md). Planned work is in [GOAL.md](GOAL.md).
+How Mercury works, from the application loop to the renderer. For what Mercury is, how to build it and its license, see the [README](README.md).
 
 ## Contents
 
@@ -12,12 +12,11 @@ How Mercury works, from the application loop to the renderer. For what Mercury i
 - [Scripts](#scripts)
 - [UI Toolkit](#ui-toolkit)
 - [Shipping a game](#shipping-a-game)
-- [Importing a Unity project](#importing-a-unity-project)
 - [Testing](#testing)
 
 ## Overview
 
-Mercury is a C++ engine for producing games, covering windowing, input, rendering, physics, audio, UI and memory. Game logic is written in AngelScript, run by an embedded AngelScript engine. Its design has three layers:
+Mercury is a C++20 engine for producing games, covering windowing, input, rendering, physics, audio, UI and memory. Game logic is written in C++ (`Mercury::Behaviour` and `Mercury::System`) and compiled into the game executable. Its design has three layers:
 
 - **Application** (`Mercury::Application`) handles the platform-level work: creating the window and taking mouse, keyboard and controller input. Platform-specific code is kept to as little of the codebase as possible.
 - **Scenes** (`Mercury::GameScene`) are a state of the game. They manage objects, their properties and physics, and know nothing about drawing or windowing.
@@ -79,7 +78,7 @@ The player also has options the `mercury` CLI and other automation use; every on
 - `--frames N` steps exactly N frames and exits 0. With `--headless` this plays a game with no display: `mercury_player examples/roll_a_ball/roll_a_ball.mproj --headless --frames 30`. CTest covers it as `mercury_player_headless_frames`.
 - `--metal-hud` sets `MTL_HUD_ENABLED=1` before renderer initialization on macOS so `mercury_player` and game executables show Metal's FPS, GPU, and memory HUD (no-op on other platforms).
 
-A game's app hooks cannot reuse these option names (`--dump-engine-schema`, `--validate`, `--json`, `--inspect-asset`, `--headless`, `--frames`, `--metal-hud`): the player recognizes them itself, so they never reach the hooks' `argv`.
+A game's app hooks cannot reuse these option names (`--user-dir`, `--dump-engine-schema`, `--validate`, `--json`, `--inspect-asset`, `--headless`, `--frames`, `--metal-hud`, `--no-crash-reporting`): the player recognizes them itself, so they never reach the hooks' `argv`.
 
 ## File formats
 
@@ -137,7 +136,7 @@ Other files:
 
 Models bring their own materials: base color and texture, opacity, emission (`Ke`, `map_Ke`), normal maps (or `bump` height maps, converted to normal maps on import) and, for OBJ, glossiness from `Ns`/`Ks`. Texture names are matched case-insensitively.
 
-`.mproj` sections: `[[physics]]` (`[physics.props]`: `gravity = { vec3 = [0.0, -9.81, 0.0] }`, `tick_rate = 50`), `[[layers]]`, `[[tags]]` (set on a node with `layer =` and `tag =`), `[[render]]` (SSAO and outline settings), `[[input]]`, `[[import]]` and `[[build]]` (`[build.props]`: game output folder, and `target = "my_game"` when the gameplay is C++).
+`.mproj` sections: `[[physics]]` (`[physics.props]`: `gravity = { vec3 = [0.0, -9.81, 0.0] }`, `tick_rate = 50`), `[[layers]]`, `[[tags]]` (set on a node with `layer =` and `tag =`), `[[render]]` (`renderer`, anti-aliasing/FSR, AO, GI, fog, and outline settings), `[[input]]`, `[[import]]`, `[[crash_reporting]]`, `[[package]]`, and `[[build]]` (`[build.props]`: game output folder, and `target = "my_game"` when the gameplay is C++).
 
 ## Components
 
@@ -150,7 +149,7 @@ A node's `position`, `rotation` and `scale` are local: relative to its parent. T
 | `MeshRenderer` | A lit `mesh`: `cube`, `sphere`, `capsule`, `cylinder`, `plane`, `quad`, or `model` with a `.obj`/`.gltf`/`.glb`/`.fbx` file (node tree, materials, skin and clips; `node` draws one part, `materials` overrides them) |
 | `Camera` | Looks along its -Z. `fit_height` makes a 2D camera; also `fov`, clip distances, `background`, `skybox` + `skybox_intensity`, `clear`, `culling_mask`, `depth`, `overlay` (drawn over `base_camera`), `target_texture`, `post_processing` |
 | `DirectionalLight` | Sunlight along its -Z: `color`, `intensity`, `ambient`, `ground_ambient`, `cast_shadows` (see [Lighting](#lighting)) |
-| `PointLight` | Light in every direction: `color`, `intensity`, `range` (Unity's falloff; up to 16 per map). Soft shadows that widen with `radius`; `shadows = "hard"` or `"none"` changes that |
+| `PointLight` | Light in every direction: `color`, `intensity`, `range` (Unity's falloff; up to 256 on desktop with deferred clustered culling, 16 on the Web). Soft shadows that widen with `radius`; `shadows = "hard"` or `"none"` changes that |
 | `AreaLight` | A glowing rectangle of `size` in the node's XY plane, shining along -Z. `color` * `intensity` is its radiance. Up to 8 per map, 4 on the Web |
 | `LightProbeVolume` | A room-capture light probe at the node: the renderer draws the scene from it into a cubemap and lights everything with it, so mirrors reflect the room and walls bleed color. `bounces` (captures), `intensity`, `capture_size` (see [Lighting](#lighting)) |
 | `Rigidbody` | Static, kinematic or dynamic motion, `mass`, locked axes, damping, gravity |
@@ -341,7 +340,7 @@ Derive from `Mercury::Behaviour`, describe fields in `Reflect`, and register
 the class with `MERCURY_SCRIPT` in its `.cc` file:
 
 ```cpp
-// src/spinner.h
+// Source/spinner.h
 #pragma once
 #include <scripting/behaviour.h>
 
@@ -358,7 +357,7 @@ class Spinner : public Mercury::Behaviour {
 ```
 
 ```cpp
-// src/spinner.cc
+// Source/spinner.cc
 #include "spinner.h"
 MERCURY_SCRIPT(Spinner);
 ```
@@ -387,16 +386,15 @@ The editor manages `.mercury/cmake/CMakeLists.txt` automatically from `.mproj`
 not carry their own `CMakeLists.txt` or preset files and automatically inherit
 build-pipeline updates when the editor upgrades. Play/Build configure and build
 into `.mercury/build/<config>` against the editor's SDK (`-DMercury_DIR=...`),
-and from a terminal you can run `mercury build [project]`. C++ sources must be
-under `src/`; files left under `scripts/` are not compiled. Projects without
+and from a terminal you can run `mercury build [project]`. C++ sources live under
+`Source/` (legacy layout v1 projects use `src/`); files left under `scripts/` are not compiled. Projects without
 `[build] target` keep using `mercury_player`.
 
-**New Script.** The Project Browser's **Create > Script...** dialog creates
-one of four kinds, previews the exact files, validates the class name and
+**New Script.** The Project Browser's **+ Create > Script...** dialog creates
+one of three kinds, previews the exact files, validates the class name and
 refuses to overwrite; **Create > C++ System...**/**Editor System...** jump
 straight to those kinds, and **Add Component > New Script...** offers the two
-gameplay kinds. "Open after creating" opens the `.cc` (or the `.as` in the
-built-in editor), and the choice plus the last kind are remembered.
+gameplay kinds. "Open after creating" opens the `.cc`, and the choice plus the last kind are remembered.
 
 | Kind | Files | Registration |
 |---|---|---|
@@ -418,24 +416,22 @@ can change the frame's `RenderSettings` or add a bgfx view of its own.
 `AssetImporterRegistry` maps extensions to asset types;
 `TypeRegistry::SerializeComponent`/`DeserializeComponent` snapshot a component
 (for replication or saves), and `scene.Objects().GetGuid(entity)` /
-`FindByGuid(guid)` give stable entity ids. See `docs/cpp_api.dox` for examples,
+`FindByGuid(guid)` give stable entity ids. See `examples/cpp_hello` for a complete example,
 including linking a library such as ENet with `target_link_libraries`.
 
 **Editor extensions.** Put an `EditorExtension` (registered with
-`MERCURY_EDITOR_EXTENSION`) in `system/`; the editor builds it as a dynamic
-MODULE and loads it while the project is open. `EditorContext` registers
-panels, menu entries, custom inspectors, Project Browser menu entries, viewport
-tools and asset importers. Always bind wx handlers through
-`context.Bind(...)` (never directly) and call `context.TrackWindow(...)` for
-windows the module creates. `Project > Reload Systems` rebuilds and reloads
-the module; the ABI and engine version (major.minor) are checked at load, and
-exceptions from module callbacks are logged and eventually fault the module.
+`MERCURY_EDITOR_EXTENSION`) in `Extensions/` (or legacy `system/`); the editor builds it as a dynamic
+MODULE and loads it while the project is open. `EditorContext` exposes
+`GetConsole()`, `GetScene()`, `GetSettings()`, `AddMenuItem(...)`,
+`AddProjectMenuItem(...)`, and `AddAssetImporter(...)`. The ABI and engine
+version (major.minor) are checked at load, and exceptions from module callbacks
+are logged and eventually fault the module.
 
 **Workspace trust.** Configuring/building a project's CMake tree and loading
 its editor modules execute project-supplied code, so both are gated. The first
 native build asks; the answer is stored per canonical path in
 `~/.config/mercury/editor.cfg` (`[trust] trusted` / `distrusted`) and can be
-changed with **Project > Trust Editor Systems**. First trust removes shipped
+changed with **Project > Trust Project…**. First trust removes shipped
 `.mercury/build` and `.mercury/systems`; after that a build folder must carry
 the editor's marker. Opening a project, reading data and generating `.clangd`
 do not require trust; the build layer itself also refuses an untrusted project.
@@ -501,14 +497,13 @@ Controls: Label, Button, Toggle, RadioButton, Slider, SliderInt, ProgressBar, Te
 
 ## Shipping a game
 
-**Project > Build Game...** makes a folder you can ship, like Source 2's release builds with `.vpk` files. In a development editor it builds a Release `mercury_player` from the engine checkout; a released editor reuses the Release player bundled with it. It minifies the scripts and packs the assets into a few archives instead of thousands of loose files:
+**Build > Build & Package…** makes a folder you can ship, like Source 2's release builds with `.vpk` files. In a development editor it builds a Release `mercury_player` from the engine checkout; a released editor reuses the Release player bundled with it. It packs the assets into a few archives instead of thousands of loose files:
 
 ```
 Builds/Pong/pong          the game: a copy of mercury_player (pong.exe on Windows)
-Builds/Pong/engine.mpack  compiled materials, the default UI theme and fonts
+Builds/Pong/engine.mpack  compiled shaders, the default UI theme and fonts
 Builds/Pong/engine.mindex index: hash table of path -> archive, offset and size
-Builds/Pong/game.mpack    the project: .mproj, maps, assets, UI, textures, models and
-                          the minified .mercury/scripts/game.js (+ game.js.map)
+Builds/Pong/game.mpack    the project: .mproj, maps, assets, UI, textures, and models
 Builds/Pong/game.mindex   index of game.mpack and the archives below
                           (game_001.mpack, game_002.mpack, ... past the chosen size)
 ```
@@ -537,10 +532,6 @@ mercury editor package --target editor --name "Mercury Editor" --zip
 ```
 
 Its bundle contains the editor and `mercury_player` in `Contents/MacOS`, the loose UI theme/fonts and compiled materials in `Contents/Resources/ui` and `Contents/Resources/materials`, the libraries they link, and the engine's static libraries in `Contents/Resources/engine/lib`. Play therefore runs the bundled player, and Build Game packages a game without a compiler or the engine checkout: it reuses the bundled Release player and engine resources, then copies the player's runtime libraries (`Contents/Resources/engine/player-libs.txt`) next to the game so the output folder is self-contained. Pass `--no-engine-libs` to leave the static libraries out of an editor bundle.
-
-## Importing a Unity project
-
-`scripts/unity_import/unity_import.py` converts a Unity project's scenes, prefabs, materials, ScriptableObjects, animator controllers, input actions, UXML/USS, panel settings and volume profiles to Mercury files, and copies models, textures, sounds and fonts. Unity's left-handed axes become Mercury's by mirroring Z. Scripts are ported by hand; a Python script map tells the importer which C++ `MERCURY_SCRIPT` class takes each C# script and how to convert its fields. `project-iso-mercury/import/run_import.sh` is a complete example, and `python3 -m unittest discover -s scripts/unity_import` tests the conversions.
 
 ## Testing
 

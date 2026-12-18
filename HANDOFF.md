@@ -40,7 +40,7 @@ Tests/*.mtest               Saved headless gameplay tests runnable via `mercury 
 
 ```sh
 # Install the `mercury` CLI (~/.local/bin, no sudo)
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash
+curl -fsSL https://reocelot.com/mercury/install.sh | bash
 
 # Install or update prebuilt CLI, Editor, and SDK
 mercury update --component all --non-interactive
@@ -93,8 +93,8 @@ Never attempt to bypass human permission gates:
 
 1. **Allow Scene Edits:** Write and Exec tools require **File > Preferences > CLI / gRPC -> Access Mode: Allow Scene Edits**.
 2. **Per-Client Consent Scopes:** The first call from an unknown client name prompts the user in Mercury Editor to grant **Read only**, **Assets & scripts**, **Full**, or **Deny** for the current project. If a call returns `waiting for the user to approve <client> in Mercury Editor`, pause and ask the user to approve it. *(Note: this is local user consent, not an OS security boundary — the local bearer token file is readable by the same OS user.)*
-3. **Review Mode:** When **Review agent edits** is enabled, `apply_scene_operations` and `create_or_update_asset` show a before/after **Review card** in the editor. Rejecting returns `{"rejected": true, "note": "..."}` with the project untouched; honor the user's note.
-4. **C++ Project Trust:** Building or playing C++ projects requires the user to trust the project once via **Project > Trust Editor Systems** (check `build.trusted` in `get_editor_state`).
+3. **Review Mode:** When **Review Agent Edits (Plan Mode)** is enabled, `apply_scene_operations` and `create_or_update_asset` show a before/after **Review card** in the editor. Rejecting returns `{"rejected": true, "note": "..."}` with the project untouched; honor the user's note.
+4. **C++ Project Trust:** Building or playing C++ projects requires the user to trust the project once via **Project > Trust Project…** (check `build.trusted` in `get_editor_state`).
 5. **Activity Log, Undo & Checkpoints:**
    - Every RPC call is recorded in `.mercury/agent-activity.jsonl` and shown in the editor's **Agent Activity** tab (right dock alongside Inspector).
    - Scene undo steps are tagged by client so the user can revert an entire agent session cleanly if no human edits intervened.
@@ -164,7 +164,7 @@ mercury test ./MyGame [--filter ...] [--junit out.xml] [--json] # Run saved .mte
 ## 6. Key Engine Conventions & Gotchas
 
 - **Coordinates:** Right-handed, **Y is up**, default gravity `(0, -9.81, 0)`. Cameras and DirectionalLights look along **`-Z`**.
-- **Transforms:** Map and tool `Transform` values (`position`, `rotation`, `scale`) are **local** to the parent node. Rotation is Euler degrees `(pitch, yaw, roll)` applied `X -> Y -> Z`.
+- **Transforms:** Map and tool `Transform` values (`position`, `rotation`, `scale`) are **local** to the parent node. Rotation is Euler degrees `(pitch, yaw, roll)` applied `X -> Y -> Z` (`R = Rz * Ry * Rx`).
 - **Paths:** All asset/map paths use `res://` relative to the `.mproj` folder. Node selectors accept `{"uid": 42}` or `{"path": "Root/Child"}`.
 - **File formats:** `.mproj`, `.mmap`, `.masset`, `.mprefab`, `.mtest` use TOML format 2 (`format = 2`). Fields left at default values are omitted on save.
 - **No C++ hot reload:** After editing `Source/*.{h,cc}`, run `build_scripts` (`mercury editor build`) and restart Play.

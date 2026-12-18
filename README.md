@@ -85,7 +85,7 @@ SteamDeck or the controllers. Along with support for controller layouts, battery
 
 ## Architecture
 
-A game is a project (`.mproj`) of maps (`.mmap`), assets, UI documents and C++ scripts (`src/`),
+A game is a project (`.mproj`) of maps (`.mmap`), assets, UI documents and C++ scripts (`Source/`, or `src/` in legacy v1 projects),
 linked into a per-project executable via CMake. The game executable (or the editor's Play button) loads
 a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 
@@ -107,7 +107,7 @@ a map into an EnTT scene and runs a fixed-step tick plus a per-frame render.
 Install the `mercury` CLI on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash
+curl -fsSL https://reocelot.com/mercury/install.sh | bash
 ```
 
 The installer downloads the latest release archive from GitHub Releases, verifies its
@@ -119,10 +119,10 @@ Optional overrides:
 
 ```sh
 # Install a specific release tag
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash -s -- 1.0.6
+curl -fsSL https://reocelot.com/mercury/install.sh | bash -s -- 1.0.6
 
 # Install to a custom directory
-curl -fsSL https://smadhur.dev/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
+curl -fsSL https://reocelot.com/mercury/install.sh | INSTALL_DIR="$HOME/bin" bash
 ```
 
 You can also download prebuilt CLI, Editor, and SDK archives manually from
@@ -131,7 +131,7 @@ Once installed, run `mercury update` to keep the CLI, Editor, and SDK up to date
 
 ## Building
 
-Game scripts are C++ (`src/*.cc`, `src/*.h`) linked into the game executable via `mercury_add_game`.
+Game scripts are C++ (`Source/*.cc`, `Source/*.h`; legacy v1: `src/`) linked into the game executable via `mercury_add_game`.
 
 The build uses CMake with Ninja. `ccache` (installed by the setup script) caches compiler
 output, so rebuilding after a branch switch or in a second build directory is fast.
@@ -148,7 +148,7 @@ target so the packaged `.app` runs on any macOS 26 release. See
 `CMAKE_OSX_DEPLOYMENT_TARGET` in `CMakeLists.txt`.
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
+curl -fsSL https://reocelot.com/mercury/install.sh | bash  # install the mercury CLI
 mercury setup                           # detects macOS; Homebrew: CMake, Ninja, ccache, Go, Rust, embree
 cmake --preset release
 cmake --build --preset release
@@ -180,7 +180,7 @@ mercury editor package --target editor --name "Mercury" --zip
 ### Fedora Linux (X11 and Wayland)
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash  # install the mercury CLI
+curl -fsSL https://reocelot.com/mercury/install.sh | bash  # install the mercury CLI
 mercury setup                           # detects Fedora; dnf: Clang, Vulkan, GLFW deps, Rust/Cargo, CMake, Ninja, ccache, Go
 cmake --preset release
 cmake --build --preset release
@@ -227,7 +227,7 @@ How the engine works (application structure, projects and the editor, file forma
 rendering and lighting, scripting, UI Toolkit, shipping and testing) is in
 [DOCUMENTATION.md](DOCUMENTATION.md). For connecting AI coding agents (Claude Code, Codex, Cursor,
 Claude Desktop, VS Code, or CLI agents) via MCP and the `mercury` CLI, see
-[HANDOFF.md](HANDOFF.md). Planned work is in [GOAL.md](GOAL.md).
+[HANDOFF.md](HANDOFF.md).
 
 The API reference and beginner guides are generated with Doxygen from the
 headers, the editor and `docs/`:

@@ -13,7 +13,7 @@ You do not need the engine source repository or a local engine build to create a
 Install the `mercury` CLI on macOS (Apple Silicon) or Fedora Linux (`x86_64`):
 
 ```sh
-curl -fsSL https://smadhur.dev/mercury/install.sh | bash
+curl -fsSL https://reocelot.com/mercury/install.sh | bash
 ```
 
 Then install the prebuilt Editor and SDK with `mercury update`:
@@ -142,6 +142,8 @@ mercury build ./my_game
 | `--headless --frames N` | Render `N` frames offscreen and exit. |
 | `--dump-schema <file>` | Write reflected component schemas (used by the Editor). |
 | `--metal-hud` | Show Metal's FPS/GPU overlay on macOS. |
+| `--user-dir <dir>` | Override the user storage directory (`user://`). |
+| `--no-crash-reporting` | Disable crash reporting for this run. |
 
 ## Examples {#gs_examples}
 

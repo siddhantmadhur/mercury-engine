@@ -60,8 +60,8 @@ MERCURY_SCRIPT(PlayerController);
 
 ## `Mercury::System` & `Mercury::EditorUI::EditorExtension`
 
-- **Runtime system (`Source/`):** Subclass `Mercury::System` for scene-wide phase logic (`kPreFrame`, `kOnFrame`, `kPostPhysics`, etc.) and register with `MERCURY_SYSTEM(ClassName)`.
-- **Editor extension (`Extensions/`):** Subclass `Mercury::EditorUI::EditorExtension` (`OnLoad(EditorContext&)`) and register with `MERCURY_EDITOR_EXTENSION(ClassName)`. Can add dockable panels, menu items, custom inspectors, viewport tools, and asset importers. Rebuild and reload live via **Project > Reload Systems**.
+- **Runtime system (`Source/`):** Subclass `Mercury::System` for scene-wide phase logic (`kPreTick`, `kTick`, `kPostTick`, `kPostPhysics`) and register with `MERCURY_SYSTEM(ClassName)`.
+- **Editor extension (`Extensions/`):** Subclass `Mercury::EditorUI::EditorExtension` (`OnLoad(EditorContext&)`) and register with `MERCURY_EDITOR_EXTENSION(ClassName)`. `EditorContext` exposes `GetConsole()`, `GetScene()`, `GetSettings()`, `AddMenuItem(...)`, `AddProjectMenuItem(...)`, and `AddAssetImporter(...)`.
 
 ## Common Runtime APIs
 
@@ -73,7 +73,7 @@ Query exact signatures anytime with `mercury editor api search <Symbol>` or `mer
 | `GetComponent<T>()` | Component on this object |
 | `GetScene().Find("A/B")` | Find node by path from root |
 | `GetScene().FindWithTag("Player")` | Find node by tag |
-| `GetScene().Instantiate(prefab, pos, rot, parent)` | Clone a `.mprefab` |
+| `GetScene().InstantiatePrefab(res_path, pos, rot, parent)` | Clone a `.mprefab` (or `Instantiate(prefab, ...)` on `Behaviour`) |
 | `GetScene().CreateGameObject(name, parent)` | Create empty node |
 | `GetScene().Destroy(object)` | Destroy at end of frame |
 | `GetScene().LoadMap("res://Content/Maps/x.mmap")` | Switch map (safe during callbacks) |
@@ -92,7 +92,7 @@ auto* move = GetInputActions()->Find("Player/Move");
 const glm::vec2 axis = move->ReadValue<glm::vec2>();
 ```
 
-- `ReadValue<T>()` supports `bool`, `float`, `glm::vec2`, and `glm::vec3`.
+- `ReadValue<T>()` supports `bool`, `float`, and `glm::vec2`.
 - Read input in `OnFrame` for camera/look and in `OnTick` for physics-coupled movement.
 - `IsKeyJustPressed` is true once in `OnFrame` and once in `OnTick` per press; key repeat never starts a fresh press (`WasPressedThisFrame`).
 
