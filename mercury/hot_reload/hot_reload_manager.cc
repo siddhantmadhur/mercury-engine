@@ -904,6 +904,15 @@ std::string HotReloadManager::HandleRequestJson(std::string_view request_json) {
                   {"events", arr}}
           .dump();
     }
+    if (!path.starts_with("res://")) {
+      if (auto project = scene_.GetProject();
+          project && !os::IsPathContainedIn(fs::path(path),
+                                            project->GetRoot())) {
+        return json{{"ok", false},
+                    {"error", "asset path escapes project root"}}
+            .dump();
+      }
+    }
     const HotReloadEvent ev = ReloadAsset(path);
     return json{{"ok", ev.success}, {"event", EventToJson(ev)}}.dump();
   }
