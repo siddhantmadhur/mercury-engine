@@ -619,6 +619,7 @@ if (MERCURY_BUILD_TESTS)
             tests/audio_system_test.cc
             tests/gameplay_test.cc
             tests/hierarchy_test.cc
+            tests/hot_reload_test.cc
             tests/image_load_test.cc
             tests/input_actions_test.cc
             tests/input_action_binding_test.cc
@@ -656,6 +657,45 @@ if (MERCURY_BUILD_TESTS)
             tests/system_registry_test.cc)
     # The introspection tests read the schema JSON back with nlohmann/json.
     target_link_libraries(mercury_test PRIVATE nlohmann_json::nlohmann_json)
+    if (NOT EMSCRIPTEN AND NOT WIN32)
+        set_target_properties(mercury_test PROPERTIES ENABLE_EXPORTS ON)
+        function(mercury_add_hot_reload_test_mod TARGET VERSION)
+            add_library(${TARGET} MODULE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/hot_reload_module.cc")
+            target_compile_features(${TARGET} PRIVATE cxx_std_20)
+            target_compile_definitions(${TARGET} PRIVATE
+                    HOT_RELOAD_MOD_VERSION=${VERSION}
+                    GLFW_INCLUDE_NONE=1
+                    GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
+            target_include_directories(${TARGET} PRIVATE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/mercury"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw/include"
+                    "${MERCURY_GENERATED_DIR}"
+                    "${MERCURY_GENERATED_DIR}/mercury")
+            if (APPLE)
+                target_link_options(${TARGET} PRIVATE -Wl,-undefined,dynamic_lookup)
+            endif ()
+            set_target_properties(${TARGET} PROPERTIES
+                    PREFIX ""
+                    SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
+                    EXCLUDE_FROM_ALL TRUE)
+        endfunction()
+        mercury_add_hot_reload_test_mod(hot_reload_test_mod_v1 1)
+        mercury_add_hot_reload_test_mod(hot_reload_test_mod_v2 2)
+        mercury_add_hot_reload_test_mod(hot_reload_test_mod_bad_abi 99)
+        add_dependencies(mercury_test
+                hot_reload_test_mod_v1
+                hot_reload_test_mod_v2
+                hot_reload_test_mod_bad_abi)
+        target_compile_definitions(mercury_test PRIVATE
+                MERCURY_HOT_RELOAD_TEST_MOD_V1="$<TARGET_FILE:hot_reload_test_mod_v1>"
+                MERCURY_HOT_RELOAD_TEST_MOD_V2="$<TARGET_FILE:hot_reload_test_mod_v2>"
+                MERCURY_HOT_RELOAD_TEST_MOD_BAD_ABI="$<TARGET_FILE:hot_reload_test_mod_bad_abi>")
+    endif ()
 
     mercury_add_test(example_projects_test
             tests/example_projects_test.cc

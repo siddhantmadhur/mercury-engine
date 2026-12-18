@@ -147,6 +147,11 @@ class BgfxShaderLibrary {
   bgfx::ProgramHandle GetProgram(const char* vs_name, const char* fs_name);
   bgfx::ProgramHandle GetComputeProgram(const char* cs_name);
 
+  // Atomically reloads a compiled .shbin shader by base name (e.g.
+  // "fs_deferred") and recreates any cached programs referencing it. Leaves
+  // existing working handles intact if the new file fails to read or compile.
+  bool ReloadShader(const char* name);
+
   const ShaderUniforms& Uniforms() const { return uniforms_; }
   bool IsWebGlBackend() const {
     return bgfx::getRendererType() == bgfx::RendererType::OpenGLES;

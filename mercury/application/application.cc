@@ -32,6 +32,7 @@
 
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
+#include "hot_reload/hot_reload_manager.h"
 #include "introspection/runtime_dump.h"
 #include "os/filesystem.h"
 #include "storage/user_storage.h"
@@ -267,6 +268,9 @@ void Application::StepFrame() {
   };
   hooks.step_req = [this](const std::string& req_file) {
     StartStepRequest(req_file);
+  };
+  hooks.hot_reload_req = [this](const std::string& req_file) {
+    HandleHotReloadRequest(req_file);
   };
   hooks.window_size = [this]() {
     return glm::vec2(static_cast<float>(std::max(1, width_)),
@@ -596,6 +600,51 @@ void Application::StartStepRequest(const std::string& req_file) {
   active_step_ = std::move(step);
 }
 
+void Application::HandleHotReloadRequest(const std::string& req_file) {
+  auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
+  if (!map_scene) {
+    PDebug::error("hot_reload_req skipped: active scene is not a MapScene");
+    return;
+  }
+  const auto project = map_scene->GetProject();
+  fs::path resolved(req_file);
+  if (project) {
+    resolved = project->Resolve(req_file);
+    if (resolved.empty()) {
+      PDebug::error("hot_reload_req skipped: path {} escapes project root",
+                    req_file);
+      return;
+    }
+  }
+  const auto text = os::ReadText(resolved);
+  if (!text) {
+    PDebug::error("hot_reload_req: could not read {}", resolved.string());
+    return;
+  }
+  const nlohmann::json doc = nlohmann::json::parse(*text, nullptr, false);
+  if (doc.is_discarded() || !doc.is_object()) {
+    PDebug::error("hot_reload_req: invalid JSON in {}", resolved.string());
+    return;
+  }
+  const std::string response_rel = doc.value("response_path", std::string{});
+  const std::string response_json =
+      map_scene->HotReload().HandleRequestJson(*text);
+  if (!response_rel.empty()) {
+    fs::path resp_path(response_rel);
+    if (project) {
+      resp_path = project->Resolve(response_rel);
+      if (resp_path.empty()) {
+        PDebug::error(
+            "hot_reload_req: response_path {} escapes project root",
+            response_rel);
+        return;
+      }
+    }
+    os::WriteFileAtomic(resp_path, response_json + "\n");
+  }
+  WriteStatusFile();
+}
+
 void Application::FinishActiveStep(const std::string& dump_json,
                                    const std::string& dump_error) {
   if (!active_step_.has_value()) return;
@@ -786,6 +835,18 @@ void Application::WriteStatusFile() {
       {"held_mouse", input_manager_.GetHeldMouseButtons()},
       {"cursor", {cursor.x, cursor.y}},
   };
+  if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
+      map_scene && map_scene->HasHotReload()) {
+    const auto stats = map_scene->HotReload().GetStats();
+    status["hot_reload"] = {
+        {"enabled", stats.enabled},
+        {"watching", stats.watching},
+        {"total_reloads", stats.total_reloads},
+        {"total_failures", stats.total_failures},
+        {"script_generation", stats.script_generation},
+        {"active_overrides", stats.active_overrides},
+    };
+  }
   os::WriteFileAtomic(status_path_, status.dump() + "\n");
 }
 
@@ -849,6 +910,14 @@ bool Application::StartHosted() {
     }
     if (const char* live = std::getenv("MERCURY_INPUT_STDIN")) {
       stdin_input_ = std::string_view(live) == "1";
+    }
+    if (const char* hr = std::getenv("MERCURY_HOT_RELOAD");
+        hr && std::string_view(hr) == "1") {
+      if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get())) {
+        if (map_scene->HotReload().Enable(true)) {
+          PDebug::info("Live hot-reload file watcher enabled");
+        }
+      }
     }
     if (const char* start_paused = std::getenv("MERCURY_START_PAUSED")) {
       if (std::string_view(start_paused) == "1") {

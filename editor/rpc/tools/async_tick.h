@@ -6,6 +6,7 @@
 #define MERCURY_EDITOR_RPC_TOOLS_ASYNC_TICK_H
 
 #include "rpc/tools/assets_build.h"
+#include "rpc/tools/hot_reload.h"
 #include "rpc/tools/package.h"
 #include "rpc/tools/play.h"
 #include "rpc/tools/simulation_m6.h"
@@ -22,6 +23,7 @@ inline void TickAsyncTools() {
   TickPackageProject();
   TickRuntimeInspect();
   TickPlayArtifacts();
+  TickHotReload();
   TickSimulationJobs();
   TickSpatialCapture();
 }

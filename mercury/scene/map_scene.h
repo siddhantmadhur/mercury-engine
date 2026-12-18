@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -38,9 +39,15 @@
 
 namespace Mercury {
 
+namespace hot_reload {
+class HotReloadManager;
+struct BehaviourSnapshot;
+}  // namespace hot_reload
+
 class Behaviour;
 class MapScene;
 class System;
+class TypeRegistry;
 
 /**
  * @brief Lightweight handle to an entity created from a map node
@@ -461,6 +468,39 @@ class MapScene : public GameScene {
   UI::UISystem& GetUI() { return ui_; }
   const UI::UIDrawData* GetUIDrawData() const override;
 
+  // --- Hot-reload & live-tuning hooks -------------------------------------
+  // Lazy-created hot-reload manager (zero overhead when unused).
+  hot_reload::HotReloadManager& HotReload();
+  bool HasHotReload() const { return hot_reload_ != nullptr; }
+
+  // Flushes/replaces cached assets & references without restarting Play.
+  size_t ReloadMaterialReferences(std::string_view res_path);
+  size_t ReloadPanelSettings(std::string_view res_path);
+  size_t ReloadImageAsset(std::string_view res_path,
+                          std::shared_ptr<ImageData> srgb_image);
+  std::shared_ptr<const Model> LoadFreshModel(
+      std::string_view res_path, const std::filesystem::path& abs_path,
+      std::string* error = nullptr);
+  size_t ReloadModelReferences(std::string_view res_path,
+                               std::shared_ptr<const Model> model);
+  size_t ReloadUIDocuments(std::string_view res_path);
+  size_t ReloadAnimatorController(
+      std::string_view res_path,
+      std::shared_ptr<const AnimatorController> controller);
+  size_t ReloadAudioClipReferences(std::string_view res_path);
+  void SetInputActions(std::unique_ptr<InputActionAsset> asset);
+  std::vector<std::string> ListCachedAssetPaths() const;
+
+  // Snapshots and removes Behaviours whose type name is in `type_names`
+  // (used by ScriptHotReloader prior to dlclose).
+  std::vector<hot_reload::BehaviourSnapshot> CaptureAndRemoveBehaviours(
+      const std::set<std::string>& type_names);
+  // Re-instantiates Behaviours from snapshots and restores their reflected
+  // field values + lifecycle flags. Returns count restored.
+  size_t RestoreBehaviours(
+      const std::vector<hot_reload::BehaviourSnapshot>& snapshots,
+      TypeRegistry& registry, std::vector<std::string>* warnings = nullptr);
+
  protected:
   void SetActiveCamera(kEntityId camera) { player_camera_ = camera; }
   // Entity of the default camera GameScene creates; the editor drives it.
@@ -579,6 +619,7 @@ class MapScene : public GameScene {
   bool has_render_settings_override_ = false;
   RenderSettings render_settings_override_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  std::unique_ptr<hot_reload::HotReloadManager> hot_reload_;
 };
 
 inline GameObject::GameObject(MapScene* scene, kEntityId entity)

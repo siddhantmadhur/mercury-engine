@@ -25,6 +25,7 @@
 #include "properties/transform.h"
 #include "scene/map_scene.h"
 #include "debugger/debugger.h"
+#include "hot_reload/hot_reload_manager.h"
 
 namespace Mercury {
 
@@ -688,6 +689,15 @@ void BgfxApplication::Render() {
   MERCURY_PROFILE_SCOPE_CAT("bgfx_render", "render");
   frame_counter_++;
   resources_.Tick(frame_counter_);
+
+  // Wire shader hot-reload callback when the active MapScene enables it.
+  if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
+      map_scene && map_scene->HasHotReload()) {
+    map_scene->HotReload().SetShaderReloadCallback(
+        [this](std::string_view name) {
+          return shaders_.ReloadShader(std::string(name).c_str());
+        });
+  }
 
   // A scripted capture counts the frames of the loaded map.
   if (capture_after_load_ && IsMapLoading()) ++capture_frame_;

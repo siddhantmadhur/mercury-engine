@@ -228,7 +228,7 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
       "press",      "release",  "tap",    "mouse", "move",        "click",
       "look",       "scroll",   "type",   "pad",   "release_all", "hold",
       "wait",       "capture",  "record", "dump",  "pause",       "resume",
-      "user_input", "step_req", "log",    "quit"};
+      "user_input", "step_req", "hot_reload_req", "log", "quit"};
   if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
       std::end(kCommands)) {
     if (error) {
@@ -253,6 +253,10 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   }
   if (command == "step_req" && args.size() != 1) {
     if (error) *error = "step_req needs a request JSON file path";
+    return false;
+  }
+  if (command == "hot_reload_req" && args.size() != 1) {
+    if (error) *error = "hot_reload_req needs a request JSON file path";
     return false;
   }
   if (command == "user_input" &&
@@ -524,6 +528,8 @@ void InputScript::ApplyCommand(const std::string& command,
     }
   } else if (command == "step_req" && args.size() == 1) {
     if (hooks.step_req) hooks.step_req(args[0]);
+  } else if (command == "hot_reload_req" && args.size() == 1) {
+    if (hooks.hot_reload_req) hooks.hot_reload_req(args[0]);
   } else if (command == "capture" && !args.empty()) {
     uint64_t w = 0, h = 0;
     if (args.size() == 3) {

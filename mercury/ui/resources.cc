@@ -170,6 +170,53 @@ void UIResources::Reload() {
   version_++;
 }
 
+void UIResources::UpdateStyleSheet(std::string_view path,
+                                   std::shared_ptr<StyleSheet> sheet) {
+  if (path.empty() || !sheet) return;
+  sheets_.insert_or_assign(std::string(path), std::move(sheet));
+  if (path == "mercury://default_theme.uss") {
+    default_theme_.reset();
+  }
+  version_++;
+}
+
+void UIResources::UpdateUxml(std::string_view path,
+                             std::shared_ptr<VisualTreeAsset> tree) {
+  if (path.empty() || !tree) return;
+  trees_.insert_or_assign(std::string(path), std::move(tree));
+  version_++;
+}
+
+void UIResources::InvalidateTexture(std::string_view path) {
+  if (path.empty()) return;
+  UITextureRegistry::Instance().InvalidatePath(Resolve(path).string());
+  auto it = textures_.find(path);
+  if (it != textures_.end()) {
+    textures_.erase(it);
+    version_++;
+  }
+}
+
+std::vector<std::string> UIResources::CachedUxmlPaths() const {
+  std::vector<std::string> out;
+  out.reserve(trees_.size());
+  for (const auto& [path, tree] : trees_) {
+    (void)tree;
+    out.push_back(path);
+  }
+  return out;
+}
+
+std::vector<std::string> UIResources::CachedStyleSheetPaths() const {
+  std::vector<std::string> out;
+  out.reserve(sheets_.size());
+  for (const auto& [path, sheet] : sheets_) {
+    (void)sheet;
+    out.push_back(path);
+  }
+  return out;
+}
+
 void UIResources::CollectSheets(const std::shared_ptr<StyleSheet>& sheet,
                                 std::vector<const StyleSheet*>& out) {
   if (!sheet) return;

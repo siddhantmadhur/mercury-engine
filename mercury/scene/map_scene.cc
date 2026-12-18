@@ -18,6 +18,8 @@
 #include "animation/animator.h"
 #include "debugger/debugger.h"
 #include "debugger/profiler.h"
+#include "hot_reload/hot_reload_manager.h"
+#include "hot_reload/script_hot_reload.h"
 #include "properties/camera.h"
 #include "properties/primitives.h"
 #include "scripting/behaviour.h"
@@ -344,12 +346,15 @@ void MapScene::OnAudioSourceDestroyed(entt::registry& registry,
 }
 
 MapScene::~MapScene() {
+  // Stop file watching before tearing down scene state.
+  if (hot_reload_) hot_reload_->Disable();
   // The registry outlives ui_, so stop hearing about its UIDocuments.
   GetRegistry().on_destroy<UIDocument>().disconnect(this);
   GetRegistry().on_destroy<AudioSource>().disconnect(this);
   physics_engine_->SetTriggerCallback({});
   physics_engine_->SetContactCallback({});
-  // Behaviours may touch the scene from OnDestroy, so tear them down first.
+  // Behaviours may touch the scene from OnDestroy, so tear them down first
+  // (while any hot-reloaded script dylib is still mapped in memory).
   CallbackScope callback_scope(this);
   StopSystems();
   std::vector<Behaviour*> behaviours;
@@ -363,6 +368,9 @@ MapScene::~MapScene() {
     }
   }
   behaviours_.clear();
+  behaviours_by_entity_.clear();
+  // Now that zero Behaviour instances remain, release any reloaded script DLL.
+  hot_reload_.reset();
   if (alive_) *alive_ = false;
 }
 
@@ -1125,6 +1133,8 @@ void MapScene::OnFrame(double delta_t) {
   }
   if (mode_ == Mode::kPlay) FinishLoadingMap();
   if (mode_ == Mode::kPlay && !pending_map_.empty()) LoadPendingMap();
+  // Flush queued hot-reload events at a safe frame boundary before callbacks.
+  if (hot_reload_) hot_reload_->FlushPending();
   CallbackScope callback_scope(this);
   Profiler::SetLoading(!pending_map_.empty() || loading_map_.has_value());
   if (mode_ == Mode::kPlay) {
@@ -2960,6 +2970,368 @@ RenderMaterial MapScene::MakeRenderMaterial(const MaterialAsset& material,
   result.double_sided = material.cull == CullMode::kOff;
   result.unlit = material.unlit;
   return result;
+}
+
+// ------------------------------------------------ Hot-reload & live hooks ---
+
+hot_reload::HotReloadManager& MapScene::HotReload() {
+  if (!hot_reload_) {
+    hot_reload_ = std::make_unique<hot_reload::HotReloadManager>(*this);
+  }
+  return *hot_reload_;
+}
+
+size_t MapScene::ReloadMaterialReferences(std::string_view res_path) {
+  size_t updated = 0;
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    if (auto* mr = object_manager_->GetProperty<MeshRenderer>(entity)) {
+      bool matches = (mr->material.path == res_path);
+      if (!matches) {
+        for (const auto& mat_ref : mr->materials) {
+          if (mat_ref.path == res_path) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (matches) {
+        RebuildMeshRenderer(*this, entity, *mr);
+        updated++;
+      }
+      continue;
+    }
+    if (auto* sprite = object_manager_->GetProperty<SpriteRenderer>(entity)) {
+      if (sprite->material.path != res_path) continue;
+      if (auto* mesh = object_manager_->GetProperty<RenderMesh>(entity);
+          mesh && !mesh->materials.empty()) {
+        const auto mat = assets_->LoadAs<MaterialAsset>(res_path);
+        RenderMaterial& surface = mesh->materials[0];
+        surface.color = sprite->color * mat.color;
+        surface.tiling = mat.tiling;
+        surface.offset = mat.offset;
+        surface.texture =
+            mat.texture.IsSet() ? GetImage(mat.texture.path) : nullptr;
+        mesh->revision++;
+        updated++;
+      }
+    }
+  }
+  return updated;
+}
+
+size_t MapScene::ReloadPanelSettings(std::string_view res_path) {
+  if (mode_ == Mode::kEdit) return 0;
+  size_t updated = 0;
+  const auto settings =
+      assets_->LoadAs<PanelSettingsAsset>(res_path).ToSettings();
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    auto* doc = object_manager_->GetProperty<UIDocument>(entity);
+    if (!doc || doc->panel_settings.path != res_path || !doc->panel) continue;
+    doc->panel->SetSettings(settings);
+    updated++;
+  }
+  return updated;
+}
+
+size_t MapScene::ReloadImageAsset(std::string_view res_path,
+                                  std::shared_ptr<ImageData> srgb_image) {
+  if (res_path.empty() || !srgb_image) return 0;
+  srgb_image->srgb = true;
+
+  const std::string srgb_key(res_path);
+  const std::string linear_key = "linear:" + srgb_key;
+
+  std::shared_ptr<ImageData> old_srgb;
+  if (auto it = images_.find(srgb_key); it != images_.end()) {
+    old_srgb = it->second;
+    it->second = srgb_image;
+  } else {
+    images_.emplace(srgb_key, srgb_image);
+  }
+
+  std::shared_ptr<ImageData> old_linear;
+  std::shared_ptr<ImageData> linear_image;
+  if (auto it = images_.find(linear_key); it != images_.end()) {
+    old_linear = it->second;
+    linear_image = std::make_shared<ImageData>(*srgb_image);
+    linear_image->srgb = false;
+    it->second = linear_image;
+  }
+
+  size_t updated = 0;
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    auto* mesh = object_manager_->GetProperty<RenderMesh>(entity);
+    if (!mesh) continue;
+    bool changed = false;
+    for (RenderMaterial& mat : mesh->materials) {
+      if (old_srgb) {
+        if (mat.texture == old_srgb) {
+          mat.texture = srgb_image;
+          changed = true;
+        }
+        if (mat.emission_texture == old_srgb) {
+          mat.emission_texture = srgb_image;
+          changed = true;
+        }
+      }
+      if (old_linear && linear_image) {
+        if (mat.normal_texture == old_linear) {
+          mat.normal_texture = linear_image;
+          changed = true;
+        }
+        if (mat.orm_texture == old_linear) {
+          mat.orm_texture = linear_image;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      mesh->revision++;
+      updated++;
+    }
+  }
+  return updated;
+}
+
+std::shared_ptr<const Model> MapScene::LoadFreshModel(
+    std::string_view /*res_path*/, const std::filesystem::path& abs_path,
+    std::string* error) {
+  if (!project_) {
+    if (error) *error = "no project open";
+    return nullptr;
+  }
+  const std::string file = abs_path.string();
+  return Model::Load(file, ModelSettings(file), error);
+}
+
+size_t MapScene::ReloadModelReferences(std::string_view res_path,
+                                       std::shared_ptr<const Model> model) {
+  if (res_path.empty() || !model) return 0;
+  model_assets_.insert_or_assign(std::string(res_path), model);
+  size_t updated = 0;
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    auto* mr = object_manager_->GetProperty<MeshRenderer>(entity);
+    if (!mr || mr->mesh != MeshShape::kModel || mr->model.path != res_path) {
+      continue;
+    }
+    RebuildMeshRenderer(*this, entity, *mr);
+    if (auto* mesh = object_manager_->GetProperty<RenderMesh>(entity)) {
+      mesh->structure_revision++;
+    }
+    if (object_manager_->GetProperty<Animator>(entity)) {
+      SetupAnimator(entity);
+    }
+    updated++;
+  }
+  return updated;
+}
+
+size_t MapScene::ReloadUIDocuments(std::string_view res_path) {
+  if (mode_ == Mode::kEdit) return 0;
+  size_t updated = 0;
+  auto tree = ui_.resources().LoadUxml(res_path);
+  if (!tree) return 0;
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    auto* doc = object_manager_->GetProperty<UIDocument>(entity);
+    if (!doc || doc->source_asset.path != res_path || !doc->panel) continue;
+    if (doc->root) {
+      ui_.RemoveDocument(doc->root);
+      doc->root = nullptr;
+    }
+    doc->root = ui_.AddDocument(doc->panel, tree, doc->sort_order);
+    updated++;
+  }
+  return updated;
+}
+
+size_t MapScene::ReloadAnimatorController(
+    std::string_view res_path,
+    std::shared_ptr<const AnimatorController> controller) {
+  if (res_path.empty() || !controller) return 0;
+  controllers_.insert_or_assign(std::string(res_path), controller);
+  size_t updated = 0;
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    auto* anim = object_manager_->GetProperty<Animator>(entity);
+    if (!anim || anim->controller.path != res_path) continue;
+    // Capture current parameter values so live animation state survives.
+    std::vector<std::pair<std::string, float>> float_params;
+    std::vector<std::pair<std::string, int>> int_params;
+    std::vector<std::pair<std::string, bool>> bool_params;
+    if (anim->runtime_) {
+      for (const auto& param : controller->Parameters()) {
+        if (!anim->runtime_->HasParameter(param.name)) continue;
+        switch (param.type) {
+          case AnimatorParameter::Type::kFloat:
+            float_params.emplace_back(param.name,
+                                      anim->runtime_->GetFloat(param.name));
+            break;
+          case AnimatorParameter::Type::kInt:
+            int_params.emplace_back(param.name,
+                                    anim->runtime_->GetInteger(param.name));
+            break;
+          case AnimatorParameter::Type::kBool:
+            bool_params.emplace_back(param.name,
+                                     anim->runtime_->GetBool(param.name));
+            break;
+          case AnimatorParameter::Type::kTrigger:
+            break;
+        }
+      }
+    }
+    SetupAnimator(entity);
+    if (anim->runtime_) {
+      for (const auto& [k, v] : float_params) anim->runtime_->SetFloat(k, v);
+      for (const auto& [k, v] : int_params) anim->runtime_->SetInteger(k, v);
+      for (const auto& [k, v] : bool_params) anim->runtime_->SetBool(k, v);
+    }
+    updated++;
+  }
+  return updated;
+}
+
+size_t MapScene::ReloadAudioClipReferences(std::string_view res_path) {
+  if (!audio_ || !audio_->IsAvailable()) return 0;
+  size_t updated = 0;
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity)) continue;
+    auto* src = object_manager_->GetProperty<AudioSource>(entity);
+    if (!src || src->clip.path != res_path || !src->audio_) continue;
+    const bool was_playing = src->audio_->IsPlaying(src->source_);
+    const float prev_time = src->audio_->GetTime(src->source_);
+    src->audio_->SetClip(src->source_, res_path);
+    if (was_playing) {
+      src->audio_->SetTime(src->source_, prev_time);
+      src->audio_->Play(src->source_);
+    }
+    updated++;
+  }
+  return updated;
+}
+
+void MapScene::SetInputActions(std::unique_ptr<InputActionAsset> asset) {
+  input_actions_ = std::move(asset);
+}
+
+std::vector<std::string> MapScene::ListCachedAssetPaths() const {
+  std::set<std::string> unique;
+  if (assets_) {
+    for (const auto& p : assets_->CachedPaths()) unique.insert(p);
+  }
+  for (const auto& [k, v] : images_) {
+    (void)v;
+    if (k.starts_with("linear:")) {
+      unique.insert(k.substr(7));
+    } else {
+      unique.insert(k);
+    }
+  }
+  for (const auto& [k, v] : model_assets_) {
+    (void)v;
+    unique.insert(k);
+  }
+  for (const auto& [k, v] : controllers_) {
+    (void)v;
+    unique.insert(k);
+  }
+  for (const auto& p : prefabs_.CachedPaths()) unique.insert(p);
+  for (const auto& p : ui_.resources().CachedUxmlPaths()) unique.insert(p);
+  for (const auto& p : ui_.resources().CachedStyleSheetPaths()) {
+    unique.insert(p);
+  }
+  if (project_) {
+    const std::string actions = project_->GetInputActionsPath();
+    if (!actions.empty()) unique.insert(actions);
+  }
+  return std::vector<std::string>(unique.begin(), unique.end());
+}
+
+std::vector<hot_reload::BehaviourSnapshot> MapScene::CaptureAndRemoveBehaviours(
+    const std::set<std::string>& type_names) {
+  std::vector<hot_reload::BehaviourSnapshot> snapshots;
+  if (type_names.empty()) return snapshots;
+
+  CallbackScope callback_scope(this);
+  std::vector<std::unique_ptr<Behaviour>> doomed;
+  std::vector<std::unique_ptr<Behaviour>> kept;
+  kept.reserve(behaviours_.size());
+
+  for (auto& b : behaviours_) {
+    if (b && type_names.contains(b->type_name_)) {
+      hot_reload::BehaviourSnapshot snap;
+      snap.entity = b->entity_;
+      snap.type_name = b->type_name_;
+      snap.enabled = b->enabled_;
+      snap.awoken = b->awoken_;
+      snap.started = b->started_;
+      snap.enable_called = b->enable_called_;
+      auto writer = Reflector::Write(snap.state);
+      b->Reflect(writer);
+      snapshots.push_back(std::move(snap));
+      doomed.push_back(std::move(b));
+    } else {
+      kept.push_back(std::move(b));
+    }
+  }
+
+  // Call OnDisable / OnDestroy cleanly before freeing old Behaviour objects
+  // (which also expires their lifetime_ tokens for any UI bindings).
+  for (auto& b : doomed) {
+    if (b->enable_called_) {
+      b->enable_called_ = false;
+      b->OnDisable();
+    }
+    if (b->awoken_) {
+      b->OnDestroy();
+    }
+  }
+
+  behaviours_ = std::move(kept);
+  behaviours_by_entity_.clear();
+  for (const auto& b : behaviours_) {
+    if (b) behaviours_by_entity_[b->entity_].push_back(b.get());
+  }
+  awoken_behaviours_ = behaviours_.size();
+  // Destroy old instances now (while old dylib is still mapped).
+  doomed.clear();
+  return snapshots;
+}
+
+size_t MapScene::RestoreBehaviours(
+    const std::vector<hot_reload::BehaviourSnapshot>& snapshots,
+    TypeRegistry& registry, std::vector<std::string>* warnings) {
+  size_t restored = 0;
+  for (const auto& snap : snapshots) {
+    if (!GetRegistry().valid(snap.entity)) continue;
+    const ComponentInfo* info = registry.FindComponent(snap.type_name);
+    if (!info || !info->attach) {
+      if (warnings) {
+        warnings->push_back("skipped '" + snap.type_name +
+                            "': type no longer registered in reloaded module");
+      }
+      continue;
+    }
+    const size_t prev_count = behaviours_.size();
+    info->attach(*this, snap.entity, snap.state);
+    if (behaviours_.size() == prev_count) continue;
+    Behaviour* fresh = behaviours_.back().get();
+    fresh->enabled_ = snap.enabled;
+    fresh->awoken_ = snap.awoken;
+    fresh->started_ = snap.started;
+    fresh->enable_called_ = false;
+    awoken_behaviours_ = behaviours_.size();
+    if (snap.enable_called && fresh->IsActiveAndEnabled()) {
+      fresh->enable_called_ = true;
+      fresh->OnEnable();
+    }
+    restored++;
+  }
+  return restored;
 }
 
 }  // namespace Mercury

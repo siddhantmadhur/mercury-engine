@@ -58,6 +58,9 @@ AssetDatabase::AssetDatabase(std::shared_ptr<const Project> project)
 
 std::shared_ptr<const Asset> AssetDatabase::Load(std::string_view res_path) {
   if (res_path.empty() || !project_) return nullptr;
+  if (auto ov = overrides_.find(res_path); ov != overrides_.end()) {
+    return ov->second;
+  }
   const auto file = project_->Resolve(res_path);
   if (file.empty()) {
     cache_.erase(std::string(res_path));
@@ -124,6 +127,47 @@ std::string AssetDatabase::TypeOf(std::string_view res_path) {
 void AssetDatabase::Forget(std::string_view res_path) {
   auto it = cache_.find(res_path);
   if (it != cache_.end()) cache_.erase(it);
+}
+
+void AssetDatabase::SetOverride(std::string_view res_path,
+                                std::shared_ptr<const Asset> asset) {
+  if (res_path.empty()) return;
+  if (!asset) {
+    ForgetOverride(res_path);
+    return;
+  }
+  overrides_.insert_or_assign(std::string(res_path), std::move(asset));
+}
+
+void AssetDatabase::ForgetOverride(std::string_view res_path) {
+  auto it = overrides_.find(res_path);
+  if (it != overrides_.end()) overrides_.erase(it);
+}
+
+void AssetDatabase::ReplaceCached(std::string_view res_path,
+                                  std::shared_ptr<const Asset> asset,
+                                  const std::filesystem::path& file) {
+  if (res_path.empty() || !asset) return;
+  std::error_code ec;
+  std::filesystem::file_time_type modified;
+  if (!file.empty() && !os::IsPacked(file)) {
+    modified = std::filesystem::last_write_time(file, ec);
+    if (ec) modified = {};
+  }
+  Entry entry;
+  entry.asset = std::move(asset);
+  entry.modified = modified;
+  cache_.insert_or_assign(std::string(res_path), std::move(entry));
+}
+
+std::vector<std::string> AssetDatabase::CachedPaths() const {
+  std::vector<std::string> out;
+  out.reserve(cache_.size());
+  for (const auto& [path, entry] : cache_) {
+    (void)entry;
+    out.push_back(path);
+  }
+  return out;
 }
 
 }  // namespace Mercury

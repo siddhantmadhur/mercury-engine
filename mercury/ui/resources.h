@@ -59,6 +59,14 @@ class UIResources {
   // Forgets every cached file so the next load reads it again.
   void Reload();
 
+  // Targeted hot-reload helpers (bump version_ so panels restyle).
+  void UpdateStyleSheet(std::string_view path,
+                        std::shared_ptr<StyleSheet> sheet);
+  void UpdateUxml(std::string_view path, std::shared_ptr<VisualTreeAsset> tree);
+  void InvalidateTexture(std::string_view path);
+  std::vector<std::string> CachedUxmlPaths() const;
+  std::vector<std::string> CachedStyleSheetPaths() const;
+
   // The sheet after its @imports, in cascade order.
   void CollectSheets(const std::shared_ptr<StyleSheet>& sheet,
                      std::vector<const StyleSheet*>& out);
