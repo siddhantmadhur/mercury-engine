@@ -171,6 +171,9 @@ class BgfxShaderLibrary {
     size_t operator()(const std::string& s) const noexcept {
       return std::hash<std::string_view>{}(s);
     }
+    size_t operator()(const char* s) const noexcept {
+      return std::hash<std::string_view>{}(s);
+    }
   };
 
   bool initialized_ = false;
