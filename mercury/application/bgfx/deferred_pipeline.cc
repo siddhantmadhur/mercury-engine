@@ -220,7 +220,8 @@ bgfx::TextureHandle DeferredPipeline::Accumulate(
   bgfx::setViewTransform(view, &input.camera.view[0][0], &api_proj[0][0]);
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
-      input.height, false, input.camera.far_clip);
+      input.height, false, input.camera.far_clip,
+      BgfxSceneRenderer::UniformTier::kCameraOnly);
   const float params[4] = {has_history_ ? keep : 0.0f, stray, 0.0f, 0.0f};
   bgfx::setUniform(u.gtao_params, params);
   bgfx::setTexture(0, u.s_ssgi, noisy);
@@ -252,7 +253,8 @@ void DeferredPipeline::DispatchSsgi(const PipelineFrameInput& input,
   bgfx::setViewTransform(trace, &input.camera.view[0][0], &api_proj[0][0]);
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
-      input.height, false, input.camera.far_clip);
+      input.height, false, input.camera.far_clip,
+      BgfxSceneRenderer::UniformTier::kCameraOnly);
   // Dispatches of one view run in order, so the trace can read this.
   bgfx::setTexture(0, u.s_depth, shared_.depth);
   bgfx::setTexture(1, u.s_gbuffer1, gb1_);
@@ -335,11 +337,11 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
     base_proj[2][1] += input.taa_jitter_ndc.y;
   }
 
-  // Broad-phase CPU frustum + MeshCluster culling & auto-instancing
-  CulledRenderLists lists = input.scene.BuildRenderLists(
-      input.camera, input.camera.culling_mask, false, true);
-  out.culled_draws = lists.culled_count;
-  out.instanced_batches = static_cast<uint32_t>(lists.opaque_batches.size());
+  // Broad-phase CPU frustum + MeshCluster culling & auto-instancing (reused)
+  input.scene.BuildRenderListsInto(lists_, input.camera,
+                                   input.camera.culling_mask, false, true);
+  out.culled_draws = lists_.culled_count;
+  out.instanced_batches = static_cast<uint32_t>(lists_.opaque_batches.size());
 
   const bgfx::ViewId base = input.base_view;
   const ShaderUniforms& u = input.shaders.Uniforms();
@@ -350,16 +352,14 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       input.height, bgfx::isValid(shared_.cluster_grid),
       std::min(input.camera.far_clip, 250.0f));
 
-  // 1. Reverse-Z Early Z-Prepass (+ Motion Vectors)
-  pipeline_helpers::RenderPrepass(base + kPrepass, input, lists, shared_,
+  // 1. Reverse-Z Early Z-Prepass (+ Motion Vectors) with material-agnostic
+  // instanced depth batches.
+  input.scene.BuildDepthBatches(lists_);
+  pipeline_helpers::RenderPrepass(base + kPrepass, input, lists_, shared_,
                                   base_proj, out.draw_calls);
 
   // 2. Hi-Z Depth Pyramid + GPU Occlusion/Frustum Culling -> IndirectBuffer
-  struct IndirectStaticEntry {
-    const InstancedBatch* batch = nullptr;
-    const DrawCommand* single = nullptr;
-  };
-  std::vector<IndirectStaticEntry> indirect_entries;
+  indirect_entries_.clear();
   bool use_gpu_indirect = false;
 
   if (want_gpu_cull && bgfx::isValid(hiz_pyramid_)) {
@@ -369,30 +369,31 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
         input.shaders.GetComputeProgram("cs_cull_instances");
 
     if (bgfx::isValid(cs_hiz) && bgfx::isValid(cs_cull)) {
-      for (const InstancedBatch& b : lists.opaque_batches) {
-        if (!b.mat.unlit && !b.mat.alpha_masked && b.mesh &&
-            !b.worlds.empty()) {
-          indirect_entries.push_back({&b, nullptr});
+      for (const InstancedBatch& b : lists_.opaque_batches) {
+        if (b.mat && !b.mat->unlit && !b.mat->alpha_masked && b.mesh &&
+            b.instance_count > 0) {
+          indirect_entries_.push_back({&b, nullptr});
         }
       }
-      for (const DrawCommand& dc : lists.opaque_single) {
-        if (!dc.mat.unlit && !dc.mat.alpha_masked && !dc.bones && dc.mesh) {
-          indirect_entries.push_back({nullptr, &dc});
+      for (const DrawCommand& dc : lists_.opaque_single) {
+        if (dc.mat && !dc.mat->unlit && !dc.mat->alpha_masked && !dc.bones &&
+            dc.mesh) {
+          indirect_entries_.push_back({nullptr, &dc});
         }
       }
 
-      if (!indirect_entries.empty()) {
-        const uint32_t count = static_cast<uint32_t>(indirect_entries.size());
+      if (!indirect_entries_.empty()) {
+        const uint32_t count = static_cast<uint32_t>(indirect_entries_.size());
         if (count > indirect_capacity_ || !bgfx::isValid(indirect_buf_)) {
           if (bgfx::isValid(indirect_buf_)) bgfx::destroy(indirect_buf_);
           indirect_capacity_ = std::max(count, 256u);
           indirect_buf_ = bgfx::createIndirectBuffer(indirect_capacity_);
         }
 
-        // Pack 4 vec4s per entry for cs_cull_instances.
-        std::vector<glm::vec4> cull_data(count * 4u, glm::vec4(0.0f));
+        // Pack 4 vec4s per entry for cs_cull_instances (reuse buffer).
+        cull_data_.resize(count * 4u);
         for (uint32_t i = 0; i < count; ++i) {
-          const IndirectStaticEntry& e = indirect_entries[i];
+          const IndirectStaticEntry& e = indirect_entries_[i];
           const glm::vec3 bmin =
               e.batch ? e.batch->bounds_min : e.single->world_min;
           const glm::vec3 bmax =
@@ -402,19 +403,20 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
           const uint32_t start_idx =
               e.batch ? e.batch->start_index : e.single->start_index;
           const uint32_t inst_count =
-              e.batch ? static_cast<uint32_t>(e.batch->worlds.size()) : 1u;
+              e.batch ? e.batch->instance_count : 1u;
 
-          cull_data[i * 4u + 0u] =
+          cull_data_[i * 4u + 0u] =
               glm::vec4(bmin, static_cast<float>(idx_count));
-          cull_data[i * 4u + 1u] =
+          cull_data_[i * 4u + 1u] =
               glm::vec4(bmax, static_cast<float>(start_idx));
-          cull_data[i * 4u + 2u] =
+          cull_data_[i * 4u + 2u] =
               glm::vec4(static_cast<float>(inst_count), 0.0f, 0.0f,
                         static_cast<float>(kHiZMips));
+          cull_data_[i * 4u + 3u] = glm::vec4(0.0f);
         }
 
         const bgfx::Memory* mem = bgfx::copy(
-            cull_data.data(), static_cast<uint32_t>(cull_data.size() * 16));
+            cull_data_.data(), static_cast<uint32_t>(cull_data_.size() * 16));
         if (!bgfx::isValid(cull_items_buf_)) {
           cull_items_buf_ = bgfx::createDynamicVertexBuffer(
               mem, cull_item_layout_,
@@ -435,9 +437,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
                 bgfx::TextureRegion{hiz_pyramid_, static_cast<uint8_t>(m - 1)},
                 bgfx::TextureRegion{hiz_mips_[m - 1]});
           }
-          input.scene.BindFrameAndLightingUniforms(
-              input.camera, input.settings, input.prev_view_proj, input.width,
-              input.height, false, input.camera.far_clip);
+          input.scene.BindClipParamsOnly(input.camera.far_clip);
           bgfx::setTexture(0, u.s_src_depth,
                            m == 0 ? shared_.depth : hiz_mips_[m - 1]);
           bgfx::setImage(1, hiz_mips_[m], 0, bgfx::Access::Write,
@@ -458,7 +458,8 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
         bgfx::setViewTransform(cv, &input.camera.view[0][0], &base_proj[0][0]);
         input.scene.BindFrameAndLightingUniforms(
             input.camera, input.settings, input.prev_view_proj, input.width,
-            input.height, false, input.camera.far_clip);
+            input.height, false, input.camera.far_clip,
+            BgfxSceneRenderer::UniformTier::kCameraOnly);
 
         const glm::mat4 vp = base_proj * input.camera.view;
         float planes[6][4];
@@ -491,7 +492,8 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   bgfx::setViewTransform(gbuf_view, &input.camera.view[0][0], &base_proj[0][0]);
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
-      input.height, false, input.camera.far_clip);
+      input.height, false, input.camera.far_clip,
+      BgfxSceneRenderer::UniformTier::kCameraOnly);
 
   bgfx::ProgramHandle p_gb_static =
       input.shaders.GetProgram("vs_gbuffer", "fs_gbuffer");
@@ -510,108 +512,100 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
                               BGFX_STATE_FRONT_CCW;
 
   if (use_gpu_indirect) {
-    for (uint32_t i = 0; i < static_cast<uint32_t>(indirect_entries.size());
+    for (uint32_t i = 0; i < static_cast<uint32_t>(indirect_entries_.size());
          ++i) {
-      const IndirectStaticEntry& e = indirect_entries[i];
-      if (e.batch && bgfx::isValid(p_gb_inst)) {
+      const IndirectStaticEntry& e = indirect_entries_[i];
+      if (e.batch && e.batch->mat && bgfx::isValid(p_gb_inst)) {
         uint64_t st = gbuf_state;
-        if (!e.batch->mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+        if (!e.batch->mat->double_sided) st |= BGFX_STATE_CULL_CCW;
         // The culled draw covers the whole batch, so all of it has to fit.
         if (bgfx::getAvailInstanceDataBuffer(
-                static_cast<uint32_t>(e.batch->worlds.size()),
+                e.batch->instance_count,
                 sizeof(glm::mat4) + sizeof(glm::vec4)) ==
-                e.batch->worlds.size() &&
-            BgfxSceneRenderer::BindInstances(*e.batch, 0) > 0) {
-          input.scene.BindMaterial(e.batch->mat);
+                e.batch->instance_count &&
+            BgfxSceneRenderer::BindInstances(lists_, *e.batch, 0) > 0) {
+          input.scene.BindMaterial(*e.batch->mat);
           bgfx::setVertexBuffer(0, e.batch->mesh->vb);
           bgfx::setIndexBuffer(e.batch->mesh->ib, e.batch->start_index,
                                e.batch->index_count);
           bgfx::setState(st);
           bgfx::submit(gbuf_view, p_gb_inst, indirect_buf_, i, 1);
         } else {
-          input.scene.SubmitInstancedBatch(gbuf_view, p_gb_inst, *e.batch, st);
+          input.scene.SubmitInstancedBatch(gbuf_view, p_gb_inst, lists_,
+                                           *e.batch, st);
         }
         ++out.draw_calls;
         continue;
       }
-      if (e.single && bgfx::isValid(p_gb_static)) {
-        bgfx::setTransform(&e.single->world[0][0]);
-        input.scene.BindMaterial(e.single->mat);
+      if (e.single && e.single->mat && e.single->world &&
+          bgfx::isValid(p_gb_static)) {
+        bgfx::setTransform(&(*e.single->world)[0][0]);
+        input.scene.BindMaterial(*e.single->mat);
         bgfx::setVertexBuffer(0, e.single->mesh->vb);
         bgfx::setIndexBuffer(e.single->mesh->ib, e.single->start_index,
                              e.single->index_count);
         uint64_t st = gbuf_state;
-        if (!e.single->mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        if (IsMirrored(e.single->world)) st ^= BGFX_STATE_FRONT_CCW;
+        if (!e.single->mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+        if (e.single->is_mirrored) st ^= BGFX_STATE_FRONT_CCW;
         bgfx::setState(st);
         bgfx::submit(gbuf_view, p_gb_static, indirect_buf_, i, 1);
         ++out.draw_calls;
       }
     }
     // Alpha-masked and skinned draws (handled without GPU culling)
-    for (const InstancedBatch& b : lists.opaque_batches) {
-      if (b.mat.unlit || !b.mat.alpha_masked) continue;
-      for (const glm::mat4& w : b.worlds) {
-        DrawCommand dc;
-        dc.mesh = b.mesh;
-        dc.start_index = b.start_index;
-        dc.index_count = b.index_count;
-        dc.world = w;
-        dc.mat = b.mat;
-        uint64_t st = gbuf_state;
-        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        input.scene.SubmitDraw(gbuf_view, p_gb_masked, dc, st);
+    for (const InstancedBatch& b : lists_.opaque_batches) {
+      if (!b.mat || b.mat->unlit || !b.mat->alpha_masked) continue;
+      uint64_t st = gbuf_state;
+      if (!b.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      for (uint32_t k = 0; k < b.instance_count; ++k) {
+        const glm::mat4& w = lists_.batch_worlds[b.instance_offset + k];
+        input.scene.SubmitRawDraw(gbuf_view, p_gb_masked, b.mesh, b.start_index,
+                                  b.index_count, w, nullptr, *b.mat, st);
         ++out.draw_calls;
       }
     }
-    for (const DrawCommand& dc : lists.opaque_single) {
-      if (dc.mat.unlit || (!dc.mat.alpha_masked && !dc.bones)) continue;
+    for (const DrawCommand& dc : lists_.opaque_single) {
+      if (!dc.mat || dc.mat->unlit || (!dc.mat->alpha_masked && !dc.bones))
+        continue;
       bgfx::ProgramHandle prog =
           dc.bones && bgfx::isValid(p_gb_skinned)
               ? p_gb_skinned
-              : (dc.mat.alpha_masked ? p_gb_masked : p_gb_static);
+              : (dc.mat->alpha_masked ? p_gb_masked : p_gb_static);
       uint64_t st = gbuf_state;
-      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
       input.scene.SubmitDraw(gbuf_view, prog, dc, st);
       ++out.draw_calls;
     }
   } else {
-    for (const InstancedBatch& b : lists.opaque_batches) {
-      if (b.mat.unlit) continue;
-      if (b.mat.alpha_masked || !bgfx::isValid(p_gb_inst)) {
-        for (const glm::mat4& w : b.worlds) {
-          DrawCommand dc;
-          dc.mesh = b.mesh;
-          dc.start_index = b.start_index;
-          dc.index_count = b.index_count;
-          dc.world = w;
-          dc.mat = b.mat;
-          uint64_t st = gbuf_state;
-          if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-          input.scene.SubmitDraw(
-              gbuf_view,
-              dc.mat.alpha_masked && bgfx::isValid(p_gb_masked) ? p_gb_masked
-                                                                : p_gb_static,
-              dc, st);
+    for (const InstancedBatch& b : lists_.opaque_batches) {
+      if (!b.mat || b.mat->unlit) continue;
+      uint64_t st = gbuf_state;
+      if (!b.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      if (b.mat->alpha_masked || !bgfx::isValid(p_gb_inst)) {
+        const bgfx::ProgramHandle prog =
+            b.mat->alpha_masked && bgfx::isValid(p_gb_masked) ? p_gb_masked
+                                                              : p_gb_static;
+        for (uint32_t k = 0; k < b.instance_count; ++k) {
+          const glm::mat4& w = lists_.batch_worlds[b.instance_offset + k];
+          input.scene.SubmitRawDraw(gbuf_view, prog, b.mesh, b.start_index,
+                                    b.index_count, w, nullptr, *b.mat, st);
           ++out.draw_calls;
         }
       } else {
-        uint64_t st = gbuf_state;
-        if (!b.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        input.scene.SubmitInstancedBatch(gbuf_view, p_gb_inst, b, st);
+        input.scene.SubmitInstancedBatch(gbuf_view, p_gb_inst, lists_, b, st);
         ++out.draw_calls;
       }
     }
-    for (const DrawCommand& dc : lists.opaque_single) {
-      if (dc.mat.unlit) continue;
+    for (const DrawCommand& dc : lists_.opaque_single) {
+      if (!dc.mat || dc.mat->unlit) continue;
       bgfx::ProgramHandle prog =
           dc.bones && bgfx::isValid(p_gb_skinned)
               ? p_gb_skinned
-              : (dc.mat.alpha_masked && bgfx::isValid(p_gb_masked)
+              : (dc.mat->alpha_masked && bgfx::isValid(p_gb_masked)
                      ? p_gb_masked
                      : p_gb_static);
       uint64_t st = gbuf_state;
-      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
       input.scene.SubmitDraw(gbuf_view, prog, dc, st);
       ++out.draw_calls;
     }
@@ -736,7 +730,8 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       bgfx::setViewTransform(va, &input.camera.view[0][0], &base_proj[0][0]);
       input.scene.BindFrameAndLightingUniforms(
           input.camera, input.settings, input.prev_view_proj, input.width,
-          input.height, false, input.camera.far_clip);
+          input.height, false, input.camera.far_clip,
+          BgfxSceneRenderer::UniformTier::kCameraOnly);
       bgfx::setTexture(0, u.s_froxel_in, froxel_inject_[froxel_latest_]);
       bgfx::setImage(1, froxel_accum_, 0, bgfx::Access::Write,
                      bgfx::TextureFormat::RGBA16F);
@@ -844,27 +839,23 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   if (bgfx::isValid(p_unlit)) {
     const uint64_t depth_test =
         reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL : BGFX_STATE_DEPTH_TEST_LEQUAL;
-    for (const InstancedBatch& b : lists.opaque_batches) {
-      if (!b.mat.unlit) continue;
-      for (const glm::mat4& w : b.worlds) {
-        DrawCommand dc;
-        dc.mesh = b.mesh;
-        dc.start_index = b.start_index;
-        dc.index_count = b.index_count;
-        dc.world = w;
-        dc.mat = b.mat;
-        uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_test |
-                      BGFX_STATE_FRONT_CCW;
-        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        input.scene.SubmitDraw(light_view, p_unlit, dc, st);
+    for (const InstancedBatch& b : lists_.opaque_batches) {
+      if (!b.mat || !b.mat->unlit) continue;
+      uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_test |
+                    BGFX_STATE_FRONT_CCW;
+      if (!b.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      for (uint32_t k = 0; k < b.instance_count; ++k) {
+        const glm::mat4& w = lists_.batch_worlds[b.instance_offset + k];
+        input.scene.SubmitRawDraw(light_view, p_unlit, b.mesh, b.start_index,
+                                  b.index_count, w, nullptr, *b.mat, st);
         ++out.draw_calls;
       }
     }
-    for (const DrawCommand& dc : lists.opaque_single) {
-      if (!dc.mat.unlit) continue;
+    for (const DrawCommand& dc : lists_.opaque_single) {
+      if (!dc.mat || !dc.mat->unlit) continue;
       uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_test |
                     BGFX_STATE_FRONT_CCW;
-      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
       input.scene.SubmitDraw(light_view, p_unlit, dc, st);
       ++out.draw_calls;
     }
@@ -885,7 +876,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   pipeline_helpers::RenderSkyboxAndTransparents(
       static_cast<bgfx::ViewId>(base + kSkybox), copy_view,
       static_cast<bgfx::ViewId>(base + kTransparents),
-      static_cast<bgfx::ViewId>(base + kOutlines), input, lists, shared_,
+      static_cast<bgfx::ViewId>(base + kOutlines), input, lists_, shared_,
       base_proj, out.draw_calls,
       need_volumetric ? froxel_accum_
                       : bgfx::TextureHandle(BGFX_INVALID_HANDLE));

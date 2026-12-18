@@ -166,7 +166,8 @@ void DispatchGtao(bgfx::ViewId trace_view, bgfx::ViewId denoise_view,
   bgfx::setViewTransform(trace_view, &input.camera.view[0][0], &api_proj[0][0]);
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
-      input.height, false, input.camera.far_clip);
+      input.height, false, input.camera.far_clip,
+      BgfxSceneRenderer::UniformTier::kCameraOnly);
   const float params[4] = {
       high ? 3.0f : 2.0f, high ? 6.0f : 4.0f,
       bgfx::isValid(normals) ? 1.0f : 0.0f,
@@ -229,6 +230,9 @@ void DispatchClusteredLightCulling(bgfx::ViewId view,
       !bgfx::isValid(targets.cluster_indices)) {
     return;
   }
+  if (input.scene.CurrentLighting().point_lights.empty()) {
+    return;
+  }
   bgfx::ProgramHandle cs = input.shaders.GetComputeProgram("cs_light_cull");
   if (!bgfx::isValid(cs)) return;
 
@@ -245,7 +249,8 @@ void DispatchClusteredLightCulling(bgfx::ViewId view,
   bgfx::setViewTransform(view, &input.camera.view[0][0], &api_proj[0][0]);
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
-      input.height, true, std::min(input.camera.far_clip, 250.0f));
+      input.height, true, std::min(input.camera.far_clip, 250.0f),
+      BgfxSceneRenderer::UniformTier::kCameraOnly);
   bgfx::setTexture(0, u.s_light_data, ltex);
   bgfx::setImage(1, targets.cluster_grid, 0, bgfx::Access::Write,
                  bgfx::TextureFormat::RGBA16F);
@@ -290,41 +295,83 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
     base_state |= BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
   }
 
+  if (!lists.depth_batches.empty() && bgfx::isValid(p_inst)) {
+    for (const InstancedBatch& db : lists.depth_batches) {
+      if (!db.mat) continue;
+      uint64_t st = base_state;
+      if (!db.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      input.scene.SubmitDepthBatch(view, p_inst, lists, db, st);
+      ++draw_calls;
+    }
+    // Alpha-masked, skinned, and mirrored draws run individually.
+    for (const InstancedBatch& batch : lists.opaque_batches) {
+      if (!batch.mat || !batch.mat->alpha_masked) continue;
+      uint64_t st = base_state;
+      if (!batch.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      const bgfx::ProgramHandle prog =
+          bgfx::isValid(p_masked) ? p_masked : p_static;
+      for (uint32_t i = 0; i < batch.instance_count; ++i) {
+        const glm::mat4& w = lists.batch_worlds[batch.instance_offset + i];
+        glm::mat4 prev_w = w;
+        prev_w[3] -= lists.batch_motions[batch.instance_offset + i];
+        const glm::mat4 motion =
+            (prev_w == w) ? glm::mat4(1.0f) : prev_w * glm::inverse(w);
+        input.scene.SubmitRawDraw(view, prog, batch.mesh, batch.start_index,
+                                  batch.index_count, w, &motion, *batch.mat, st,
+                                  Use::kDepth);
+        ++draw_calls;
+      }
+    }
+    for (const DrawCommand& dc : lists.opaque_single) {
+      if (!dc.mat) continue;
+      bgfx::ProgramHandle prog =
+          dc.bones && bgfx::isValid(p_skinned)
+              ? p_skinned
+              : (dc.mat->alpha_masked && bgfx::isValid(p_masked) ? p_masked
+                                                                 : p_static);
+      uint64_t st = base_state;
+      if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+      input.scene.SubmitDraw(view, prog, dc, st, BGFX_INVALID_HANDLE,
+                             Use::kDepth);
+      ++draw_calls;
+    }
+    return;
+  }
+
   for (const InstancedBatch& batch : lists.opaque_batches) {
-    if (batch.mat.alpha_masked || !bgfx::isValid(p_inst)) {
-      for (size_t i = 0; i < batch.worlds.size(); ++i) {
-        DrawCommand dc;
-        dc.mesh = batch.mesh;
-        dc.start_index = batch.start_index;
-        dc.index_count = batch.index_count;
-        dc.world = batch.worlds[i];
-        dc.prev_world = batch.worlds[i];
-        dc.prev_world[3] -= batch.motions[i];
-        dc.mat = batch.mat;
-        uint64_t st = base_state;
-        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        input.scene.SubmitDraw(view,
-                               dc.mat.alpha_masked && bgfx::isValid(p_masked)
-                                   ? p_masked
-                                   : p_static,
-                               dc, st, BGFX_INVALID_HANDLE, Use::kDepth);
+    if (!batch.mat) continue;
+    uint64_t st = base_state;
+    if (!batch.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+    if (batch.mat->alpha_masked || !bgfx::isValid(p_inst)) {
+      const bgfx::ProgramHandle prog =
+          batch.mat->alpha_masked && bgfx::isValid(p_masked) ? p_masked
+                                                             : p_static;
+      for (uint32_t i = 0; i < batch.instance_count; ++i) {
+        const glm::mat4& w = lists.batch_worlds[batch.instance_offset + i];
+        glm::mat4 prev_w = w;
+        prev_w[3] -= lists.batch_motions[batch.instance_offset + i];
+        const glm::mat4 motion =
+            (prev_w == w) ? glm::mat4(1.0f) : prev_w * glm::inverse(w);
+        input.scene.SubmitRawDraw(view, prog, batch.mesh, batch.start_index,
+                                  batch.index_count, w, &motion, *batch.mat, st,
+                                  Use::kDepth);
         ++draw_calls;
       }
     } else {
-      uint64_t st = base_state;
-      if (!batch.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-      input.scene.SubmitInstancedBatch(view, p_inst, batch, st, Use::kDepth);
+      input.scene.SubmitInstancedBatch(view, p_inst, lists, batch, st,
+                                       Use::kDepth);
       ++draw_calls;
     }
   }
   for (const DrawCommand& dc : lists.opaque_single) {
+    if (!dc.mat) continue;
     bgfx::ProgramHandle prog =
         dc.bones && bgfx::isValid(p_skinned)
             ? p_skinned
-            : (dc.mat.alpha_masked && bgfx::isValid(p_masked) ? p_masked
-                                                              : p_static);
+            : (dc.mat->alpha_masked && bgfx::isValid(p_masked) ? p_masked
+                                                               : p_static);
     uint64_t st = base_state;
-    if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+    if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
     input.scene.SubmitDraw(view, prog, dc, st, BGFX_INVALID_HANDLE,
                            Use::kDepth);
     ++draw_calls;
@@ -441,28 +488,30 @@ void RenderSkyboxAndTransparents(
     };
 
     for (const DrawCommand& dc : lists.transmissive_draws) {
+      if (!dc.mat) continue;
       bgfx::ProgramHandle prog = dc.bones && bgfx::isValid(p_transmissive_sk)
                                      ? p_transmissive_sk
                                      : p_transmissive;
       uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                     BGFX_STATE_WRITE_Z | depth_test | BGFX_STATE_FRONT_CCW;
-      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
       bind_clusters();
       input.scene.SubmitDraw(trans_view, prog, dc, st, targets.refraction_copy);
       ++draw_calls;
     }
 
     for (const DrawCommand& dc : lists.transparent_draws) {
+      if (!dc.mat) continue;
       bgfx::ProgramHandle prog = BGFX_INVALID_HANDLE;
       uint64_t blend = BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
                                              BGFX_STATE_BLEND_INV_SRC_ALPHA);
-      if (dc.mat.sdf_text) {
+      if (dc.mat->sdf_text) {
         prog = p_sdf;
-      } else if (dc.mat.additive) {
+      } else if (dc.mat->additive) {
         prog = p_unlit_add;
         blend =
             BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE);
-      } else if (dc.mat.unlit) {
+      } else if (dc.mat->unlit) {
         prog = p_unlit_trans;
       } else {
         prog = dc.bones && bgfx::isValid(p_lit_trans_sk) ? p_lit_trans_sk
@@ -471,7 +520,7 @@ void RenderSkyboxAndTransparents(
       }
       uint64_t st = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_test |
                     blend | BGFX_STATE_FRONT_CCW;
-      if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+      if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
       input.scene.SubmitDraw(trans_view, prog, dc, st);
       ++draw_calls;
     }
@@ -497,14 +546,16 @@ void RenderSkyboxAndTransparents(
       const uint64_t depth_test = reverse_z ? BGFX_STATE_DEPTH_TEST_GEQUAL
                                             : BGFX_STATE_DEPTH_TEST_LEQUAL;
       for (const DrawCommand& dc : lists.outline_draws) {
+        if (!dc.world || !dc.mat) continue;
         bgfx::ProgramHandle prog =
             dc.bones && bgfx::isValid(p_out_sk) ? p_out_sk : p_out;
         const float inflate =
             1.0f +
             std::clamp(input.settings.outline_width, 1.0f, 16.0f) * 0.008f;
+        const glm::mat4 inflated_world =
+            (*dc.world) * glm::scale(glm::mat4(1.0f), glm::vec3(inflate));
         DrawCommand inflated = dc;
-        inflated.world =
-            dc.world * glm::scale(glm::mat4(1.0f), glm::vec3(inflate));
+        inflated.world = &inflated_world;
         bgfx::setUniform(u.outline_color, ocol);
         input.scene.SubmitDraw(outline_view, prog, inflated,
                                BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |

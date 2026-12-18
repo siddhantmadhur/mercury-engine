@@ -4,6 +4,7 @@
 
 #include "application/bgfx/bgfx_shader_library.h"
 
+#include <cstring>
 #include <vector>
 
 #include "debugger/debugger.h"
@@ -307,7 +308,7 @@ void BgfxShaderLibrary::Shutdown() {
 
 bgfx::ShaderHandle BgfxShaderLibrary::LoadShader(const char* name) {
   if (!name) return BGFX_INVALID_HANDLE;
-  auto it = shaders_.find(name);
+  auto it = shaders_.find(std::string_view(name));
   if (it != shaders_.end()) return it->second;
 
   if (bgfx::getRendererType() == bgfx::RendererType::Noop) {
@@ -339,18 +340,35 @@ bgfx::ShaderHandle BgfxShaderLibrary::LoadShader(const char* name) {
 bgfx::ProgramHandle BgfxShaderLibrary::GetProgram(const char* vs_name,
                                                   const char* fs_name) {
   if (!vs_name || !fs_name) return BGFX_INVALID_HANDLE;
-  const std::string key = std::string(vs_name) + "|" + fs_name;
-  auto it = programs_.find(key);
+  const size_t vlen = std::strlen(vs_name);
+  const size_t flen = std::strlen(fs_name);
+  char stack_key[192];
+  std::string heap_key;
+  std::string_view key_sv;
+  if (vlen + 1 + flen <= sizeof(stack_key)) {
+    std::memcpy(stack_key, vs_name, vlen);
+    stack_key[vlen] = '|';
+    std::memcpy(stack_key + vlen + 1, fs_name, flen);
+    key_sv = std::string_view(stack_key, vlen + 1 + flen);
+  } else {
+    heap_key.reserve(vlen + 1 + flen);
+    heap_key.append(vs_name, vlen);
+    heap_key.push_back('|');
+    heap_key.append(fs_name, flen);
+    key_sv = heap_key;
+  }
+  auto it = programs_.find(key_sv);
   if (it != programs_.end()) return it->second;
 
   bgfx::ShaderHandle vsh = LoadShader(vs_name);
   bgfx::ShaderHandle fsh = LoadShader(fs_name);
   if (!bgfx::isValid(vsh) || !bgfx::isValid(fsh)) {
-    programs_[key] = BGFX_INVALID_HANDLE;
+    programs_.emplace(std::string(key_sv),
+                      bgfx::ProgramHandle(BGFX_INVALID_HANDLE));
     return BGFX_INVALID_HANDLE;
   }
   bgfx::ProgramHandle prog = bgfx::createProgram(vsh, fsh, false);
-  programs_[key] = prog;
+  programs_.emplace(std::string(key_sv), prog);
   return prog;
 }
 
@@ -359,17 +377,31 @@ bgfx::ProgramHandle BgfxShaderLibrary::GetComputeProgram(const char* cs_name) {
   if ((bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE) == 0) {
     return BGFX_INVALID_HANDLE;
   }
-  const std::string key = std::string("CS|") + cs_name;
-  auto it = programs_.find(key);
+  const size_t clen = std::strlen(cs_name);
+  char stack_key[192];
+  std::string heap_key;
+  std::string_view key_sv;
+  if (3 + clen <= sizeof(stack_key)) {
+    std::memcpy(stack_key, "CS|", 3);
+    std::memcpy(stack_key + 3, cs_name, clen);
+    key_sv = std::string_view(stack_key, 3 + clen);
+  } else {
+    heap_key.reserve(3 + clen);
+    heap_key.append("CS|", 3);
+    heap_key.append(cs_name, clen);
+    key_sv = heap_key;
+  }
+  auto it = programs_.find(key_sv);
   if (it != programs_.end()) return it->second;
 
   bgfx::ShaderHandle csh = LoadShader(cs_name);
   if (!bgfx::isValid(csh)) {
-    programs_[key] = BGFX_INVALID_HANDLE;
+    programs_.emplace(std::string(key_sv),
+                      bgfx::ProgramHandle(BGFX_INVALID_HANDLE));
     return BGFX_INVALID_HANDLE;
   }
   bgfx::ProgramHandle prog = bgfx::createProgram(csh, false);
-  programs_[key] = prog;
+  programs_.emplace(std::string(key_sv), prog);
   return prog;
 }
 

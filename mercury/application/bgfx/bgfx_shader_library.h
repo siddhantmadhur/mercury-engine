@@ -9,7 +9,9 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace Mercury::gfx {
@@ -161,10 +163,24 @@ class BgfxShaderLibrary {
   bgfx::ShaderHandle LoadShader(const char* name);
   const char* BackendSuffix() const;
 
+  struct StringHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view s) const noexcept {
+      return std::hash<std::string_view>{}(s);
+    }
+    size_t operator()(const std::string& s) const noexcept {
+      return std::hash<std::string_view>{}(s);
+    }
+  };
+
   bool initialized_ = false;
   ShaderUniforms uniforms_;
-  std::unordered_map<std::string, bgfx::ShaderHandle> shaders_;
-  std::unordered_map<std::string, bgfx::ProgramHandle> programs_;
+  std::unordered_map<std::string, bgfx::ShaderHandle, StringHash,
+                     std::equal_to<>>
+      shaders_;
+  std::unordered_map<std::string, bgfx::ProgramHandle, StringHash,
+                     std::equal_to<>>
+      programs_;
 };
 
 }  // namespace Mercury::gfx

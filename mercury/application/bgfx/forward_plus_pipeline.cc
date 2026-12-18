@@ -132,52 +132,41 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
   };
 
   for (const InstancedBatch& b : lists.opaque_batches) {
-    if (b.mat.unlit) {
-      for (const glm::mat4& w : b.worlds) {
-        DrawCommand dc;
-        dc.mesh = b.mesh;
-        dc.start_index = b.start_index;
-        dc.index_count = b.index_count;
-        dc.world = w;
-        dc.mat = b.mat;
-        uint64_t st = opaque_state;
-        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-        input.scene.SubmitDraw(fwd_view, p_unlit, dc, st);
+    if (!b.mat) continue;
+    uint64_t st = opaque_state;
+    if (!b.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+    if (b.mat->unlit) {
+      for (uint32_t k = 0; k < b.instance_count; ++k) {
+        const glm::mat4& w = lists.batch_worlds[b.instance_offset + k];
+        input.scene.SubmitRawDraw(fwd_view, p_unlit, b.mesh, b.start_index,
+                                  b.index_count, w, nullptr, *b.mat, st);
         ++out.draw_calls;
       }
       continue;
     }
-    if (b.mat.alpha_masked || !bgfx::isValid(p_fwd_inst)) {
-      for (const glm::mat4& w : b.worlds) {
-        DrawCommand dc;
-        dc.mesh = b.mesh;
-        dc.start_index = b.start_index;
-        dc.index_count = b.index_count;
-        dc.world = w;
-        dc.mat = b.mat;
-        uint64_t st = opaque_state;
-        if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
+    if (b.mat->alpha_masked || !bgfx::isValid(p_fwd_inst)) {
+      const bgfx::ProgramHandle prog =
+          b.mat->alpha_masked && bgfx::isValid(p_fwd_masked) ? p_fwd_masked
+                                                             : p_fwd;
+      for (uint32_t k = 0; k < b.instance_count; ++k) {
+        const glm::mat4& w = lists.batch_worlds[b.instance_offset + k];
         bind_clusters();
-        input.scene.SubmitDraw(
-            fwd_view,
-            dc.mat.alpha_masked && bgfx::isValid(p_fwd_masked) ? p_fwd_masked
-                                                               : p_fwd,
-            dc, st);
+        input.scene.SubmitRawDraw(fwd_view, prog, b.mesh, b.start_index,
+                                  b.index_count, w, nullptr, *b.mat, st);
         ++out.draw_calls;
       }
     } else {
-      uint64_t st = opaque_state;
-      if (!b.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
       bind_clusters();
-      input.scene.SubmitInstancedBatch(fwd_view, p_fwd_inst, b, st);
+      input.scene.SubmitInstancedBatch(fwd_view, p_fwd_inst, lists, b, st);
       ++out.draw_calls;
     }
   }
 
   for (const DrawCommand& dc : lists.opaque_single) {
+    if (!dc.mat) continue;
     uint64_t st = opaque_state;
-    if (!dc.mat.double_sided) st |= BGFX_STATE_CULL_CCW;
-    if (dc.mat.unlit) {
+    if (!dc.mat->double_sided) st |= BGFX_STATE_CULL_CCW;
+    if (dc.mat->unlit) {
       input.scene.SubmitDraw(fwd_view, p_unlit, dc, st);
       ++out.draw_calls;
       continue;
@@ -185,8 +174,8 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
     bgfx::ProgramHandle prog =
         dc.bones && bgfx::isValid(p_fwd_sk)
             ? p_fwd_sk
-            : (dc.mat.alpha_masked && bgfx::isValid(p_fwd_masked) ? p_fwd_masked
-                                                                  : p_fwd);
+            : (dc.mat->alpha_masked && bgfx::isValid(p_fwd_masked) ? p_fwd_masked
+                                                                   : p_fwd);
     bind_clusters();
     input.scene.SubmitDraw(fwd_view, prog, dc, st);
     ++out.draw_calls;
