@@ -8,7 +8,7 @@ Mercury games are written in C++. A project names a CMake target in its `.mproj`
 target = "my_game"
 ```
 
-The editor builds that target with the SDK it is running from, then runs the resulting executable from `.mercury/build/debug/bin/<target>` (or the release equivalent). `get_editor_state`'s `build` block reports `target`, `cpp_active`, `build_dir`, `executable`, `sdk_cmake_dir`, `trusted`, and the exact `configure_command` / `build_command`. `play_start` and `inspect_runtime_entity` use the same executable, so project C++ components are present in Play and in headless dumps. A C++ project must be trusted first (Project > Trust Project…); `play_start` and `build_scripts` fail with a `suggestion` naming that menu item until it is.
+The editor builds that target with the SDK it is running from, then runs the resulting executable from `.mercury/build/debug/bin/<target>` (or the release equivalent). `get_editor_state`'s `build` block reports `target`, `cpp_active`, `build_dir`, `executable`, `sdk_cmake_dir`, `trusted`, and the exact `configure_command` / `build_command`. `play_start` and `inspect_runtime_entity` use the same executable, so project C++ components are present in Play and in headless dumps. A C++ project must be trusted first (Project > Trust Project...); `play_start` and `build_scripts` fail with a `suggestion` naming that menu item until it is.
 
 ## Components: Behaviour and System
 
