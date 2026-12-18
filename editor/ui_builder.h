@@ -69,7 +69,19 @@ class UIBuilder {
     std::string tooltip;
   };
 
-  enum class Handle { kNone, kMove, kRight, kBottom, kCorner, kPan };
+  enum class Handle {
+    kNone,
+    kMove,
+    kLeft,
+    kTop,
+    kRight,
+    kBottom,
+    kTopLeft,
+    kTopRight,
+    kBottomLeft,
+    kCorner,
+    kPan
+  };
 
   explicit UIBuilder(Console& console);
   ~UIBuilder();
@@ -136,11 +148,14 @@ class UIBuilder {
   static std::string NodeLabel(const UI::UxmlNode& node);
 
   // ------------------------------------------------------------- Hierarchy
+  static bool IsContainerType(std::string_view type);
   UI::UxmlNode NewNode(const std::string& type) const;
   void InsertNode(const std::vector<int>& parent, int index, UI::UxmlNode node);
   std::optional<UI::UxmlNode> RemoveNode(const std::vector<int>& path);
   void MoveNode(const std::vector<int>& from, const std::vector<int>& parent,
                 int index);
+  void MoveSibling(const std::vector<int>& path, int delta);
+  void SelectParent();
   void WrapInVisualElement(const std::vector<int>& path);
   void UnwrapElement(const std::vector<int>& path);
   void DeleteSelected();
@@ -213,15 +228,30 @@ class UIBuilder {
   void ResetZoom1To1();
 
   glm::vec2 ComputeCanvasOrigin(glm::vec2 viewport_size) const;
+  glm::vec2 ScreenToCanvas(glm::vec2 local_mouse, glm::vec2 origin) const;
+  glm::vec2 CanvasToScreen(glm::vec2 canvas_point, glm::vec2 origin) const;
   UI::VisualElement* PickForEditing(glm::vec2 panel_point) const;
+  UI::VisualElement* CyclePickForEditing(glm::vec2 panel_point) const;
+  static bool IsElementAbsolute(const UI::VisualElement* element);
+
+  void ZoomBy(float factor,
+              std::optional<glm::vec2> local_mouse = std::nullopt,
+              std::optional<glm::vec2> viewport_size = std::nullopt);
+  void SetZoomAnchored(float new_zoom,
+                       std::optional<glm::vec2> local_mouse = std::nullopt,
+                       std::optional<glm::vec2> viewport_size = std::nullopt);
 
   Handle HitTestHandle(glm::vec2 local_mouse, glm::vec2 origin) const;
-  void OnCanvasWheel(float wheel_delta, float wheel_h, bool ctrl_down);
+  void OnCanvasWheel(float wheel_delta, float wheel_h, bool ctrl_down,
+                     std::optional<glm::vec2> local_mouse = std::nullopt,
+                     std::optional<glm::vec2> viewport_size = std::nullopt);
   void OnCanvasMouseDown(glm::vec2 local_mouse, glm::vec2 origin, int button,
                          bool alt_down);
+  void OnCanvasDoubleClick(glm::vec2 local_mouse, glm::vec2 origin);
   void OnCanvasMouseDrag(glm::vec2 local_mouse, glm::vec2 mouse_delta);
   void OnCanvasMouseUp();
   bool IsDraggingCanvas() const { return drag_ != Handle::kNone; }
+  Handle ActiveDragHandle() const { return drag_; }
 
   void UpdateHoveredElement(glm::vec2 local_mouse, glm::vec2 origin);
   void SetHoveredNode(const UI::UxmlNode* node);
@@ -243,6 +273,7 @@ class UIBuilder {
 
   Snapshot TakeSnapshot() const;
   void RestoreSnapshot(const Snapshot& snapshot);
+  void UpdateDirtyFromSaved();
   void MarkChanged(bool coalesced = false);
   void LoadSheets();
   void RebuildPreview();
@@ -263,6 +294,7 @@ class UIBuilder {
   std::vector<Snapshot> undo_;
   std::vector<Snapshot> redo_;
   Snapshot last_committed_;
+  Snapshot saved_snapshot_;
   bool edit_open_ = false;
 
   uint64_t doc_revision_ = 1;

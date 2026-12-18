@@ -363,6 +363,91 @@ unsafe extern "C" {
     fn me_ui_canvas_mouse_up(ctx: *mut MercuryEditorContext);
     fn me_ui_canvas_mouse_move(ctx: *mut MercuryEditorContext, lx: c_float, ly: c_float, vw: c_float, vh: c_float);
     fn me_ui_canvas_wheel(ctx: *mut MercuryEditorContext, delta: c_float, ctrl_down: c_int);
+    // UI Builder UX additions
+    fn me_ui_canvas_wheel_ex(
+        ctx: *mut MercuryEditorContext,
+        delta_y: c_float,
+        delta_x: c_float,
+        lx: c_float,
+        ly: c_float,
+        vw: c_float,
+        vh: c_float,
+        ctrl_down: c_int,
+    );
+    fn me_ui_canvas_zoom_by(
+        ctx: *mut MercuryEditorContext,
+        factor: c_float,
+        lx: c_float,
+        ly: c_float,
+        vw: c_float,
+        vh: c_float,
+    );
+    fn me_ui_canvas_double_click(
+        ctx: *mut MercuryEditorContext,
+        lx: c_float,
+        ly: c_float,
+        vw: c_float,
+        vh: c_float,
+    );
+    fn me_ui_canvas_layout(
+        ctx: *mut MercuryEditorContext,
+        vw: c_float,
+        vh: c_float,
+        out_ox: *mut c_float,
+        out_oy: *mut c_float,
+        out_draw_w: *mut c_float,
+        out_draw_h: *mut c_float,
+        out_zoom: *mut c_float,
+        out_pan_x: *mut c_float,
+        out_pan_y: *mut c_float,
+    );
+    fn me_ui_set_background(
+        ctx: *mut MercuryEditorContext,
+        r: c_float,
+        g: c_float,
+        b: c_float,
+        a: c_float,
+    );
+    fn me_ui_move_element(
+        ctx: *mut MercuryEditorContext,
+        from_csv: *const c_char,
+        parent_csv: *const c_char,
+        index: c_int,
+    );
+    fn me_ui_move_sibling(ctx: *mut MercuryEditorContext, path_csv: *const c_char, delta: c_int);
+    fn me_ui_select_parent(ctx: *mut MercuryEditorContext);
+    fn me_ui_set_hovered_element(ctx: *mut MercuryEditorContext, path_csv: *const c_char);
+    fn me_ui_duplicate_rule(ctx: *mut MercuryEditorContext, sheet_idx: c_int, rule_idx: c_int);
+    fn me_ui_rename_rule(
+        ctx: *mut MercuryEditorContext,
+        sheet_idx: c_int,
+        rule_idx: c_int,
+        selector_text: *const c_char,
+    ) -> c_int;
+    fn me_ui_add_rule_checked(
+        ctx: *mut MercuryEditorContext,
+        selector_text: *const c_char,
+    ) -> *mut c_char;
+    fn me_ui_extract_to_class(ctx: *mut MercuryEditorContext, class_name: *const c_char);
+    fn me_ui_preview_pointer(
+        ctx: *mut MercuryEditorContext,
+        lx: c_float,
+        ly: c_float,
+        vw: c_float,
+        vh: c_float,
+        button: c_int,
+        action: c_int,
+        wheel_y: c_float,
+        wheel_x: c_float,
+    );
+    fn me_ui_preview_key(
+        ctx: *mut MercuryEditorContext,
+        key_code: c_int,
+        down: c_int,
+        mods: c_int,
+        character: u32,
+    );
+    // End UI Builder UX additions
 
     // Input Actions
     fn me_input_get_state_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
@@ -841,8 +926,18 @@ pub struct UiHierarchyNode {
     #[serde(rename = "type")]
     pub node_type: String,
     pub label: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub classes: String,
+    #[serde(default)]
     pub has_children: bool,
+    #[serde(default)]
+    pub child_count: usize,
+    #[serde(default)]
+    pub is_container: bool,
+    #[serde(default)]
+    pub is_absolute: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -865,7 +960,24 @@ pub struct UiAttr {
     #[serde(default)]
     pub is_set: bool,
     #[serde(default)]
+    pub r#type: String,
+    #[serde(default)]
+    pub tooltip: String,
+    #[serde(default)]
     pub enum_values: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct UiMatchingRule {
+    pub selector: String,
+    #[serde(default)]
+    pub sheet_file: String,
+    #[serde(default)]
+    pub sheet_index: i32,
+    #[serde(default)]
+    pub rule_order: i32,
+    #[serde(default)]
+    pub tooltip: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -874,6 +986,8 @@ pub struct UiStyleProp {
     pub value: String,
     #[serde(default)]
     pub is_set: bool,
+    #[serde(default)]
+    pub kind: String,
     #[serde(default)]
     pub keywords: Vec<String>,
 }
@@ -905,6 +1019,18 @@ pub struct UiBuilderState {
     #[serde(default)]
     pub zoom: f32,
     #[serde(default)]
+    pub pan_x: f32,
+    #[serde(default)]
+    pub pan_y: f32,
+    #[serde(default)]
+    pub bg_r: f32,
+    #[serde(default)]
+    pub bg_g: f32,
+    #[serde(default)]
+    pub bg_b: f32,
+    #[serde(default)]
+    pub bg_a: f32,
+    #[serde(default)]
     pub theme: String,
     #[serde(default)]
     pub active_sheet: i32,
@@ -930,6 +1056,18 @@ pub struct UiBuilderState {
     pub selected_classes: String,
     #[serde(default)]
     pub selected_selector: String,
+    #[serde(default)]
+    pub selected_inline_count: usize,
+    #[serde(default)]
+    pub can_wrap: bool,
+    #[serde(default)]
+    pub can_unwrap: bool,
+    #[serde(default)]
+    pub can_duplicate: bool,
+    #[serde(default)]
+    pub can_delete: bool,
+    #[serde(default)]
+    pub matching_rules: Vec<UiMatchingRule>,
     #[serde(default)]
     pub attributes: Vec<UiAttr>,
     #[serde(default)]
@@ -2753,6 +2891,127 @@ impl MercuryEngine {
     pub fn ui_canvas_wheel(&mut self, delta: f32, ctrl_down: bool) {
         unsafe { me_ui_canvas_wheel(self.raw, delta, i32::from(ctrl_down)) };
     }
+
+    // UI Builder UX additions
+    pub fn ui_canvas_wheel_ex(
+        &mut self,
+        delta_y: f32,
+        delta_x: f32,
+        lx: f32,
+        ly: f32,
+        vw: f32,
+        vh: f32,
+        ctrl_down: bool,
+    ) {
+        unsafe {
+            me_ui_canvas_wheel_ex(
+                self.raw,
+                delta_y,
+                delta_x,
+                lx,
+                ly,
+                vw,
+                vh,
+                i32::from(ctrl_down),
+            );
+        }
+    }
+
+    pub fn ui_canvas_zoom_by(&mut self, factor: f32, lx: f32, ly: f32, vw: f32, vh: f32) {
+        unsafe { me_ui_canvas_zoom_by(self.raw, factor, lx, ly, vw, vh) };
+    }
+
+    pub fn ui_canvas_double_click(&mut self, lx: f32, ly: f32, vw: f32, vh: f32) {
+        unsafe { me_ui_canvas_double_click(self.raw, lx, ly, vw, vh) };
+    }
+
+    pub fn ui_canvas_layout(&mut self, vw: f32, vh: f32) -> (f32, f32, f32, f32, f32, f32, f32) {
+        let (mut ox, mut oy, mut dw, mut dh, mut zoom, mut px, mut py) =
+            (0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32);
+        unsafe {
+            me_ui_canvas_layout(
+                self.raw, vw, vh, &mut ox, &mut oy, &mut dw, &mut dh, &mut zoom, &mut px, &mut py,
+            );
+        }
+        (ox, oy, dw, dh, zoom, px, py)
+    }
+
+    pub fn ui_set_background(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        unsafe { me_ui_set_background(self.raw, r, g, b, a) };
+    }
+
+    pub fn ui_move_element(&mut self, from_csv: &str, parent_csv: &str, index: i32) {
+        if let (Ok(f), Ok(p)) = (CString::new(from_csv), CString::new(parent_csv)) {
+            unsafe { me_ui_move_element(self.raw, f.as_ptr(), p.as_ptr(), index) };
+        }
+    }
+
+    pub fn ui_move_sibling(&mut self, path_csv: &str, delta: i32) {
+        if let Ok(p) = CString::new(path_csv) {
+            unsafe { me_ui_move_sibling(self.raw, p.as_ptr(), delta) };
+        }
+    }
+
+    pub fn ui_select_parent(&mut self) {
+        unsafe { me_ui_select_parent(self.raw) };
+    }
+
+    pub fn ui_set_hovered_element(&mut self, path_csv: &str) {
+        if let Ok(p) = CString::new(path_csv) {
+            unsafe { me_ui_set_hovered_element(self.raw, p.as_ptr()) };
+        }
+    }
+
+    pub fn ui_duplicate_rule(&mut self, sheet_idx: i32, rule_idx: i32) {
+        unsafe { me_ui_duplicate_rule(self.raw, sheet_idx, rule_idx) };
+    }
+
+    pub fn ui_rename_rule(&mut self, sheet_idx: i32, rule_idx: i32, selector: &str) -> bool {
+        let Ok(c) = CString::new(selector) else {
+            return false;
+        };
+        unsafe { me_ui_rename_rule(self.raw, sheet_idx, rule_idx, c.as_ptr()) != 0 }
+    }
+
+    pub fn ui_add_rule_checked(&mut self, selector: &str) -> Result<(), String> {
+        let Ok(c) = CString::new(selector) else {
+            return Err("Invalid selector".into());
+        };
+        let raw = unsafe { me_ui_add_rule_checked(self.raw, c.as_ptr()) };
+        let err = take_c_string(raw);
+        if err.is_empty() {
+            Ok(())
+        } else {
+            Err(err)
+        }
+    }
+
+    pub fn ui_extract_to_class(&mut self, class_name: &str) {
+        if let Ok(c) = CString::new(class_name) {
+            unsafe { me_ui_extract_to_class(self.raw, c.as_ptr()) };
+        }
+    }
+
+    pub fn ui_preview_pointer(
+        &mut self,
+        lx: f32,
+        ly: f32,
+        vw: f32,
+        vh: f32,
+        button: i32,
+        action: i32,
+        wheel_y: f32,
+        wheel_x: f32,
+    ) {
+        unsafe {
+            me_ui_preview_pointer(self.raw, lx, ly, vw, vh, button, action, wheel_y, wheel_x);
+        }
+    }
+
+    pub fn ui_preview_key(&mut self, key_code: i32, down: bool, mods: i32, ch: u32) {
+        unsafe { me_ui_preview_key(self.raw, key_code, i32::from(down), mods, ch) };
+    }
+    // End UI Builder UX additions
 
     // --- Input Actions ---
 

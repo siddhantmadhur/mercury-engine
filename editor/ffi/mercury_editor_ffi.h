@@ -421,6 +421,50 @@ MERCURY_FFI_EXPORT void me_ui_canvas_mouse_move(MercuryEditorContext* ctx,
 MERCURY_FFI_EXPORT void me_ui_canvas_wheel(MercuryEditorContext* ctx,
                                            float delta, int ctrl_down);
 
+// UI Builder UX additions
+MERCURY_FFI_EXPORT void me_ui_canvas_wheel_ex(MercuryEditorContext* ctx,
+                                              float delta_y, float delta_x,
+                                              float lx, float ly, float vw,
+                                              float vh, int ctrl_down);
+MERCURY_FFI_EXPORT void me_ui_canvas_zoom_by(MercuryEditorContext* ctx,
+                                             float factor, float lx, float ly,
+                                             float vw, float vh);
+MERCURY_FFI_EXPORT void me_ui_canvas_double_click(MercuryEditorContext* ctx,
+                                                  float lx, float ly, float vw,
+                                                  float vh);
+MERCURY_FFI_EXPORT void me_ui_canvas_layout(MercuryEditorContext* ctx, float vw,
+                                            float vh, float* out_ox,
+                                            float* out_oy, float* out_draw_w,
+                                            float* out_draw_h, float* out_zoom,
+                                            float* out_pan_x, float* out_pan_y);
+MERCURY_FFI_EXPORT void me_ui_set_background(MercuryEditorContext* ctx, float r,
+                                             float g, float b, float a);
+MERCURY_FFI_EXPORT void me_ui_move_element(MercuryEditorContext* ctx,
+                                           const char* from_csv,
+                                           const char* parent_csv, int index);
+MERCURY_FFI_EXPORT void me_ui_move_sibling(MercuryEditorContext* ctx,
+                                           const char* path_csv, int delta);
+MERCURY_FFI_EXPORT void me_ui_select_parent(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT void me_ui_set_hovered_element(MercuryEditorContext* ctx,
+                                                  const char* path_csv);
+MERCURY_FFI_EXPORT void me_ui_duplicate_rule(MercuryEditorContext* ctx,
+                                             int sheet_idx, int rule_idx);
+MERCURY_FFI_EXPORT int me_ui_rename_rule(MercuryEditorContext* ctx,
+                                         int sheet_idx, int rule_idx,
+                                         const char* selector_text);
+MERCURY_FFI_EXPORT char* me_ui_add_rule_checked(MercuryEditorContext* ctx,
+                                                const char* selector_text);
+MERCURY_FFI_EXPORT void me_ui_extract_to_class(MercuryEditorContext* ctx,
+                                               const char* class_name);
+MERCURY_FFI_EXPORT void me_ui_preview_pointer(MercuryEditorContext* ctx,
+                                              float lx, float ly, float vw,
+                                              float vh, int button, int action,
+                                              float wheel_y, float wheel_x);
+MERCURY_FFI_EXPORT void me_ui_preview_key(MercuryEditorContext* ctx,
+                                          int key_code, int down, int mods,
+                                          uint32_t character);
+// End UI Builder UX additions
+
 // --- Input Actions (.minput) ------------------------------------------------
 
 MERCURY_FFI_EXPORT char* me_input_get_state_json(MercuryEditorContext* ctx);
