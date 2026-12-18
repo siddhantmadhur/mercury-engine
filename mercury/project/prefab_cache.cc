@@ -37,4 +37,34 @@ const Map* PrefabCache::Get(std::string_view res_path) {
   return raw;
 }
 
+bool PrefabCache::Reload(std::string_view res_path, std::string* error) {
+  if (res_path.empty() || !project_) {
+    if (error) *error = "invalid prefab path or no project";
+    return false;
+  }
+  const auto resolved = project_->Resolve(res_path);
+  if (resolved.empty()) {
+    if (error) *error = "could not resolve prefab path";
+    return false;
+  }
+  auto fresh = std::make_unique<Map>();
+  std::string load_err;
+  if (!fresh->Load(resolved, &load_err, Loader())) {
+    if (error) *error = load_err;
+    return false;
+  }
+  prefabs_.insert_or_assign(std::string(res_path), std::move(fresh));
+  return true;
+}
+
+std::vector<std::string> PrefabCache::CachedPaths() const {
+  std::vector<std::string> out;
+  out.reserve(prefabs_.size());
+  for (const auto& [path, map] : prefabs_) {
+    (void)map;
+    out.push_back(path);
+  }
+  return out;
+}
+
 }  // namespace Mercury

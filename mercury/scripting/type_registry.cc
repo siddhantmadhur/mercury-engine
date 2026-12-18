@@ -157,6 +157,13 @@ std::vector<const AssetTypeInfo*> TypeRegistry::AssetTypes() const {
   return list;
 }
 
+bool TypeRegistry::UnregisterComponent(std::string_view name) {
+  const size_t before = components_.size();
+  std::erase_if(components_,
+                [name](const ComponentInfo& info) { return info.name == name; });
+  return components_.size() != before;
+}
+
 void TypeRegistry::ClearSchemaScripts() {
   std::erase_if(components_, [](const ComponentInfo& info) {
     return info.is_script && !info.attach;

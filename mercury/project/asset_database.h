@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "project/project.h"
 #include "scripting/type_registry.h"
@@ -74,7 +75,21 @@ class AssetDatabase {
   static std::string TypeFromExtension(std::string_view res_path);
 
   void Forget(std::string_view res_path);
-  void Clear() { cache_.clear(); }
+  void Clear() {
+    cache_.clear();
+    overrides_.clear();
+  }
+
+  // Hot-reload & live-tuning hooks:
+  // In-memory override served ahead of disk without modifying the file.
+  void SetOverride(std::string_view res_path,
+                   std::shared_ptr<const Asset> asset);
+  void ForgetOverride(std::string_view res_path);
+  // Replaces a cached asset atomically with an already-parsed snapshot.
+  void ReplaceCached(std::string_view res_path,
+                     std::shared_ptr<const Asset> asset,
+                     const std::filesystem::path& file);
+  std::vector<std::string> CachedPaths() const;
 
   const Project* GetProject() const { return project_.get(); }
 
@@ -86,6 +101,7 @@ class AssetDatabase {
 
   std::shared_ptr<const Project> project_;
   std::map<std::string, Entry, std::less<>> cache_;
+  std::map<std::string, std::shared_ptr<const Asset>, std::less<>> overrides_;
 };
 
 bool LoadAssetFile(const std::filesystem::path& file, Asset& out,

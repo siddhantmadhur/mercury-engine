@@ -280,6 +280,7 @@ class Application : public RenderHost {
   };
   std::optional<ActiveStep> active_step_;
   void StartStepRequest(const std::string& req_file);
+  void HandleHotReloadRequest(const std::string& req_file);
   void FinishActiveStep(const std::string& dump_json,
                         const std::string& dump_error);
 

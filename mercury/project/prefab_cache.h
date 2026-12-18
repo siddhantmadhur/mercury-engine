@@ -23,6 +23,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "project/map.h"
 #include "project/project.h"
@@ -47,6 +48,11 @@ class PrefabCache {
   Map::PrefabLoaderFn Loader() {
     return [this](const std::string& path) { return Get(path); };
   }
+
+  // Atomically reloads a prefab from disk; keeps the previous cached prefab
+  // untouched if the file fails to parse or load.
+  bool Reload(std::string_view res_path, std::string* error = nullptr);
+  std::vector<std::string> CachedPaths() const;
 
   void Clear() { prefabs_.clear(); }
 

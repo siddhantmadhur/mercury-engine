@@ -107,7 +107,9 @@ func groupForTool(name string) Group {
 		return GroupScripts
 	case "play_start", "play_stop", "play_status", "play_logs", "play_input",
 		"play_pause", "play_resume", "play_step", "play_dump", "play_capture",
-		"play_record":
+		"play_record", "hot_reload_status", "hot_reload_asset",
+		"hot_reload_script", "live_get_property", "live_set_property",
+		"live_set_material", "live_overrides":
 		return GroupPlay
 	case "inspect_runtime_entity", "test_gameplay", "profile_simulation_frame":
 		return GroupTest
@@ -1300,6 +1302,96 @@ func buildAll() []ToolSpec {
 					"default":     360,
 					"description": "Output height in pixels (64 to 1080, default 360, rounded to even).",
 				},
+			}, nil, nil),
+		),
+		spec(
+			"hot_reload_status",
+			"Reports the running Play session's hot-reload watcher status, reload/failure counts, script generation, and active live-tuning override count.",
+			ModeRead,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{}, nil, nil),
+		),
+		spec(
+			"hot_reload_asset",
+			"Reloads a single res:// asset (or \"*\" for all cached assets + pending watcher changes) inside the running Play session without restarting.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "res:// path to reload (material .masset, texture, model, .uxml, .uss, .minput, .mprefab, .manim, .maudio), or \"*\" for all.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"hot_reload_script",
+			"Hot-reloads a C++ gameplay module (.dylib/.so/.dll) inside the running Play session, preserving reflected Behaviour state. Optionally runs build_command first and keeps the previous module live on compile/ABI failure.",
+			ModeExec,
+			180,
+			objSchema(map[string]any{
+				"dylib": map[string]any{
+					"type":        "string",
+					"description": "Path to the reloadable script shared library (defaults to previously loaded module).",
+				},
+				"build_command": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optional argv array to rebuild the module before reloading.",
+				},
+				"working_dir": map[string]any{
+					"type":        "string",
+					"description": "Optional working directory for build_command.",
+				},
+			}, nil, nil),
+		),
+		spec(
+			"live_get_property",
+			"Reads a reflected component or Behaviour field directly from a running Play session entity.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"node":      map[string]any{"type": "string", "description": "Node path in the live scene (e.g. \"Root/Player\")."},
+				"component": map[string]any{"type": "string", "description": "Component or script type name (e.g. \"Transform\", \"MeshRenderer\", \"Ball\")."},
+				"field":     map[string]any{"type": "string", "description": "Reflected field name."},
+			}, []string{"node", "component", "field"}, nil),
+		),
+		spec(
+			"live_set_property",
+			"Live-edits a reflected component or Behaviour field on a running Play session entity and records the original value for revert/commit.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"node":      map[string]any{"type": "string", "description": "Node path in the live scene."},
+				"component": map[string]any{"type": "string", "description": "Component or script type name."},
+				"field":     map[string]any{"type": "string", "description": "Reflected field name."},
+				"value":     map[string]any{"description": "New JSON value (number, bool, string, [x,y], [x,y,z], [r,g,b,a], or tagged mtext object)."},
+			}, []string{"node", "component", "field", "value"}, nil),
+		),
+		spec(
+			"live_set_material",
+			"Live-edits a .masset material property across all running entities using it (with optional persist=true to save to disk).",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"path":    map[string]any{"type": "string", "description": "res:// path to the .masset material."},
+				"field":   map[string]any{"type": "string", "description": "Material property name (e.g. \"color\", \"metallic\", \"roughness\")."},
+				"value":   map[string]any{"description": "New JSON value."},
+				"persist": map[string]any{"type": "boolean", "default": false, "description": "When true, also atomically writes the .masset file to disk."},
+			}, []string{"path", "field", "value"}, nil),
+		),
+		spec(
+			"live_overrides",
+			"Lists, reverts, or commits (keeps) Play-mode live property overrides back to the current .mmap and .masset files.",
+			ModeExec,
+			DefaultTimeoutSecs,
+			objSchema(map[string]any{
+				"action":            map[string]any{"type": "string", "enum": []string{"list", "revert", "revert_all", "commit"}, "default": "list"},
+				"is_material":       map[string]any{"type": "boolean", "default": false},
+				"node":              map[string]any{"type": "string"},
+				"component":         map[string]any{"type": "string"},
+				"path":              map[string]any{"type": "string"},
+				"field":             map[string]any{"type": "string"},
+				"persist_materials": map[string]any{"type": "boolean", "default": true},
 			}, nil, nil),
 		),
 		spec(

@@ -373,4 +373,72 @@ bgfx::ProgramHandle BgfxShaderLibrary::GetComputeProgram(const char* cs_name) {
   return prog;
 }
 
+bool BgfxShaderLibrary::ReloadShader(const char* name) {
+  if (!initialized_ || !name || !*name) return false;
+  if (bgfx::getRendererType() == bgfx::RendererType::Noop) return false;
+
+  const fs::path shader_path =
+      os::EngineMaterialDir() / (std::string(name) + BackendSuffix());
+  const auto bytes = os::ReadBytes(shader_path);
+  if (!bytes || bytes->empty()) {
+    PDebug::error("BgfxShaderLibrary::ReloadShader: failed to read {}",
+                  shader_path.string());
+    return false;
+  }
+
+  const bgfx::Memory* mem =
+      bgfx::copy(bytes->data(), static_cast<uint32_t>(bytes->size()));
+  bgfx::ShaderHandle fresh = bgfx::createShader(mem);
+  if (!bgfx::isValid(fresh)) {
+    PDebug::error(
+        "BgfxShaderLibrary::ReloadShader: createShader failed for {}; keeping "
+        "previous shader",
+        name);
+    return false;
+  }
+  bgfx::setName(fresh, name);
+
+  auto sh_it = shaders_.find(name);
+  const bgfx::ShaderHandle old_sh =
+      sh_it != shaders_.end() ? sh_it->second
+                              : bgfx::ShaderHandle(BGFX_INVALID_HANDLE);
+  shaders_[name] = fresh;
+
+  // Rebuild every cached program that references `name`.
+  const std::string target(name);
+  for (auto& [key, prog] : programs_) {
+    if (key.starts_with("CS|")) {
+      if (key.substr(3) != target) continue;
+      bgfx::ProgramHandle new_prog = bgfx::createProgram(fresh, false);
+      if (bgfx::isValid(new_prog)) {
+        if (bgfx::isValid(prog)) bgfx::destroy(prog);
+        prog = new_prog;
+      }
+      continue;
+    }
+    const size_t sep = key.find('|');
+    if (sep == std::string::npos) continue;
+    const std::string vs = key.substr(0, sep);
+    const std::string fs = key.substr(sep + 1);
+    if (vs != target && fs != target) continue;
+    auto vs_it = shaders_.find(vs);
+    auto fs_it = shaders_.find(fs);
+    if (vs_it == shaders_.end() || fs_it == shaders_.end()) continue;
+    if (!bgfx::isValid(vs_it->second) || !bgfx::isValid(fs_it->second)) {
+      continue;
+    }
+    bgfx::ProgramHandle new_prog =
+        bgfx::createProgram(vs_it->second, fs_it->second, false);
+    if (bgfx::isValid(new_prog)) {
+      if (bgfx::isValid(prog)) bgfx::destroy(prog);
+      prog = new_prog;
+    }
+  }
+
+  if (bgfx::isValid(old_sh)) {
+    bgfx::destroy(old_sh);
+  }
+  return true;
+}
+
 }  // namespace Mercury::gfx

@@ -31,6 +31,7 @@ class UISystem {
   ~UISystem();
 
   UIResources& resources() { return resources_; }
+  const UIResources& resources() const { return resources_; }
 
   // The panel for a PanelSettings asset ("" for the defaults), made on
   // first use.

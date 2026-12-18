@@ -361,14 +361,15 @@ inline BehaviourRef<B> MakeBehaviourRef(B* behaviour) {
  * @see RegisterDataAsset, Mercury::TypeRegistry
  */
 template <typename T>
-bool RegisterScript(const char* name) {
+bool RegisterScriptInto(TypeRegistry& registry, const char* name,
+                        bool native_script = true) {
   static_assert(std::is_base_of_v<Behaviour, T>,
                 "MERCURY_SCRIPT types must derive from Mercury::Behaviour");
   ComponentInfo info;
   info.name = name;
   info.category = "Scripts";
   info.is_script = true;
-  info.native_script = true;
+  info.native_script = native_script;
   info.from_game = true;
   {
     T instance{};
@@ -392,8 +393,13 @@ bool RegisterScript(const char* name) {
     scene.AddBehaviour(entity, std::move(behaviour), name);
   };
   AttachBehaviourAccessors(info);
-  TypeRegistry::Instance().RegisterComponent(std::move(info));
+  registry.RegisterComponent(std::move(info));
   return true;
+}
+
+template <typename T>
+bool RegisterScript(const char* name) {
+  return RegisterScriptInto<T>(TypeRegistry::Instance(), name, true);
 }
 
 /**

@@ -308,6 +308,8 @@ bool PlaySession::StartGame() {
   std::vector<std::string> environment;
   // Lets the RPC play_input tool write commands to the game's stdin.
   environment.emplace_back("MERCURY_INPUT_STDIN=1");
+  // Enable live asset hot-reload & tuning in editor Play sessions.
+  environment.emplace_back("MERCURY_HOT_RELOAD=1");
   if (start_paused_) {
     environment.emplace_back("MERCURY_START_PAUSED=1");
   }

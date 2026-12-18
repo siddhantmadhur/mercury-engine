@@ -93,6 +93,8 @@ class InputScript {
     std::function<void(bool paused)> set_paused;
     std::function<void(bool ignored)> set_ignore_user_input;
     std::function<void(const std::string& req_file)> step_req;
+    // Live hot-reload / property-tuning JSON request file.
+    std::function<void(const std::string& req_file)> hot_reload_req;
     // Window dimensions in logical pixels (for normalized `move 0.5n 0.5n`).
     std::function<glm::vec2()> window_size;
   };

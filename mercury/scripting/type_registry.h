@@ -128,6 +128,8 @@ class TypeRegistry {
   std::vector<const ComponentInfo*> Components() const;
   std::vector<const AssetTypeInfo*> AssetTypes() const;
 
+  // Removes a single component type by name (returns true if found).
+  bool UnregisterComponent(std::string_view name);
   // Removes scripts that were loaded from a schema (have no attach function).
   void ClearSchemaScripts();
   // Removes dynamically registered game scripts and data assets. Types

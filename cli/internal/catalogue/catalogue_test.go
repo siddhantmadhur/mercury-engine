@@ -13,8 +13,8 @@ import (
 
 func TestCatalogueCompletenessAndSchemas(t *testing.T) {
 	tools := All()
-	if len(tools) != 54 {
-		t.Fatalf("expected 54 tools, got %d", len(tools))
+	if len(tools) != 61 {
+		t.Fatalf("expected 61 tools, got %d", len(tools))
 	}
 
 	validGroups := make(map[Group]bool)
@@ -81,6 +81,8 @@ func TestModesAndTimeouts(t *testing.T) {
 		"inspect_or_edit_animator", "play_start", "play_stop", "play_input",
 		"play_pause", "play_resume", "play_step",
 		"play_dump", "play_capture", "play_record", "inspect_runtime_entity",
+		"hot_reload_asset", "hot_reload_script", "live_get_property",
+		"live_set_property", "live_set_material", "live_overrides",
 		"test_gameplay", "profile_simulation_frame", "bake_light_probes",
 	}
 	for _, name := range writeOrExec {
@@ -100,6 +102,7 @@ func TestModesAndTimeouts(t *testing.T) {
 		"play_step":                60,
 		"play_record":              120,
 		"bake_light_probes":        120,
+		"hot_reload_script":        180,
 		"build_scripts":            300,
 		"scaffold_script":          300,
 		"profile_simulation_frame": 300,
@@ -117,6 +120,7 @@ func TestModesAndTimeouts(t *testing.T) {
 
 	wantLong := map[string]bool{
 		"build_scripts":            true,
+		"hot_reload_script":        true,
 		"package_project":          true,
 		"test_gameplay":            true,
 		"inspect_runtime_entity":   true,
