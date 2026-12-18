@@ -17,8 +17,8 @@ namespace Mercury {
 // calls is reduced
 
 typedef struct mAABB {
-  glm::vec3 min;
-  glm::vec3 max;
+  glm::vec3 min{0.0f};
+  glm::vec3 max{0.0f};
 } mAABB;
 
 class Mesh {
@@ -53,7 +53,7 @@ class Mesh {
  private:
   float height_ = 0.0;
 
-  mAABB aabb_;
+  mAABB aabb_{};
 };
 }  // namespace Mercury
 #endif

@@ -88,7 +88,9 @@ AudioSystem::AudioSystem() = default;
 AudioSystem::AudioSystem(std::unique_ptr<IAudioBackend> backend)
     : backend_(std::move(backend)) {}
 
-AudioSystem::~AudioSystem() = default;
+AudioSystem::~AudioSystem() {
+  if (alive_) *alive_ = false;
+}
 
 bool AudioSystem::Initialize(Resolver resolver, bool no_device,
                              std::string_view backend_name) {

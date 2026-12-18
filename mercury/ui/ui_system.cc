@@ -34,6 +34,7 @@ Panel* UISystem::GetPanel(const std::string& settings_path,
 VisualElement* UISystem::AddDocument(
     Panel* panel, const std::shared_ptr<VisualTreeAsset>& tree,
     float sort_order) {
+  if (!panel) return nullptr;
   auto root = std::make_unique<TemplateContainer>();
   root->AddToClassList("unity-ui-document__root");
   root->SetPickingMode(PickingMode::kIgnore);
@@ -150,7 +151,13 @@ void UISystem::ProcessInput(const InputManager& input) {
   }
   if (!keyboard_panel_) keyboard_panel_ = panels.front();
 
+  auto panel_alive = [this](const Panel* candidate) {
+    return std::any_of(
+        panel_list_.begin(), panel_list_.end(),
+        [candidate](const auto& p) { return p.get() == candidate; });
+  };
   for (Panel* panel : panels) {
+    if (!panel_alive(panel)) continue;
     UIInputFrame panel_frame;
     panel_frame.pointer = frame.pointer;
     panel_frame.mouse_available = frame.mouse_available;
@@ -183,7 +190,13 @@ void UISystem::Update(double dt_seconds, glm::vec2 screen_size,
   if (panel_list_.empty()) return;
   auto panels = PanelsTopFirst();
   std::reverse(panels.begin(), panels.end());  // draw bottom first
+  auto panel_alive = [this](const Panel* candidate) {
+    return std::any_of(
+        panel_list_.begin(), panel_list_.end(),
+        [candidate](const auto& p) { return p.get() == candidate; });
+  };
   for (Panel* panel : panels) {
+    if (!panel_alive(panel)) continue;
     panel->Update(dt_seconds, screen_size, dpi_scale);
     draw_data_.Append(panel->drawData());
   }

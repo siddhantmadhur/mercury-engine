@@ -33,6 +33,7 @@
 #include "properties/render_mesh.h"
 #include "scene/model_preloader.h"
 #include "scene/scene.h"
+#include "scripting/safe_refs.h"
 #include "ui/ui_system.h"
 
 namespace Mercury {
@@ -60,25 +61,34 @@ class System;
 class GameObject {
  public:
   GameObject() = default;
-  GameObject(MapScene* scene, kEntityId entity)
-      : scene_(scene), entity_(entity) {}
+  GameObject(MapScene* scene, kEntityId entity);
 
   bool IsValid() const;
   explicit operator bool() const { return IsValid(); }
 
   kEntityId GetEntity() const { return entity_; }
-  MapScene* GetScene() const { return scene_; }
+  MapScene* GetScene() const;
   std::string GetName() const;
   std::string GetPath() const;
   Transform* GetTransform() const;
+  ComponentRef<Transform> GetTransformRef() const;
 
   // Engine data on the entity, e.g. GetComponent<Rigidbody>()
   template <typename T>
   T* GetComponent() const;
 
+  // Safe handle to engine data on this entity (survives pool reallocation,
+  // removal, destruction, and scene teardown).
+  template <typename T>
+  ComponentRef<T> GetComponentRef() const;
+
   // A script on this object, e.g. GetBehaviour<Ball>()
   template <typename B>
   B* GetBehaviour() const;
+
+  // Safe weak handle to a script on this object (expires on destruction).
+  template <typename B>
+  BehaviourRef<B> GetBehaviourRef() const;
 
   // Removes the object and its children at the end of the current tick or
   // frame. Their scripts get OnDestroy.
@@ -112,6 +122,7 @@ class GameObject {
 
  private:
   MapScene* scene_ = nullptr;
+  std::weak_ptr<const bool> scene_alive_;
   kEntityId entity_ = entt::null;
 };
 
@@ -282,7 +293,12 @@ class MapScene : public GameScene {
   // Every script of type B on active objects.
   template <typename B>
   std::vector<B*> FindObjectsOfType();
+  // Safe weak handles to every script of type B on active objects.
+  template <typename B>
+  std::vector<BehaviourRef<B>> FindObjectRefsOfType();
   GameObject GetGameObject(kEntityId entity) { return {this, entity}; }
+  // Weak lifetime token for safe handles (GameObject, ComponentRef, Event).
+  std::weak_ptr<const bool> GetAliveToken() const { return alive_; }
 
   /**
    * @brief Create a copy of a .mprefab (Unity's Object.Instantiate)
@@ -562,12 +578,40 @@ class MapScene : public GameScene {
       controllers_;
   bool has_render_settings_override_ = false;
   RenderSettings render_settings_override_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
+
+inline GameObject::GameObject(MapScene* scene, kEntityId entity)
+    : scene_(scene),
+      scene_alive_(scene ? scene->GetAliveToken() : std::weak_ptr<const bool>{}),
+      entity_(entity) {}
+
+inline MapScene* GameObject::GetScene() const {
+  return (scene_ && IsAliveToken(scene_alive_)) ? scene_ : nullptr;
+}
+
+template <typename T>
+T* ComponentRef<T>::Get() const noexcept {
+  if (!scene_ || !IsAliveToken(scene_alive_) || entity_ == entt::null) {
+    return nullptr;
+  }
+  return scene_->Objects().GetProperty<T>(entity_);
+}
 
 template <typename T>
 T* GameObject::GetComponent() const {
   if (!IsValid()) return nullptr;
   return scene_->Objects().GetProperty<T>(entity_);
+}
+
+template <typename T>
+ComponentRef<T> GameObject::GetComponentRef() const {
+  if (!IsValid()) return {};
+  return ComponentRef<T>(scene_, scene_alive_, entity_);
+}
+
+inline ComponentRef<Transform> GameObject::GetTransformRef() const {
+  return GetComponentRef<Transform>();
 }
 
 }  // namespace Mercury

@@ -23,6 +23,7 @@
 #define MERCURY_SCRIPTING_EVENT_H
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -65,7 +66,7 @@ class Event {
 
   // Set by MapScene when the owning script is added, so saved calls can find
   // their targets.
-  void Bind(MapScene* scene) { scene_ = scene; }
+  void Bind(MapScene* scene);
 
  private:
   struct Listener {
@@ -73,6 +74,7 @@ class Event {
     std::function<void()> fn;
   };
   MapScene* scene_ = nullptr;
+  std::weak_ptr<const bool> scene_alive_;
   std::vector<Listener> listeners_;
   ListenerId next_id_ = 1;
 };

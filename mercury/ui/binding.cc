@@ -9,6 +9,7 @@
 #include <format>
 
 #include "scripting/reflection.h"
+#include "scripting/safe_refs.h"
 #include "ui/visual_element.h"
 
 namespace Mercury::UI {
@@ -173,7 +174,9 @@ bool UIDataSource::SetValue(std::string_view path,
 ReflectedDataSource::ReflectedDataSource(ReflectFn reflect,
                                          std::weak_ptr<void> lifetime)
     : reflect_(std::move(reflect)), lifetime_(std::move(lifetime)) {
-  has_lifetime_ = !lifetime_.expired();
+  // Distinguish an omitted token (`{}`) from an already-expired token so a
+  // source created from a dead object never treats itself as immortal.
+  has_lifetime_ = HasControlBlock(lifetime_);
 }
 
 bool ReflectedDataSource::Alive() const {

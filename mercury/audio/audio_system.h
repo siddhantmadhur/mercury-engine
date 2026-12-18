@@ -54,6 +54,7 @@ class AudioSystem {
   bool Initialize(Resolver resolver, bool no_device = false,
                   std::string_view backend_name = "");
   bool IsAvailable() const { return backend_ && backend_->IsAvailable(); }
+  std::weak_ptr<const bool> GetAliveToken() const { return alive_; }
   const char* BackendName() const {
     return backend_ ? backend_->Name() : "none";
   }
@@ -178,6 +179,7 @@ class AudioSystem {
   std::string active_snapshot_;
   std::map<std::string, float, std::less<>> parameters_;
   std::vector<AudioParameterMapping> mappings_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 }  // namespace Mercury

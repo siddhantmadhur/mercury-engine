@@ -1551,8 +1551,7 @@ void CaptureViewport(EditorScene& scene, const json& args, ToolDone done) {
         std::chrono::steady_clock::now();
     std::shared_ptr<std::function<void()>> poll;
   };
-  static std::shared_ptr<Pending>& active_pending =
-      *new std::shared_ptr<Pending>();
+  static std::shared_ptr<Pending> active_pending;
   auto pending = std::make_shared<Pending>();
   pending->plan = plan;
   pending->done = std::move(done);

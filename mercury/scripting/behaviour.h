@@ -63,7 +63,10 @@ namespace Mercury {
  */
 class Behaviour {
  public:
-  virtual ~Behaviour() = default;
+  virtual ~Behaviour() {
+    if (lifetime_) *lifetime_ = false;
+    lifetime_.reset();
+  }
 
   // List the fields the editor can change. Called before OnStart.
   virtual void Reflect(Reflector&) {}
@@ -104,6 +107,8 @@ class Behaviour {
   GameObject GetGameObject() const { return {scene_, entity_}; }
   kEntityId GetEntity() const { return entity_; }
   Transform& GetTransform() const;
+  Transform* TryGetTransform() const;
+  ComponentRef<Transform> GetTransformRef() const;
   MapScene& GetScene() const { return *scene_; }
   // The name this script was registered under.
   const std::string& GetTypeName() const { return type_name_; }
@@ -117,23 +122,41 @@ class Behaviour {
   T* GetComponent() const {
     return GetGameObject().GetComponent<T>();
   }
+  template <typename T>
+  ComponentRef<T> GetComponentRef() const {
+    return GetGameObject().GetComponentRef<T>();
+  }
   template <typename B>
   B* GetBehaviour() const {
     return GetGameObject().GetBehaviour<B>();
   }
+  template <typename B>
+  BehaviourRef<B> GetBehaviourRef() const {
+    return GetGameObject().GetBehaviourRef<B>();
+  }
+  // Weak lifetime-checked handle to this script.
+  BehaviourRef<Behaviour> GetSelfRef() const {
+    return BehaviourRef<Behaviour>(const_cast<Behaviour*>(this), lifetime_);
+  }
 
   // Find another object by its path from the map root, e.g. "Walls/Left".
-  GameObject Find(std::string_view path) const { return scene_->Find(path); }
+  GameObject Find(std::string_view path) const {
+    return scene_ ? scene_->Find(path) : GameObject{};
+  }
   GameObject FindWithTag(std::string_view tag) const {
-    return scene_->FindWithTag(tag);
+    return scene_ ? scene_->FindWithTag(tag) : GameObject{};
   }
   GameObject Get(const NodeRef& ref) const;
   // Removes an object (and its children) at the end of this tick or frame.
-  void Destroy(GameObject object) const { scene_->Destroy(object); }
+  void Destroy(GameObject object) const {
+    if (scene_) scene_->Destroy(object);
+  }
   // Copies a .mprefab into the scene (Unity's Object.Instantiate).
   GameObject Instantiate(const AssetRef& prefab, glm::vec3 position,
                          glm::quat rotation, GameObject parent = {}) const {
-    return scene_->InstantiatePrefab(prefab.path, position, rotation, parent);
+    return scene_ ? scene_->InstantiatePrefab(prefab.path, position, rotation,
+                                              parent)
+                  : GameObject{};
   }
 
   GameObject GetParent() const { return GetGameObject().GetParent(); }
@@ -157,7 +180,9 @@ class Behaviour {
   // The UIDocument on this object, if it has one.
   UIDocument* GetDocument() const { return GetComponent<UIDocument>(); }
   // True while the pointer is over in-game UI (so clicks are meant for it).
-  bool IsPointerOverUI() const { return scene_->GetUI().IsPointerOverUI(); }
+  bool IsPointerOverUI() const {
+    return scene_ && scene_->GetUI().IsPointerOverUI();
+  }
   // This script as a data source for UI bindings: fields from Reflect()
   // and ReflectData() become binding paths.
   //   GetDocument()->rootVisualElement()->SetDataSource(AsDataSource());
@@ -171,13 +196,18 @@ class Behaviour {
   }
   PhysicsEngine& Physics() const { return scene_->Physics(); }
   AssetDatabase& Assets() const { return scene_->Assets(); }
-  AudioSystem* Audio() const { return scene_->GetAudio(); }
-  void Quit() const { scene_->QuitScene(); }
+  AudioSystem* Audio() const { return scene_ ? scene_->GetAudio() : nullptr; }
+  void Quit() const {
+    if (scene_) scene_->QuitScene();
+  }
   // Replaces the scene with another map at the start of the next frame,
   // e.g. LoadMap("res://maps/level2.mmap").
   void LoadMap(std::string res_path) const {
-    scene_->LoadMap(std::move(res_path));
+    if (scene_) scene_->LoadMap(std::move(res_path));
   }
+
+  // Weak lifetime token exposed for BehaviourRef creation.
+  std::weak_ptr<const bool> GetLifetimeToken() const { return lifetime_; }
 
  private:
   friend class MapScene;
@@ -189,9 +219,11 @@ class Behaviour {
   bool started_ = false;
   // OnEnable has run without a matching OnDisable.
   bool enable_called_ = false;
-  // Expires with the script so data sources made by AsDataSource() stop
-  // reading it.
-  std::shared_ptr<char> lifetime_ = std::make_shared<char>(0);
+  // Guarantees OnDestroy runs at most once even under re-entrant teardown.
+  bool destroy_called_ = false;
+  // Expires with the script so BehaviourRef and AsDataSource() stop
+  // dereferencing it immediately upon destruction.
+  std::shared_ptr<bool> lifetime_ = std::make_shared<bool>(true);
 };
 
 /**
@@ -245,6 +277,17 @@ B* GameObject::GetBehaviour() const {
 }
 
 template <typename B>
+BehaviourRef<B> GameObject::GetBehaviourRef() const {
+  if (!IsValid()) return {};
+  for (Behaviour* behaviour : scene_->GetBehaviours(entity_)) {
+    if (auto typed = dynamic_cast<B*>(behaviour)) {
+      return BehaviourRef<B>(typed, behaviour->GetLifetimeToken());
+    }
+  }
+  return {};
+}
+
+template <typename B>
 std::vector<B*> MapScene::FindObjectsOfType() {
   std::vector<B*> result;
   for (kEntityId entity : entities_) {
@@ -254,6 +297,28 @@ std::vector<B*> MapScene::FindObjectsOfType() {
     }
   }
   return result;
+}
+
+template <typename B>
+std::vector<BehaviourRef<B>> MapScene::FindObjectRefsOfType() {
+  std::vector<BehaviourRef<B>> result;
+  for (kEntityId entity : entities_) {
+    if (!IsActiveInHierarchy(entity)) continue;
+    for (Behaviour* behaviour : GetBehaviours(entity)) {
+      if (auto typed = dynamic_cast<B*>(behaviour)) {
+        result.emplace_back(typed, behaviour->GetLifetimeToken());
+      }
+    }
+  }
+  return result;
+}
+
+template <typename B>
+inline BehaviourRef<B> MakeBehaviourRef(B* behaviour) {
+  static_assert(std::is_base_of_v<Behaviour, B>,
+                "MakeBehaviourRef requires a Mercury::Behaviour subclass");
+  if (!behaviour) return {};
+  return BehaviourRef<B>(behaviour, behaviour->GetLifetimeToken());
 }
 
 /**

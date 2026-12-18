@@ -28,8 +28,9 @@ class VfsIOStream : public Assimp::IOStream {
   explicit VfsIOStream(std::vector<uint8_t> data) : data_(std::move(data)) {}
 
   size_t Read(void* buffer, size_t size, size_t count) override {
-    if (size == 0) return 0;
+    if (!buffer || size == 0 || count == 0 || pos_ >= data_.size()) return 0;
     const size_t items = std::min(count, (data_.size() - pos_) / size);
+    if (items == 0) return 0;
     std::memcpy(buffer, data_.data() + pos_, items * size);
     pos_ += items * size;
     return items;

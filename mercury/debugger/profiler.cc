@@ -99,10 +99,16 @@ struct State {
 };
 
 // Thread-local nesting stack of span indices into State::active_spans, plus a
-// small fixed-size breadcrumb buffer for crash reporting.
+// small fixed-size breadcrumb buffer for crash reporting. Names are copied
+// inline so temporary std::string_view arguments can never dangle.
+struct BreadcrumbName {
+  std::array<char, 128> data{};
+  size_t len = 0;
+};
+
 struct ThreadStack {
   std::vector<int> span_indices;
-  std::vector<std::string_view> names;
+  std::vector<BreadcrumbName> names;
 };
 
 thread_local ThreadStack g_tls;
@@ -119,9 +125,9 @@ void UpdateMainBreadcrumb() {
       std::memcpy(g_main_breadcrumb.data() + pos, kSep, n);
       pos += n;
     }
-    const std::string_view name = g_tls.names[i];
-    const size_t n = std::min(name.size(), g_main_breadcrumb.size() - 1 - pos);
-    std::memcpy(g_main_breadcrumb.data() + pos, name.data(), n);
+    const BreadcrumbName& name = g_tls.names[i];
+    const size_t n = std::min(name.len, g_main_breadcrumb.size() - 1 - pos);
+    std::memcpy(g_main_breadcrumb.data() + pos, name.data.data(), n);
     pos += n;
   }
   g_main_breadcrumb[pos] = '\0';
@@ -344,7 +350,11 @@ void EndFrame() {
 }
 
 int PushSpan(std::string_view name, std::string_view category) {
-  g_tls.names.push_back(name);
+  BreadcrumbName entry;
+  entry.len = std::min(name.size(), entry.data.size() - 1);
+  if (entry.len > 0) std::memcpy(entry.data.data(), name.data(), entry.len);
+  entry.data[entry.len] = '\0';
+  g_tls.names.push_back(entry);
   State& s = GetState();
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(s.mutex);

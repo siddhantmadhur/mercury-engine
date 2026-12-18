@@ -41,6 +41,7 @@ static_assert(offsetof(Vfs, callbacks) == 0,
 
 ma_result VfsOpen(ma_vfs*, const char* path, ma_uint32 mode,
                   ma_vfs_file* file) {
+  if (!path || !file) return MA_INVALID_ARGS;
   if (mode & MA_OPEN_MODE_WRITE) return MA_ACCESS_DENIED;
   auto bytes = os::ReadBytes(path);
   if (!bytes) return MA_DOES_NOT_EXIST;
@@ -59,6 +60,7 @@ ma_result VfsClose(ma_vfs*, ma_vfs_file file) {
 
 ma_result VfsRead(ma_vfs*, ma_vfs_file file, void* dst, size_t bytes,
                   size_t* read) {
+  if (!file || (bytes > 0 && !dst)) return MA_INVALID_ARGS;
   auto* memory = static_cast<MemoryFile*>(file);
   const size_t available = memory->cursor <= memory->data.size()
                                ? memory->data.size() - memory->cursor
@@ -78,27 +80,30 @@ ma_result VfsWrite(ma_vfs*, ma_vfs_file, const void*, size_t, size_t*) {
 
 ma_result VfsSeek(ma_vfs*, ma_vfs_file file, ma_int64 offset,
                   ma_seek_origin origin) {
+  if (!file) return MA_INVALID_ARGS;
   auto* memory = static_cast<MemoryFile*>(file);
-  ma_int64 target = offset;
+  ma_int64 base = 0;
   if (origin == ma_seek_origin_current) {
-    target = static_cast<ma_int64>(memory->cursor) + offset;
+    base = static_cast<ma_int64>(memory->cursor);
+  } else if (origin == ma_seek_origin_end) {
+    base = static_cast<ma_int64>(memory->data.size());
   }
-  if (origin == ma_seek_origin_end) {
-    target = static_cast<ma_int64>(memory->data.size()) + offset;
-  }
-  if (target < 0 || target > static_cast<ma_int64>(memory->data.size())) {
+  const ma_int64 size = static_cast<ma_int64>(memory->data.size());
+  if (offset < -base || offset > size - base) {
     return MA_BAD_SEEK;
   }
-  memory->cursor = static_cast<size_t>(target);
+  memory->cursor = static_cast<size_t>(base + offset);
   return MA_SUCCESS;
 }
 
 ma_result VfsTell(ma_vfs*, ma_vfs_file file, ma_int64* cursor) {
+  if (!file || !cursor) return MA_INVALID_ARGS;
   *cursor = static_cast<ma_int64>(static_cast<MemoryFile*>(file)->cursor);
   return MA_SUCCESS;
 }
 
 ma_result VfsInfo(ma_vfs*, ma_vfs_file file, ma_file_info* info) {
+  if (!file || !info) return MA_INVALID_ARGS;
   info->sizeInBytes = static_cast<MemoryFile*>(file)->data.size();
   return MA_SUCCESS;
 }
@@ -184,8 +189,6 @@ class MiniaudioBackend final : public IAudioBackend {
   void DestroySource(AudioSourceId id) override {
     auto it = sources_.find(id);
     if (it == sources_.end()) return;
-    if (it->second->main) ma_sound_uninit(&it->second->main->sound);
-    for (auto& shot : it->second->one_shots) ma_sound_uninit(&shot->sound);
     sources_.erase(it);
   }
 
@@ -194,13 +197,13 @@ class MiniaudioBackend final : public IAudioBackend {
     if (it == sources_.end()) return;
     Source& source = *it->second;
     if (source.clip == res_path && source.main) return;
-    if (source.main) ma_sound_uninit(&source.main->sound);
     source.main.reset();
     source.clip = std::string(res_path);
-    if (Sound* sound = NewSound(res_path, source.stream, source.bus)) {
-      source.main.reset(sound);
-      ma_sound_set_looping(&sound->sound, source.loop ? MA_TRUE : MA_FALSE);
-      Apply(source, *sound);
+    if (auto sound = NewSound(res_path, source.stream, source.bus)) {
+      Sound* raw = sound.get();
+      source.main = std::move(sound);
+      ma_sound_set_looping(&raw->sound, source.loop ? MA_TRUE : MA_FALSE);
+      Apply(source, *raw);
       if (source.fading) {
         const float remaining =
             std::max(0.0f, source.fade_duration - source.fade_elapsed);
@@ -208,10 +211,10 @@ class MiniaudioBackend final : public IAudioBackend {
         if (ms == 0) {
           source.fading = false;
           source.volume = source.fade_target;
-          Apply(source, *sound);
+          Apply(source, *raw);
         } else {
           ma_sound_set_fade_in_milliseconds(
-              &sound->sound, CurrentVolume(source), source.fade_target, ms);
+              &raw->sound, CurrentVolume(source), source.fade_target, ms);
         }
       }
     }
@@ -225,7 +228,6 @@ class MiniaudioBackend final : public IAudioBackend {
     if (!it->second->clip.empty() && it->second->main) {
       const bool was_playing = ma_sound_is_playing(&it->second->main->sound);
       const std::string clip = it->second->clip;
-      ma_sound_uninit(&it->second->main->sound);
       it->second->main.reset();
       SetClip(id, clip);
       if (was_playing) Play(id);
@@ -288,16 +290,11 @@ class MiniaudioBackend final : public IAudioBackend {
     auto it = sources_.find(id);
     if (it == sources_.end()) return;
     Source& source = *it->second;
-    std::unique_ptr<Sound> owned(NewSound(res_path, false, source.bus));
+    auto owned = NewSound(res_path, false, source.bus);
     if (!owned) return;
     Sound* sound = owned.get();
     sound->volume_scale = std::max(0.0f, volume_scale);
-    try {
-      source.one_shots.push_back(std::move(owned));
-    } catch (...) {
-      ma_sound_uninit(&sound->sound);
-      throw;
-    }
+    source.one_shots.push_back(std::move(owned));
     Apply(source, *sound);
     ma_sound_start(&sound->sound);
   }
@@ -659,7 +656,6 @@ class MiniaudioBackend final : public IAudioBackend {
            it != source->one_shots.end();) {
         if (ma_sound_at_end(&(*it)->sound) ||
             !ma_sound_is_playing(&(*it)->sound)) {
-          ma_sound_uninit(&(*it)->sound);
           it = source->one_shots.erase(it);
         } else {
           ++it;
@@ -669,12 +665,10 @@ class MiniaudioBackend final : public IAudioBackend {
   }
 
   float GetClipLength(std::string_view res_path) override {
-    Sound* sound = NewSound(res_path, false, "Master");
+    auto sound = NewSound(res_path, false, "Master");
     if (!sound) return 0.0f;
     float length = 0.0f;
     ma_sound_get_length_in_seconds(&sound->sound, &length);
-    ma_sound_uninit(&sound->sound);
-    delete sound;
     return length;
   }
 
@@ -832,8 +826,15 @@ class MiniaudioBackend final : public IAudioBackend {
   };
 
   struct Sound {
-    ma_sound sound;
+    ma_sound sound{};
     float volume_scale = 1.0f;
+    bool initialized = false;
+    ~Sound() {
+      if (initialized) {
+        ma_sound_uninit(&sound);
+        initialized = false;
+      }
+    }
   };
 
   struct Source {
@@ -874,10 +875,6 @@ class MiniaudioBackend final : public IAudioBackend {
       if (stream->ds_ready) ma_data_source_uninit(&stream->ds);
     }
     pcm_streams_.clear();
-    for (auto& [id, source] : sources_) {
-      if (source->main) ma_sound_uninit(&source->main->sound);
-      for (auto& shot : source->one_shots) ma_sound_uninit(&shot->sound);
-    }
     sources_.clear();
     // Uninit child buses before parents.
     for (auto it = bus_order_.rbegin(); it != bus_order_.rend(); ++it) {
@@ -905,11 +902,19 @@ class MiniaudioBackend final : public IAudioBackend {
     return it != buses_.end() ? it->second.get() : nullptr;
   }
 
-  Sound* NewSound(std::string_view res_path, bool stream,
-                  std::string_view bus_name) {
+  std::unique_ptr<Sound> NewSound(std::string_view res_path, bool stream,
+                                  std::string_view bus_name) {
     if (!engine_ || res_path.empty()) return nullptr;
     const std::string file =
         resolver_ ? resolver_(res_path) : std::string(res_path);
+    // Guard against upstream miniaudio.h:70918-70926 heap-use-after-free when
+    // ma_resource_manager_data_buffer_node_acquire fails to open a missing
+    // file (it frees pDataBufferNode before reading
+    // isDataOwnedByResourceManager).
+    if (!os::Exists(file)) {
+      PDebug::warn("Audio: could not load {} (file not found)", res_path);
+      return nullptr;
+    }
     auto sound = std::make_unique<Sound>();
     // The resource manager runs with MA_RESOURCE_MANAGER_FLAG_NO_THREADING
     // (jobThreadCount=0), so MA_SOUND_FLAG_STREAM ring buffers cannot be
@@ -925,7 +930,8 @@ class MiniaudioBackend final : public IAudioBackend {
       PDebug::warn("Audio: could not load {}", res_path);
       return nullptr;
     }
-    return sound.release();
+    sound->initialized = true;
+    return sound;
   }
 
   void Apply(Source& source, Sound& sound) const {

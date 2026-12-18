@@ -107,16 +107,16 @@ Reflector& Reflector::Visit(const char* name, FieldType type, T& member,
       fields_.push_back(FieldInfo{name, type, to_variant(member)});
       break;
     case Mode::kWrite:
-      properties_->Set(name, to_variant(member));
+      if (properties_) properties_->Set(name, to_variant(member));
       break;
     case Mode::kGet:
-      if (!found_ && lookup_ == name) {
+      if (!found_ && lookup_ == name && out_) {
         *out_ = to_variant(member);
         found_ = true;
       }
       break;
     case Mode::kSet:
-      if (!found_ && lookup_ == name) {
+      if (!found_ && lookup_ == name && in_) {
         found_ = true;
         if (std::optional<T> converted = from_variant(*in_)) {
           member = std::move(*converted);
@@ -129,14 +129,16 @@ Reflector& Reflector::Visit(const char* name, FieldType type, T& member,
       }
       break;
     case Mode::kRead:
-      if (auto value = properties_->Get(name)) {
-        std::optional<T> converted = from_variant(*value);
-        if (converted) {
-          member = std::move(*converted);
-        } else {
-          warnings_.push_back(std::format("\"{}\" should be a {}, not {}", name,
-                                          FieldTypeName(type),
-                                          mtext::TypeName(value->GetType())));
+      if (properties_) {
+        if (auto value = properties_->Get(name)) {
+          std::optional<T> converted = from_variant(*value);
+          if (converted) {
+            member = std::move(*converted);
+          } else {
+            warnings_.push_back(std::format("\"{}\" should be a {}, not {}",
+                                            name, FieldTypeName(type),
+                                            mtext::TypeName(value->GetType())));
+          }
         }
       }
       break;
@@ -416,10 +418,10 @@ Reflector& Reflector::Property(
     const char* name, const std::function<mtext::Variant()>& get,
     const std::function<void(const mtext::Variant&)>& set) {
   if (found_ || lookup_ != name) return *this;
-  if (mode_ == Mode::kGet && get) {
+  if (mode_ == Mode::kGet && get && out_) {
     *out_ = get();
     found_ = true;
-  } else if (mode_ == Mode::kSet && set) {
+  } else if (mode_ == Mode::kSet && set && in_) {
     set(*in_);
     found_ = true;
     applied_ = true;

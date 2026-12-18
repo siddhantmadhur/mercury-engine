@@ -256,6 +256,7 @@ class PhysicsEngine {
    * @brief Initialize Jolt before computing
    */
   void Initialize();
+  std::weak_ptr<const bool> GetAliveToken() const { return alive_; }
 
   /**
    * @brief Calculate the physics for the environment such as collision
@@ -584,6 +585,7 @@ class PhysicsEngine {
       const std::function<void(JPH::BodyCreationSettings&)>& override_function);
 
   PObjectManager& object_manager_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 }  // namespace Mercury
