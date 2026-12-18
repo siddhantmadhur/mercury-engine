@@ -191,9 +191,9 @@ FrustumPlanes FrustumPlanes::FromViewProj(const glm::mat4& vp) {
   for (int i = 0; i < 6; ++i) {
     const float len = glm::length(glm::vec3(f.planes[i]));
     if (len > 1e-6f) f.planes[i] /= len;
-    f.abs_planes[i] = glm::vec4(std::abs(f.planes[i].x),
-                                std::abs(f.planes[i].y),
-                                std::abs(f.planes[i].z), 0.0f);
+    f.abs_planes[i] =
+        glm::vec4(std::abs(f.planes[i].x), std::abs(f.planes[i].y),
+                  std::abs(f.planes[i].z), 0.0f);
   }
   return f;
 }
@@ -613,9 +613,9 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
           need_world_update = true;
         }
 
-        const bool xform_changed =
-            (cur_pos != proxy.last_pos) || (cur_rot != proxy.last_rot) ||
-            (cur_scale != proxy.last_scale);
+        const bool xform_changed = (cur_pos != proxy.last_pos) ||
+                                   (cur_rot != proxy.last_rot) ||
+                                   (cur_scale != proxy.last_scale);
         proxy.prev_world = proxy.world;
         if (xform_changed) {
           proxy.last_pos = cur_pos;
@@ -663,9 +663,8 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
     }
 
     const bool entity_moved = (proxy.prev_world != proxy.world);
-    const bool update_draws =
-        proxy.fresh || need_world_update || entity_moved || pose != nullptr ||
-        probe_changed;
+    const bool update_draws = proxy.fresh || need_world_update ||
+                              entity_moved || pose != nullptr || probe_changed;
 
     if (update_draws) {
       glm::vec3 emin(0.0f), emax(0.0f);
@@ -689,8 +688,7 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
             proxy.fresh || need_world_update || entity_moved || local_changed ||
             dp.world_dirty || !dp.skin_matrices.empty();
         if (draw_needs_xform) {
-          dp.prev_world =
-              proxy.fresh ? (proxy.world * dp.local) : dp.world;
+          dp.prev_world = proxy.fresh ? (proxy.world * dp.local) : dp.world;
           dp.world = proxy.world * dp.local;
           dp.move_delta = dp.world[3] - dp.prev_world[3];
           dp.motion = (dp.prev_world == dp.world)
@@ -775,10 +773,10 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
     cp.layer_bit = proxy.layer_bit;
     const uint32_t dc_clamped =
         std::min<uint32_t>(static_cast<uint32_t>(proxy.draws.size()), 0xFFFFu);
-    cp.flags = (proxy.visible ? 1u : 0u) | (proxy.cast_shadows ? 2u : 0u) |
-               ((proxy.rendering_layers & settings_.outline_layers) != 0 ? 4u
-                                                                         : 0u) |
-               (dc_clamped << 8);
+    cp.flags =
+        (proxy.visible ? 1u : 0u) | (proxy.cast_shadows ? 2u : 0u) |
+        ((proxy.rendering_layers & settings_.outline_layers) != 0 ? 4u : 0u) |
+        (dc_clamped << 8);
     proxy.fresh = false;
   }
 
@@ -894,7 +892,8 @@ void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
 }
 
 void BgfxSceneRenderer::UploadLightData() {
-  // Upload 256x3 RGBA32F light data texture only when lights changed or flicker.
+  // Upload 256x3 RGBA32F light data texture only when lights changed or
+  // flicker.
   if (!bgfx::isValid(light_data_tex_) || lighting_.point_lights.empty()) {
     return;
   }
@@ -911,9 +910,9 @@ void BgfxSceneRenderer::UploadLightData() {
   }
   bgfx::updateTexture2D(
       light_data_tex_, 0, 0, 0, 0, 256, 3,
-      bgfx::copy(light_data_cpu_.data(),
-                 static_cast<uint32_t>(light_data_cpu_.size() *
-                                       sizeof(glm::vec4))));
+      bgfx::copy(
+          light_data_cpu_.data(),
+          static_cast<uint32_t>(light_data_cpu_.size() * sizeof(glm::vec4))));
   light_data_dirty_ = false;
 }
 
@@ -1534,12 +1533,9 @@ bool BgfxSceneRenderer::BakeProbesNow(GameScene& game, int override_bounces,
   return true;
 }
 
-void BgfxSceneRenderer::BuildRenderListsInto(CulledRenderLists& out,
-                                             const RenderCamera& cam,
-                                             uint32_t culling_mask,
-                                             bool for_shadows,
-                                             bool allow_instancing,
-                                             float cull_sphere_radius) const {
+void BgfxSceneRenderer::BuildRenderListsInto(
+    CulledRenderLists& out, const RenderCamera& cam, uint32_t culling_mask,
+    bool for_shadows, bool allow_instancing, float cull_sphere_radius) const {
   out.Clear();
   const glm::mat4 vp = cam.projection * cam.view;
   const FrustumPlanes frustum = FrustumPlanes::FromViewProj(vp);
@@ -1766,14 +1762,13 @@ void BgfxSceneRenderer::BuildRenderListsInto(CulledRenderLists& out,
   while (i < total_entries) {
     const SortEntry& se0 = sort_entries_[i];
     const DrawProxy& dp0 = proxies_[se0.proxy_idx].draws[se0.draw_idx];
-    const uint32_t s0 =
-        se0.cluster_idx >= 0 ? dp0.mesh->clusters[se0.cluster_idx].first_index
-                             : 0;
-    const uint32_t c0 =
-        se0.cluster_idx >= 0 ? dp0.mesh->clusters[se0.cluster_idx].index_count
-                             : dp0.mesh->index_count;
-    const bool depth_agnostic_shadow =
-        for_shadows && !dp0.mat.alpha_masked;
+    const uint32_t s0 = se0.cluster_idx >= 0
+                            ? dp0.mesh->clusters[se0.cluster_idx].first_index
+                            : 0;
+    const uint32_t c0 = se0.cluster_idx >= 0
+                            ? dp0.mesh->clusters[se0.cluster_idx].index_count
+                            : dp0.mesh->index_count;
+    const bool depth_agnostic_shadow = for_shadows && !dp0.mat.alpha_masked;
 
     if (!allow_instancing || !dp0.skin_matrices.empty() || dp0.is_mirrored) {
       out.opaque_single.push_back(make_cmd(se0));
@@ -1797,12 +1792,12 @@ void BgfxSceneRenderer::BuildRenderListsInto(CulledRenderLists& out,
       } else if (dp1.mat.hash != dp0.mat.hash) {
         break;
       }
-      const uint32_t s1 =
-          se1.cluster_idx >= 0 ? dp1.mesh->clusters[se1.cluster_idx].first_index
-                               : 0;
-      const uint32_t c1 =
-          se1.cluster_idx >= 0 ? dp1.mesh->clusters[se1.cluster_idx].index_count
-                               : dp1.mesh->index_count;
+      const uint32_t s1 = se1.cluster_idx >= 0
+                              ? dp1.mesh->clusters[se1.cluster_idx].first_index
+                              : 0;
+      const uint32_t c1 = se1.cluster_idx >= 0
+                              ? dp1.mesh->clusters[se1.cluster_idx].index_count
+                              : dp1.mesh->index_count;
       if (s1 != s0 || c1 != c0) break;
       ++j;
     }
@@ -1881,7 +1876,8 @@ void BgfxSceneRenderer::BuildDepthBatches(CulledRenderLists& lists) const {
     const InstancedBatch& b = lists.opaque_batches[bi];
     if (!b.mat || b.mat->alpha_masked || !b.mesh) continue;
     const uint64_t ds = b.mat->double_sided ? 1ull : 0ull;
-    const uint64_t key = (ds << 56) | (uint64_t(b.mesh->vb.idx & 0xFFFFu) << 32) |
+    const uint64_t key = (ds << 56) |
+                         (uint64_t(b.mesh->vb.idx & 0xFFFFu) << 32) |
                          (uint64_t(b.start_index & 0xFFFFu) << 16) |
                          uint64_t(b.index_count & 0xFFFFu);
     refs.push_back(
@@ -2256,9 +2252,9 @@ void BgfxSceneRenderer::RenderLocalShadows() {
   // Still scenes keep the maps they have. When only a few shadow-casters move,
   // only tiles whose light range and face cone overlap them are marked dirty.
   const bool tiles_changed = (points != point_tiles_ || areas != area_tiles_);
-  const bool all_dirty =
-      tiles_changed || local_lights_changed_ || dirty_all_shadows_ ||
-      has_animated_casters_ || local_dirty_.size() != static_cast<size_t>(tiles);
+  const bool all_dirty = tiles_changed || local_lights_changed_ ||
+                         dirty_all_shadows_ || has_animated_casters_ ||
+                         local_dirty_.size() != static_cast<size_t>(tiles);
   if (tiles_changed) light_data_dirty_ = true;
   local_lights_changed_ = false;
   point_tiles_ = points;
@@ -2329,24 +2325,24 @@ void BgfxSceneRenderer::RenderLocalShadows() {
           if (local_dirty_[base_tile + face]) continue;
           const glm::vec3& dir = kDirs[face];
           const bool hits_face =
-              (dir.x > 0.5f && hi.x >= 0.0f &&
-               lo.y <= hi.x * margin && hi.y >= -hi.x * margin &&
-               lo.z <= hi.x * margin && hi.z >= -hi.x * margin) ||
-              (dir.x < -0.5f && lo.x <= 0.0f &&
-               lo.y <= -lo.x * margin && hi.y >= lo.x * margin &&
-               lo.z <= -lo.x * margin && hi.z >= lo.x * margin) ||
-              (dir.y > 0.5f && hi.y >= 0.0f &&
-               lo.x <= hi.y * margin && hi.x >= -hi.y * margin &&
-               lo.z <= hi.y * margin && hi.z >= -hi.y * margin) ||
-              (dir.y < -0.5f && lo.y <= 0.0f &&
-               lo.x <= -lo.y * margin && hi.x >= lo.y * margin &&
-               lo.z <= -lo.y * margin && hi.z >= lo.y * margin) ||
-              (dir.z > 0.5f && hi.z >= 0.0f &&
-               lo.x <= hi.z * margin && hi.x >= -hi.z * margin &&
-               lo.y <= hi.z * margin && hi.y >= -hi.z * margin) ||
-              (dir.z < -0.5f && lo.z <= 0.0f &&
-               lo.x <= -lo.z * margin && hi.x >= lo.z * margin &&
-               lo.y <= -lo.z * margin && hi.y >= lo.z * margin);
+              (dir.x > 0.5f && hi.x >= 0.0f && lo.y <= hi.x * margin &&
+               hi.y >= -hi.x * margin && lo.z <= hi.x * margin &&
+               hi.z >= -hi.x * margin) ||
+              (dir.x < -0.5f && lo.x <= 0.0f && lo.y <= -lo.x * margin &&
+               hi.y >= lo.x * margin && lo.z <= -lo.x * margin &&
+               hi.z >= lo.x * margin) ||
+              (dir.y > 0.5f && hi.y >= 0.0f && lo.x <= hi.y * margin &&
+               hi.x >= -hi.y * margin && lo.z <= hi.y * margin &&
+               hi.z >= -hi.y * margin) ||
+              (dir.y < -0.5f && lo.y <= 0.0f && lo.x <= -lo.y * margin &&
+               hi.x >= lo.y * margin && lo.z <= -lo.y * margin &&
+               hi.z >= lo.y * margin) ||
+              (dir.z > 0.5f && hi.z >= 0.0f && lo.x <= hi.z * margin &&
+               hi.x >= -hi.z * margin && lo.y <= hi.z * margin &&
+               hi.y >= -hi.z * margin) ||
+              (dir.z < -0.5f && lo.z <= 0.0f && lo.x <= -lo.z * margin &&
+               hi.x >= lo.z * margin && lo.y <= -lo.z * margin &&
+               hi.y >= lo.z * margin);
           if (hits_face) local_dirty_[base_tile + face] = 1;
         }
       }
@@ -2597,11 +2593,11 @@ void BgfxSceneRenderer::BindFrameAndLightingUniforms(
     bgfx::setUniform(u.local_shadow_params, &local_params_[0].x,
                      kMaxAreaShadows);
     const uint16_t local_size = std::max<uint16_t>(local_atlas_size_, 1);
-    const float local_atlas[4] = {
-        static_cast<float>(local_grid_), 1.0f / static_cast<float>(local_size),
-        PointFaceTangent(),
-        static_cast<float>(local_size / local_grid_) /
-            static_cast<float>(local_size)};
+    const float local_atlas[4] = {static_cast<float>(local_grid_),
+                                  1.0f / static_cast<float>(local_size),
+                                  PointFaceTangent(),
+                                  static_cast<float>(local_size / local_grid_) /
+                                      static_cast<float>(local_size)};
     bgfx::setUniform(u.local_shadow_atlas, local_atlas);
   }
 
@@ -2892,12 +2888,9 @@ void BgfxSceneRenderer::SubmitRawDraw(
   bgfx::submit(view, prog);
 }
 
-void BgfxSceneRenderer::SubmitInstancedBatch(bgfx::ViewId view,
-                                             bgfx::ProgramHandle prog,
-                                             const CulledRenderLists& lists,
-                                             const InstancedBatch& batch,
-                                             uint64_t state,
-                                             MaterialUse use) const {
+void BgfxSceneRenderer::SubmitInstancedBatch(
+    bgfx::ViewId view, bgfx::ProgramHandle prog, const CulledRenderLists& lists,
+    const InstancedBatch& batch, uint64_t state, MaterialUse use) const {
   if (!batch.mesh || !batch.mat || batch.instance_count == 0 ||
       !bgfx::isValid(prog)) {
     return;

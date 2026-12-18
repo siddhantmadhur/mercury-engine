@@ -234,8 +234,7 @@ class UIBuilder {
   UI::VisualElement* CyclePickForEditing(glm::vec2 panel_point) const;
   static bool IsElementAbsolute(const UI::VisualElement* element);
 
-  void ZoomBy(float factor,
-              std::optional<glm::vec2> local_mouse = std::nullopt,
+  void ZoomBy(float factor, std::optional<glm::vec2> local_mouse = std::nullopt,
               std::optional<glm::vec2> viewport_size = std::nullopt);
   void SetZoomAnchored(float new_zoom,
                        std::optional<glm::vec2> local_mouse = std::nullopt,

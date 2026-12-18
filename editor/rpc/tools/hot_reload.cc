@@ -227,9 +227,8 @@ void HotReloadScriptTool(EditorScene& scene, const json& args, ToolDone done) {
     }
     req["working_dir"] = args.at("working_dir").get<std::string>();
   }
-  const auto timeout =
-      req.contains("build_command") ? std::chrono::seconds(180)
-                                    : std::chrono::seconds(30);
+  const auto timeout = req.contains("build_command") ? std::chrono::seconds(180)
+                                                     : std::chrono::seconds(30);
   DispatchToGame(scene, std::move(req), std::move(done), timeout);
 }
 
@@ -240,13 +239,12 @@ void LiveGetPropertyTool(EditorScene& scene, const json& args, ToolDone done) {
     done(Fail("\"node\", \"component\", and \"field\" must be strings"));
     return;
   }
-  DispatchToGame(
-      scene,
-      json{{"action", "get_property"},
-           {"node", args.at("node")},
-           {"component", args.at("component")},
-           {"field", args.at("field")}},
-      std::move(done));
+  DispatchToGame(scene,
+                 json{{"action", "get_property"},
+                      {"node", args.at("node")},
+                      {"component", args.at("component")},
+                      {"field", args.at("field")}},
+                 std::move(done));
 }
 
 void LiveSetPropertyTool(EditorScene& scene, const json& args, ToolDone done) {
@@ -260,14 +258,13 @@ void LiveSetPropertyTool(EditorScene& scene, const json& args, ToolDone done) {
     done(Fail("missing required \"value\" argument"));
     return;
   }
-  DispatchToGame(
-      scene,
-      json{{"action", "set_property"},
-           {"node", args.at("node")},
-           {"component", args.at("component")},
-           {"field", args.at("field")},
-           {"value", args.at("value")}},
-      std::move(done));
+  DispatchToGame(scene,
+                 json{{"action", "set_property"},
+                      {"node", args.at("node")},
+                      {"component", args.at("component")},
+                      {"field", args.at("field")},
+                      {"value", args.at("value")}},
+                 std::move(done));
 }
 
 void LiveSetMaterialTool(EditorScene& scene, const json& args, ToolDone done) {
@@ -281,14 +278,13 @@ void LiveSetMaterialTool(EditorScene& scene, const json& args, ToolDone done) {
     return;
   }
   const bool persist = args.value("persist", false);
-  DispatchToGame(
-      scene,
-      json{{"action", "set_material_property"},
-           {"path", args.at("path")},
-           {"field", args.at("field")},
-           {"value", args.at("value")},
-           {"persist", persist}},
-      std::move(done));
+  DispatchToGame(scene,
+                 json{{"action", "set_material_property"},
+                      {"path", args.at("path")},
+                      {"field", args.at("field")},
+                      {"value", args.at("value")},
+                      {"persist", persist}},
+                 std::move(done));
 }
 
 void LiveOverridesTool(EditorScene& scene, const json& args, ToolDone done) {

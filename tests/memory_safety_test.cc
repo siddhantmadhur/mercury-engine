@@ -109,7 +109,8 @@ TEST(MemorySafetyTest, BehaviourRefExpiresOnEntityDestroyAndClearMap) {
   scene->AddBehaviour(obj.GetEntity(), std::move(script), "CountingBehaviour");
   scene->AwakeBehaviours();
 
-  BehaviourRef<CountingBehaviour> ref = obj.GetBehaviourRef<CountingBehaviour>();
+  BehaviourRef<CountingBehaviour> ref =
+      obj.GetBehaviourRef<CountingBehaviour>();
   ASSERT_TRUE(ref.IsValid());
   ASSERT_TRUE(static_cast<bool>(ref));
   EXPECT_EQ(ref.Get()->value, 77);
@@ -174,7 +175,8 @@ TEST(MemorySafetyTest, BehaviourAndGameObjectHandlesOutliveScene) {
     scene->AwakeBehaviours();
     saved_beh = saved_obj.GetBehaviourRef<CountingBehaviour>();
     saved_event.Bind(scene.get());
-    saved_event.calls.push_back({{"Survivor"}, "CountingBehaviour", "Noop", {}});
+    saved_event.calls.push_back(
+        {{"Survivor"}, "CountingBehaviour", "Noop", {}});
 
     scene->AddComponent(saved_obj, "MeshRenderer");
     scene->AddComponent(saved_obj, "SpriteRenderer");
@@ -308,9 +310,8 @@ TEST(MemorySafetyTest, ReflectedDataSourceRejectsAlreadyExpiredWeakToken) {
 
   // Empty weak_ptr still means "untracked lifetime".
   int live_x = 5;
-  Mercury::UI::ReflectedDataSource untracked([&](Reflector& r) {
-    r.Field("x", live_x);
-  });
+  Mercury::UI::ReflectedDataSource untracked(
+      [&](Reflector& r) { r.Field("x", live_x); });
   auto val = untracked.GetValue("x");
   ASSERT_TRUE(val.has_value());
   EXPECT_EQ(val->ToInt().value_or(0), 5);
@@ -361,7 +362,8 @@ TEST(MemorySafetyTest, UnattachedBehaviourMethodsDoNotCrash) {
   EXPECT_FALSE(detached.Find("Anything").IsValid());
   EXPECT_FALSE(detached.FindWithTag("Player").IsValid());
   EXPECT_FALSE(detached.Get({"Other"}).IsValid());
-  EXPECT_FALSE(detached.Instantiate({"res://missing.mprefab"}, {}, {}).IsValid());
+  EXPECT_FALSE(
+      detached.Instantiate({"res://missing.mprefab"}, {}, {}).IsValid());
   EXPECT_FALSE(detached.IsKeyPressed(GLFW_KEY_SPACE));
   EXPECT_FALSE(detached.IsKeyJustPressed(GLFW_KEY_SPACE));
   EXPECT_FALSE(detached.IsPointerOverUI());
@@ -379,7 +381,8 @@ TEST(MemorySafetyTest, DestroyMidFrameAndDoubleDestroyCallOnDestroyOnce) {
   int destroy_count = 0;
   int frame_count = 0;
   GameObject self_obj = scene->CreateGameObject("SelfDestroyer");
-  auto self_beh = std::make_unique<CountingBehaviour>(&destroy_count, &frame_count);
+  auto self_beh =
+      std::make_unique<CountingBehaviour>(&destroy_count, &frame_count);
   self_beh->destroy_self_on_frame_ = true;
   scene->AddBehaviour(self_obj.GetEntity(), std::move(self_beh),
                       "CountingBehaviour");
@@ -472,7 +475,8 @@ TEST(MemorySafetyTest, ProfilerBreadcrumbCopiesTemporaryStringView) {
       std::string temp_name = "ephemeral_scope_name";
       handle = Mercury::Profiler::PushSpan(temp_name, "test");
     }
-    EXPECT_STREQ(Mercury::Profiler::CurrentBreadcrumb(), "ephemeral_scope_name");
+    EXPECT_STREQ(Mercury::Profiler::CurrentBreadcrumb(),
+                 "ephemeral_scope_name");
     Mercury::Profiler::PopSpan(handle, "ephemeral_scope_name", 0.5);
   }
   Mercury::Profiler::EndFrame();

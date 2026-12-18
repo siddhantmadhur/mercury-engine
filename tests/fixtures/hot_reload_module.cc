@@ -52,7 +52,7 @@ class HotReloadCounter : public Mercury::Behaviour {
 };
 
 MERCURY_HOT_RELOAD_MODULE_BEGIN()
-  MERCURY_HOT_RELOAD_REGISTER(HotReloadCounter)
+MERCURY_HOT_RELOAD_REGISTER(HotReloadCounter)
 MERCURY_HOT_RELOAD_MODULE_END()
 
 #endif

@@ -159,8 +159,9 @@ std::vector<const AssetTypeInfo*> TypeRegistry::AssetTypes() const {
 
 bool TypeRegistry::UnregisterComponent(std::string_view name) {
   const size_t before = components_.size();
-  std::erase_if(components_,
-                [name](const ComponentInfo& info) { return info.name == name; });
+  std::erase_if(components_, [name](const ComponentInfo& info) {
+    return info.name == name;
+  });
   return components_.size() != before;
 }
 

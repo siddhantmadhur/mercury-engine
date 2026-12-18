@@ -53,8 +53,8 @@ bool FileWatcher::IsTempFileName(std::string_view filename) {
   if (filename.starts_with(".#") || filename.starts_with("#")) return true;
   // Common editor / atomic write temp patterns.
   static constexpr std::string_view kSuffixes[] = {
-      ".tmp", ".temp", ".swp", ".swo", ".swx", ".part", ".crdownload",
-      ".bak", ".lock"};
+      ".tmp",  ".temp",       ".swp", ".swo", ".swx",
+      ".part", ".crdownload", ".bak", ".lock"};
   for (std::string_view suffix : kSuffixes) {
     if (filename.ends_with(suffix)) return true;
   }
@@ -181,8 +181,7 @@ void FileWatcher::ScanRootsLocked(
     bool is_new = (prev_it == baseline_.end());
 
     if (is_new) {
-      meta.has_hash =
-          HashFile(file_path, options_.max_hash_bytes, &meta.hash);
+      meta.has_hash = HashFile(file_path, options_.max_hash_bytes, &meta.hash);
       changed = baselined_;
     } else {
       const FileMeta& prev = prev_it->second;
@@ -292,11 +291,13 @@ void FileWatcher::MergePendingLocked(
       // - removed + created  => modified (atomic rename-replace!)
       const FileChangeKind prev = it->second.event.kind;
       const FileChangeKind next = ev.kind;
-      if (prev == FileChangeKind::kCreated && next == FileChangeKind::kRemoved) {
+      if (prev == FileChangeKind::kCreated &&
+          next == FileChangeKind::kRemoved) {
         pending_.erase(it);
         continue;
       }
-      if (prev == FileChangeKind::kRemoved && next == FileChangeKind::kCreated) {
+      if (prev == FileChangeKind::kRemoved &&
+          next == FileChangeKind::kCreated) {
         ev.kind = FileChangeKind::kModified;
       } else if (prev == FileChangeKind::kCreated &&
                  next == FileChangeKind::kModified) {
@@ -376,18 +377,17 @@ void FileWatcher::Stop() {
 }
 
 void FileWatcher::ThreadMain() {
-  const auto sleep_step = std::max(
-      std::chrono::milliseconds(10),
-      std::min(options_.poll_interval, options_.debounce.count() > 0
-                                           ? options_.debounce
-                                           : options_.poll_interval));
+  const auto sleep_step =
+      std::max(std::chrono::milliseconds(10),
+               std::min(options_.poll_interval, options_.debounce.count() > 0
+                                                    ? options_.debounce
+                                                    : options_.poll_interval));
   while (true) {
     std::vector<FileChangeEvent> ready;
     Callback cb;
     {
       std::unique_lock lock(mutex_);
-      cv_.wait_for(lock, sleep_step,
-                   [this] { return stop_requested_.load(); });
+      cv_.wait_for(lock, sleep_step, [this] { return stop_requested_.load(); });
       if (stop_requested_.load()) break;
 
       std::unordered_map<std::string, FileMeta> current;

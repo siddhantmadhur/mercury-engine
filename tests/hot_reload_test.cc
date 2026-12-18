@@ -318,12 +318,11 @@ TEST(HotReloadAssetTest, TextureReloadsAndCorruptPreservesPrevious) {
 TEST(HotReloadAssetTest, UxmlAndUssReloadWithParseRollback) {
   TempDir tmp;
   WriteTextFile(tmp.Path() / "hud.uss", ".lbl { color: #ff0000; }\n");
-  WriteTextFile(
-      tmp.Path() / "hud.uxml",
-      "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">"
-      "<ui:Style src=\"res://hud.uss\" />"
-      "<ui:Label name=\"title\" class=\"lbl\" text=\"Hello\" />"
-      "</ui:UXML>\n");
+  WriteTextFile(tmp.Path() / "hud.uxml",
+                "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">"
+                "<ui:Style src=\"res://hud.uss\" />"
+                "<ui:Label name=\"title\" class=\"lbl\" text=\"Hello\" />"
+                "</ui:UXML>\n");
   auto project = MakeTestProject(tmp.Path());
   MapScene scene(project, MapScene::Mode::kPlay);
   Map map;
@@ -354,16 +353,14 @@ TEST(HotReloadAssetTest, UxmlAndUssReloadWithParseRollback) {
   EXPECT_EQ(scene.GetUI().resources().version(), ui_ver_after_good);
 
   // Valid UXML update rebuilds UIDocument root with new Label text.
-  WriteTextFile(
-      tmp.Path() / "hud.uxml",
-      "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">"
-      "<ui:Label name=\"title\" text=\"Updated\" />"
-      "</ui:UXML>\n");
+  WriteTextFile(tmp.Path() / "hud.uxml",
+                "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">"
+                "<ui:Label name=\"title\" text=\"Updated\" />"
+                "</ui:UXML>\n");
   auto ok_uxml = scene.HotReload().ReloadAsset("res://hud.uxml");
   EXPECT_TRUE(ok_uxml.success) << ok_uxml.message;
   ASSERT_NE(doc->root, nullptr);
-  auto* updated_label =
-      dynamic_cast<UI::Label*>(doc->root->Q("title"));
+  auto* updated_label = dynamic_cast<UI::Label*>(doc->root->Q("title"));
   ASSERT_NE(updated_label, nullptr);
   EXPECT_EQ(updated_label->text(), "Updated");
 
@@ -521,9 +518,9 @@ TEST(HotReloadLiveTuningTest, EditRevertAndCommitOverrides) {
   EXPECT_FALSE(nan_res.ok);
 
   // Edit Transform, Behaviour, and Material live.
-  const auto tr_res = tune.SetProperty(
-      "Player", "Transform", "position",
-      mtext::Variant(mtext::Array{10.0, 20.0, 30.0}));
+  const auto tr_res =
+      tune.SetProperty("Player", "Transform", "position",
+                       mtext::Variant(mtext::Array{10.0, 20.0, 30.0}));
   ASSERT_TRUE(tr_res.ok) << tr_res.error;
   EXPECT_FLOAT_EQ(scene.Find("Player").GetTransform()->GetPosition().x, 10.0f);
 
@@ -534,9 +531,8 @@ TEST(HotReloadLiveTuningTest, EditRevertAndCommitOverrides) {
   ASSERT_NE(behaviour, nullptr);
   EXPECT_FLOAT_EQ(behaviour->speed, 42.5f);
 
-  const auto m_res =
-      tune.SetMaterialProperty("res://ball.masset", "metallic",
-                               mtext::Variant(0.85), /*persist=*/false);
+  const auto m_res = tune.SetMaterialProperty(
+      "res://ball.masset", "metallic", mtext::Variant(0.85), /*persist=*/false);
   ASSERT_TRUE(m_res.ok) << m_res.error;
   auto* mesh = scene.Find("Player").GetComponent<RenderMesh>();
   ASSERT_NE(mesh, nullptr);
@@ -586,21 +582,20 @@ TEST(HotReloadLiveTuningTest, HandleRequestJsonProtocolWorks) {
   node->components.push_back(tc);
   scene.Instantiate(map);
 
-  const json set_resp = json::parse(scene.HotReload().HandleRequestJson(
-      json{{"action", "set_property"},
-           {"node", "Box"},
-           {"component", "Transform"},
-           {"field", "position"},
-           {"value", {4.0, 5.0, 6.0}}}
-          .dump()));
+  const json set_resp = json::parse(scene.HotReload().HandleRequestJson(json{
+      {"action", "set_property"},
+      {"node", "Box"},
+      {"component", "Transform"},
+      {"field", "position"},
+      {"value", {4.0, 5.0, 6.0}}}.dump()));
   ASSERT_TRUE(set_resp.value("ok", false)) << set_resp.dump();
 
-  const json get_resp = json::parse(scene.HotReload().HandleRequestJson(
-      json{{"action", "get_property"},
-           {"node", "Box"},
-           {"component", "Transform"},
-           {"field", "position"}}
-          .dump()));
+  const json get_resp = json::parse(
+      scene.HotReload().HandleRequestJson(json{{"action", "get_property"},
+                                               {"node", "Box"},
+                                               {"component", "Transform"},
+                                               {"field", "position"}}
+                                              .dump()));
   ASSERT_TRUE(get_resp.value("ok", false));
   EXPECT_FLOAT_EQ(get_resp["value"][0].get<float>(), 4.0f);
   EXPECT_FLOAT_EQ(get_resp["value"][1].get<float>(), 5.0f);

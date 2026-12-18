@@ -634,9 +634,8 @@ void Application::HandleHotReloadRequest(const std::string& req_file) {
     if (project) {
       resp_path = project->Resolve(response_rel);
       if (resp_path.empty()) {
-        PDebug::error(
-            "hot_reload_req: response_path {} escapes project root",
-            response_rel);
+        PDebug::error("hot_reload_req: response_path {} escapes project root",
+                      response_rel);
         return;
       }
     }

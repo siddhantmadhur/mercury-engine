@@ -3767,7 +3767,7 @@ void me_anim_set_transition_fixed_duration(MercuryEditorContext* ctx,
 }
 
 void me_anim_set_transition_offset(MercuryEditorContext* ctx, int trans_idx,
-                                     float offset) {
+                                   float offset) {
   if (!ctx || !ctx->scene) return;
   auto& aw = ctx->scene->AnimatorRef();
   aw.SetTransitionOffset(aw.SelectedLayerIndex(), trans_idx, offset, false);
