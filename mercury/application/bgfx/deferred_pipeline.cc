@@ -404,8 +404,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
               e.batch ? e.batch->index_count : e.single->index_count;
           const uint32_t start_idx =
               e.batch ? e.batch->start_index : e.single->start_index;
-          const uint32_t inst_count =
-              e.batch ? e.batch->instance_count : 1u;
+          const uint32_t inst_count = e.batch ? e.batch->instance_count : 1u;
 
           cull_data_[i * 4u + 0u] =
               glm::vec4(bmin, static_cast<float>(idx_count));

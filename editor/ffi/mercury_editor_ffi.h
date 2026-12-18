@@ -607,8 +607,9 @@ MERCURY_FFI_EXPORT void me_anim_move_transition(MercuryEditorContext* ctx,
                                                 int trans_idx, int delta);
 MERCURY_FFI_EXPORT void me_anim_set_transition_fixed_duration(
     MercuryEditorContext* ctx, int trans_idx, int fixed);
-MERCURY_FFI_EXPORT void me_anim_set_transition_offset(
-    MercuryEditorContext* ctx, int trans_idx, float offset);
+MERCURY_FFI_EXPORT void me_anim_set_transition_offset(MercuryEditorContext* ctx,
+                                                      int trans_idx,
+                                                      float offset);
 
 // --- Version Control (Git / Lore) -------------------------------------------
 

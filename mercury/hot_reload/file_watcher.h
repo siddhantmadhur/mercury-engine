@@ -49,8 +49,8 @@ struct FileWatcherOptions {
   // Coalesce burst edits to the same file until it stays quiet for this long.
   std::chrono::milliseconds debounce{80};
   // Directories skipped at any depth below a watched root.
-  std::vector<std::string> ignored_dirs{".mercury", ".git", ".hg", ".svn",
-                                        "build", "node_modules"};
+  std::vector<std::string> ignored_dirs{".mercury", ".git",  ".hg",
+                                        ".svn",     "build", "node_modules"};
   // Ignore temporary/editor swap files (ending in .tmp, .swp, .part, ~, etc.).
   bool ignore_temp_files = true;
   // Limit maximum file size hashed for content fingerprinting (larger files
@@ -123,8 +123,9 @@ class FileWatcher {
   };
 
   bool IsIgnoredPath(const std::filesystem::path& rel) const;
-  void ScanRootsLocked(std::unordered_map<std::string, FileMeta>& current,
-                       std::vector<std::pair<std::string, FileChangeEvent>>& raw);
+  void ScanRootsLocked(
+      std::unordered_map<std::string, FileMeta>& current,
+      std::vector<std::pair<std::string, FileChangeEvent>>& raw);
   void MergePendingLocked(
       std::vector<std::pair<std::string, FileChangeEvent>>&& raw,
       std::chrono::steady_clock::time_point now);

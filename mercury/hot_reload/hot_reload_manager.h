@@ -123,7 +123,8 @@ class HotReloadManager {
   size_t FlushPending();
 
   // Immediately reloads one asset by `res://` path (or filesystem path).
-  // Atomic: malformed/invalid files fail gracefully leaving the live asset intact.
+  // Atomic: malformed/invalid files fail gracefully leaving the live asset
+  // intact.
   HotReloadEvent ReloadAsset(std::string_view path);
 
   // Reloads all currently cached/loaded reloadable assets in the scene.

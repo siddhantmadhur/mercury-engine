@@ -129,8 +129,7 @@ bool ScriptHotReloader::OpenAndValidate(const fs::path& staged_path,
   }
 
   std::string sym_err;
-  auto* version_sym =
-      out.library.GetSymbol(kModuleApiVersionSymbol, &sym_err);
+  auto* version_sym = out.library.GetSymbol(kModuleApiVersionSymbol, &sym_err);
   if (!version_sym) {
     if (error) {
       *error = std::format("missing required symbol '{}': {}",
@@ -143,9 +142,9 @@ bool ScriptHotReloader::OpenAndValidate(const fs::path& staged_path,
   const uint32_t module_api = version_fn();
   if (module_api != kScriptModuleApiVersion) {
     if (error) {
-      *error = std::format(
-          "script module ABI version mismatch: got {}, expected {}",
-          module_api, kScriptModuleApiVersion);
+      *error =
+          std::format("script module ABI version mismatch: got {}, expected {}",
+                      module_api, kScriptModuleApiVersion);
     }
     out.library.Unload();
     return false;
@@ -354,8 +353,8 @@ ScriptReloadResult ScriptHotReloader::RebuildAndReload(
 
   const int exit_code = proc.GetExitCode().value_or(-1);
   if (exit_code != 0) {
-    result.error = std::format("script build failed (exit {}):\n{}", exit_code,
-                               output);
+    result.error =
+        std::format("script build failed (exit {}):\n{}", exit_code, output);
     result.generation = generation_;
     result.duration_ms = ElapsedMs(start);
     last_error_ = result.error;

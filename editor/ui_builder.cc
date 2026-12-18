@@ -466,12 +466,13 @@ void UIBuilder::UpdateDirtyFromSaved() {
         saved_snapshot_.sheets.begin(), saved_snapshot_.sheets.end(),
         [&](const auto& pair) { return pair.first == entry.src; });
     const std::string cur_text = entry.sheet ? entry.sheet->Write() : "";
-    entry.dirty = (saved == saved_snapshot_.sheets.end()) ||
-                  (saved->second != cur_text);
+    entry.dirty =
+        (saved == saved_snapshot_.sheets.end()) || (saved->second != cur_text);
     any_sheet_dirty = any_sheet_dirty || entry.dirty;
   }
   // Removing a previously saved sheet also leaves the document dirty.
-  const bool sheets_changed = current.sheets.size() != saved_snapshot_.sheets.size();
+  const bool sheets_changed =
+      current.sheets.size() != saved_snapshot_.sheets.size();
   dirty_ = uxml_dirty || any_sheet_dirty || sheets_changed;
 }
 
@@ -1267,8 +1268,8 @@ void UIBuilder::SetZoomAnchored(float new_zoom,
     zoom_ = clamped;
     const glm::vec2 new_canvas_px(std::round(canvas_size_.x * zoom_),
                                   std::round(canvas_size_.y * zoom_));
-    pan_ = *local_mouse - doc_pt * zoom_ -
-           (*viewport_size - new_canvas_px) * 0.5f;
+    pan_ =
+        *local_mouse - doc_pt * zoom_ - (*viewport_size - new_canvas_px) * 0.5f;
   } else {
     const float ratio = clamped / old_zoom;
     zoom_ = clamped;
@@ -1306,7 +1307,8 @@ VisualElement* UIBuilder::CyclePickForEditing(glm::vec2 point) const {
   };
   walk(preview_root_);
   if (hits.empty()) return nullptr;
-  // Walk backwards (topmost first) and cycle to the next layer under the cursor.
+  // Walk backwards (topmost first) and cycle to the next layer under the
+  // cursor.
   const UxmlNode* cur = const_cast<UIBuilder*>(this)->SelectedNode();
   for (int i = static_cast<int>(hits.size()) - 1; i >= 0; --i) {
     if (hits[static_cast<size_t>(i)]->uxmlSource == cur) {
@@ -1522,10 +1524,9 @@ void UIBuilder::RenderCanvasOverlay(OverlayCanvas& draw,
 
   // Draw subtle frame border around the document artboard.
   const glm::vec2 art_min = CanvasToScreen({0.0f, 0.0f}, origin);
-  const glm::vec2 art_max =
-      CanvasToScreen({static_cast<float>(canvas_size_.x),
-                      static_cast<float>(canvas_size_.y)},
-                     origin);
+  const glm::vec2 art_max = CanvasToScreen(
+      {static_cast<float>(canvas_size_.x), static_cast<float>(canvas_size_.y)},
+      origin);
   constexpr OverlayColor kArtboardBorder{255, 255, 255, 55};
   draw.AddRect(art_min, art_max, kArtboardBorder, 0.0f, 1.0f);
 

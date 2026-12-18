@@ -78,7 +78,9 @@ class BehaviourRef {
   }
 
   // True while the referenced behaviour is still alive.
-  bool IsValid() const noexcept { return ptr_ != nullptr && IsAliveToken(lifetime_); }
+  bool IsValid() const noexcept {
+    return ptr_ != nullptr && IsAliveToken(lifetime_);
+  }
   explicit operator bool() const noexcept { return IsValid(); }
 
   // Returns the live pointer, or nullptr if the behaviour was destroyed.

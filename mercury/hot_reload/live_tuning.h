@@ -57,11 +57,10 @@ class LivePropertyEditor {
   // Writes a reflected field on a live entity's component or Behaviour.
   // Trusted local edit: applies even to fields not marked runtime_writable
   // (e.g. Transform, DirectionalLight, Camera, MeshRenderer::material), while
-  // still rejecting NaN/Inf floats and syncing renderer/physics/hierarchy state.
-  // Records the first baseline value in `overrides_` for revert/commit.
+  // still rejecting NaN/Inf floats and syncing renderer/physics/hierarchy
+  // state. Records the first baseline value in `overrides_` for revert/commit.
   LiveEditResult SetProperty(std::string_view node_path,
-                             std::string_view component,
-                             std::string_view field,
+                             std::string_view component, std::string_view field,
                              const mtext::Variant& value);
 
   // Reads a property from a .masset material/data asset.

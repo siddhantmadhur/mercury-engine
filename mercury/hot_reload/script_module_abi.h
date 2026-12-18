@@ -61,17 +61,17 @@ inline constexpr const char* kModuleUnregisterSymbol =
 // Helper to register a Behaviour subclass into an explicit host TypeRegistry
 // pointer (essential when the host is statically linked and the module is
 // loaded with RTLD_LOCAL).
-#define MERCURY_HOT_RELOAD_MODULE_BEGIN()                                      \
-  extern "C" MERCURY_MODULE_EXPORT uint32_t mercury_module_api_version() {     \
-    return ::Mercury::kScriptModuleApiVersion;                                 \
-  }                                                                            \
-  extern "C" MERCURY_MODULE_EXPORT void mercury_module_unregister(             \
-      ::Mercury::TypeRegistry* /*registry*/) {}                                \
-  extern "C" MERCURY_MODULE_EXPORT void mercury_module_register(               \
-      ::Mercury::TypeRegistry* _mercury_host_registry) {                       \
+#define MERCURY_HOT_RELOAD_MODULE_BEGIN()                                  \
+  extern "C" MERCURY_MODULE_EXPORT uint32_t mercury_module_api_version() { \
+    return ::Mercury::kScriptModuleApiVersion;                             \
+  }                                                                        \
+  extern "C" MERCURY_MODULE_EXPORT void mercury_module_unregister(         \
+      ::Mercury::TypeRegistry* /*registry*/) {}                            \
+  extern "C" MERCURY_MODULE_EXPORT void mercury_module_register(           \
+      ::Mercury::TypeRegistry* _mercury_host_registry) {                   \
     if (!_mercury_host_registry) return;
 
-#define MERCURY_HOT_RELOAD_REGISTER(Type)                                      \
+#define MERCURY_HOT_RELOAD_REGISTER(Type) \
   ::Mercury::RegisterScriptInto<Type>(*_mercury_host_registry, #Type);
 
 #define MERCURY_HOT_RELOAD_MODULE_END() }

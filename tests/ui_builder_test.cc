@@ -215,8 +215,7 @@ TEST(UIBuilderTest, DeleteRuleShiftsSelectionAndDuplicateSelectedHandlesRules) {
   // Select rule 1 (.b), delete rule 0 (.a) -> selection shifts to rule 0 (.b).
   ub.Select({UIBuilder::Selection::Kind::kSelector, {}, 0, 1});
   ub.DeleteRule(0, 0);
-  EXPECT_EQ(ub.CurrentSelection().kind,
-            UIBuilder::Selection::Kind::kSelector);
+  EXPECT_EQ(ub.CurrentSelection().kind, UIBuilder::Selection::Kind::kSelector);
   EXPECT_EQ(ub.CurrentSelection().rule, 0);
   ASSERT_NE(ub.SelectedRule(), nullptr);
   EXPECT_EQ(ub.SelectedRule()->SelectorText(), ".b");
@@ -259,7 +258,8 @@ TEST(UIBuilderTest, PreviewHidesOverlaysAndResizeClampsToNonNegative) {
             UIBuilder::Handle::kNone);
   ub.SetPreviewMode(false);
 
-  // Drag bottom-right corner far left/up -> width/height clamped to 0px, never negative.
+  // Drag bottom-right corner far left/up -> width/height clamped to 0px, never
+  // negative.
   VisualElement* panel_el = ub.ElementFor(ub.SelectedNode());
   ASSERT_NE(panel_el, nullptr);
   const Rect b = panel_el->worldBound();

@@ -93,9 +93,9 @@ std::shared_ptr<MeshGeometry> MakeBoxGeometry(float half = 0.5f) {
     glm::vec3 v;
   };
   const Face faces[6] = {
-      {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},   {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
-      {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
-      {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},  {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+      {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
+      {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}}, {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+      {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}}, {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
   };
   std::vector<ModelVertex> verts;
   std::vector<uint32_t> indices;
@@ -115,8 +115,8 @@ std::shared_ptr<MeshGeometry> MakeBoxGeometry(float half = 0.5f) {
       v.color = glm::vec4(1.0f);
       verts.push_back(v);
     }
-    indices.insert(indices.end(),
-                   {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
+    indices.insert(indices.end(), {base + 0, base + 1, base + 2, base + 0,
+                                   base + 2, base + 3});
   }
   return MeshGeometry::Create(std::move(verts), std::move(indices));
 }
@@ -302,9 +302,9 @@ class DeferredBenchScene : public GameScene {
         const int z = i / 24;
         RenderMaterial m = palette[i & 7];
         const float f = static_cast<float>(i) / 720.0f;
-        m.color = glm::vec4(std::fmod(f * 3.7f, 1.0f),
-                            std::fmod(f * 5.3f, 1.0f),
-                            std::fmod(f * 7.1f, 1.0f), 1.0f);
+        m.color =
+            glm::vec4(std::fmod(f * 3.7f, 1.0f), std::fmod(f * 5.3f, 1.0f),
+                      std::fmod(f * 7.1f, 1.0f), 1.0f);
         m.smoothness = 0.1f + 0.85f * f;
         m.metallic = std::fmod(f * 11.0f, 1.0f);
         const bool is_mover = cfg_.moving && ((i % 12) == 0);
@@ -363,8 +363,8 @@ class DeferredBenchScene : public GameScene {
       const float a = static_cast<float>(i) * 2.399963f;
       const float r = 4.0f + std::sqrt(static_cast<float>(i) / count) * 22.0f;
       PointLightData pl;
-      pl.position = glm::vec3(std::cos(a) * r, 2.2f + (i % 4) * 1.4f,
-                              std::sin(a) * r);
+      pl.position =
+          glm::vec3(std::cos(a) * r, 2.2f + (i % 4) * 1.4f, std::sin(a) * r);
       pl.color = glm::vec3(0.4f + 0.6f * std::abs(std::sin(a)),
                            0.4f + 0.6f * std::abs(std::cos(a * 1.3f)),
                            0.4f + 0.6f * std::abs(std::sin(a * 0.7f))) *
@@ -395,7 +395,8 @@ class DeferredBenchScene : public GameScene {
     auto* tr = object_manager_->GetProperty<Transform>(GetPlayerCamera());
     if (!tr) return;
     const float angle = 0.45f + t * 0.35f;
-    const glm::vec3 eye(std::cos(angle) * 28.0f, 12.5f, std::sin(angle) * 28.0f);
+    const glm::vec3 eye(std::cos(angle) * 28.0f, 12.5f,
+                        std::sin(angle) * 28.0f);
     const glm::vec3 target(0.0f, 2.5f, 0.0f);
     const glm::mat4 look = glm::lookAtRH(eye, target, glm::vec3(0, 1, 0));
     tr->SetPosition(eye);
@@ -535,12 +536,12 @@ int main(int argc, char** argv) {
           any = true;
           ViewAgg& a = view_agg[vs.name];
           if (vs.gpuTimeEnd > vs.gpuTimeBegin) {
-            a.gpu_us +=
-                double(vs.gpuTimeEnd - vs.gpuTimeBegin) * 1e6 / st->gpuTimerFreq;
+            a.gpu_us += double(vs.gpuTimeEnd - vs.gpuTimeBegin) * 1e6 /
+                        st->gpuTimerFreq;
           }
           if (vs.cpuTimeEnd > vs.cpuTimeBegin) {
-            a.cpu_us +=
-                double(vs.cpuTimeEnd - vs.cpuTimeBegin) * 1e6 / st->cpuTimerFreq;
+            a.cpu_us += double(vs.cpuTimeEnd - vs.cpuTimeBegin) * 1e6 /
+                        st->cpuTimerFreq;
           }
           a.calls += vs.numCalls;
           a.views++;
@@ -562,9 +563,8 @@ int main(int argc, char** argv) {
   const double avg =
       std::accumulate(frame_ms.begin(), frame_ms.end(), 0.0) / frame_ms.size();
   const auto pct = [&](double p) {
-    const size_t idx =
-        std::min(sorted.size() - 1,
-                 static_cast<size_t>(std::floor(p * sorted.size())));
+    const size_t idx = std::min(
+        sorted.size() - 1, static_cast<size_t>(std::floor(p * sorted.size())));
     return sorted[idx];
   };
 
@@ -640,8 +640,8 @@ int main(int argc, char** argv) {
               << (double(sum_bgfx_compute) / bgfx_stat_samples) << "\n";
     std::cout << "bgfx_numBlit:      "
               << (double(sum_bgfx_blit) / bgfx_stat_samples) << "\n";
-    std::cout << "bgfx_gpu_ms_avg:   "
-              << (sum_bgfx_gpu_ms / bgfx_stat_samples) << "\n";
+    std::cout << "bgfx_gpu_ms_avg:   " << (sum_bgfx_gpu_ms / bgfx_stat_samples)
+              << "\n";
   }
   if (view_samples > 0) {
     std::vector<std::pair<double, std::string>> rows;

@@ -78,8 +78,8 @@ mtext::Variant JsonToVariant(const json& val) {
   if (val.is_object()) {
     if (val.contains("vec2") && val["vec2"].is_array() &&
         val["vec2"].size() == 2) {
-      return mtext::Variant(glm::vec2(val["vec2"][0].get<float>(),
-                                      val["vec2"][1].get<float>()));
+      return mtext::Variant(
+          glm::vec2(val["vec2"][0].get<float>(), val["vec2"][1].get<float>()));
     }
     if (val.contains("vec3") && val["vec3"].is_array() &&
         val["vec3"].size() == 3) {
@@ -454,9 +454,8 @@ HotReloadEvent HotReloadManager::ReloadTexture(std::string_view res_path,
 
   ev.success = true;
   ev.duration_ms = ElapsedMs(start);
-  ev.message =
-      std::format("reloaded texture ({}x{}, {} materials updated)",
-                  decoded->width, decoded->height, updated);
+  ev.message = std::format("reloaded texture ({}x{}, {} materials updated)",
+                           decoded->width, decoded->height, updated);
   PDebug::info("Hot-reloaded texture {} ({}x{}, {:.1f} ms)", res_path,
                decoded->width, decoded->height, ev.duration_ms);
   return ev;
@@ -511,9 +510,9 @@ HotReloadEvent HotReloadManager::ReloadShader(std::string_view name,
   const bool ok = shader_reload_fn_(name);
   ev.success = ok;
   ev.duration_ms = ElapsedMs(start);
-  ev.message = ok ? std::format("reloaded shader '{}'", name)
-                  : std::format("kept previous shader '{}' (reload failed)",
-                                name);
+  ev.message =
+      ok ? std::format("reloaded shader '{}'", name)
+         : std::format("kept previous shader '{}' (reload failed)", name);
   if (ok) {
     PDebug::info("Hot-reloaded shader '{}' ({:.1f} ms)", name, ev.duration_ms);
   } else {
@@ -570,8 +569,8 @@ HotReloadEvent HotReloadManager::ReloadAudio(std::string_view res_path,
   const size_t updated = scene_.ReloadAudioClipReferences(res_path);
   ev.success = true;
   ev.duration_ms = ElapsedMs(start);
-  ev.message = std::format("refreshed audio clip ({} sources updated)",
-                           updated);
+  ev.message =
+      std::format("refreshed audio clip ({} sources updated)", updated);
   PDebug::info("Hot-reloaded audio clip {} ({} sources, {:.1f} ms)", res_path,
                updated, ev.duration_ms);
   return ev;
@@ -600,10 +599,10 @@ HotReloadEvent HotReloadManager::ReloadUxml(std::string_view res_path,
   std::vector<UI::UxmlError> errors;
   auto tree = UI::VisualTreeAsset::Parse(*text, std::string(res_path), &errors);
   if (!tree || !errors.empty()) {
-    std::string detail = errors.empty()
-                             ? "invalid UXML"
-                             : std::format("line {}: {}", errors[0].line,
-                                           errors[0].message);
+    std::string detail =
+        errors.empty()
+            ? "invalid UXML"
+            : std::format("line {}: {}", errors[0].line, errors[0].message);
     ev.message = std::format("kept previous UXML ({})", detail);
     ev.duration_ms = ElapsedMs(start);
     PDebug::warn("Hot-reload failed for UXML {}: {}", res_path, detail);
@@ -643,10 +642,10 @@ HotReloadEvent HotReloadManager::ReloadUss(std::string_view res_path,
   std::vector<UI::StyleParseError> errors;
   auto sheet = UI::StyleSheet::Parse(*text, std::string(res_path), &errors);
   if (!sheet || !errors.empty()) {
-    std::string detail = errors.empty()
-                             ? "invalid USS"
-                             : std::format("line {}: {}", errors[0].line,
-                                           errors[0].message);
+    std::string detail =
+        errors.empty()
+            ? "invalid USS"
+            : std::format("line {}: {}", errors[0].line, errors[0].message);
     ev.message = std::format("kept previous USS ({})", detail);
     ev.duration_ms = ElapsedMs(start);
     PDebug::warn("Hot-reload failed for USS {}: {}", res_path, detail);
@@ -751,9 +750,8 @@ HotReloadEvent HotReloadManager::ReloadAnimation(std::string_view res_path,
   const size_t updated = scene_.ReloadAnimatorController(res_path, fresh);
   ev.success = true;
   ev.duration_ms = ElapsedMs(start);
-  ev.message =
-      std::format("reloaded animator controller ({} entities updated)",
-                  updated);
+  ev.message = std::format("reloaded animator controller ({} entities updated)",
+                           updated);
   PDebug::info("Hot-reloaded animator {} ({} entities, {:.1f} ms)", res_path,
                updated, ev.duration_ms);
   return ev;
@@ -769,9 +767,9 @@ HotReloadEvent HotReloadManager::ReloadScriptModule(const fs::path& abs) {
   ev.success = res.ok;
   ev.duration_ms = res.duration_ms;
   if (res.ok) {
-    ev.message = std::format("v{}: {} types, {} behaviours restored",
-                             res.generation, res.registered_types.size(),
-                             res.behaviours_restored);
+    ev.message =
+        std::format("v{}: {} types, {} behaviours restored", res.generation,
+                    res.registered_types.size(), res.behaviours_restored);
   } else {
     ev.message = res.error;
   }
@@ -906,10 +904,9 @@ std::string HotReloadManager::HandleRequestJson(std::string_view request_json) {
     }
     if (!path.starts_with("res://")) {
       if (auto project = scene_.GetProject();
-          project && !os::IsPathContainedIn(fs::path(path),
-                                            project->GetRoot())) {
-        return json{{"ok", false},
-                    {"error", "asset path escapes project root"}}
+          project &&
+          !os::IsPathContainedIn(fs::path(path), project->GetRoot())) {
+        return json{{"ok", false}, {"error", "asset path escapes project root"}}
             .dump();
       }
     }
@@ -919,11 +916,13 @@ std::string HotReloadManager::HandleRequestJson(std::string_view request_json) {
 
   if (action == "reload_script") {
     const std::string dylib_str = req.value("dylib", std::string{});
-    fs::path dylib = dylib_str.empty() ? scripts_.SourcePath() : fs::path(dylib_str);
+    fs::path dylib =
+        dylib_str.empty() ? scripts_.SourcePath() : fs::path(dylib_str);
     if (dylib.empty()) {
-      return json{{"ok", false},
-                  {"error",
-                   "no script module path specified and none previously loaded"}}
+      return json{
+          {"ok", false},
+          {"error",
+           "no script module path specified and none previously loaded"}}
           .dump();
     }
     if (req.contains("build_command") && req["build_command"].is_array() &&
@@ -943,12 +942,11 @@ std::string HotReloadManager::HandleRequestJson(std::string_view request_json) {
       ev.path = dylib.string();
       ev.success = res.ok;
       ev.duration_ms = res.duration_ms;
-      ev.message = res.ok
-                       ? std::format("v{}: {} types, {} behaviours restored",
-                                     res.generation,
-                                     res.registered_types.size(),
-                                     res.behaviours_restored)
-                       : res.error;
+      ev.message =
+          res.ok ? std::format("v{}: {} types, {} behaviours restored",
+                               res.generation, res.registered_types.size(),
+                               res.behaviours_restored)
+                 : res.error;
       RecordEvent(ev);
       return json{{"ok", res.ok},
                   {"generation", res.generation},
@@ -968,11 +966,11 @@ std::string HotReloadManager::HandleRequestJson(std::string_view request_json) {
     ev.path = dylib.string();
     ev.success = res.ok;
     ev.duration_ms = res.duration_ms;
-    ev.message = res.ok ? std::format("v{}: {} types, {} behaviours restored",
-                                      res.generation,
-                                      res.registered_types.size(),
-                                      res.behaviours_restored)
-                        : res.error;
+    ev.message = res.ok
+                     ? std::format("v{}: {} types, {} behaviours restored",
+                                   res.generation, res.registered_types.size(),
+                                   res.behaviours_restored)
+                     : res.error;
     RecordEvent(ev);
     return json{{"ok", res.ok},
                 {"generation", res.generation},

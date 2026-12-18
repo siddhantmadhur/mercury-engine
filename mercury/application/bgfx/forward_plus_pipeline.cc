@@ -176,8 +176,9 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
     bgfx::ProgramHandle prog =
         dc.bones && bgfx::isValid(p_fwd_sk)
             ? p_fwd_sk
-            : (dc.mat->alpha_masked && bgfx::isValid(p_fwd_masked) ? p_fwd_masked
-                                                                   : p_fwd);
+            : (dc.mat->alpha_masked && bgfx::isValid(p_fwd_masked)
+                   ? p_fwd_masked
+                   : p_fwd);
     bind_clusters();
     input.scene.SubmitDraw(fwd_view, prog, dc, st);
     ++out.draw_calls;

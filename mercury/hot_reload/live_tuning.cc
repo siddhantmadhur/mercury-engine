@@ -101,16 +101,15 @@ bool LivePropertyEditor::GetProperty(std::string_view node_path,
     }
   }
 
-  const ComponentInfo* info =
-      TypeRegistry::Instance().FindComponent(component);
+  const ComponentInfo* info = TypeRegistry::Instance().FindComponent(component);
   if (!info || !info->has || !info->get_field) {
     if (error) *error = std::format("unknown component type: {}", component);
     return false;
   }
   if (!info->has(scene_, entity)) {
     if (error) {
-      *error = std::format("node '{}' has no '{}' component", node_path,
-                           component);
+      *error =
+          std::format("node '{}' has no '{}' component", node_path, component);
     }
     return false;
   }
@@ -148,9 +147,8 @@ LiveEditResult LivePropertyEditor::SetProperty(std::string_view node_path,
                                                const mtext::Variant& value) {
   LiveEditResult result;
   if (!IsFiniteVariant(value)) {
-    result.error =
-        std::format("rejected non-finite value for '{}.{}.{}'", node_path,
-                    component, field);
+    result.error = std::format("rejected non-finite value for '{}.{}.{}'",
+                               node_path, component, field);
     return result;
   }
   const GameObject obj = scene_.Find(node_path);
@@ -194,8 +192,7 @@ LiveEditResult LivePropertyEditor::SetProperty(std::string_view node_path,
     };
     glm::vec3 v3(0.0f);
     if (!to_vec3(value, &v3)) {
-      result.error =
-          std::format("Transform.{} expects a vec3 value", field);
+      result.error = std::format("Transform.{} expects a vec3 value", field);
       return result;
     }
     if (field == "position") {
@@ -220,13 +217,13 @@ LiveEditResult LivePropertyEditor::SetProperty(std::string_view node_path,
     const ComponentInfo* info =
         TypeRegistry::Instance().FindComponent(component);
     if (!info || !info->set_field) {
-      result.error =
-          std::format("component '{}' does not support live editing", component);
+      result.error = std::format("component '{}' does not support live editing",
+                                 component);
       return result;
     }
     if (!info->has || !info->has(scene_, entity)) {
-      result.error = std::format("node '{}' has no '{}' component", node_path,
-                                 component);
+      result.error =
+          std::format("node '{}' has no '{}' component", node_path, component);
       return result;
     }
     // Note: if the caller sent a plain JSON array [x,y,z] or [r,g,b,a], check
@@ -258,9 +255,9 @@ LiveEditResult LivePropertyEditor::SetProperty(std::string_view node_path,
           auto a = arr->size() == 4 ? (*arr)[3].ToFloat()
                                     : std::optional<double>(1.0);
           if (r && g && b && a) {
-            coerced = mtext::Variant(mtext::Color{glm::vec4(
-                static_cast<float>(*r), static_cast<float>(*g),
-                static_cast<float>(*b), static_cast<float>(*a))});
+            coerced = mtext::Variant(mtext::Color{
+                glm::vec4(static_cast<float>(*r), static_cast<float>(*g),
+                          static_cast<float>(*b), static_cast<float>(*a))});
           }
         }
       } else if (fi->type == FieldType::kAsset) {
@@ -274,9 +271,8 @@ LiveEditResult LivePropertyEditor::SetProperty(std::string_view node_path,
       }
     }
     if (!IsFiniteVariant(coerced)) {
-      result.error =
-          std::format("rejected non-finite value for '{}.{}.{}'", node_path,
-                      component, field);
+      result.error = std::format("rejected non-finite value for '{}.{}.{}'",
+                                 node_path, component, field);
       return result;
     }
     if (!info->set_field(scene_, entity, field, coerced)) {
@@ -292,11 +288,10 @@ LiveEditResult LivePropertyEditor::SetProperty(std::string_view node_path,
   const std::string key = MakeKey(false, node_path, component, field);
   auto it = overrides_.find(key);
   if (it == overrides_.end()) {
-    overrides_.emplace(key,
-                       LiveOverrideEntry{std::string(node_path),
-                                         std::string(component),
-                                         std::string(field), false,
-                                         result.previous, result.applied});
+    overrides_.emplace(
+        key, LiveOverrideEntry{std::string(node_path), std::string(component),
+                               std::string(field), false, result.previous,
+                               result.applied});
   } else {
     it->second.current = result.applied;
   }
@@ -329,8 +324,8 @@ bool LivePropertyEditor::GetMaterialProperty(std::string_view res_path,
     }
   }
   if (error) {
-    *error = std::format("field '{}' not found on material '{}'", field,
-                         res_path);
+    *error =
+        std::format("field '{}' not found on material '{}'", field, res_path);
   }
   return false;
 }
@@ -340,9 +335,8 @@ LiveEditResult LivePropertyEditor::SetMaterialProperty(
     const mtext::Variant& value, bool persist) {
   LiveEditResult result;
   if (!IsFiniteVariant(value)) {
-    result.error =
-        std::format("rejected non-finite value for material '{}.{}'", res_path,
-                    field);
+    result.error = std::format("rejected non-finite value for material '{}.{}'",
+                               res_path, field);
     return result;
   }
   auto existing = scene_.Assets().Load(res_path);
@@ -372,9 +366,9 @@ LiveEditResult LivePropertyEditor::SetMaterialProperty(
           auto a = arr->size() == 4 ? (*arr)[3].ToFloat()
                                     : std::optional<double>(1.0);
           if (r && g && b && a) {
-            coerced = mtext::Variant(mtext::Color{glm::vec4(
-                static_cast<float>(*r), static_cast<float>(*g),
-                static_cast<float>(*b), static_cast<float>(*a))});
+            coerced = mtext::Variant(mtext::Color{
+                glm::vec4(static_cast<float>(*r), static_cast<float>(*g),
+                          static_cast<float>(*b), static_cast<float>(*a))});
           }
         } else if (fi->type == FieldType::kVector2 && arr->size() == 2) {
           auto x = (*arr)[0].ToFloat();
@@ -412,8 +406,7 @@ LiveEditResult LivePropertyEditor::SetMaterialProperty(
   } else {
     // Store in-memory snapshot in AssetDatabase so LoadAs<MaterialAsset> sees
     // the live tweak immediately without overwriting the disk file.
-    scene_.Assets().SetOverride(res_path,
-                                std::make_shared<Asset>(updated));
+    scene_.Assets().SetOverride(res_path, std::make_shared<Asset>(updated));
   }
 
   scene_.ReloadMaterialReferences(res_path);
@@ -494,8 +487,8 @@ bool LivePropertyEditor::RevertMaterialOverride(std::string_view res_path,
     return true;
   }
   if (error) {
-    *error = std::format("no live override for material '{}.{}'", res_path,
-                         field);
+    *error =
+        std::format("no live override for material '{}.{}'", res_path, field);
   }
   return false;
 }
@@ -507,7 +500,8 @@ size_t LivePropertyEditor::RevertAll() {
     if (entry.is_material) {
       if (RevertMaterialOverride(entry.target, entry.field)) reverted++;
     } else {
-      if (RevertOverride(entry.target, entry.component, entry.field)) reverted++;
+      if (RevertOverride(entry.target, entry.component, entry.field))
+        reverted++;
     }
   }
   overrides_.clear();

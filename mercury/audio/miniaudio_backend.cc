@@ -213,8 +213,8 @@ class MiniaudioBackend final : public IAudioBackend {
           source.volume = source.fade_target;
           Apply(source, *raw);
         } else {
-          ma_sound_set_fade_in_milliseconds(
-              &raw->sound, CurrentVolume(source), source.fade_target, ms);
+          ma_sound_set_fade_in_milliseconds(&raw->sound, CurrentVolume(source),
+                                            source.fade_target, ms);
         }
       }
     }

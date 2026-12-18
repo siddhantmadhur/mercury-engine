@@ -624,7 +624,8 @@ class MapScene : public GameScene {
 
 inline GameObject::GameObject(MapScene* scene, kEntityId entity)
     : scene_(scene),
-      scene_alive_(scene ? scene->GetAliveToken() : std::weak_ptr<const bool>{}),
+      scene_alive_(scene ? scene->GetAliveToken()
+                         : std::weak_ptr<const bool>{}),
       entity_(entity) {}
 
 inline MapScene* GameObject::GetScene() const {

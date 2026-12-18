@@ -13,9 +13,9 @@ TEST(RpcToolsHotReloadTest, ToolsRegisteredWithExpectedModes) {
   ASSERT_NE(status, nullptr);
   EXPECT_EQ(status->mode, ToolMode::kRead);
 
-  for (const char* name : {"hot_reload_asset", "hot_reload_script",
-                           "live_get_property", "live_set_property",
-                           "live_set_material", "live_overrides"}) {
+  for (const char* name :
+       {"hot_reload_asset", "hot_reload_script", "live_get_property",
+        "live_set_property", "live_set_material", "live_overrides"}) {
     const ToolEntry* entry = reg.Find(name);
     ASSERT_NE(entry, nullptr) << "missing RPC tool " << name;
     EXPECT_EQ(entry->mode, ToolMode::kExec) << name;
@@ -24,7 +24,8 @@ TEST(RpcToolsHotReloadTest, ToolsRegisteredWithExpectedModes) {
 
 TEST(RpcToolsHotReloadTest, StatusWorksReadOnlyWhenIdle) {
   RpcToolFixture fixture;
-  ToolResult r = fixture.CallTool("hot_reload_status", {}, /*allow_edits=*/false);
+  ToolResult r =
+      fixture.CallTool("hot_reload_status", {}, /*allow_edits=*/false);
   ASSERT_TRUE(r.ok) << r.result.dump();
   EXPECT_FALSE(r.result.value("running", true));
 }
@@ -42,17 +43,15 @@ TEST(RpcToolsHotReloadTest, ExecToolsRefuseReadOnlyAndNoPlaySession) {
       fixture.CallTool("hot_reload_asset", {{"path", "*"}}, true);
   EXPECT_FALSE(asset_err.ok);
 
-  ToolResult set_err = fixture.CallTool(
-      "live_set_property",
-      {{"node", "Player"},
-       {"component", "Transform"},
-       {"field", "position"},
-       {"value", {1, 2, 3}}},
-      true);
+  ToolResult set_err = fixture.CallTool("live_set_property",
+                                        {{"node", "Player"},
+                                         {"component", "Transform"},
+                                         {"field", "position"},
+                                         {"value", {1, 2, 3}}},
+                                        true);
   EXPECT_FALSE(set_err.ok);
 
-  ToolResult script_err =
-      fixture.CallTool("hot_reload_script", {}, true);
+  ToolResult script_err = fixture.CallTool("hot_reload_script", {}, true);
   EXPECT_FALSE(script_err.ok);
 
   ToolResult ov_err =
@@ -62,17 +61,17 @@ TEST(RpcToolsHotReloadTest, ExecToolsRefuseReadOnlyAndNoPlaySession) {
 
 TEST(RpcToolsHotReloadTest, RejectsInvalidArguments) {
   RpcToolFixture fixture;
-  ToolResult bad_set = fixture.CallTool(
-      "live_set_property", {{"node", "Player"}, {"component", "Transform"}},
-      true);
+  ToolResult bad_set =
+      fixture.CallTool("live_set_property",
+                       {{"node", "Player"}, {"component", "Transform"}}, true);
   EXPECT_FALSE(bad_set.ok);
 
-  ToolResult bad_mat = fixture.CallTool(
-      "live_set_material", {{"path", "res://mat.masset"}}, true);
+  ToolResult bad_mat = fixture.CallTool("live_set_material",
+                                        {{"path", "res://mat.masset"}}, true);
   EXPECT_FALSE(bad_mat.ok);
 
-  ToolResult bad_ov = fixture.CallTool(
-      "live_overrides", {{"action", "bogus_op"}}, true);
+  ToolResult bad_ov =
+      fixture.CallTool("live_overrides", {{"action", "bogus_op"}}, true);
   EXPECT_FALSE(bad_ov.ok);
 }
 
