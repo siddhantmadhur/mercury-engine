@@ -394,22 +394,124 @@ fs::path ResolveProjectDir(Mercury::EditorScene& scene, const char* rel_dir) {
   return dir;
 }
 
-void AppendUiNodes(const Mercury::UI::UxmlNode& node, std::vector<int>& path,
+void AppendUiNodes(const Mercury::UIBuilder& ub,
+                   const Mercury::UI::UxmlNode& node, std::vector<int>& path,
                    int depth, json& out) {
+  std::string classes;
+  if (const auto* c = node.FindAttribute("class")) classes = *c;
+  bool is_abs = false;
+  if (const auto* el = ub.ElementFor(&node)) {
+    is_abs = Mercury::UIBuilder::IsElementAbsolute(el);
+  } else if (const auto* st = node.FindAttribute("style")) {
+    is_abs = st->find("position: absolute") != std::string::npos ||
+             st->find("position:absolute") != std::string::npos;
+  }
   out.push_back({
       {"path", EncodePathCsv(path)},
       {"depth", depth},
       {"type", node.type},
       {"label", Mercury::UIBuilder::NodeLabel(node)},
       {"name", node.Name()},
+      {"classes", classes},
       {"has_children", !node.children.empty()},
+      {"child_count", node.children.size()},
+      {"is_container", Mercury::UIBuilder::IsContainerType(node.type)},
+      {"is_absolute", is_abs},
   });
   for (size_t i = 0; i < node.children.size(); ++i) {
     path.push_back(static_cast<int>(i));
-    AppendUiNodes(node.children[i], path, depth + 1, out);
+    AppendUiNodes(ub, node.children[i], path, depth + 1, out);
     path.pop_back();
   }
 }
+
+// UI Builder UX helpers
+const char* UiFieldTypeName(Mercury::FieldType t) {
+  switch (t) {
+    case Mercury::FieldType::kBool:
+      return "bool";
+    case Mercury::FieldType::kInt:
+      return "int";
+    case Mercury::FieldType::kFloat:
+      return "float";
+    case Mercury::FieldType::kColor:
+      return "color";
+    case Mercury::FieldType::kAsset:
+      return "asset";
+    case Mercury::FieldType::kEnum:
+      return "enum";
+    default:
+      return "string";
+  }
+}
+
+const char* UiStylePropertyKind(Mercury::UI::StylePropertyId id) {
+  using P = Mercury::UI::StylePropertyId;
+  switch (id) {
+    case P::kColor:
+    case P::kTextOutlineColor:
+    case P::kBackgroundColor:
+    case P::kBackgroundImageTintColor:
+    case P::kBorderLeftColor:
+    case P::kBorderTopColor:
+    case P::kBorderRightColor:
+    case P::kBorderBottomColor:
+      return "color";
+    case P::kLeft:
+    case P::kTop:
+    case P::kRight:
+    case P::kBottom:
+    case P::kFlexBasis:
+    case P::kWidth:
+    case P::kHeight:
+    case P::kMinWidth:
+    case P::kMinHeight:
+    case P::kMaxWidth:
+    case P::kMaxHeight:
+    case P::kMarginLeft:
+    case P::kMarginTop:
+    case P::kMarginRight:
+    case P::kMarginBottom:
+    case P::kPaddingLeft:
+    case P::kPaddingTop:
+    case P::kPaddingRight:
+    case P::kPaddingBottom:
+    case P::kFontSize:
+    case P::kLetterSpacing:
+    case P::kWordSpacing:
+    case P::kParagraphSpacing:
+    case P::kTextOutlineWidth:
+    case P::kBorderLeftWidth:
+    case P::kBorderTopWidth:
+    case P::kBorderRightWidth:
+    case P::kBorderBottomWidth:
+    case P::kBorderTopLeftRadius:
+    case P::kBorderTopRightRadius:
+    case P::kBorderBottomRightRadius:
+    case P::kBorderBottomLeftRadius:
+      return "length";
+    case P::kOpacity:
+    case P::kFlexShrink:
+    case P::kFlexGrow:
+    case P::kSliceLeft:
+    case P::kSliceTop:
+    case P::kSliceRight:
+    case P::kSliceBottom:
+    case P::kSliceScale:
+      return "number";
+    case P::kFont:
+    case P::kBackgroundImage:
+      return "asset";
+    case P::kTransitionProperty:
+    case P::kTransitionDuration:
+    case P::kTransitionTimingFunction:
+    case P::kTransitionDelay:
+      return "list";
+    default:
+      return Mercury::UI::StyleKeywords(id).empty() ? "text" : "enum";
+  }
+}
+// End UI Builder UX helpers
 
 const char* VcsSectionName(Mercury::VcsSection s) {
   switch (s) {
@@ -2335,7 +2437,7 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
   if (const auto doc = ub.Doc()) {
     for (size_t i = 0; i < doc->root.children.size(); ++i) {
       std::vector<int> path = {static_cast<int>(i)};
-      AppendUiNodes(doc->root.children[i], path, 0, hierarchy);
+      AppendUiNodes(ub, doc->root.children[i], path, 0, hierarchy);
     }
   }
 
@@ -2374,6 +2476,8 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
             {"value", cur ? *cur : ad.default_value},
             {"default_value", ad.default_value},
             {"is_set", cur != nullptr},
+            {"type", UiFieldTypeName(ad.type)},
+            {"tooltip", ad.tooltip},
             {"enum_values", ad.enum_values},
         });
         emitted.push_back(ad.name);
@@ -2389,11 +2493,44 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
           {"value", a.value},
           {"default_value", ""},
           {"is_set", true},
+          {"type", "string"},
+          {"tooltip", ""},
           {"enum_values", json::array()},
       });
     }
   } else if (rule) {
     sel_selector_text = rule->SelectorText();
+  }
+
+  // UI Builder UX metadata: matching selectors, inline count, rule variables
+  json matching_rules = json::array();
+  size_t inline_count = 0;
+  if (node) {
+    inline_count = ub.InlineDeclarations(*node).size();
+    if (auto* elem = ub.ElementFor(node)) {
+      for (const auto& mr : ub.MatchingSelectors(elem)) {
+        matching_rules.push_back({
+            {"selector", mr.selector_text},
+            {"sheet_file", mr.sheet_file},
+            {"sheet_index", mr.sheet_index},
+            {"rule_order", mr.rule_order},
+            {"tooltip", mr.tooltip},
+        });
+      }
+    }
+  }
+  json selected_variables = json::array();
+  if (rule) {
+    for (size_t di = 0; di < rule->declarations.size(); ++di) {
+      const auto& d = rule->declarations[di];
+      if (d.property.starts_with("--")) {
+        selected_variables.push_back({
+            {"decl_index", di},
+            {"property", d.property},
+            {"value", d.value},
+        });
+      }
+    }
   }
 
   // Resolved style groups
@@ -2417,6 +2554,7 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
             {"name", info.name},
             {"value", val_text},
             {"is_set", is_set},
+            {"kind", UiStylePropertyKind(pid)},
             {"keywords", Mercury::UI::StyleKeywords(pid)},
         });
       }
@@ -2425,6 +2563,14 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
   }
 
   const auto csize = ub.CanvasSize();
+  const auto pan = ub.Pan();
+  const auto bg = ub.Background();
+  const bool is_elem =
+      (sel.kind == Mercury::UIBuilder::Selection::Kind::kElement &&
+       node != nullptr && !sel.element.empty());
+  const bool is_rule =
+      (sel.kind == Mercury::UIBuilder::Selection::Kind::kSelector &&
+       rule != nullptr);
   json out = {
       {"open", true},
       {"path", ub.path()},
@@ -2435,6 +2581,12 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
       {"canvas_w", csize.x},
       {"canvas_h", csize.y},
       {"zoom", ub.Zoom()},
+      {"pan_x", pan.x},
+      {"pan_y", pan.y},
+      {"bg_r", bg.r},
+      {"bg_g", bg.g},
+      {"bg_b", bg.b},
+      {"bg_a", bg.a},
       {"theme", ub.Theme()},
       {"active_sheet", ub.ActiveSheetIndex()},
       {"uxml_code", ub.WriteUxml()},
@@ -2452,6 +2604,13 @@ char* me_ui_get_state_json(MercuryEditorContext* ctx) {
       {"selected_name", sel_name},
       {"selected_classes", classes_str},
       {"selected_selector", sel_selector_text},
+      {"selected_inline_count", inline_count},
+      {"can_wrap", is_elem},
+      {"can_unwrap", is_elem && !node->children.empty()},
+      {"can_duplicate", is_elem || is_rule},
+      {"can_delete", is_elem || is_rule},
+      {"matching_rules", matching_rules},
+      {"selected_variables", selected_variables},
       {"attributes", attrs},
       {"style_groups", style_groups},
   };
@@ -2555,13 +2714,27 @@ void me_ui_add_element(MercuryEditorContext* ctx, const char* type_name,
   auto& ub = ctx->scene->UIBuilderRef();
   if (!ub.IsOpen()) return;
   std::vector<int> parent = ParsePathCsv(parent_path_csv);
-  if (parent.empty() && ub.CurrentSelection().kind ==
-                            Mercury::UIBuilder::Selection::Kind::kElement) {
-    parent = ub.CurrentSelection().element;
+  int insert_idx = -1;
+  if (parent.empty() && (!parent_path_csv || parent_path_csv[0] == '\0') &&
+      ub.CurrentSelection().kind ==
+          Mercury::UIBuilder::Selection::Kind::kElement &&
+      !ub.CurrentSelection().element.empty()) {
+    const auto sel_path = ub.CurrentSelection().element;
+    if (auto* sel_node = ub.NodeAt(sel_path);
+        sel_node && !Mercury::UIBuilder::IsContainerType(sel_node->type)) {
+      // Smart insert: adding a control while a leaf control is selected
+      // inserts as the next sibling instead of nesting inside a Label/Button.
+      parent.assign(sel_path.begin(), sel_path.end() - 1);
+      insert_idx = sel_path.back() + 1;
+    } else {
+      parent = sel_path;
+    }
   }
   auto* parent_node = parent.empty() ? &ub.Doc()->root : ub.NodeAt(parent);
-  const int insert_idx =
-      parent_node ? static_cast<int>(parent_node->children.size()) : 0;
+  if (insert_idx < 0) {
+    insert_idx =
+        parent_node ? static_cast<int>(parent_node->children.size()) : 0;
+  }
   ub.InsertNode(parent, insert_idx, ub.NewNode(type_name));
 }
 
@@ -2728,6 +2901,186 @@ void me_ui_canvas_wheel(MercuryEditorContext* ctx, float delta, int ctrl_down) {
   if (!ctx || !ctx->scene) return;
   ctx->scene->UIBuilderRef().OnCanvasWheel(delta, 0.0f, ctrl_down != 0);
 }
+
+// UI Builder UX additions
+void me_ui_canvas_wheel_ex(MercuryEditorContext* ctx, float delta_y,
+                           float delta_x, float lx, float ly, float vw,
+                           float vh, int ctrl_down) {
+  if (!ctx || !ctx->scene) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (vw > 1.0f && vh > 1.0f) {
+    ub.OnCanvasWheel(delta_y, delta_x, ctrl_down != 0, glm::vec2(lx, ly),
+                     glm::vec2(vw, vh));
+  } else {
+    ub.OnCanvasWheel(delta_y, delta_x, ctrl_down != 0);
+  }
+}
+
+void me_ui_canvas_zoom_by(MercuryEditorContext* ctx, float factor, float lx,
+                          float ly, float vw, float vh) {
+  if (!ctx || !ctx->scene || factor <= 0.0f) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (vw > 1.0f && vh > 1.0f) {
+    ub.ZoomBy(factor, glm::vec2(lx, ly), glm::vec2(vw, vh));
+  } else {
+    ub.ZoomBy(factor);
+  }
+}
+
+void me_ui_canvas_double_click(MercuryEditorContext* ctx, float lx, float ly,
+                               float vw, float vh) {
+  if (!ctx || !ctx->scene) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  const glm::vec2 origin = ub.ComputeCanvasOrigin({vw, vh});
+  ub.OnCanvasDoubleClick({lx, ly}, origin);
+}
+
+void me_ui_canvas_layout(MercuryEditorContext* ctx, float vw, float vh,
+                         float* out_ox, float* out_oy, float* out_draw_w,
+                         float* out_draw_h, float* out_zoom, float* out_pan_x,
+                         float* out_pan_y) {
+  if (!ctx || !ctx->scene) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (vw > 1.0f && vh > 1.0f) ub.FitIfRequested({vw, vh});
+  const float zoom = ub.Zoom();
+  const auto csize = ub.CanvasSize();
+  const auto pan = ub.Pan();
+  const glm::vec2 origin = ub.ComputeCanvasOrigin({vw, vh});
+  if (out_ox) *out_ox = origin.x;
+  if (out_oy) *out_oy = origin.y;
+  if (out_draw_w) *out_draw_w = std::round(csize.x * zoom);
+  if (out_draw_h) *out_draw_h = std::round(csize.y * zoom);
+  if (out_zoom) *out_zoom = zoom;
+  if (out_pan_x) *out_pan_x = pan.x;
+  if (out_pan_y) *out_pan_y = pan.y;
+}
+
+void me_ui_set_background(MercuryEditorContext* ctx, float r, float g, float b,
+                          float a) {
+  if (!ctx || !ctx->scene) return;
+  ctx->scene->UIBuilderRef().SetBackground({r, g, b, a});
+}
+
+void me_ui_move_element(MercuryEditorContext* ctx, const char* from_csv,
+                        const char* parent_csv, int index) {
+  if (!ctx || !ctx->scene || !from_csv) return;
+  ctx->scene->UIBuilderRef().MoveNode(ParsePathCsv(from_csv),
+                                      ParsePathCsv(parent_csv), index);
+}
+
+void me_ui_move_sibling(MercuryEditorContext* ctx, const char* path_csv,
+                        int delta) {
+  if (!ctx || !ctx->scene || !path_csv) return;
+  ctx->scene->UIBuilderRef().MoveSibling(ParsePathCsv(path_csv), delta);
+}
+
+void me_ui_select_parent(MercuryEditorContext* ctx) {
+  if (!ctx || !ctx->scene) return;
+  ctx->scene->UIBuilderRef().SelectParent();
+}
+
+void me_ui_set_hovered_element(MercuryEditorContext* ctx,
+                               const char* path_csv) {
+  if (!ctx || !ctx->scene) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (!path_csv || path_csv[0] == '\0') {
+    ub.ClearHoveredNode();
+    return;
+  }
+  ub.SetHoveredNode(ub.NodeAt(ParsePathCsv(path_csv)));
+}
+
+void me_ui_duplicate_rule(MercuryEditorContext* ctx, int sheet_idx,
+                          int rule_idx) {
+  if (!ctx || !ctx->scene) return;
+  ctx->scene->UIBuilderRef().DuplicateRule(sheet_idx, rule_idx);
+}
+
+int me_ui_rename_rule(MercuryEditorContext* ctx, int sheet_idx, int rule_idx,
+                      const char* selector_text) {
+  if (!ctx || !ctx->scene || !selector_text) return 0;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (sheet_idx < 0 || sheet_idx >= static_cast<int>(ub.Sheets().size()))
+    return 0;
+  auto& rules = ub.Sheets()[sheet_idx].sheet->rules;
+  if (rule_idx < 0 || rule_idx >= static_cast<int>(rules.size())) return 0;
+  return ub.RenameRule(&rules[rule_idx], sheet_idx, selector_text) ? 1 : 0;
+}
+
+char* me_ui_add_rule_checked(MercuryEditorContext* ctx,
+                             const char* selector_text) {
+  if (!ctx || !ctx->scene || !selector_text)
+    return AllocCString("UI Builder is not available");
+  std::string err;
+  if (ctx->scene->UIBuilderRef().AddRuleToActiveSheet(selector_text, &err)) {
+    return AllocCString("");
+  }
+  if (err.empty()) err = "Invalid selector syntax";
+  return AllocCString(err);
+}
+
+void me_ui_extract_to_class(MercuryEditorContext* ctx, const char* class_name) {
+  if (!ctx || !ctx->scene || !class_name) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (auto* node = ub.SelectedNode()) {
+    ub.ExtractInlineStylesToClass(*node, class_name);
+  }
+}
+
+void me_ui_preview_pointer(MercuryEditorContext* ctx, float lx, float ly,
+                           float vw, float vh, int button, int action,
+                           float wheel_y, float wheel_x) {
+  if (!ctx || !ctx->scene) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (!ub.PreviewMode()) return;
+  const glm::vec2 origin = ub.ComputeCanvasOrigin({vw, vh});
+  Mercury::UI::UIInputFrame frame;
+  frame.pointer = {lx - origin.x, ly - origin.y};
+  frame.pointer_inside = true;
+  if (action == 1) {
+    Mercury::UI::UIInputEvent ev;
+    ev.type = Mercury::UI::UIInputEvent::Type::kPointerDown;
+    ev.button = button;
+    frame.events.push_back(ev);
+  } else if (action == 2) {
+    Mercury::UI::UIInputEvent ev;
+    ev.type = Mercury::UI::UIInputEvent::Type::kPointerUp;
+    ev.button = button;
+    frame.events.push_back(ev);
+  } else if (action == 3) {
+    Mercury::UI::UIInputEvent ev;
+    ev.type = Mercury::UI::UIInputEvent::Type::kWheel;
+    ev.wheel = {wheel_x, wheel_y};
+    frame.events.push_back(ev);
+  }
+  ub.DispatchPreviewInput(frame);
+}
+
+void me_ui_preview_key(MercuryEditorContext* ctx, int key_code, int down,
+                       int mods, uint32_t character) {
+  if (!ctx || !ctx->scene) return;
+  auto& ub = ctx->scene->UIBuilderRef();
+  if (!ub.PreviewMode()) return;
+  Mercury::UI::UIInputFrame frame;
+  frame.mouse_available = false;
+  if (key_code >= 0) {
+    Mercury::UI::UIInputEvent ev;
+    ev.type = down ? Mercury::UI::UIInputEvent::Type::kKeyDown
+                   : Mercury::UI::UIInputEvent::Type::kKeyUp;
+    ev.key = static_cast<Mercury::UI::KeyCode>(key_code);
+    ev.modifiers = mods;
+    frame.events.push_back(ev);
+  }
+  if (down && character >= 32) {
+    Mercury::UI::UIInputEvent ev;
+    ev.type = Mercury::UI::UIInputEvent::Type::kChar;
+    ev.character = static_cast<char32_t>(character);
+    ev.modifiers = mods;
+    frame.events.push_back(ev);
+  }
+  ub.DispatchPreviewInput(frame);
+}
+// End UI Builder UX additions
 
 // --- Input Actions (.minput) ------------------------------------------------
 

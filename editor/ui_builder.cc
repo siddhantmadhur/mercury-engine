@@ -157,6 +157,7 @@ bool UIBuilder::Open(const std::string& res_path) {
   active_sheet_ = 0;
   LoadSheets();
   last_committed_ = TakeSnapshot();
+  saved_snapshot_ = last_committed_;
   edit_open_ = false;
   preview_dirty_ = true;
   fit_on_open_ = true;
@@ -176,6 +177,8 @@ void UIBuilder::Close() {
   resources_.reset();
   undo_.clear();
   redo_.clear();
+  last_committed_ = {};
+  saved_snapshot_ = {};
   dirty_ = false;
   edit_open_ = false;
   selection_ = {};
@@ -340,9 +343,14 @@ void UIBuilder::DeleteRule(int sheet_idx, int rule_idx) {
   entry.sheet->rules.erase(entry.sheet->rules.begin() + rule_idx);
   entry.dirty = true;
   if (selection_.kind == Selection::Kind::kSelector &&
-      selection_.sheet == sheet_idx && selection_.rule == rule_idx) {
-    selection_ = {Selection::Kind::kDocument};
-    selection_revision_++;
+      selection_.sheet == sheet_idx) {
+    if (selection_.rule == rule_idx) {
+      selection_ = {Selection::Kind::kDocument};
+      selection_revision_++;
+    } else if (selection_.rule > rule_idx) {
+      selection_.rule--;
+      selection_revision_++;
+    }
   }
   MarkChanged();
   CommitEdit();
@@ -439,10 +447,32 @@ void UIBuilder::RestoreSnapshot(const Snapshot& snapshot) {
   active_sheet_ =
       std::clamp(active_sheet_, 0, std::max(0, int(sheets_.size()) - 1));
   hovered_node_ = nullptr;
-  dirty_ = true;
+  UpdateDirtyFromSaved();
   preview_dirty_ = true;
   doc_revision_++;
   selection_revision_++;
+}
+
+void UIBuilder::UpdateDirtyFromSaved() {
+  if (!doc_) {
+    dirty_ = false;
+    return;
+  }
+  const Snapshot current = TakeSnapshot();
+  const bool uxml_dirty = current.uxml != saved_snapshot_.uxml;
+  bool any_sheet_dirty = false;
+  for (auto& entry : sheets_) {
+    auto saved = std::find_if(
+        saved_snapshot_.sheets.begin(), saved_snapshot_.sheets.end(),
+        [&](const auto& pair) { return pair.first == entry.src; });
+    const std::string cur_text = entry.sheet ? entry.sheet->Write() : "";
+    entry.dirty = (saved == saved_snapshot_.sheets.end()) ||
+                  (saved->second != cur_text);
+    any_sheet_dirty = any_sheet_dirty || entry.dirty;
+  }
+  // Removing a previously saved sheet also leaves the document dirty.
+  const bool sheets_changed = current.sheets.size() != saved_snapshot_.sheets.size();
+  dirty_ = uxml_dirty || any_sheet_dirty || sheets_changed;
 }
 
 void UIBuilder::BeginEdit() {
@@ -461,6 +491,7 @@ void UIBuilder::CommitEdit() {
     if (undo_.size() > kMaxUndoSteps) undo_.erase(undo_.begin());
     redo_.clear();
     last_committed_ = std::move(current);
+    UpdateDirtyFromSaved();
   }
   edit_open_ = false;
 }
@@ -483,6 +514,8 @@ void UIBuilder::MarkChanged(bool coalesced) {
 
 void UIBuilder::Undo() {
   if (!doc_) return;
+  drag_ = Handle::kNone;
+  hovered_node_ = nullptr;
   CommitEdit();
   if (undo_.empty()) return;
   redo_.push_back(last_committed_);
@@ -493,6 +526,8 @@ void UIBuilder::Undo() {
 
 void UIBuilder::Redo() {
   if (!doc_) return;
+  drag_ = Handle::kNone;
+  hovered_node_ = nullptr;
   CommitEdit();
   if (redo_.empty()) return;
   undo_.push_back(last_committed_);
@@ -516,6 +551,7 @@ bool UIBuilder::Save() {
     }
   }
   if (ok) {
+    saved_snapshot_ = TakeSnapshot();
     dirty_ = false;
     console_.Info("Saved " + doc_path_);
     doc_revision_++;
@@ -596,6 +632,15 @@ VisualElement* UIBuilder::ElementFor(const UxmlNode* node) const {
   return found;
 }
 
+bool UIBuilder::IsContainerType(std::string_view type) {
+  if (const auto* info = UxmlFactoryRegistry::Instance().Find(type)) {
+    return info->category == "Containers";
+  }
+  return type == "VisualElement" || type == "ScrollView" ||
+         type == "ListView" || type == "GroupBox" || type == "Foldout" ||
+         type == "Box" || type == "TemplateContainer";
+}
+
 UxmlNode UIBuilder::NewNode(const std::string& type) const {
   UxmlNode node;
   node.type = type;
@@ -650,10 +695,17 @@ std::optional<UxmlNode> UIBuilder::RemoveNode(const std::vector<int>& path) {
 
 void UIBuilder::MoveNode(const std::vector<int>& from,
                          const std::vector<int>& parent_path, int index) {
+  if (from.empty()) return;
   if (parent_path.size() >= from.size() &&
       std::equal(from.begin(), from.end(), parent_path.begin())) {
     return;
   }
+  std::vector<int> from_parent(from.begin(), from.end() - 1);
+  if (from_parent == parent_path &&
+      (index == from.back() || index == from.back() + 1)) {
+    return;
+  }
+  if (!NodeAt(from) || !NodeAt(parent_path)) return;
   BeginEdit();
   std::vector<int> target = parent_path;
   if (from.size() <= target.size()) {
@@ -663,7 +715,6 @@ void UIBuilder::MoveNode(const std::vector<int>& from,
       target[depth]--;
     }
   }
-  std::vector<int> from_parent(from.begin(), from.end() - 1);
   if (from_parent == parent_path && index > from.back()) index--;
   auto node = RemoveNode(from);
   if (!node) {
@@ -684,6 +735,35 @@ void UIBuilder::MoveNode(const std::vector<int>& from,
   MarkChanged();
   CommitEdit();
   selection_revision_++;
+}
+
+void UIBuilder::MoveSibling(const std::vector<int>& path, int delta) {
+  if (path.empty() || delta == 0) return;
+  std::vector<int> parent_path(path.begin(), path.end() - 1);
+  UxmlNode* parent = NodeAt(parent_path);
+  if (!parent) return;
+  const int cur = path.back();
+  const int count = static_cast<int>(parent->children.size());
+  if (cur < 0 || cur >= count) return;
+  const int target_idx = std::clamp(cur + delta, 0, count - 1);
+  if (target_idx == cur) return;
+  // MoveNode adjusts index downward when moving forward inside the same parent.
+  const int insert_pos = delta > 0 ? target_idx + 1 : target_idx;
+  MoveNode(path, parent_path, insert_pos);
+}
+
+void UIBuilder::SelectParent() {
+  if (selection_.kind == Selection::Kind::kElement) {
+    if (selection_.element.size() <= 1) {
+      Select({Selection::Kind::kDocument});
+    } else {
+      std::vector<int> parent(selection_.element.begin(),
+                              selection_.element.end() - 1);
+      Select({Selection::Kind::kElement, std::move(parent)});
+    }
+  } else if (selection_.kind == Selection::Kind::kSelector) {
+    Select({Selection::Kind::kDocument});
+  }
 }
 
 void UIBuilder::WrapInVisualElement(const std::vector<int>& path) {
@@ -733,6 +813,7 @@ void UIBuilder::UnwrapElement(const std::vector<int>& path) {
 
 void UIBuilder::DeleteSelected() {
   if (selection_.kind == Selection::Kind::kElement) {
+    if (selection_.element.empty() || !NodeAt(selection_.element)) return;
     BeginEdit();
     RemoveNode(selection_.element);
     selection_ = {Selection::Kind::kDocument};
@@ -745,6 +826,10 @@ void UIBuilder::DeleteSelected() {
 }
 
 void UIBuilder::DuplicateSelected() {
+  if (selection_.kind == Selection::Kind::kSelector && SelectedRule()) {
+    DuplicateRule(selection_.sheet, selection_.rule);
+    return;
+  }
   UxmlNode* node = SelectedNode();
   if (!node || selection_.element.empty()) return;
   UxmlNode copy = *node;
@@ -815,9 +900,11 @@ void UIBuilder::ResolveDeclaredStyles(
 void UIBuilder::SetStyle(UxmlNode* node, StyleRule* rule,
                          std::string_view property, std::string_view value,
                          bool coalesced) {
+  const bool has_rule = rule && selection_.sheet >= 0 &&
+                        selection_.sheet < static_cast<int>(sheets_.size());
+  if (!has_rule && !node) return;
   if (!coalesced) BeginEdit();
-  if (rule && selection_.sheet >= 0 &&
-      selection_.sheet < static_cast<int>(sheets_.size())) {
+  if (has_rule) {
     rule->SetDeclaration(property, value);
     sheets_[selection_.sheet].dirty = true;
   } else if (node) {
@@ -839,6 +926,9 @@ void UIBuilder::SetStyle(UxmlNode* node, StyleRule* rule,
 
 void UIBuilder::UnsetStyle(UxmlNode* node, StyleRule* rule,
                            std::string_view property) {
+  const bool has_rule = rule && selection_.sheet >= 0 &&
+                        selection_.sheet < static_cast<int>(sheets_.size());
+  if (!has_rule && !node) return;
   auto covers = [&](const StyleDeclaration& d) {
     if (d.property == property) return true;
     for (const auto& e : ExpandDeclaration(d.property, d.tokens)) {
@@ -847,8 +937,7 @@ void UIBuilder::UnsetStyle(UxmlNode* node, StyleRule* rule,
     return false;
   };
   BeginEdit();
-  if (rule && selection_.sheet >= 0 &&
-      selection_.sheet < static_cast<int>(sheets_.size())) {
+  if (has_rule) {
     std::erase_if(rule->declarations, covers);
     sheets_[selection_.sheet].dirty = true;
   } else if (node) {
@@ -1149,6 +1238,50 @@ glm::vec2 UIBuilder::ComputeCanvasOrigin(glm::vec2 viewport_size) const {
                    std::round((viewport_size.y - canvas_px.y) * 0.5f + pan_.y));
 }
 
+glm::vec2 UIBuilder::ScreenToCanvas(glm::vec2 local_mouse,
+                                    glm::vec2 origin) const {
+  const float safe_zoom = std::max(zoom_, 0.05f);
+  return (local_mouse - origin) / safe_zoom;
+}
+
+glm::vec2 UIBuilder::CanvasToScreen(glm::vec2 canvas_point,
+                                    glm::vec2 origin) const {
+  return origin + canvas_point * zoom_;
+}
+
+bool UIBuilder::IsElementAbsolute(const VisualElement* element) {
+  return element && element->resolvedStyle().position == Position::kAbsolute;
+}
+
+void UIBuilder::SetZoomAnchored(float new_zoom,
+                                std::optional<glm::vec2> local_mouse,
+                                std::optional<glm::vec2> viewport_size) {
+  const float old_zoom = std::max(zoom_, 0.05f);
+  const float clamped = std::clamp(new_zoom, 0.1f, 4.0f);
+  if (std::abs(clamped - old_zoom) < 1e-6f) return;
+
+  if (local_mouse && viewport_size) {
+    // Keep the exact canvas point under `local_mouse` stationary.
+    const glm::vec2 old_origin = ComputeCanvasOrigin(*viewport_size);
+    const glm::vec2 doc_pt = (*local_mouse - old_origin) / old_zoom;
+    zoom_ = clamped;
+    const glm::vec2 new_canvas_px(std::round(canvas_size_.x * zoom_),
+                                  std::round(canvas_size_.y * zoom_));
+    pan_ = *local_mouse - doc_pt * zoom_ -
+           (*viewport_size - new_canvas_px) * 0.5f;
+  } else {
+    const float ratio = clamped / old_zoom;
+    zoom_ = clamped;
+    pan_ *= ratio;
+  }
+}
+
+void UIBuilder::ZoomBy(float factor, std::optional<glm::vec2> local_mouse,
+                       std::optional<glm::vec2> viewport_size) {
+  if (factor <= 0.0f) return;
+  SetZoomAnchored(zoom_ * factor, local_mouse, viewport_size);
+}
+
 VisualElement* UIBuilder::PickForEditing(glm::vec2 point) const {
   if (!preview_root_) return nullptr;
   VisualElement* found = nullptr;
@@ -1162,36 +1295,69 @@ VisualElement* UIBuilder::PickForEditing(glm::vec2 point) const {
   return found;
 }
 
+VisualElement* UIBuilder::CyclePickForEditing(glm::vec2 point) const {
+  if (!preview_root_) return nullptr;
+  std::vector<VisualElement*> hits;
+  std::function<void(VisualElement*)> walk = [&](VisualElement* e) {
+    if (e->resolvedStyle().display == DisplayStyle::kNone) return;
+    if (e->uxmlSource && e != preview_root_ && e->worldBound().Contains(point))
+      hits.push_back(e);
+    for (const auto& child : e->hierarchyChildren()) walk(child.get());
+  };
+  walk(preview_root_);
+  if (hits.empty()) return nullptr;
+  // Walk backwards (topmost first) and cycle to the next layer under the cursor.
+  const UxmlNode* cur = const_cast<UIBuilder*>(this)->SelectedNode();
+  for (int i = static_cast<int>(hits.size()) - 1; i >= 0; --i) {
+    if (hits[static_cast<size_t>(i)]->uxmlSource == cur) {
+      const int next = (i == 0) ? static_cast<int>(hits.size()) - 1 : i - 1;
+      return hits[static_cast<size_t>(next)];
+    }
+  }
+  return hits.back();
+}
+
 UIBuilder::Handle UIBuilder::HitTestHandle(glm::vec2 local_mouse,
                                            glm::vec2 origin) const {
+  if (preview_mode_) return Handle::kNone;
   UxmlNode* node = const_cast<UIBuilder*>(this)->SelectedNode();
   VisualElement* element = ElementFor(node);
   if (!element) return Handle::kNone;
   const Rect b = element->worldBound();
-  const glm::vec2 min(origin.x + b.x * zoom_, origin.y + b.y * zoom_);
-  const glm::vec2 max(origin.x + b.xMax() * zoom_, origin.y + b.yMax() * zoom_);
+  const glm::vec2 min = CanvasToScreen({b.x, b.y}, origin);
+  const glm::vec2 max = CanvasToScreen({b.xMax(), b.yMax()}, origin);
+  const glm::vec2 mid((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+  const bool is_abs = IsElementAbsolute(element);
+  constexpr float kHitRadius = 8.0f;
   auto near_pt = [&](glm::vec2 p) {
-    return std::abs(local_mouse.x - p.x) <= 6.0f &&
-           std::abs(local_mouse.y - p.y) <= 6.0f;
+    return std::abs(local_mouse.x - p.x) <= kHitRadius &&
+           std::abs(local_mouse.y - p.y) <= kHitRadius;
   };
   if (near_pt(max)) return Handle::kCorner;
-  if (near_pt(glm::vec2(max.x, (min.y + max.y) * 0.5f))) return Handle::kRight;
-  if (near_pt(glm::vec2((min.x + max.x) * 0.5f, max.y))) return Handle::kBottom;
+  if (is_abs) {
+    if (near_pt(min)) return Handle::kTopLeft;
+    if (near_pt({max.x, min.y})) return Handle::kTopRight;
+    if (near_pt({min.x, max.y})) return Handle::kBottomLeft;
+  }
+  if (near_pt({max.x, mid.y})) return Handle::kRight;
+  if (near_pt({mid.x, max.y})) return Handle::kBottom;
+  if (is_abs) {
+    if (near_pt({min.x, mid.y})) return Handle::kLeft;
+    if (near_pt({mid.x, min.y})) return Handle::kTop;
+  }
   if (local_mouse.x >= min.x && local_mouse.y >= min.y &&
-      local_mouse.x <= max.x && local_mouse.y <= max.y &&
-      element->resolvedStyle().position == Position::kAbsolute) {
+      local_mouse.x <= max.x && local_mouse.y <= max.y && is_abs) {
     return Handle::kMove;
   }
   return Handle::kNone;
 }
 
-void UIBuilder::OnCanvasWheel(float wheel_delta, float wheel_h,
-                              bool ctrl_down) {
+void UIBuilder::OnCanvasWheel(float wheel_delta, float wheel_h, bool ctrl_down,
+                              std::optional<glm::vec2> local_mouse,
+                              std::optional<glm::vec2> viewport_size) {
   if (ctrl_down && wheel_delta != 0.0f) {
-    const float old_zoom = zoom_;
-    zoom_ = std::clamp(zoom_ * std::pow(1.15f, wheel_delta), 0.1f, 4.0f);
-    const float ratio = zoom_ / old_zoom;
-    pan_ *= ratio;
+    SetZoomAnchored(zoom_ * std::pow(1.15f, wheel_delta), local_mouse,
+                    viewport_size);
   } else if (wheel_delta != 0.0f || wheel_h != 0.0f) {
     pan_.y += wheel_delta * 40.0f;
     pan_.x += wheel_h * 40.0f;
@@ -1205,10 +1371,9 @@ void UIBuilder::OnCanvasMouseDown(glm::vec2 local_mouse, glm::vec2 origin,
     drag_ = Handle::kPan;
     return;
   }
-  if (button != 0) return;
+  if (preview_mode_ || button != 0) return;
 
-  const glm::vec2 point((local_mouse.x - origin.x) / zoom_,
-                        (local_mouse.y - origin.y) / zoom_);
+  const glm::vec2 point = ScreenToCanvas(local_mouse, origin);
   VisualElement* hover = PickForEditing(point);
   UxmlNode* node = SelectedNode();
   drag_ = HitTestHandle(local_mouse, origin);
@@ -1223,15 +1388,30 @@ void UIBuilder::OnCanvasMouseDown(glm::vec2 local_mouse, glm::vec2 origin,
     }
     drag_ = Handle::kNone;
     VisualElement* element = ElementFor(SelectedNode());
-    if (element && element->resolvedStyle().position == Position::kAbsolute) {
+    if (IsElementAbsolute(element)) {
       drag_ = Handle::kMove;
     }
   }
-  VisualElement* element = ElementFor(SelectedNode());
-  if (element) {
-    drag_start_size_ = {element->layout().width, element->layout().height};
-    drag_start_pos_ = {element->layout().x, element->layout().y};
-    BeginEdit();
+  if (drag_ != Handle::kNone && drag_ != Handle::kPan) {
+    VisualElement* element = ElementFor(SelectedNode());
+    if (element) {
+      drag_start_size_ = {element->layout().width, element->layout().height};
+      drag_start_pos_ = {element->layout().x, element->layout().y};
+      BeginEdit();
+    } else {
+      drag_ = Handle::kNone;
+    }
+  }
+}
+
+void UIBuilder::OnCanvasDoubleClick(glm::vec2 local_mouse, glm::vec2 origin) {
+  if (preview_mode_) return;
+  const glm::vec2 point = ScreenToCanvas(local_mouse, origin);
+  VisualElement* target = CyclePickForEditing(point);
+  if (target) {
+    if (auto path = PathOf(static_cast<const UxmlNode*>(target->uxmlSource))) {
+      Select({Selection::Kind::kElement, *path});
+    }
   }
 }
 
@@ -1245,29 +1425,72 @@ void UIBuilder::OnCanvasMouseDrag(glm::vec2 local_mouse,
   UxmlNode* node = SelectedNode();
   const glm::vec2 delta = local_mouse - drag_start_mouse_;
   if (!node || (delta.x == 0.0f && delta.y == 0.0f)) return;
-  auto px = [](float v) {
+  const float safe_zoom = std::max(zoom_, 0.05f);
+  const glm::vec2 doc_delta = delta / safe_zoom;
+  auto px_str = [](float v) {
     return std::format("{}px", static_cast<int>(std::round(v)));
   };
+  auto dim_str = [&](float v) { return px_str(std::max(0.0f, v)); };
+
+  const float new_w_right = std::max(0.0f, drag_start_size_.x + doc_delta.x);
+  const float new_h_bottom = std::max(0.0f, drag_start_size_.y + doc_delta.y);
+  const float clamped_dx_left =
+      std::min(doc_delta.x, std::max(0.0f, drag_start_size_.x));
+  const float clamped_dy_top =
+      std::min(doc_delta.y, std::max(0.0f, drag_start_size_.y));
+
   switch (drag_) {
     case Handle::kRight:
-      SetStyle(node, nullptr, "width", px(drag_start_size_.x + delta.x / zoom_),
-               true);
+      SetStyle(node, nullptr, "width", dim_str(new_w_right), true);
       break;
     case Handle::kBottom:
-      SetStyle(node, nullptr, "height",
-               px(drag_start_size_.y + delta.y / zoom_), true);
+      SetStyle(node, nullptr, "height", dim_str(new_h_bottom), true);
       break;
     case Handle::kCorner:
-      SetStyle(node, nullptr, "width", px(drag_start_size_.x + delta.x / zoom_),
+      SetStyle(node, nullptr, "width", dim_str(new_w_right), true);
+      SetStyle(node, nullptr, "height", dim_str(new_h_bottom), true);
+      break;
+    case Handle::kLeft:
+      SetStyle(node, nullptr, "left",
+               px_str(drag_start_pos_.x + clamped_dx_left), true);
+      SetStyle(node, nullptr, "width",
+               dim_str(drag_start_size_.x - clamped_dx_left), true);
+      break;
+    case Handle::kTop:
+      SetStyle(node, nullptr, "top", px_str(drag_start_pos_.y + clamped_dy_top),
                true);
       SetStyle(node, nullptr, "height",
-               px(drag_start_size_.y + delta.y / zoom_), true);
+               dim_str(drag_start_size_.y - clamped_dy_top), true);
+      break;
+    case Handle::kTopLeft:
+      SetStyle(node, nullptr, "left",
+               px_str(drag_start_pos_.x + clamped_dx_left), true);
+      SetStyle(node, nullptr, "top", px_str(drag_start_pos_.y + clamped_dy_top),
+               true);
+      SetStyle(node, nullptr, "width",
+               dim_str(drag_start_size_.x - clamped_dx_left), true);
+      SetStyle(node, nullptr, "height",
+               dim_str(drag_start_size_.y - clamped_dy_top), true);
+      break;
+    case Handle::kTopRight:
+      SetStyle(node, nullptr, "top", px_str(drag_start_pos_.y + clamped_dy_top),
+               true);
+      SetStyle(node, nullptr, "width", dim_str(new_w_right), true);
+      SetStyle(node, nullptr, "height",
+               dim_str(drag_start_size_.y - clamped_dy_top), true);
+      break;
+    case Handle::kBottomLeft:
+      SetStyle(node, nullptr, "left",
+               px_str(drag_start_pos_.x + clamped_dx_left), true);
+      SetStyle(node, nullptr, "width",
+               dim_str(drag_start_size_.x - clamped_dx_left), true);
+      SetStyle(node, nullptr, "height", dim_str(new_h_bottom), true);
       break;
     case Handle::kMove:
       if (std::abs(delta.x) + std::abs(delta.y) < 3.0f) return;
-      SetStyle(node, nullptr, "left", px(drag_start_pos_.x + delta.x / zoom_),
+      SetStyle(node, nullptr, "left", px_str(drag_start_pos_.x + doc_delta.x),
                true);
-      SetStyle(node, nullptr, "top", px(drag_start_pos_.y + delta.y / zoom_),
+      SetStyle(node, nullptr, "top", px_str(drag_start_pos_.y + doc_delta.y),
                true);
       break;
     default:
@@ -1281,8 +1504,11 @@ void UIBuilder::OnCanvasMouseUp() {
 }
 
 void UIBuilder::UpdateHoveredElement(glm::vec2 local_mouse, glm::vec2 origin) {
-  const glm::vec2 point((local_mouse.x - origin.x) / zoom_,
-                        (local_mouse.y - origin.y) / zoom_);
+  if (preview_mode_) {
+    hovered_node_ = nullptr;
+    return;
+  }
+  const glm::vec2 point = ScreenToCanvas(local_mouse, origin);
   VisualElement* hover = PickForEditing(point);
   hovered_node_ =
       hover ? static_cast<const UxmlNode*>(hover->uxmlSource) : nullptr;
@@ -1292,8 +1518,19 @@ void UIBuilder::SetHoveredNode(const UxmlNode* node) { hovered_node_ = node; }
 
 void UIBuilder::RenderCanvasOverlay(OverlayCanvas& draw,
                                     glm::vec2 origin) const {
+  if (preview_mode_ || zoom_ <= 0.0f) return;
+
+  // Draw subtle frame border around the document artboard.
+  const glm::vec2 art_min = CanvasToScreen({0.0f, 0.0f}, origin);
+  const glm::vec2 art_max =
+      CanvasToScreen({static_cast<float>(canvas_size_.x),
+                      static_cast<float>(canvas_size_.y)},
+                     origin);
+  constexpr OverlayColor kArtboardBorder{255, 255, 255, 55};
+  draw.AddRect(art_min, art_max, kArtboardBorder, 0.0f, 1.0f);
+
   auto to_screen = [&](float x, float y) {
-    return glm::vec2(origin.x + x * zoom_, origin.y + y * zoom_);
+    return CanvasToScreen({x, y}, origin);
   };
   UxmlNode* selected_node = const_cast<UIBuilder*>(this)->SelectedNode();
   if (hovered_node_ && hovered_node_ != selected_node) {
@@ -1338,23 +1575,40 @@ void UIBuilder::RenderCanvasOverlay(OverlayCanvas& draw,
 
   draw.AddRect(min, max, kSelectionColor, 0.0f, 2.0f);
   constexpr OverlayColor kWhite{255, 255, 255, 255};
-  for (glm::vec2 h : {max, glm::vec2(max.x, (min.y + max.y) * 0.5f),
-                      glm::vec2((min.x + max.x) * 0.5f, max.y)}) {
+  const glm::vec2 mid((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+  auto draw_handle = [&](glm::vec2 h) {
     draw.AddRectFilled(glm::vec2(h.x - 4.0f, h.y - 4.0f),
                        glm::vec2(h.x + 4.0f, h.y + 4.0f), kWhite);
     draw.AddRect(glm::vec2(h.x - 4.0f, h.y - 4.0f),
                  glm::vec2(h.x + 4.0f, h.y + 4.0f), kSelectionColor);
+  };
+  draw_handle(max);
+  draw_handle({max.x, mid.y});
+  draw_handle({mid.x, max.y});
+  if (IsElementAbsolute(element)) {
+    draw_handle(min);
+    draw_handle({max.x, min.y});
+    draw_handle({min.x, max.y});
+    draw_handle({min.x, mid.y});
+    draw_handle({mid.x, min.y});
   }
-  const std::string size = std::format("{} x {}", static_cast<int>(b.width),
-                                       static_cast<int>(b.height));
-  draw.AddText(glm::vec2(min.x, max.y + 4.0f), kSelectionColor, size);
+
+  const std::string size_label =
+      std::format("{} × {}", static_cast<int>(std::round(b.width)),
+                  static_cast<int>(std::round(b.height)));
+  const float pill_w = std::max(54.0f, size_label.size() * 7.0f + 12.0f);
+  const glm::vec2 pill_min(min.x, max.y + 5.0f);
+  const glm::vec2 pill_max(min.x + pill_w, max.y + 23.0f);
+  draw.AddRectFilled(pill_min, pill_max, OverlayColor{22, 26, 36, 225}, 4.0f);
+  draw.AddRect(pill_min, pill_max, kSelectionColor, 4.0f, 1.0f);
+  draw.AddText(glm::vec2(pill_min.x + 6.0f, pill_min.y + 3.0f), kWhite,
+               size_label);
 }
 
 void UIBuilder::DropNewTypeAtPoint(const std::string& type_name,
                                    glm::vec2 local_mouse, glm::vec2 origin) {
   if (!doc_) return;
-  const glm::vec2 pt((local_mouse.x - origin.x) / zoom_,
-                     (local_mouse.y - origin.y) / zoom_);
+  const glm::vec2 pt = ScreenToCanvas(local_mouse, origin);
   VisualElement* target = PickForEditing(pt);
   std::vector<int> parent;
   if (target) {
@@ -1362,6 +1616,10 @@ void UIBuilder::DropNewTypeAtPoint(const std::string& type_name,
       parent = *p;
   }
   UxmlNode* parent_node = NodeAt(parent);
+  if (parent_node && !parent.empty() && !IsContainerType(parent_node->type)) {
+    parent.pop_back();
+    parent_node = NodeAt(parent);
+  }
   const int index =
       parent_node ? static_cast<int>(parent_node->children.size()) : 0;
   InsertNode(parent, index, NewNode(type_name));
@@ -1370,8 +1628,7 @@ void UIBuilder::DropNewTypeAtPoint(const std::string& type_name,
 void UIBuilder::DropTemplateAtPoint(const std::string& template_res_path,
                                     glm::vec2 local_mouse, glm::vec2 origin) {
   if (!doc_) return;
-  const glm::vec2 pt((local_mouse.x - origin.x) / zoom_,
-                     (local_mouse.y - origin.y) / zoom_);
+  const glm::vec2 pt = ScreenToCanvas(local_mouse, origin);
   VisualElement* target = PickForEditing(pt);
   std::vector<int> parent;
   if (target) {
@@ -1379,6 +1636,10 @@ void UIBuilder::DropTemplateAtPoint(const std::string& template_res_path,
       parent = *p;
   }
   UxmlNode* parent_node = NodeAt(parent);
+  if (parent_node && !parent.empty() && !IsContainerType(parent_node->type)) {
+    parent.pop_back();
+    parent_node = NodeAt(parent);
+  }
   const int index =
       parent_node ? static_cast<int>(parent_node->children.size()) : 0;
   std::string name = fs::path(template_res_path).stem().string();

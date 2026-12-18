@@ -750,6 +750,7 @@ if (MERCURY_BUILD_TESTS)
                 tests/lore_config_test.cc
                 tests/project_scaffold_test.cc
                 tests/release_build_test.cc
+                tests/ui_builder_test.cc
                 tests/test_paths.h)
 
         add_test(NAME editor_version_cmake_test
