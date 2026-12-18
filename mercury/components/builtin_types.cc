@@ -175,6 +175,12 @@ std::vector<RenderMaterial> MakeMeshMaterials(
     }
     indices = model->Nodes()[node].meshes;
   }
+  // Filter out-of-range mesh indices before sorting so a corrupt model node
+  // cannot cause an out-of-bounds read in model->Meshes().
+  const size_t mesh_count = model->Meshes().size();
+  std::erase_if(indices, [mesh_count](int index) {
+    return index < 0 || static_cast<size_t>(index) >= mesh_count;
+  });
   // Unity numbers a node's submeshes in material-slot order.
   std::stable_sort(indices.begin(), indices.end(), [&](int a, int b) {
     const auto& ma = model->Meshes()[a];
@@ -252,6 +258,7 @@ void AttachSprite(MapScene& scene, kEntityId entity,
   auto sprite = ReadFields<SpriteRenderer>(
       properties, scene.GetGameObject(entity).GetPath() + ".SpriteRenderer");
   sprite.scene_ = &scene;
+  sprite.scene_alive_ = scene.GetAliveToken();
   sprite.entity_ = entity;
   sprite.synced_color_ = sprite.color;
   sprite.synced_visible_ = sprite.visible;
@@ -303,7 +310,11 @@ void BuildRenderMesh(MapScene& scene, kEntityId entity,
     if (!renderer.node.empty() && mesh->base_node < 0) return;
     mesh->model = model;
     for (size_t slot = 0; slot < mesh_indices.size(); slot++) {
-      const ModelMesh& source = model->Meshes()[mesh_indices[slot]];
+      const int idx = mesh_indices[slot];
+      if (idx < 0 || static_cast<size_t>(idx) >= model->Meshes().size()) {
+        continue;
+      }
+      const ModelMesh& source = model->Meshes()[idx];
       RenderDraw draw;
       draw.geometry = source.geometry;
       draw.node = source.node;
@@ -379,7 +390,7 @@ void SyncRendererComponents(MapScene& scene) {
 
 void SpriteRenderer::SetVisible(bool value) {
   visible = value;
-  if (scene_ && entity_ != entt::null) {
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
     if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
       SyncSpriteRendererField(*scene_, *this, *mesh, "visible");
     }
@@ -388,7 +399,7 @@ void SpriteRenderer::SetVisible(bool value) {
 
 void SpriteRenderer::SetColor(const glm::vec4& value) {
   color = value;
-  if (scene_ && entity_ != entt::null) {
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
     if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
       SyncSpriteRendererField(*scene_, *this, *mesh, "color");
     }
@@ -397,7 +408,7 @@ void SpriteRenderer::SetColor(const glm::vec4& value) {
 
 void SpriteRenderer::SetSortingOrder(int order) {
   sorting_order = order;
-  if (scene_ && entity_ != entt::null) {
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
     if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
       SyncSpriteRendererField(*scene_, *this, *mesh, "sorting_order");
     }
@@ -406,7 +417,7 @@ void SpriteRenderer::SetSortingOrder(int order) {
 
 void MeshRenderer::SetVisible(bool value) {
   visible = value;
-  if (scene_ && entity_ != entt::null) {
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
     if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
       SyncMeshRendererField(*scene_, entity_, *this, *mesh, "visible");
     }
@@ -415,7 +426,7 @@ void MeshRenderer::SetVisible(bool value) {
 
 void MeshRenderer::SetColor(const glm::vec4& value) {
   color = value;
-  if (scene_ && entity_ != entt::null) {
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
     if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
       SyncMeshRendererField(*scene_, entity_, *this, *mesh, "color");
     }
@@ -425,7 +436,7 @@ void MeshRenderer::SetColor(const glm::vec4& value) {
 void MeshRenderer::SetModel(std::string res_path) {
   model.path = std::move(res_path);
   mesh = MeshShape::kModel;
-  if (scene_ && entity_ != entt::null) {
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
     RebuildMeshRendererInPlace(*scene_, entity_, *this);
   }
 }
@@ -437,6 +448,7 @@ void AttachMeshRenderer(MapScene& scene, kEntityId entity,
   const std::string path = scene.GetGameObject(entity).GetPath();
   auto renderer = ReadFields<MeshRenderer>(properties, path + ".MeshRenderer");
   renderer.scene_ = &scene;
+  renderer.scene_alive_ = scene.GetAliveToken();
   renderer.entity_ = entity;
   renderer.synced_color_ = renderer.color;
   renderer.synced_visible_ = renderer.visible;
@@ -651,6 +663,7 @@ void AttachAudioSource(MapScene& scene, kEntityId entity,
       properties, scene.GetGameObject(entity).GetPath() + ".AudioSource");
   if (AudioSystem* audio = scene.GetAudio()) {
     source.audio_ = audio;
+    source.audio_alive_ = audio->GetAliveToken();
     source.source_ = audio->CreateSource();
     audio->SetBus(source.source_, source.bus);
     audio->SetStream(source.source_, source.stream);
@@ -669,6 +682,7 @@ void AttachTextMesh(MapScene& scene, kEntityId entity,
   auto text = ReadFields<TextMesh>(
       properties, scene.GetGameObject(entity).GetPath() + ".TextMesh");
   text.scene_ = &scene;
+  text.scene_alive_ = scene.GetAliveToken();
   text.entity_ = entity;
   scene.Objects().AddProperty(entity, text);
   scene.BuildTextMesh(entity);
@@ -677,12 +691,12 @@ void AttachTextMesh(MapScene& scene, kEntityId entity,
 void TextMesh::SetText(std::string new_text) {
   if (new_text == text) return;
   text = std::move(new_text);
-  if (scene_) scene_->BuildTextMesh(entity_);
+  if (scene_ && IsAliveToken(scene_alive_)) scene_->BuildTextMesh(entity_);
 }
 
 void TextMesh::SetColor(glm::vec4 new_color) {
   color = new_color;
-  if (scene_) scene_->BuildTextMesh(entity_);
+  if (scene_ && IsAliveToken(scene_alive_)) scene_->BuildTextMesh(entity_);
 }
 
 // --------------------------------------------------------------- Animator ---
@@ -724,121 +738,157 @@ std::string Animator::GetCurrentState(int layer) const {
 
 // ------------------------------------------------------------ AudioSource ---
 
+namespace {
+AudioSystem* LiveAudio(AudioSystem* audio,
+                       const std::weak_ptr<const bool>& alive) {
+  return (audio && IsAliveToken(alive)) ? audio : nullptr;
+}
+PhysicsEngine* LivePhysics(PhysicsEngine* physics,
+                           const std::weak_ptr<const bool>& alive) {
+  return (physics && IsAliveToken(alive)) ? physics : nullptr;
+}
+}  // namespace
+
 void AudioSource::Play() {
-  if (audio_ && enabled) audio_->Play(source_);
+  if (auto* audio = LiveAudio(audio_, audio_alive_); audio && enabled)
+    audio->Play(source_);
 }
 void AudioSource::Stop() {
-  if (audio_) audio_->Stop(source_);
+  if (auto* audio = LiveAudio(audio_, audio_alive_)) audio->Stop(source_);
 }
 void AudioSource::Pause() {
-  if (audio_) audio_->Pause(source_);
+  if (auto* audio = LiveAudio(audio_, audio_alive_)) audio->Pause(source_);
 }
 void AudioSource::UnPause() {
-  if (audio_) audio_->UnPause(source_);
+  if (auto* audio = LiveAudio(audio_, audio_alive_)) audio->UnPause(source_);
 }
 void AudioSource::PlayOneShot(const AssetRef& one_shot_clip,
                               float volume_scale) {
-  if (audio_ && enabled && one_shot_clip.IsSet()) {
-    audio_->PlayOneShot(source_, one_shot_clip.path, volume_scale);
+  if (auto* audio = LiveAudio(audio_, audio_alive_);
+      audio && enabled && one_shot_clip.IsSet()) {
+    audio->PlayOneShot(source_, one_shot_clip.path, volume_scale);
   }
 }
 bool AudioSource::IsPlaying() const {
-  return audio_ && audio_->IsPlaying(source_);
+  auto* audio = LiveAudio(audio_, audio_alive_);
+  return audio && audio->IsPlaying(source_);
 }
 float AudioSource::GetTime() const {
-  return audio_ ? audio_->GetTime(source_) : 0.0f;
+  auto* audio = LiveAudio(audio_, audio_alive_);
+  return audio ? audio->GetTime(source_) : 0.0f;
 }
 void AudioSource::SetTime(float seconds) {
-  if (audio_) audio_->SetTime(source_, seconds);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetTime(source_, seconds);
 }
 void AudioSource::SetClip(const AssetRef& new_clip) {
   clip = new_clip;
-  if (audio_) audio_->SetClip(source_, clip.path);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetClip(source_, clip.path);
 }
 void AudioSource::SetVolume(float new_volume) {
   volume = new_volume;
-  if (audio_) audio_->SetVolume(source_, volume);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetVolume(source_, volume);
 }
 void AudioSource::FadeVolume(float target_volume, float duration_seconds) {
   volume = target_volume;
-  if (audio_) audio_->FadeVolume(source_, target_volume, duration_seconds);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->FadeVolume(source_, target_volume, duration_seconds);
 }
 void AudioSource::SetPitch(float new_pitch) {
   pitch = new_pitch;
-  if (audio_) audio_->SetPitch(source_, pitch);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetPitch(source_, pitch);
 }
 void AudioSource::SetLoop(bool new_loop) {
   loop = new_loop;
-  if (audio_) audio_->SetLoop(source_, loop);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetLoop(source_, loop);
 }
 void AudioSource::SetMute(bool new_mute) {
   mute = new_mute;
-  if (audio_) audio_->SetMute(source_, mute);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetMute(source_, mute);
 }
 void AudioSource::SetSpatialBlend(float blend) {
   spatial_blend = blend;
-  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetSpatialConfig(source_, BuildSpatialConfig(*this));
 }
 void AudioSource::SetMinMaxDistance(float min_dist, float max_dist) {
   min_distance = min_dist;
   max_distance = max_dist;
-  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetSpatialConfig(source_, BuildSpatialConfig(*this));
 }
 void AudioSource::SetAttenuationModel(const std::string& model) {
   attenuation_model = model;
-  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetSpatialConfig(source_, BuildSpatialConfig(*this));
 }
 void AudioSource::SetCone(float inner_deg, float outer_deg, float outer_gain) {
   cone_inner_angle = inner_deg;
   cone_outer_angle = outer_deg;
   cone_outer_gain = outer_gain;
-  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetSpatialConfig(source_, BuildSpatialConfig(*this));
 }
 void AudioSource::SetDopplerFactor(float factor) {
   doppler_factor = factor;
-  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetSpatialConfig(source_, BuildSpatialConfig(*this));
 }
 void AudioSource::SetPan(float new_pan) {
   pan = new_pan;
-  if (audio_) audio_->SetSpatialConfig(source_, BuildSpatialConfig(*this));
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetSpatialConfig(source_, BuildSpatialConfig(*this));
 }
 void AudioSource::SetBus(const std::string& bus_name) {
   bus = bus_name;
-  if (audio_) audio_->SetBus(source_, bus);
+  if (auto* audio = LiveAudio(audio_, audio_alive_))
+    audio->SetBus(source_, bus);
 }
 
 // ------------------------------------------------- CharacterController ---
 
 uint32_t CharacterController::Move(glm::vec3 motion) {
-  return physics_ ? physics_->MoveCharacter(entity_, motion) : kCollidedNone;
+  auto* physics = LivePhysics(physics_, physics_alive_);
+  return physics ? physics->MoveCharacter(entity_, motion) : kCollidedNone;
 }
 
 bool CharacterController::IsGrounded() const {
-  return physics_ && physics_->IsCharacterGrounded(entity_);
+  auto* physics = LivePhysics(physics_, physics_alive_);
+  return physics && physics->IsCharacterGrounded(entity_);
 }
 
 glm::vec3 CharacterController::GetVelocity() const {
-  return physics_ ? physics_->GetCharacterVelocity(entity_) : glm::vec3(0.0f);
+  auto* physics = LivePhysics(physics_, physics_alive_);
+  return physics ? physics->GetCharacterVelocity(entity_) : glm::vec3(0.0f);
 }
 
 void CharacterController::SetHeight(float new_height) {
   height = new_height;
-  if (physics_) physics_->SetCharacterShape(entity_, height, radius, center);
+  if (auto* physics = LivePhysics(physics_, physics_alive_))
+    physics->SetCharacterShape(entity_, height, radius, center);
 }
 
 void CharacterController::SetCenter(glm::vec3 new_center) {
   center = new_center;
-  if (physics_) physics_->SetCharacterShape(entity_, height, radius, center);
+  if (auto* physics = LivePhysics(physics_, physics_alive_))
+    physics->SetCharacterShape(entity_, height, radius, center);
 }
 
 void CharacterController::SetRadius(float new_radius) {
   radius = new_radius;
-  if (physics_) physics_->SetCharacterShape(entity_, height, radius, center);
+  if (auto* physics = LivePhysics(physics_, physics_alive_))
+    physics->SetCharacterShape(entity_, height, radius, center);
 }
 
 void CharacterController::SetCollideWithCharacters(bool collide) {
   collide_with_characters = collide;
-  if (physics_) physics_->SetCharacterCollidesWithCharacters(entity_, collide);
+  if (auto* physics = LivePhysics(physics_, physics_alive_))
+    physics->SetCharacterCollidesWithCharacters(entity_, collide);
 }
 
 void RegisterBuiltinTypes() {

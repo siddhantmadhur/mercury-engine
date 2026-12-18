@@ -626,6 +626,7 @@ if (MERCURY_BUILD_TESTS)
             tests/input_script_test.cc
             tests/introspection_test.cc
             tests/map_test.cc
+            tests/memory_safety_test.cc
             tests/model_cache_test.cc
             tests/model_preloader_test.cc
             tests/mpack_test.cc

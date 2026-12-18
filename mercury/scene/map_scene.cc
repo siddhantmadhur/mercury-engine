@@ -66,7 +66,7 @@ class CloningScope {
 // ------------------------------------------------------------- GameObject ---
 
 bool GameObject::IsValid() const {
-  return scene_ && entity_ != entt::null &&
+  return scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null &&
          scene_->GetRegistry().valid(entity_);
 }
 
@@ -199,8 +199,16 @@ Transform& Behaviour::GetTransform() const {
   return *scene_->Objects().GetProperty<Transform>(entity_);
 }
 
+Transform* Behaviour::TryGetTransform() const {
+  return GetGameObject().GetTransform();
+}
+
+ComponentRef<Transform> Behaviour::GetTransformRef() const {
+  return GetGameObject().GetTransformRef();
+}
+
 GameObject Behaviour::Get(const NodeRef& ref) const {
-  if (!ref.IsSet()) return {};
+  if (!ref.IsSet() || !scene_) return {};
   auto object = scene_->Find(ref.path);
   if (!object) {
     PDebug::warn("{}: no node at path \"{}\"", GetGameObject().GetPath(),
@@ -224,12 +232,12 @@ InputActionAsset* Behaviour::GetInputActions() const {
 }
 
 bool Behaviour::IsKeyPressed(Key key) const {
-  auto input = scene_->Input();
+  auto input = scene_ ? scene_->Input() : nullptr;
   return input && input->IsPressed(key);
 }
 
 bool Behaviour::IsKeyJustPressed(Key key) const {
-  auto input = scene_->Input();
+  auto input = scene_ ? scene_->Input() : nullptr;
   return input && input->IsJustPressed(key);
 }
 
@@ -349,9 +357,13 @@ MapScene::~MapScene() {
   for (const auto& behaviour : behaviours_)
     behaviours.push_back(behaviour.get());
   for (Behaviour* behaviour : behaviours) {
-    if (behaviour->awoken_) behaviour->OnDestroy();
+    if (behaviour->awoken_ && !behaviour->destroy_called_) {
+      behaviour->destroy_called_ = true;
+      behaviour->OnDestroy();
+    }
   }
   behaviours_.clear();
+  if (alive_) *alive_ = false;
 }
 
 void MapScene::OnUIDocumentDestroyed(entt::registry& registry,
@@ -686,7 +698,10 @@ void MapScene::ClearMap() {
   {
     CallbackScope scope(this);
     for (Behaviour* behaviour : behaviours) {
-      if (behaviour->awoken_) behaviour->OnDestroy();
+      if (behaviour->awoken_ && !behaviour->destroy_called_) {
+        behaviour->destroy_called_ = true;
+        behaviour->OnDestroy();
+      }
     }
   }
   behaviours_.clear();
@@ -900,6 +915,7 @@ void MapScene::CreatePhysicsBody(kEntityId entity) {
     desc.collide_with_characters = controller->collide_with_characters;
     physics_engine_->CreateCharacter(entity, desc, layer);
     controller->physics_ = physics_engine_.get();
+    controller->physics_alive_ = physics_engine_->GetAliveToken();
     controller->entity_ = entity;
   }
 
@@ -1124,7 +1140,8 @@ void MapScene::OnFrame(double delta_t) {
       mode_ == Mode::kPlay ? Time::GetDeltaTime() : static_cast<float>(seconds);
   const bool systems = mode_ == Mode::kPlay && systems_started_;
   if (systems) {
-    for (auto& system : systems_) system->OnPreFrame(*this, dt);
+    for (size_t i = 0; systems_started_ && i < systems_.size(); ++i)
+      systems_[i]->OnPreFrame(*this, dt);
   }
   for (size_t i = 0; i < behaviours_.size(); i++) {
     Behaviour* behaviour = behaviours_[i].get();
@@ -1132,7 +1149,8 @@ void MapScene::OnFrame(double delta_t) {
       behaviour->OnFrame(dt);
   }
   if (systems) {
-    for (auto& system : systems_) system->OnFrame(*this, dt);
+    for (size_t i = 0; systems_started_ && i < systems_.size(); ++i)
+      systems_[i]->OnFrame(*this, dt);
   }
   for (size_t i = 0; i < behaviours_.size(); i++) {
     Behaviour* behaviour = behaviours_[i].get();
@@ -1145,7 +1163,8 @@ void MapScene::OnFrame(double delta_t) {
     UpdateFrameSystems(dt);
     // Systems' late frame runs after the engine's own frame systems (animation,
     // audio), so a renderer system sees the final pose for this frame.
-    for (auto& system : systems_) system->OnLateFrame(*this, dt);
+    for (size_t i = 0; systems_started_ && i < systems_.size(); ++i)
+      systems_[i]->OnLateFrame(*this, dt);
   }
   SyncRendererComponents(*this);
   // Lights may have moved.
@@ -1166,9 +1185,9 @@ void MapScene::OnTick(double delta_t) {
   // time scale, so they read the tick delta at their own point in the tick.
   const float pre_tick_dt = Time::GetDeltaTime();
   if (systems_started_) {
-    for (auto& system : systems_) {
-      if (system->GetPhase() == System::Phase::kPreTick) {
-        system->OnTick(*this, pre_tick_dt);
+    for (size_t i = 0; systems_started_ && i < systems_.size(); ++i) {
+      if (systems_[i]->GetPhase() == System::Phase::kPreTick) {
+        systems_[i]->OnTick(*this, pre_tick_dt);
       }
     }
   }
@@ -1180,16 +1199,16 @@ void MapScene::OnTick(double delta_t) {
       behaviour->OnTick(dt);
   }
   if (systems_started_) {
-    for (auto& system : systems_) {
-      if (system->GetPhase() == System::Phase::kTick) {
-        system->OnTick(*this, dt);
+    for (size_t i = 0; systems_started_ && i < systems_.size(); ++i) {
+      if (systems_[i]->GetPhase() == System::Phase::kTick) {
+        systems_[i]->OnTick(*this, dt);
       }
     }
   }
   if (systems_started_) {
-    for (auto& system : systems_) {
-      if (system->GetPhase() == System::Phase::kPostTick) {
-        system->OnTick(*this, dt);
+    for (size_t i = 0; systems_started_ && i < systems_.size(); ++i) {
+      if (systems_[i]->GetPhase() == System::Phase::kPostTick) {
+        systems_[i]->OnTick(*this, dt);
       }
     }
   }
@@ -1212,7 +1231,10 @@ void MapScene::OnDestroy() {
   for (const auto& behaviour : behaviours_)
     behaviours.push_back(behaviour.get());
   for (Behaviour* behaviour : behaviours) {
-    if (behaviour->awoken_) behaviour->OnDestroy();
+    if (behaviour->awoken_ && !behaviour->destroy_called_) {
+      behaviour->destroy_called_ = true;
+      behaviour->OnDestroy();
+    }
   }
   behaviours_.clear();
   behaviours_by_entity_.clear();
@@ -1250,13 +1272,15 @@ void MapScene::StopSystems() {
 void MapScene::NotifyMapLoaded() {
   if (!systems_started_) return;
   CallbackScope callback_scope(this);
-  for (auto& system : systems_) system->OnMapLoaded(*this);
+  for (size_t i = 0; systems_started_ && i < systems_.size(); ++i)
+    systems_[i]->OnMapLoaded(*this);
 }
 
 void MapScene::NotifyMapUnloading() {
   if (!systems_started_) return;
   CallbackScope callback_scope(this);
-  for (auto& system : systems_) system->OnMapUnloading(*this);
+  for (size_t i = 0; systems_started_ && i < systems_.size(); ++i)
+    systems_[i]->OnMapUnloading(*this);
 }
 
 void MapScene::SimulatePhysics(int steps) {
@@ -1268,9 +1292,9 @@ void MapScene::SimulatePhysics(int steps) {
   // The tick has ended, so GetDeltaTime is the frame delta again; a
   // post-physics system wants the fixed tick delta the behaviours saw.
   const float dt = Time::GetFixedDeltaTime() * Time::GetTimeScale();
-  for (auto& system : systems_) {
-    if (system->GetPhase() == System::Phase::kPostPhysics) {
-      system->OnTick(*this, dt);
+  for (size_t i = 0; systems_started_ && i < systems_.size(); ++i) {
+    if (systems_[i]->GetPhase() == System::Phase::kPostPhysics) {
+      systems_[i]->OnTick(*this, dt);
     }
   }
   DestroyPending();
@@ -1301,6 +1325,8 @@ void MapScene::SetupAnimator(kEntityId entity) {
     target = Find(animator->target.path).GetEntity();
   } else {
     std::vector<kEntityId> queue = {entity};
+    std::unordered_set<kEntityId> visited;
+    visited.insert(entity);
     for (size_t i = 0; i < queue.size() && target == entt::null; i++) {
       auto mesh = object_manager_->GetProperty<RenderMesh>(queue[i]);
       if (mesh && mesh->model && !mesh->model->Clips().empty()) {
@@ -1308,7 +1334,11 @@ void MapScene::SetupAnimator(kEntityId entity) {
         break;
       }
       if (auto info = object_manager_->GetProperty<NodeInfo>(queue[i])) {
-        queue.insert(queue.end(), info->children.begin(), info->children.end());
+        for (kEntityId child : info->children) {
+          if (GetRegistry().valid(child) && visited.insert(child).second) {
+            queue.push_back(child);
+          }
+        }
       }
     }
   }
@@ -1346,14 +1376,16 @@ void MapScene::UpdateFrameSystems(float dt) {
     if (attachment.animator.IsSet()) {
       animator_entity = Find(attachment.animator.path).GetEntity();
     } else if (auto info = GetRegistry().try_get<NodeInfo>(entity)) {
-      for (kEntityId p = info->parent; p != entt::null;
-           p = GetRegistry().try_get<NodeInfo>(p)
-                   ? GetRegistry().try_get<NodeInfo>(p)->parent
-                   : entt::null) {
+      size_t steps = 0;
+      const size_t max_steps = GetRegistry().size();
+      for (kEntityId p = info->parent;
+           p != entt::null && GetRegistry().valid(p) && ++steps <= max_steps;) {
         if (GetRegistry().try_get<ModelPose>(p)) {
           animator_entity = p;
           break;
         }
+        const auto* p_info = GetRegistry().try_get<NodeInfo>(p);
+        p = p_info ? p_info->parent : entt::null;
       }
     }
     if (animator_entity == entt::null) continue;
@@ -2557,7 +2589,10 @@ GameObject MapScene::Find(std::string_view path) {
 
 kEntityId MapScene::GetEntityForNode(uint64_t uid) const {
   auto it = by_uid_.find(uid);
-  return it == by_uid_.end() ? entt::null : it->second;
+  if (it == by_uid_.end() || !GetRegistry().valid(it->second)) {
+    return entt::null;
+  }
+  return it->second;
 }
 
 uint64_t MapScene::GetNodeUid(kEntityId entity) const {
@@ -2570,6 +2605,7 @@ uint64_t MapScene::GetNodeUid(kEntityId entity) const {
 void MapScene::AddBehaviour(kEntityId entity,
                             std::unique_ptr<Behaviour> behaviour,
                             std::string type_name) {
+  if (!behaviour || !GetRegistry().valid(entity)) return;
   behaviour->scene_ = this;
   behaviour->entity_ = entity;
   behaviour->type_name_ = std::move(type_name);
@@ -2607,7 +2643,9 @@ void MapScene::DestroyPending() {
 
     // The object and everything below it, deepest first.
     std::vector<kEntityId> doomed;
+    std::unordered_set<kEntityId> visited;
     std::function<void(kEntityId)> collect = [&](kEntityId entity) {
+      if (!visited.insert(entity).second) return;
       doomed.push_back(entity);
       if (auto node = object_manager_->GetProperty<NodeInfo>(entity)) {
         for (kEntityId child : node->children) {
@@ -2629,7 +2667,10 @@ void MapScene::DestroyPending() {
             behaviour->enable_called_ = false;
             behaviour->OnDisable();
           }
-          if (behaviour->awoken_) behaviour->OnDestroy();
+          if (behaviour->awoken_ && !behaviour->destroy_called_) {
+            behaviour->destroy_called_ = true;
+            behaviour->OnDestroy();
+          }
         }
       }
     }

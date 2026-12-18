@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -417,6 +418,7 @@ class PieceIOSystem : public Assimp::IOSystem {
   }
   char getOsSeparator() const override { return base_->getOsSeparator(); }
   Assimp::IOStream* Open(const char* file, const char* mode) override {
+    if (!file || !mode) return nullptr;
     if (name_ == file) {
       return new Assimp::MemoryIOStream(
           reinterpret_cast<const uint8_t*>(text_->data()), text_->size(),
@@ -455,14 +457,21 @@ void OffsetMeshIndices(aiNode* node, unsigned offset) {
 
 // Gives `into` the meshes of `from`, after its own.
 void AppendMeshes(aiNode& into, const aiNode& from) {
-  if (from.mNumMeshes == 0) return;
-  auto* meshes = new unsigned[into.mNumMeshes + from.mNumMeshes];
-  std::copy(into.mMeshes, into.mMeshes + into.mNumMeshes, meshes);
+  if (from.mNumMeshes == 0 || !from.mMeshes) return;
+  if (into.mNumMeshes >
+      std::numeric_limits<unsigned>::max() - from.mNumMeshes) {
+    return;
+  }
+  const unsigned total = into.mNumMeshes + from.mNumMeshes;
+  auto* meshes = new unsigned[total];
+  if (into.mNumMeshes > 0 && into.mMeshes) {
+    std::copy(into.mMeshes, into.mMeshes + into.mNumMeshes, meshes);
+  }
   std::copy(from.mMeshes, from.mMeshes + from.mNumMeshes,
             meshes + into.mNumMeshes);
   delete[] into.mMeshes;
   into.mMeshes = meshes;
-  into.mNumMeshes += from.mNumMeshes;
+  into.mNumMeshes = total;
 }
 
 // Joins the scenes of the pieces, in order, into the scene the whole file

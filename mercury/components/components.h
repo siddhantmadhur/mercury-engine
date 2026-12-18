@@ -96,6 +96,7 @@ struct SpriteRenderer {
   void SetSortingOrder(int order);
 
   MapScene* scene_ = nullptr;
+  std::weak_ptr<const bool> scene_alive_;
   kEntityId entity_ = entt::null;
   glm::vec4 synced_color_ = glm::vec4(1.0f);
   bool synced_visible_ = true;
@@ -164,6 +165,7 @@ struct MeshRenderer {
   void SetColor(const glm::vec4& value);
 
   MapScene* scene_ = nullptr;
+  std::weak_ptr<const bool> scene_alive_;
   kEntityId entity_ = entt::null;
   glm::vec4 synced_color_ = glm::vec4(1.0f);
   bool synced_visible_ = true;
@@ -799,6 +801,7 @@ struct AudioSource {
   void SetBus(const std::string& bus_name);
 
   AudioSystem* audio_ = nullptr;
+  std::weak_ptr<const bool> audio_alive_;
   uint32_t source_ = 0;
   glm::vec3 last_world_pos_ = glm::vec3(0.0f);
   bool has_last_pos_ = false;
@@ -857,6 +860,7 @@ struct TextMesh {
   void SetColor(glm::vec4 new_color);
 
   MapScene* scene_ = nullptr;
+  std::weak_ptr<const bool> scene_alive_;
   kEntityId entity_ = entt::null;
 };
 
@@ -982,6 +986,7 @@ struct CharacterController {
   void SetCollideWithCharacters(bool collide);
 
   PhysicsEngine* physics_ = nullptr;
+  std::weak_ptr<const bool> physics_alive_;
   kEntityId entity_ = entt::null;
 };
 

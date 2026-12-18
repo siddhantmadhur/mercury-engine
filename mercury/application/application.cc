@@ -879,7 +879,7 @@ int Application::Run() {
   }
 
   if (!headless_ && window_ && current_cursor) {
-    cursor_ = glfwCreateCursor(current_cursor, 10, 8);
+    cursor_ = glfwCreateCursor(current_cursor.get(), 10, 8);
     if (cursor_) {
       glfwSetCursor(window_, cursor_);
     } else {
@@ -923,6 +923,13 @@ int Application::Run() {
 #endif
 }
 
+void Application::CursorImageDeleter::operator()(
+    GLFWimage* image) const noexcept {
+  if (!image) return;
+  if (image->pixels) stbi_image_free(image->pixels);
+  delete image;
+}
+
 Application::~Application() {
   PDebug::info("Application shutting down...");
   // Destroy the scene first: script OnDestroy callbacks can still reach the
@@ -937,11 +944,7 @@ Application::~Application() {
     if (window_) glfwDestroyWindow(window_);
     glfwTerminate();
   }
-  if (current_cursor) {
-    stbi_image_free(current_cursor->pixels);
-    delete current_cursor;
-    current_cursor = nullptr;
-  }
+  current_cursor.reset();
 }
 
 void Application::HandleResize(GLFWwindow* window, int32_t width,
@@ -966,16 +969,11 @@ void Application::SetPointer(std::string file_path) {
   int x, y, channels;
   auto* res = LoadImageFile(file_path, &x, &y, &channels, 4);
   if (res) {
-    if (current_cursor) {
-      stbi_image_free(current_cursor->pixels);
-      delete current_cursor;
-    }
-    GLFWimage* image = new GLFWimage();
+    std::unique_ptr<GLFWimage, CursorImageDeleter> image(new GLFWimage{});
     image->width = x;
     image->height = y;
     image->pixels = res;
-    this->current_cursor = image;
-
+    current_cursor = std::move(image);
   } else {
     PDebug::error("Could not read file: {}", file_path);
   }

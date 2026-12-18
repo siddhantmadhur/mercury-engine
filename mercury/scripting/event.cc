@@ -70,10 +70,16 @@ bool MethodReflector::Invoke(std::string_view name,
   return false;
 }
 
+void Event::Bind(MapScene* scene) {
+  scene_ = scene;
+  scene_alive_ = scene ? scene->GetAliveToken() : std::weak_ptr<const bool>{};
+}
+
 void Event::Invoke() const {
-  if (scene_) {
+  if (scene_ && IsAliveToken(scene_alive_)) {
     const auto calls_snapshot = calls;
     for (const auto& call : calls_snapshot) {
+      if (!IsAliveToken(scene_alive_)) break;
       GameObject target = scene_->Find(call.target.path);
       if (!target) {
         PDebug::warn("Event: no node at \"{}\" for {}.{}", call.target.path,

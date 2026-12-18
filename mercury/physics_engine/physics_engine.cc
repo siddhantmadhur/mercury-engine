@@ -188,6 +188,7 @@ PhysicsEngine::PhysicsEngine(PObjectManager& object_manager)
 }
 PhysicsEngine::~PhysicsEngine() {
   PDebug::info("Deleting physics engine...");
+  if (alive_) *alive_ = false;
   characters_.clear();
   if (contact_listener_) {
     physics_system_.SetContactListener(nullptr);

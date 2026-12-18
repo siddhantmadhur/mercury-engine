@@ -53,11 +53,13 @@ class PObjectManager {
   template <class T, typename... Args>
     requires std::constructible_from<T, Args...>
   void AddProperty(kEntityId self, Args&&... args) {
+    if (!registry_.valid(self)) return;
     registry_.emplace_or_replace<T>(self, std::forward<Args>(args)...);
   }
 
   template <class T>
   void AddProperty(kEntityId self, T property) {
+    if (!registry_.valid(self)) return;
     registry_.emplace_or_replace<T>(self, property);
   }
 
@@ -70,6 +72,7 @@ class PObjectManager {
 
   template <class T>
   void DeleteProperty(kEntityId self) {
+    if (!registry_.valid(self)) return;
     registry_.remove<T>(self);
   }
 

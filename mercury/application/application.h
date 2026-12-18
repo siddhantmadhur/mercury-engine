@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <queue>
 #include <string>
@@ -282,7 +283,10 @@ class Application : public RenderHost {
   void FinishActiveStep(const std::string& dump_json,
                         const std::string& dump_error);
 
-  GLFWimage* current_cursor = nullptr;
+  struct CursorImageDeleter {
+    void operator()(GLFWimage* image) const noexcept;
+  };
+  std::unique_ptr<GLFWimage, CursorImageDeleter> current_cursor;
   GLFWcursor* cursor_ = nullptr;
 
   std::deque<double> fps_sliding_window_;
