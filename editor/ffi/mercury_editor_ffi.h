@@ -583,6 +583,32 @@ MERCURY_FFI_EXPORT void me_anim_set_condition(MercuryEditorContext* ctx,
                                               int trans_idx, int cond_idx,
                                               const char* param, int mode_id,
                                               float threshold);
+// Animator UX helpers
+MERCURY_FFI_EXPORT void me_anim_begin_edit(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT void me_anim_commit_edit(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT void me_anim_set_entry_pos(MercuryEditorContext* ctx,
+                                              float x, float y, int coalesced);
+MERCURY_FFI_EXPORT void me_anim_set_any_state_pos(MercuryEditorContext* ctx,
+                                                  float x, float y,
+                                                  int coalesced);
+MERCURY_FFI_EXPORT void me_anim_move_param(MercuryEditorContext* ctx,
+                                           int param_idx, int delta);
+MERCURY_FFI_EXPORT void me_anim_set_param_type(MercuryEditorContext* ctx,
+                                               int param_idx, int type_id);
+MERCURY_FFI_EXPORT void me_anim_move_layer(MercuryEditorContext* ctx,
+                                           int layer_idx, int delta);
+MERCURY_FFI_EXPORT void me_anim_remove_state(MercuryEditorContext* ctx,
+                                             int state_idx);
+MERCURY_FFI_EXPORT int me_anim_duplicate_state(MercuryEditorContext* ctx,
+                                               int state_idx);
+MERCURY_FFI_EXPORT void me_anim_remove_transition(MercuryEditorContext* ctx,
+                                                  int trans_idx);
+MERCURY_FFI_EXPORT void me_anim_move_transition(MercuryEditorContext* ctx,
+                                                int trans_idx, int delta);
+MERCURY_FFI_EXPORT void me_anim_set_transition_fixed_duration(
+    MercuryEditorContext* ctx, int trans_idx, int fixed);
+MERCURY_FFI_EXPORT void me_anim_set_transition_offset(
+    MercuryEditorContext* ctx, int trans_idx, float offset);
 
 // --- Version Control (Git / Lore) -------------------------------------------
 
