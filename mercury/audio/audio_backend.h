@@ -19,8 +19,9 @@
  *     redistributed in this MPL-2.0 repository. Projects with an FMOD license
  *     supply a plugin registering an IAudioBackend under "fmod" via
  *     AudioBackendRegistry::Instance().Register("fmod", factory) inside a
- *     MERCURY_APP_HOOK or module registrar, and select `audio = "fmod"` in
- *     `.mproj`.
+ *     MERCURY_APP_HOOK or module registrar, and select it via
+ *     AudioBackendRegistry::Instance().SetPreferred("fmod") or
+ *     AudioSystem::Initialize(..., "fmod").
  */
 #ifndef MERCURY_AUDIO_AUDIO_BACKEND_H
 #define MERCURY_AUDIO_AUDIO_BACKEND_H

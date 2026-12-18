@@ -39,7 +39,7 @@ type LocalOptions struct {
 	NoSign        bool          // macOS: skip codesigning the .app bundle
 	Identity      string        // macOS: codesign identity ("-" for ad-hoc)
 	IconPath      string        // macOS/Linux: custom icon path (.icns/.png on macOS, .png/.svg on Linux)
-	NoDefaultIcon bool          // macOS: do not fetch default GitLab project icon
+	NoDefaultIcon bool          // macOS: skip bundling the default Mercury icon
 	MinMacOS      string        // macOS: LSMinimumSystemVersion / deployment target
 	Force         bool          // bypass running-editor guard
 	AppDir        string        // target installation directory (or .app path on macOS)
