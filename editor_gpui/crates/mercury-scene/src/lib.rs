@@ -8,6 +8,7 @@ pub mod animator;
 pub mod input_actions;
 pub mod inspector;
 pub mod map;
+pub mod scene_ops;
 pub mod scene_view;
 pub mod ui_builder;
 pub mod undo;
