@@ -10,6 +10,7 @@
 
 #include "debugger/debugger.h"
 #include "os/filesystem.h"
+#include "project/cooked_asset.h"
 #include "ui/uxml.h"
 
 namespace Mercury::UI {
@@ -68,17 +69,31 @@ std::shared_ptr<StyleSheet> UIResources::LoadStyleSheet(std::string_view path) {
     return it->second;
   }
   if (auto it = sheets_.find(path); it != sheets_.end()) return it->second;
-  std::string text;
+  const auto resolved = Resolve(path);
   std::shared_ptr<StyleSheet> sheet;
-  if (!ReadText(Resolve(path), text)) {
-    Error("could not read style sheet " + std::string(path));
-    sheet = std::make_shared<StyleSheet>();
-    sheet->path = std::string(path);
+  if (auto cooked = cooked::TryReadCookedBytes(resolved, "MUSS")) {
+    std::string err;
+    sheet = StyleSheet::LoadCooked(*cooked, &err);
+    if (!sheet) {
+      Error("could not load cooked style sheet " + std::string(path) + ": " +
+            err);
+      sheet = std::make_shared<StyleSheet>();
+      sheet->path = std::string(path);
+    } else if (sheet->path.empty()) {
+      sheet->path = std::string(path);
+    }
   } else {
-    std::vector<StyleParseError> errors;
-    sheet = StyleSheet::Parse(text, std::string(path), &errors);
-    for (const auto& e : errors) {
-      Error(std::format("{}:{}: {}", path, e.line, e.message));
+    std::string text;
+    if (!ReadText(resolved, text)) {
+      Error("could not read style sheet " + std::string(path));
+      sheet = std::make_shared<StyleSheet>();
+      sheet->path = std::string(path);
+    } else {
+      std::vector<StyleParseError> errors;
+      sheet = StyleSheet::Parse(text, std::string(path), &errors);
+      for (const auto& e : errors) {
+        Error(std::format("{}:{}: {}", path, e.line, e.message));
+      }
     }
   }
   sheets_.emplace(std::string(path), sheet);
@@ -91,15 +106,26 @@ std::shared_ptr<VisualTreeAsset> UIResources::LoadUxml(std::string_view path) {
     return it->second;
   }
   if (auto it = trees_.find(path); it != trees_.end()) return it->second;
-  std::string text;
+  const auto resolved = Resolve(path);
   std::shared_ptr<VisualTreeAsset> tree;
-  if (!ReadText(Resolve(path), text)) {
-    Error("could not read UXML " + std::string(path));
+  if (auto cooked = cooked::TryReadCookedBytes(resolved, "MUIX")) {
+    std::string err;
+    tree = VisualTreeAsset::LoadCooked(*cooked, &err);
+    if (!tree) {
+      Error("could not load cooked UXML " + std::string(path) + ": " + err);
+    } else if (tree->path.empty()) {
+      tree->path = std::string(path);
+    }
   } else {
-    std::vector<UxmlError> errors;
-    tree = VisualTreeAsset::Parse(text, std::string(path), &errors);
-    for (const auto& e : errors) {
-      Error(std::format("{}:{}: {}", path, e.line, e.message));
+    std::string text;
+    if (!ReadText(resolved, text)) {
+      Error("could not read UXML " + std::string(path));
+    } else {
+      std::vector<UxmlError> errors;
+      tree = VisualTreeAsset::Parse(text, std::string(path), &errors);
+      for (const auto& e : errors) {
+        Error(std::format("{}:{}: {}", path, e.line, e.message));
+      }
     }
   }
   trees_.emplace(std::string(path), tree);

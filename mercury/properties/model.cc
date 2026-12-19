@@ -26,7 +26,9 @@
 #include "algorithms/parallel_for.h"
 #include "debugger/debugger.h"
 #include "meshoptimizer/src/meshoptimizer.h"
+#include "model_generated.h"
 #include "os/filesystem.h"
+#include "project/cooked_asset.h"
 #include "properties/model_cache.h"
 #include "properties/parallel_obj.h"
 #include "properties/texture2d.h"
@@ -511,9 +513,422 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
     if (error) *error = "cancelled";
     return nullptr;
   }
+  if (auto cooked = cooked::TryReadCookedBytes(path, "MMDL",
+                                               settings.allowed_root)) {
+    auto model = LoadCooked(*cooked, error);
+    if (model) {
+      if (progress) progress->store(1.0f);
+      return model;
+    }
+    return nullptr;
+  }
   if (auto cached = ModelCache::Read(path, settings, progress)) return cached;
   auto model = Import(path, settings, error, progress, cancel);
   if (model) ModelCache::Write(*model, path, settings);
+  return model;
+}
+
+std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
+                                         std::string* error) {
+  auto fail = [&](std::string msg) -> std::shared_ptr<Model> {
+    if (error) *error = std::move(msg);
+    return nullptr;
+  };
+  auto finite = [](float v, float fallback = 0.0f) {
+    return std::isfinite(v) ? v : fallback;
+  };
+  auto to_vec3 = [&](const Mercury::Fbs::Vec3* v,
+                     glm::vec3 fallback = glm::vec3(0.0f)) {
+    if (!v) return fallback;
+    return glm::vec3(finite(v->x()), finite(v->y()), finite(v->z()));
+  };
+  auto to_quat = [&](const Mercury::Fbs::Quat* q) {
+    if (!q) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    glm::quat out(finite(q->w(), 1.0f), finite(q->x()), finite(q->y()),
+                  finite(q->z()));
+    const float len = glm::length(out);
+    return len > 1e-6f ? out / len : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+  };
+  auto to_mat4 = [&](const Mercury::Fbs::Mat4* m) {
+    glm::mat4 out(1.0f);
+    if (!m || !m->m()) return out;
+    float* dst = glm::value_ptr(out);
+    for (uint16_t k = 0; k < 16; ++k) {
+      dst[k] = finite(m->m()->Get(k));
+    }
+    return out;
+  };
+
+  if (data.size() < 8 ||
+      !Mercury::Fbs::CookedModelBufferHasIdentifier(data.data())) {
+    return fail("invalid cooked model buffer identifier");
+  }
+  flatbuffers::Verifier verifier(data.data(), data.size());
+  if (!Mercury::Fbs::VerifyCookedModelBuffer(verifier)) {
+    return fail("corrupted cooked model FlatBuffers payload");
+  }
+  const auto* fbs = Mercury::Fbs::GetCookedModel(data.data());
+  if (!fbs) return fail("empty cooked model root table");
+  if (fbs->format_version() > 1) {
+    return fail("unsupported cooked model format_version");
+  }
+
+  auto model = std::make_shared<Model>();
+  model->path_ = cooked::FbsResourcePath(fbs->source());
+  model->root_on_object_ = fbs->root_on_object();
+  model->bounds_min_ = to_vec3(fbs->bounds_min());
+  model->bounds_max_ = to_vec3(fbs->bounds_max());
+
+  // 1. Embedded images.
+  std::vector<std::shared_ptr<ImageData>> embedded;
+  if (const auto* imgs = fbs->embedded_images()) {
+    embedded.reserve(imgs->size());
+    constexpr uint32_t kMaxImageSide = 16384;
+    for (const auto* ei : *imgs) {
+      if (!ei || ei->width() == 0 || ei->height() == 0 ||
+          ei->width() > kMaxImageSide || ei->height() > kMaxImageSide) {
+        return fail("cooked model has invalid embedded image dimensions");
+      }
+      const uint64_t expected_bytes =
+          static_cast<uint64_t>(ei->width()) * ei->height() * 4ULL;
+      const auto* px = ei->pixels();
+      if (!px || px->size() < expected_bytes) {
+        return fail("cooked model embedded image pixel buffer is truncated");
+      }
+      std::vector<uint8_t> pixels(px->data(), px->data() + expected_bytes);
+      auto img = ImageData::FromPixels(
+          static_cast<int>(ei->width()), static_cast<int>(ei->height()),
+          std::move(pixels), ei->source() ? ei->source()->str() : std::string{});
+      img->srgb = ei->srgb();
+      embedded.push_back(std::move(img));
+    }
+    if (!embedded.empty()) model->embedded_textures_ = true;
+  }
+
+  // 2. Node hierarchy (pre-order).
+  if (const auto* nodes = fbs->nodes()) {
+    model->nodes_.reserve(nodes->size());
+    for (size_t i = 0; i < nodes->size(); ++i) {
+      const auto* cn = nodes->Get(i);
+      if (!cn) return fail("cooked model contains null node");
+      const int parent = cn->parent();
+      if (parent >= static_cast<int>(i) || parent < -1) {
+        return fail("cooked model node has invalid pre-order parent index");
+      }
+      ModelNode node;
+      if (cn->name()) node.name = cn->name()->str();
+      node.parent = parent;
+      if (const auto* ch = cn->children()) {
+        node.children.reserve(ch->size());
+        for (int32_t c : *ch) {
+          if (c < 0 || static_cast<size_t>(c) >= nodes->size()) {
+            return fail("cooked model node child index out of bounds");
+          }
+          node.children.push_back(c);
+        }
+      }
+      if (const auto* ms = cn->meshes()) {
+        node.meshes.reserve(ms->size());
+        for (int32_t m : *ms) node.meshes.push_back(m);
+      }
+      node.position = to_vec3(cn->position());
+      node.rotation = to_quat(cn->rotation());
+      node.scale = to_vec3(cn->scale(), glm::vec3(1.0f));
+      model->nodes_.push_back(std::move(node));
+    }
+  }
+
+  // 3. Materials.
+  auto convert_wrap = [](Mercury::Fbs::TextureWrapMode w) -> int {
+    switch (w) {
+      case Mercury::Fbs::TextureWrapMode::ClampToEdge:
+        return 1;
+      case Mercury::Fbs::TextureWrapMode::MirroredRepeat:
+        return 2;
+      case Mercury::Fbs::TextureWrapMode::Repeat:
+      default:
+        return 0;
+    }
+  };
+  auto convert_tex_use = [](Mercury::Fbs::ModelTextureUse u) {
+    switch (u) {
+      case Mercury::Fbs::ModelTextureUse::Data:
+        return ModelTextureUse::kData;
+      case Mercury::Fbs::ModelTextureUse::Height:
+        return ModelTextureUse::kHeight;
+      case Mercury::Fbs::ModelTextureUse::Color:
+      default:
+        return ModelTextureUse::kColor;
+    }
+  };
+  auto resolve_slot = [&](const Mercury::Fbs::CookedTextureSlot* slot,
+                          TextureSource& out_src,
+                          bool& ok) -> std::shared_ptr<ImageData> {
+    if (!slot) return nullptr;
+    out_src.reference = cooked::FbsResourcePath(slot->reference());
+    out_src.use = convert_tex_use(slot->use_kind());
+    out_src.bump_scale = finite(slot->bump_scale(), 1.0f);
+    const int32_t idx = slot->embedded_image_idx();
+    if (idx >= 0) {
+      if (static_cast<size_t>(idx) >= embedded.size()) {
+        ok = false;
+        return nullptr;
+      }
+      return embedded[static_cast<size_t>(idx)];
+    }
+    if (!out_src.reference.empty() && os::Exists(out_src.reference)) {
+      if (auto img = ImageData::Load(out_src.reference)) {
+        img->srgb = (out_src.use == ModelTextureUse::kColor);
+        return img;
+      }
+    }
+    return nullptr;
+  };
+
+  if (const auto* mats = fbs->materials()) {
+    model->materials_.reserve(mats->size());
+    model->material_sources_.reserve(mats->size());
+    for (const auto* cm : *mats) {
+      if (!cm) return fail("cooked model contains null material");
+      ModelMaterial mat;
+      MaterialSources srcs;
+      if (cm->name()) mat.name = cm->name()->str();
+      if (const auto* col = cm->color()) {
+        mat.color = glm::vec4(finite(col->r(), 1.0f), finite(col->g(), 1.0f),
+                              finite(col->b(), 1.0f), finite(col->a(), 1.0f));
+      }
+      mat.metallic = finite(cm->metallic(), 0.0f);
+      mat.smoothness = finite(cm->smoothness(), 0.5f);
+      mat.emission = to_vec3(cm->emission());
+      mat.normal_scale = finite(cm->normal_scale(), 1.0f);
+      mat.ao_strength = finite(cm->ao_strength(), 1.0f);
+      mat.transparent = cm->transparent();
+      mat.alpha_masked = cm->alpha_masked();
+      mat.double_sided = cm->double_sided();
+      mat.transmission = finite(cm->transmission(), 0.0f);
+      mat.ior = finite(cm->ior(), 1.5f);
+      mat.transmission_color = to_vec3(cm->transmission_color(), glm::vec3(1.0f));
+      mat.thickness = finite(cm->thickness(), 0.0f);
+      mat.reflectance = finite(cm->reflectance(), 0.5f);
+      if (const auto* l = cm->layers()) {
+        mat.layers.clear_coat = finite(l->clear_coat());
+        mat.layers.clear_coat_roughness =
+            finite(l->clear_coat_roughness(), 0.1f);
+        mat.layers.anisotropy = finite(l->anisotropy());
+        mat.layers.anisotropy_rotation = finite(l->anisotropy_rotation());
+        mat.layers.sheen = glm::vec3(finite(l->sheen().x()),
+                                     finite(l->sheen().y()),
+                                     finite(l->sheen().z()));
+        mat.layers.translucency = finite(l->translucency());
+      }
+      mat.wrap_s = convert_wrap(cm->wrap_s());
+      mat.wrap_t = convert_wrap(cm->wrap_t());
+      mat.unlit = cm->unlit();
+      mat.additive = cm->additive();
+
+      bool slot_ok = true;
+      mat.texture = resolve_slot(cm->albedo_tex(), srcs.texture, slot_ok);
+      mat.emission_texture =
+          resolve_slot(cm->emission_tex(), srcs.emission, slot_ok);
+      mat.normal_texture = resolve_slot(cm->normal_tex(), srcs.normal, slot_ok);
+      auto opacity_img = resolve_slot(cm->opacity_tex(), srcs.opacity, slot_ok);
+      mat.orm_texture = resolve_slot(cm->orm_tex(), srcs.orm, slot_ok);
+      if (!slot_ok) {
+        return fail("cooked model texture slot references invalid embedded image");
+      }
+      if (opacity_img) {
+        mat.texture = CompositeOpacityMask(mat.texture, opacity_img);
+      }
+      model->materials_.push_back(std::move(mat));
+      model->material_sources_.push_back(std::move(srcs));
+    }
+  }
+
+  // 4. Meshes & aligned vertex/index blobs.
+  const uint8_t* vblob =
+      fbs->vertex_blob() ? fbs->vertex_blob()->data() : nullptr;
+  const size_t vblob_size =
+      fbs->vertex_blob() ? fbs->vertex_blob()->size() : 0;
+  const uint8_t* iblob =
+      fbs->index_blob() ? fbs->index_blob()->data() : nullptr;
+  const size_t iblob_size = fbs->index_blob() ? fbs->index_blob()->size() : 0;
+
+  if (const auto* meshes = fbs->meshes()) {
+    model->meshes_.reserve(meshes->size());
+    for (const auto* cm : *meshes) {
+      if (!cm) return fail("cooked model contains null mesh");
+      if (cm->vertex_format() != Mercury::Fbs::VertexFormat::ModelVertex96 ||
+          cm->vertex_stride() != sizeof(ModelVertex)) {
+        return fail("cooked model uses unsupported vertex format or stride");
+      }
+      if (cm->node() < -1 ||
+          (cm->node() >= 0 &&
+           static_cast<size_t>(cm->node()) >= model->nodes_.size())) {
+        return fail("cooked model mesh node index out of bounds");
+      }
+      if (!model->materials_.empty() &&
+          (cm->material() < 0 ||
+           static_cast<size_t>(cm->material()) >= model->materials_.size())) {
+        return fail("cooked model mesh material index out of bounds");
+      }
+
+      const uint64_t v_bytes =
+          static_cast<uint64_t>(cm->vertex_count()) * sizeof(ModelVertex);
+      if (cm->vertex_offset() > vblob_size ||
+          v_bytes > vblob_size - cm->vertex_offset()) {
+        return fail("cooked model mesh vertex slice out of bounds");
+      }
+
+      const size_t idx_elem_size =
+          cm->index_format() == Mercury::Fbs::IndexFormat::Uint16
+              ? sizeof(uint16_t)
+              : sizeof(uint32_t);
+      const uint64_t i_bytes =
+          static_cast<uint64_t>(cm->index_count()) * idx_elem_size;
+      if (cm->index_offset() > iblob_size ||
+          i_bytes > iblob_size - cm->index_offset()) {
+        return fail("cooked model mesh index slice out of bounds");
+      }
+
+      auto geo = std::make_shared<MeshGeometry>();
+      geo->id = ImageData::NextId();
+      geo->vertices.resize(cm->vertex_count());
+      if (v_bytes > 0) {
+        std::memcpy(geo->vertices.data(), vblob + cm->vertex_offset(),
+                    static_cast<size_t>(v_bytes));
+      }
+      geo->indices.resize(cm->index_count());
+      if (cm->index_count() > 0) {
+        if (cm->index_format() == Mercury::Fbs::IndexFormat::Uint16) {
+          const uint8_t* src = iblob + cm->index_offset();
+          for (uint32_t k = 0; k < cm->index_count(); ++k) {
+            uint16_t v = 0;
+            std::memcpy(&v, src + static_cast<size_t>(k) * 2, 2);
+            geo->indices[k] = static_cast<uint32_t>(v);
+          }
+        } else {
+          std::memcpy(geo->indices.data(), iblob + cm->index_offset(),
+                      static_cast<size_t>(i_bytes));
+        }
+      }
+      geo->bounds_min = to_vec3(cm->bounds_min());
+      geo->bounds_max = to_vec3(cm->bounds_max());
+      geo->skinned = cm->skinned();
+
+      if (const auto* clusters = cm->clusters()) {
+        geo->clusters.reserve(clusters->size());
+        for (const auto* cl : *clusters) {
+          if (!cl) continue;
+          MeshCluster mc;
+          mc.first_index = cl->first_index();
+          mc.index_count = cl->index_count();
+          mc.bounds_min = glm::vec3(finite(cl->bounds_min().x()),
+                                    finite(cl->bounds_min().y()),
+                                    finite(cl->bounds_min().z()));
+          mc.bounds_max = glm::vec3(finite(cl->bounds_max().x()),
+                                    finite(cl->bounds_max().y()),
+                                    finite(cl->bounds_max().z()));
+          geo->clusters.push_back(mc);
+        }
+      }
+
+      ModelMesh mesh;
+      if (cm->name()) mesh.name = cm->name()->str();
+      mesh.node = cm->node();
+      mesh.material = cm->material();
+      mesh.geometry = std::move(geo);
+
+      if (const auto* bones = cm->bones()) {
+        mesh.bones.reserve(bones->size());
+        for (const auto* b : *bones) {
+          if (!b) continue;
+          if (b->node() < -1 ||
+              (b->node() >= 0 &&
+               static_cast<size_t>(b->node()) >= model->nodes_.size())) {
+            return fail("cooked model bone node index out of bounds");
+          }
+          ModelBone mb;
+          mb.node = b->node();
+          mb.offset = to_mat4(&b->offset());
+          mesh.bones.push_back(mb);
+        }
+      }
+      model->meshes_.push_back(std::move(mesh));
+    }
+  }
+
+  // Validate node->meshes indices now that meshes_ is populated.
+  for (const auto& node : model->nodes_) {
+    for (int m : node.meshes) {
+      if (m < 0 || static_cast<size_t>(m) >= model->meshes_.size()) {
+        return fail("cooked model node mesh index out of bounds");
+      }
+    }
+  }
+
+  // 5. Bind-pose global matrices (directly copied if precomputed, else built).
+  if (const auto* bg = fbs->bind_globals();
+      bg && bg->size() == model->nodes_.size()) {
+    model->bind_globals_.reserve(bg->size());
+    for (const auto* mat : *bg) {
+      model->bind_globals_.push_back(to_mat4(mat));
+    }
+  } else {
+    std::vector<glm::mat4> locals(model->nodes_.size());
+    for (size_t i = 0; i < model->nodes_.size(); ++i) {
+      locals[i] = model->nodes_[i].LocalMatrix();
+    }
+    model->ComputeGlobals(locals, model->bind_globals_);
+  }
+
+  // 6. Animation clips.
+  if (const auto* clips = fbs->clips()) {
+    model->clips_.reserve(clips->size());
+    for (const auto* cc : *clips) {
+      if (!cc) continue;
+      AnimationClip clip;
+      if (cc->name()) clip.name = cc->name()->str();
+      clip.duration = finite(cc->duration());
+      if (const auto* chans = cc->channels()) {
+        clip.channels.reserve(chans->size());
+        for (const auto* ch : *chans) {
+          if (!ch) continue;
+          AnimationChannel ac;
+          ac.node = ch->node();
+          if (const auto* pt = ch->position_times();
+              pt && ch->positions() && pt->size() == ch->positions()->size()) {
+            ac.position_times.reserve(pt->size());
+            ac.positions.reserve(pt->size());
+            for (flatbuffers::uoffset_t k = 0; k < pt->size(); ++k) {
+              ac.position_times.push_back(finite(pt->Get(k)));
+              ac.positions.push_back(to_vec3(ch->positions()->Get(k)));
+            }
+          }
+          if (const auto* rt = ch->rotation_times();
+              rt && ch->rotations() && rt->size() == ch->rotations()->size()) {
+            ac.rotation_times.reserve(rt->size());
+            ac.rotations.reserve(rt->size());
+            for (flatbuffers::uoffset_t k = 0; k < rt->size(); ++k) {
+              ac.rotation_times.push_back(finite(rt->Get(k)));
+              ac.rotations.push_back(to_quat(ch->rotations()->Get(k)));
+            }
+          }
+          if (const auto* st = ch->scale_times();
+              st && ch->scales() && st->size() == ch->scales()->size()) {
+            ac.scale_times.reserve(st->size());
+            ac.scales.reserve(st->size());
+            for (flatbuffers::uoffset_t k = 0; k < st->size(); ++k) {
+              ac.scale_times.push_back(finite(st->Get(k)));
+              ac.scales.push_back(to_vec3(ch->scales()->Get(k), glm::vec3(1.0f)));
+            }
+          }
+          clip.channels.push_back(std::move(ac));
+        }
+      }
+      model->clips_.push_back(std::move(clip));
+    }
+  }
+
   return model;
 }
 

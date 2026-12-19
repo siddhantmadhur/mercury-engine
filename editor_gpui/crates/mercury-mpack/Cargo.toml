@@ -1,0 +1,22 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "mercury-mpack"
+version = "1.0.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+blake3.workspace = true
+chacha20.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+walkdir.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

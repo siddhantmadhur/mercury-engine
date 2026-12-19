@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -90,6 +91,14 @@ class Project {
    */
   static std::shared_ptr<Project> Load(const fs::path& mproj_file,
                                        std::string* error = nullptr);
+
+  /**
+   * @brief Zero-copy load of a cooked FlatBuffers CookedProject ("MPRJ") blob
+   * @return nullptr (with `error` filled) if the buffer is invalid or corrupted
+   */
+  static std::shared_ptr<Project> LoadCooked(
+      std::span<const uint8_t> data, const fs::path& project_root = {},
+      std::string* error = nullptr);
 
   /**
    * @brief Create a project file in memory; call Save() to write it

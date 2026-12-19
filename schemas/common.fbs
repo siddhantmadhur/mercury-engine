@@ -1,0 +1,142 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Common value types, resource references, and VariantValue union shared across
+// all cooked Mercury Engine binary assets.
+
+namespace Mercury.Fbs;
+
+struct Vec2 {
+  x: float;
+  y: float;
+}
+
+struct Vec3 {
+  x: float;
+  y: float;
+  z: float;
+}
+
+struct Vec4 {
+  x: float;
+  y: float;
+  z: float;
+  w: float;
+}
+
+struct Quat {
+  x: float;
+  y: float;
+  z: float;
+  w: float;
+}
+
+struct Color {
+  r: float;
+  g: float;
+  b: float;
+  a: float;
+}
+
+// Column-major 4x4 matrix matching glm::mat4 memory layout.
+struct Mat4 {
+  m: [float:16];
+}
+
+// Cooked reference to a project resource (res://...).
+// `path_hash` is the 64-bit FNV-1a hash of the normalized path; `debug_path`
+// carries the original res:// string when available.
+table ResourceRef {
+  path_hash: uint64 = 0;
+  debug_path: string;
+}
+
+table BoolValue {
+  v: bool = false;
+}
+
+table IntValue {
+  v: int64 = 0;
+}
+
+table FloatValue {
+  v: double = 0.0;
+}
+
+table StringValue {
+  v: string;
+}
+
+table Vec2Value {
+  v: Vec2;
+}
+
+table Vec3Value {
+  v: Vec3;
+}
+
+table Vec4Value {
+  v: Vec4;
+}
+
+table QuatValue {
+  v: Quat;
+}
+
+table ColorValue {
+  v: Color;
+}
+
+table NodePathValue {
+  path: string;
+}
+
+table ExtResourceValue {
+  id: string;
+}
+
+table BytesValue {
+  data: [ubyte];
+}
+
+table ArrayValue {
+  items: [VariantBox];
+}
+
+// Covers every Mercury::mtext::Variant alternative plus Vec4/Quat/Bytes.
+// Union tag NONE (0) represents Mercury::mtext::Variant::Type::kNil.
+union VariantValue {
+  BoolValue,
+  IntValue,
+  FloatValue,
+  StringValue,
+  Vec2Value,
+  Vec3Value,
+  Vec4Value,
+  QuatValue,
+  ColorValue,
+  NodePathValue,
+  ExtResourceValue,
+  ResourceRef,
+  ArrayValue,
+  BytesValue,
+}
+
+// Box table enabling nested Variant arrays across all FlatBuffers targets.
+table VariantBox {
+  value: VariantValue;
+}
+
+// Ordered key/value entry matching Mercury::mtext::Property.
+table PropertyEntry {
+  key: string;
+  value: VariantValue;
+}
+
+// Generic mtext section (tag + header attributes + body properties).
+table CookedSection {
+  tag: string;
+  attributes: [PropertyEntry];
+  properties: [PropertyEntry];
+}

@@ -81,7 +81,7 @@ function(mercury_add_game TARGET)
 
     # Embed the project path as a C string without letting a quote or a
     # backslash in the folder name break out of the literal. On Emscripten
-    # games always boot from shipped .mpack files in MEMFS (`nullptr`).
+    # games always boot from shipped .mpk files in MEMFS (`nullptr`).
     if (EMSCRIPTEN)
         set(GAME_DEFAULT_PROJECT_EXPR "nullptr")
     else ()
@@ -107,6 +107,29 @@ function(mercury_add_game TARGET)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             EXPORT_COMPILE_COMMANDS ON
             CXX_SCAN_FOR_MODULES OFF)
+
+    # Optional incremental asset cooking via mercury-cook when available.
+    # Builds where mercury-cook has not been built yet proceed normally.
+    if (NOT DEFINED MERCURY_COOK_BIN)
+        find_program(MERCURY_COOK_BIN
+                NAMES mercury-cook mercury-cook.exe
+                HINTS "${CMAKE_BINARY_DIR}/bin"
+                      "${MERCURY_ENGINE_SOURCE_DIR}/editor_gpui/target/release")
+    endif ()
+    if (MERCURY_COOK_BIN AND EXISTS "${MERCURY_COOK_BIN}" AND NOT MERCURY_SKIP_COOK)
+        if (EMSCRIPTEN)
+            set(_MERCURY_COOK_PROFILE "web")
+        else ()
+            set(_MERCURY_COOK_PROFILE "desktop")
+        endif ()
+        add_custom_command(TARGET ${TARGET} PRE_BUILD
+                COMMAND "${MERCURY_COOK_BIN}"
+                        --project "${GAME_PROJECT}"
+                        --profile "${_MERCURY_COOK_PROFILE}"
+                        --quiet
+                WORKING_DIRECTORY "${GAME_PROJECT}"
+                COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
+    endif ()
 endfunction()
 
 # mercury_add_editor_system(<target> PROJECT <dir> [EXTENSIONS_DIR <rel>] [SOURCES <extra.cc>...])

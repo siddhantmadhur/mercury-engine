@@ -13,7 +13,9 @@
 #include "debugger/debugger.h"
 #include "glm/geometric.hpp"
 #include "input/input_manager.h"
+#include "input_actions_generated.h"
 #include "os/filesystem.h"
+#include "project/cooked_asset.h"
 #include "serialization/mtext.h"
 
 namespace Mercury {
@@ -472,6 +474,13 @@ bool InputAction::ReadValue<bool>() const {
 
 bool InputActionAsset::Load(const std::filesystem::path& file,
                             std::string* error) {
+  if (auto cooked = cooked::TryReadCookedBytes(file, "MINP")) {
+    if (!LoadCooked(*cooked, error)) {
+      if (error) *error = file.string() + ": " + *error;
+      return false;
+    }
+    return true;
+  }
   auto text = os::ReadText(file);
   if (!text) {
     if (error) *error = "could not open " + file.string();
@@ -481,6 +490,115 @@ bool InputActionAsset::Load(const std::filesystem::path& file,
     if (error) *error = file.string() + ": " + *error;
     return false;
   }
+  return true;
+}
+
+bool InputActionAsset::LoadCooked(std::span<const uint8_t> data,
+                                  std::string* error) {
+  InputActionsDesc desc;
+  if (!ParseCookedInputActions(data, &desc, error)) return false;
+  actions_.clear();
+  actions_.reserve(desc.actions.size());
+  for (const auto& action_desc : desc.actions) {
+    auto action =
+        std::make_unique<InputAction>(action_desc.map, action_desc.name,
+                                      action_desc.type, action_desc.vector2);
+    for (const auto& path : action_desc.bindings) action->AddBinding(path);
+    for (const auto& c : action_desc.composites) {
+      action->AddComposite2D(c.up, c.down, c.left, c.right);
+    }
+    actions_.push_back(std::move(action));
+  }
+  return true;
+}
+
+std::unique_ptr<InputActionAsset> InputActionAsset::FromCooked(
+    std::span<const uint8_t> data, std::string* error) {
+  auto asset = std::make_unique<InputActionAsset>();
+  if (!asset->LoadCooked(data, error)) return nullptr;
+  return asset;
+}
+
+bool ParseCookedInputActions(std::span<const uint8_t> data,
+                             InputActionsDesc* out, std::string* error) {
+  if (!out) return false;
+  if (data.size() < 8 ||
+      !Mercury::Fbs::CookedInputActionsBufferHasIdentifier(data.data())) {
+    if (error) *error = "invalid cooked input actions buffer identifier";
+    return false;
+  }
+  flatbuffers::Verifier verifier(data.data(), data.size());
+  if (!Mercury::Fbs::VerifyCookedInputActionsBuffer(verifier)) {
+    if (error) *error = "corrupted cooked input actions FlatBuffers payload";
+    return false;
+  }
+  const auto* fbs = Mercury::Fbs::GetCookedInputActions(data.data());
+  if (!fbs) {
+    if (error) *error = "empty cooked input actions root table";
+    return false;
+  }
+
+  InputActionsDesc desc;
+  if (fbs->header()) desc.header = fbs->header()->str();
+  if (fbs->class_name()) desc.class_name = fbs->class_name()->str();
+  if (const auto* maps = fbs->maps()) {
+    desc.maps.reserve(maps->size());
+    for (const auto* m : *maps) {
+      if (m) desc.maps.push_back(m->str());
+    }
+  }
+  if (const auto* actions = fbs->actions()) {
+    desc.actions.reserve(actions->size());
+    for (const auto* a : *actions) {
+      if (!a) continue;
+      InputActionDesc ad;
+      if (a->map_name()) ad.map = a->map_name()->str();
+      if (a->name()) ad.name = a->name()->str();
+      switch (a->action_type()) {
+        case Mercury::Fbs::InputActionType::Button:
+          ad.type = InputAction::Type::kButton;
+          break;
+        case Mercury::Fbs::InputActionType::Value:
+          ad.type = InputAction::Type::kValue;
+          break;
+        case Mercury::Fbs::InputActionType::PassThrough:
+          ad.type = InputAction::Type::kPassThrough;
+          break;
+      }
+      ad.vector2 = a->vector2();
+      if (const auto* bindings = a->bindings()) {
+        ad.bindings.reserve(bindings->size());
+        for (const auto* b : *bindings) {
+          if (b) ad.bindings.push_back(b->str());
+        }
+      }
+      if (const auto* comps = a->composites()) {
+        ad.composites.reserve(comps->size());
+        auto copy_vec =
+            [](const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
+                   v) {
+              std::vector<std::string> res;
+              if (!v) return res;
+              res.reserve(v->size());
+              for (const auto* s : *v) {
+                if (s) res.push_back(s->str());
+              }
+              return res;
+            };
+        for (const auto* c : *comps) {
+          if (!c) continue;
+          InputActionDesc::Composite2D comp;
+          comp.up = copy_vec(c->up());
+          comp.down = copy_vec(c->down());
+          comp.left = copy_vec(c->left());
+          comp.right = copy_vec(c->right());
+          ad.composites.push_back(std::move(comp));
+        }
+      }
+      desc.actions.push_back(std::move(ad));
+    }
+  }
+  *out = std::move(desc);
   return true;
 }
 

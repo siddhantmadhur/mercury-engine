@@ -44,7 +44,7 @@ void PrintUsage(const char* program) {
       program);
 }
 
-// A game made by the editor's Build Game keeps its assets in .mpack files
+// A game made by the editor's Build Game keeps its assets in .mpk files
 // next to the executable. If there are any, mounts them and sets
 // `project_path` to the project inside. False if the packs are unusable.
 bool MountShippedPacks(std::string& project_path) {
@@ -79,6 +79,15 @@ bool MountShippedPacks(std::string& project_path) {
         entry.path.ends_with(".mproj")) {
       mproj = entry.path;
       break;
+    }
+  }
+  if (mproj.empty() && game->ArePathsStripped()) {
+    for (std::string_view candidate :
+         {"project.mproj", "game.mproj", "project.mbin"}) {
+      if (game->Contains(candidate)) {
+        mproj = std::string(candidate);
+        break;
+      }
     }
   }
   if (mproj.empty()) {

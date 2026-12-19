@@ -59,7 +59,7 @@ When run without flags in an interactive terminal, prompts one by one for the
 target platform, metadata, packing options, signing, and archive settings.
 
 When packaging a project for release (--target macos, linux, or web), mercury
-invokes package_project over gRPC so the running editor packs .mpack/.mindex
+invokes package_project over gRPC so the running editor packs .mpk/.mindex
 archives and builds/bundles via C++ ReleaseBuild and the shared macOS packager.
 
 When packaging the editor itself (--target editor) or wrapping prebuilt packs
@@ -181,14 +181,14 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 					var err error
 					if (t == "macos" || t == "player") && !cmd.Flags().Changed("packs") {
 						modeOpt, err := p.Select("Packaging mode", []prompt.Option{
-							{Value: "editor", Label: "Open project via running Editor", Description: "Build scripts, pack .mpack archives, and create bundle"},
-							{Value: "packs", Label: "Wrap prebuilt .mpack folder", Description: "Standalone macOS .app from an existing --packs directory"},
+							{Value: "editor", Label: "Open project via running Editor", Description: "Build scripts, pack .mpk archives, and create bundle"},
+							{Value: "packs", Label: "Wrap prebuilt .mpk folder", Description: "Standalone macOS .app from an existing --packs directory"},
 						}, 0)
 						if err != nil {
 							return err
 						}
 						if modeOpt.Value == "packs" {
-							packsDir, err = p.Input("Packs directory (.mpack / .mindex folder)", "", prompt.NonEmpty("packs directory"))
+							packsDir, err = p.Input("Packs directory (.mpk / .mindex folder)", "", prompt.NonEmpty("packs directory"))
 							if err != nil {
 								return err
 							}
@@ -289,7 +289,7 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 					// Asset packing options apply when delegating to the running editor.
 					if packsDir == "" {
 						if !cmd.Flags().Changed("compression") {
-							compOpt, err := p.Select("Asset .mpack compression preset", []prompt.Option{
+							compOpt, err := p.Select("Asset .mpk compression preset", []prompt.Option{
 								{Value: "balanced", Label: "balanced", Description: "zstd level 3 (good size & fast load)"},
 								{Value: "fast", Label: "fast", Description: "zstd level 1 (fastest packaging)"},
 								{Value: "max", Label: "max", Description: "zstd level 19 (smallest download)"},
@@ -302,7 +302,7 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 							setCompression = true
 						}
 						if !cmd.Flags().Changed("pack-size-mb") {
-							packSizeMB, err = p.Int("Max .mpack split size in MiB (0 = single archive)", packSizeMB, 0, -1)
+							packSizeMB, err = p.Int("Max .mpk split size in MiB (0 = single archive)", packSizeMB, 0, -1)
 							if err != nil {
 								return err
 							}
@@ -417,7 +417,7 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 			}
 
 			// Project release packaging delegates to the running editor over gRPC so
-			// .mpack writing and CMake Release builds remain in one place.
+			// .mpk writing and CMake Release builds remain in one place.
 			args := map[string]any{
 				"target": t,
 			}
@@ -525,9 +525,9 @@ When packaging the editor itself (--target editor) or wrapping prebuilt packs
 	f.StringVar(&executable, "executable", "", "Custom player/editor executable (with --packs or --target editor --skip-build)")
 	f.StringVar(&identity, "identity", "-", "macOS codesign identity; \"-\" signs ad-hoc")
 	f.BoolVar(&noSign, "no-sign", false, "Do not codesign macOS .app bundles")
-	f.StringVar(&packsDir, "packs", "", "macOS only: reuse an existing Build Game folder of .mpack/.mindex files")
-	f.IntVar(&packSizeMB, "pack-size-mb", 256, "Split game.mpack past N MiB; 0 keeps one archive")
-	f.StringVar(&compression, "compression", "balanced", ".mpack compression preset: none, fast, balanced, or max")
+	f.StringVar(&packsDir, "packs", "", "macOS only: reuse an existing Build Game folder of .mpk/.mindex files")
+	f.IntVar(&packSizeMB, "pack-size-mb", 256, "Split game.mpk past N MiB; 0 keeps one archive")
+	f.StringVar(&compression, "compression", "balanced", ".mpk compression preset: none, fast, balanced, or max")
 	f.BoolVar(&packAllFiles, "pack-all-files", false, "Pack every non-source file in the project instead of only referenced assets")
 	f.BoolVar(&skipBuild, "skip-build", false, "Reuse binaries already in --build-dir (--target editor or --packs)")
 	f.StringVar(&buildDir, "build-dir", "", "CMake build directory for --target editor or --packs (default: build/release)")

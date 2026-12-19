@@ -1,0 +1,20 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked compact binary SaveData / ValueMap schema for Mercury::UserStorage.
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+table CookedSaveData {
+  format_version: uint32 = 1;
+  // Flat key -> VariantValue map (SaveData / LoadData).
+  entries: [PropertyEntry];
+  // Optional named sections for full mtext::Document save compatibility.
+  sections: [CookedSection];
+}
+
+root_type CookedSaveData;
+file_identifier "MSAV";

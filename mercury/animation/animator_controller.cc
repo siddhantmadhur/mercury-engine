@@ -8,7 +8,9 @@
 #include <format>
 #include <map>
 
+#include "animator_generated.h"
 #include "os/filesystem.h"
+#include "project/cooked_asset.h"
 #include "serialization/mtext.h"
 
 namespace Mercury {
@@ -35,6 +37,11 @@ float ToFloat(const mtext::Variant* value, float fallback = 0.0f) {
 std::shared_ptr<AnimatorController> AnimatorController::Load(
     const std::string& file, std::string* error,
     std::vector<std::string>* warnings) {
+  if (auto cooked = cooked::TryReadCookedBytes(file, "MANM")) {
+    auto controller = LoadCooked(*cooked, error);
+    if (!controller && error) *error = file + ": " + *error;
+    return controller;
+  }
   auto text = os::ReadText(file);
   if (!text) {
     if (error) *error = "could not open " + file;
@@ -42,6 +49,196 @@ std::shared_ptr<AnimatorController> AnimatorController::Load(
   }
   auto controller = FromString(*text, error, warnings);
   if (!controller && error) *error = file + ": " + *error;
+  return controller;
+}
+
+std::shared_ptr<AnimatorController> AnimatorController::LoadCooked(
+    std::span<const uint8_t> data, std::string* error) {
+  if (data.size() < 8 ||
+      !Mercury::Fbs::CookedAnimatorControllerBufferHasIdentifier(data.data())) {
+    if (error) *error = "invalid cooked animator buffer identifier";
+    return nullptr;
+  }
+  flatbuffers::Verifier verifier(data.data(), data.size());
+  if (!Mercury::Fbs::VerifyCookedAnimatorControllerBuffer(verifier)) {
+    if (error) *error = "corrupted cooked animator FlatBuffers payload";
+    return nullptr;
+  }
+  const auto* fbs = Mercury::Fbs::GetCookedAnimatorController(data.data());
+  if (!fbs) {
+    if (error) *error = "empty cooked animator root table";
+    return nullptr;
+  }
+
+  auto controller = std::make_shared<AnimatorController>();
+  controller->model_ = cooked::FbsResourcePath(fbs->model());
+  controller->loop_all_ = fbs->loop_all();
+  if (const auto* clips = fbs->loop_clips()) {
+    for (const auto* c : *clips) {
+      if (c) controller->loop_clips_.insert(c->str());
+    }
+  }
+  if (fbs->root_motion_node()) {
+    controller->root_motion_node_ = fbs->root_motion_node()->str();
+  }
+
+  if (const auto* params = fbs->parameters()) {
+    controller->parameters_.reserve(params->size());
+    for (const auto* p : *params) {
+      if (!p) continue;
+      AnimatorParameter param;
+      if (p->name()) param.name = p->name()->str();
+      switch (p->param_type()) {
+        case Mercury::Fbs::AnimatorParamType::Float:
+          param.type = AnimatorParameter::Type::kFloat;
+          break;
+        case Mercury::Fbs::AnimatorParamType::Int:
+          param.type = AnimatorParameter::Type::kInt;
+          break;
+        case Mercury::Fbs::AnimatorParamType::Bool:
+          param.type = AnimatorParameter::Type::kBool;
+          break;
+        case Mercury::Fbs::AnimatorParamType::Trigger:
+          param.type = AnimatorParameter::Type::kTrigger;
+          break;
+      }
+      param.default_value = FiniteOr(p->default_value(), 0.0f);
+      controller->parameters_.push_back(std::move(param));
+    }
+  }
+
+  if (const auto* layers = fbs->layers()) {
+    controller->layers_.reserve(layers->size());
+    for (const auto* l : *layers) {
+      if (!l) continue;
+      AnimatorLayer layer;
+      if (l->name()) layer.name = l->name()->str();
+      layer.weight = FiniteOr(l->weight(), 1.0f);
+      layer.additive = l->additive();
+      layer.default_state = l->default_state();
+      if (l->has_entry_pos() && l->entry_pos()) {
+        layer.entry_pos = glm::vec2(FiniteOr(l->entry_pos()->x()),
+                                    FiniteOr(l->entry_pos()->y()));
+      }
+      if (l->has_any_state_pos() && l->any_state_pos()) {
+        layer.any_state_pos = glm::vec2(FiniteOr(l->any_state_pos()->x()),
+                                        FiniteOr(l->any_state_pos()->y()));
+      }
+
+      if (const auto* states = l->states()) {
+        layer.states.reserve(states->size());
+        for (const auto* s : *states) {
+          if (!s) continue;
+          AnimatorState state;
+          if (s->name()) state.name = s->name()->str();
+          state.speed = FiniteOr(s->speed(), 1.0f);
+          if (s->speed_parameter()) {
+            state.speed_parameter = s->speed_parameter()->str();
+          }
+          switch (s->blend()) {
+            case Mercury::Fbs::AnimatorBlendType::Clip:
+              state.blend = AnimatorState::Blend::kClip;
+              break;
+            case Mercury::Fbs::AnimatorBlendType::Blend1D:
+              state.blend = AnimatorState::Blend::k1D;
+              break;
+            case Mercury::Fbs::AnimatorBlendType::Blend2DSimple:
+              state.blend = AnimatorState::Blend::k2DSimple;
+              break;
+            case Mercury::Fbs::AnimatorBlendType::Blend2DFreeform:
+              state.blend = AnimatorState::Blend::k2DFreeform;
+              break;
+            case Mercury::Fbs::AnimatorBlendType::Blend2DCartesian:
+              state.blend = AnimatorState::Blend::k2DCartesian;
+              break;
+          }
+          if (s->clip()) state.clip = s->clip()->str();
+          if (s->parameter()) state.parameter = s->parameter()->str();
+          if (s->parameter_y()) state.parameter_y = s->parameter_y()->str();
+          if (s->has_editor_pos() && s->editor_pos()) {
+            state.editor_pos = glm::vec2(FiniteOr(s->editor_pos()->x()),
+                                         FiniteOr(s->editor_pos()->y()));
+          }
+          if (const auto* motions = s->motions()) {
+            state.motions.reserve(motions->size());
+            for (const auto* m : *motions) {
+              if (!m) continue;
+              BlendMotion bm;
+              if (m->clip()) bm.clip = m->clip()->str();
+              bm.threshold = FiniteOr(m->threshold(), 0.0f);
+              if (m->position()) {
+                bm.position = glm::vec2(FiniteOr(m->position()->x()),
+                                        FiniteOr(m->position()->y()));
+              }
+              bm.time_scale = FiniteOr(m->time_scale(), 1.0f);
+              state.motions.push_back(std::move(bm));
+            }
+          }
+          layer.states.push_back(std::move(state));
+        }
+      }
+
+      if (const auto* transitions = l->transitions()) {
+        layer.transitions.reserve(transitions->size());
+        for (const auto* t : *transitions) {
+          if (!t) continue;
+          AnimatorTransition tr;
+          tr.from = t->from_state();
+          tr.to = t->to_state();
+          tr.duration = FiniteOr(t->duration(), 0.25f);
+          tr.fixed_duration = t->fixed_duration();
+          tr.offset = FiniteOr(t->offset(), 0.0f);
+          tr.has_exit_time = t->has_exit_time();
+          tr.exit_time = FiniteOr(t->exit_time(), 1.0f);
+          if (const auto* conds = t->conditions()) {
+            tr.conditions.reserve(conds->size());
+            for (const auto* c : *conds) {
+              if (!c) continue;
+              AnimatorCondition cond;
+              if (c->parameter() && !c->parameter()->empty()) {
+                cond.parameter = c->parameter()->str();
+              } else if (c->parameter_idx() >= 0 &&
+                         static_cast<size_t>(c->parameter_idx()) <
+                             controller->parameters_.size()) {
+                cond.parameter = controller->parameters_[c->parameter_idx()].name;
+              }
+              switch (c->mode()) {
+                case Mercury::Fbs::AnimatorConditionMode::If:
+                  cond.mode = AnimatorCondition::Mode::kIf;
+                  break;
+                case Mercury::Fbs::AnimatorConditionMode::IfNot:
+                  cond.mode = AnimatorCondition::Mode::kIfNot;
+                  break;
+                case Mercury::Fbs::AnimatorConditionMode::Greater:
+                  cond.mode = AnimatorCondition::Mode::kGreater;
+                  break;
+                case Mercury::Fbs::AnimatorConditionMode::Less:
+                  cond.mode = AnimatorCondition::Mode::kLess;
+                  break;
+                case Mercury::Fbs::AnimatorConditionMode::Equals:
+                  cond.mode = AnimatorCondition::Mode::kEquals;
+                  break;
+                case Mercury::Fbs::AnimatorConditionMode::NotEqual:
+                  cond.mode = AnimatorCondition::Mode::kNotEqual;
+                  break;
+              }
+              cond.threshold = FiniteOr(c->threshold(), 0.0f);
+              tr.conditions.push_back(std::move(cond));
+            }
+          }
+          layer.transitions.push_back(std::move(tr));
+        }
+      }
+
+      if (!layer.states.empty() &&
+          (layer.default_state < 0 ||
+           static_cast<size_t>(layer.default_state) >= layer.states.size())) {
+        layer.default_state = 0;
+      }
+      controller->layers_.push_back(std::move(layer));
+    }
+  }
+
   return controller;
 }
 

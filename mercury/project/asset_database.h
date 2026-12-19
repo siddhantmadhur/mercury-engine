@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +37,10 @@ struct Asset {
   std::string type;
   std::string path;  // res:// path
   mtext::PropertyList properties;
+
+  // Zero-copy load from a cooked FlatBuffers CookedAsset ("MAST") binary.
+  static std::shared_ptr<Asset> LoadCooked(std::span<const uint8_t> data,
+                                           std::string* error = nullptr);
 };
 
 class AssetDatabase {
@@ -51,6 +56,11 @@ class AssetDatabase {
    * @return null if the file is missing or invalid; the error is logged
    */
   std::shared_ptr<const Asset> Load(std::string_view res_path);
+
+  // Zero-copy load from a cooked FlatBuffers CookedAsset ("MAST") binary.
+  // Caches the loaded asset under its res:// path when present.
+  std::shared_ptr<const Asset> LoadCooked(std::span<const uint8_t> data,
+                                          std::string* error = nullptr);
 
   /**
    * @brief Load an asset into its reflected C++ type, e.g. MaterialAsset
@@ -106,6 +116,8 @@ class AssetDatabase {
 
 bool LoadAssetFile(const std::filesystem::path& file, Asset& out,
                    std::string* error = nullptr);
+bool LoadCookedAsset(std::span<const uint8_t> data, Asset& out,
+                     std::string* error = nullptr);
 bool SaveAssetFile(const std::filesystem::path& file, const Asset& asset);
 
 }  // namespace Mercury

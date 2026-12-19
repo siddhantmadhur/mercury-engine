@@ -1,0 +1,42 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked .minput (InputActionAsset / InputActionsDesc) binary schema.
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+enum InputActionType : ubyte {
+  Button = 0,
+  Value = 1,
+  PassThrough = 2,
+}
+
+table CookedComposite2D {
+  up: [string];
+  down: [string];
+  left: [string];
+  right: [string];
+}
+
+table CookedInputAction {
+  map_name: string;
+  name: string;
+  action_type: InputActionType = Button;
+  vector2: bool = false;
+  bindings: [string];
+  composites: [CookedComposite2D];
+}
+
+table CookedInputActions {
+  format_version: uint32 = 2;
+  maps: [string];
+  actions: [CookedInputAction];
+  header: string;
+  class_name: string;
+}
+
+root_type CookedInputActions;
+file_identifier "MINP";

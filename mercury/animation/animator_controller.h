@@ -70,6 +70,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -142,6 +143,9 @@ class AnimatorController {
   static std::shared_ptr<AnimatorController> FromString(
       std::string_view text, std::string* error = nullptr,
       std::vector<std::string>* warnings = nullptr);
+  // Zero-copy load from a cooked FlatBuffers CookedAnimatorController ("MANM").
+  static std::shared_ptr<AnimatorController> LoadCooked(
+      std::span<const uint8_t> data, std::string* error = nullptr);
 
   const std::vector<AnimatorParameter>& Parameters() const {
     return parameters_;

@@ -7,12 +7,74 @@ resolver = "2"
 members = [
     "crates/mercury-editor",
     "crates/mercury-runtime-ipc",
+    "crates/mercury-fbs",
+    "crates/mercury-mtext",
+    "crates/mercury-schema",
+    "crates/mercury-mpack",
+    "crates/mercury-cook",
+    "crates/mercury-vcs",
+    "crates/mercury-build",
+    "crates/mercury-rpc",
+    "crates/mercury-scene",
 ]
 
 [workspace.dependencies]
+# Internal workspace crates
+mercury-fbs = { path = "crates/mercury-fbs" }
+mercury-mtext = { path = "crates/mercury-mtext" }
+mercury-schema = { path = "crates/mercury-schema" }
+mercury-mpack = { path = "crates/mercury-mpack" }
+mercury-cook = { path = "crates/mercury-cook" }
+mercury-vcs = { path = "crates/mercury-vcs" }
+mercury-build = { path = "crates/mercury-build" }
+mercury-rpc = { path = "crates/mercury-rpc" }
+mercury-scene = { path = "crates/mercury-scene" }
+mercury-runtime-ipc = { path = "crates/mercury-runtime-ipc" }
+
+# Serialization & formats
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rmp-serde = "1.3"
+toml = "0.8"
+roxmltree = "0.21"
+flatbuffers = "=26.12.11"
+
+# Math & media
+glam = { version = "0.34", features = ["serde"] }
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+
+# Compression, hashing & crypto
+zstd = "0.14"
+flate2 = "1.1"
+crc32fast = "1.5"
+blake3 = "1.8"
+chacha20 = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+
+# Async & gRPC
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-build = "0.14"
+tonic-prost-build = "0.14"
+prost = "0.14"
+
+# Error handling, filesystem & build tooling
+thiserror = "2"
+anyhow = "1"
+walkdir = "2.5"
+tempfile = "3"
+cc = "1"
+
+# UI & telemetry
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui-component = "0.5.1"
+sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "anyhow", "reqwest", "rustls"] }
+
+# Platform FFI
 # zed-async-tar 0.5.0-zed pulls xattr 0.2.3, which references libc::ENOATTR on
 # Linux (removed in libc 0.2.190+). Pin libc below 0.2.190 until gpui drops
 # xattr 0.2.
