@@ -9,6 +9,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 
 #include <algorithm>
@@ -376,6 +377,47 @@ void* MetalViewportSurface::AcquireLatest(int& out_w, int& out_h,
   out_h = static_cast<int>(impl_->height);
   if (out_frame_id) *out_frame_id = impl_->latest_frame_id;
   return const_cast<void*>(CFRetain(pb));
+}
+
+uint32_t MetalViewportSurface::CreateMachPortForSlot(int slot) const {
+  if (slot < 0 || slot >= kSurfaceSlots) return 0;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  CVPixelBufferRef pb = impl_->pixel_buffers[slot];
+  if (!pb) return 0;
+  IOSurfaceRef surf = CVPixelBufferGetIOSurface(pb);
+  if (!surf) return 0;
+  return static_cast<uint32_t>(IOSurfaceCreateMachPort(surf));
+}
+
+bool MetalViewportSurface::LatestReadySlot(int& out_slot,
+                                           uint64_t& out_frame_id,
+                                           uint64_t& out_generation) const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (impl_->latest_ready_slot < 0 ||
+      impl_->latest_ready_slot >= kSurfaceSlots ||
+      !impl_->pixel_buffers[impl_->latest_ready_slot]) {
+    return false;
+  }
+  out_slot = impl_->latest_ready_slot;
+  out_frame_id = impl_->latest_frame_id;
+  out_generation = impl_->generation;
+  return true;
+}
+
+void* MetalViewportSurface::AcquireSlot(int slot) const {
+  if (slot < 0 || slot >= kSurfaceSlots) return nullptr;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  CVPixelBufferRef pb = impl_->pixel_buffers[slot];
+  if (!pb) return nullptr;
+  return const_cast<void*>(CFRetain(pb));
+}
+
+void MetalViewportSurface::MarkSlotReady(int slot, uint64_t frame_id) {
+  if (slot < 0 || slot >= kSurfaceSlots) return;
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (!impl_->pixel_buffers[slot]) return;
+  impl_->latest_ready_slot = slot;
+  impl_->latest_frame_id = frame_id;
 }
 
 uint64_t MetalViewportSurface::LatestFrameId() const {

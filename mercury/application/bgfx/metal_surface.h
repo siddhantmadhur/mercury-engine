@@ -49,6 +49,21 @@ class MetalViewportSurface
   // (caller owns the retain and must CFRelease it), or nullptr if none ready.
   void* AcquireLatest(int& out_w, int& out_h, uint64_t* out_frame_id) const;
 
+  // Export Mach send right for slot in [0, kSurfaceSlots) after Resize().
+  // Caller must mach_port_deallocate() after transmitting to the editor.
+  uint32_t CreateMachPortForSlot(int slot) const;
+
+  // Non-retaining slot/frame query for IPC FrameReady notification.
+  bool LatestReadySlot(int& out_slot, uint64_t& out_frame_id,
+                       uint64_t& out_generation) const;
+
+  // Returns a CFRetain'd CVPixelBufferRef for slot in [0, kSurfaceSlots)
+  // (caller must CFRelease it), or nullptr if invalid/not allocated.
+  void* AcquireSlot(int slot) const;
+
+  // Marks a slot as the latest ready frame for IPC/test-frame producers.
+  void MarkSlotReady(int slot, uint64_t frame_id);
+
   uint64_t LatestFrameId() const;
   bool HasPendingConversion() const;
   uint32_t Width() const;

@@ -262,6 +262,7 @@ if (APPLE AND NOT EMSCRIPTEN)
             "-framework CoreFoundation"
             "-framework CoreVideo"
             "-framework IOKit"
+            "-framework IOSurface"
             "-framework Metal"
             "-framework QuartzCore"
             "-lobjc")
@@ -404,6 +405,32 @@ if (NOT EMSCRIPTEN)
     add_executable(mercury_model_info tools/model_info.cc)
     target_link_libraries(mercury_model_info PRIVATE
             mercury nlohmann_json::nlohmann_json)
+
+    set(MERCURY_RUNTIME_HOST_SOURCES
+            runtime_host/main.cc
+            runtime_host/shm_ring.cc)
+    if (WIN32)
+        list(APPEND MERCURY_RUNTIME_HOST_SOURCES
+                runtime_host/ipc_transport_win.cc)
+    else ()
+        list(APPEND MERCURY_RUNTIME_HOST_SOURCES
+                runtime_host/ipc_transport_posix.cc)
+    endif ()
+    add_executable(mercury_runtime_host ${MERCURY_RUNTIME_HOST_SOURCES})
+    target_include_directories(mercury_runtime_host PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/runtime_host")
+    target_link_libraries(mercury_runtime_host PRIVATE
+            mercury
+            nlohmann_json::nlohmann_json)
+    if (APPLE)
+        target_link_libraries(mercury_runtime_host PRIVATE
+                "-framework CoreFoundation"
+                "-framework CoreVideo"
+                "-framework Foundation"
+                "-framework IOSurface")
+        target_link_options(mercury_runtime_host PRIVATE
+                $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
+    endif ()
 endif ()
 
 # --------------------------------------------------------------------------
