@@ -58,6 +58,11 @@ class ShmRing {
   bool WriteTestFrame(uint32_t slot, uint64_t generation, uint64_t frame_seed,
                       uint64_t& out_checksum);
 
+  // Writes an RGBA8 frame (width * height * 4 bytes, top-down) into `slot` as
+  // BGRA8 and computes the row-by-row active-pixel FNV-1a 64-bit checksum.
+  bool WriteRgbaFrame(uint32_t slot, const uint8_t* rgba, uint32_t width,
+                      uint32_t height, uint64_t& out_checksum);
+
  private:
   uint8_t* base_ = nullptr;
   uint32_t width_ = 0;

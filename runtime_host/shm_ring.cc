@@ -208,4 +208,41 @@ bool ShmRing::WriteTestFrame(uint32_t slot, uint64_t generation,
   return true;
 }
 
+bool ShmRing::WriteRgbaFrame(uint32_t slot, const uint8_t* rgba, uint32_t width,
+                             uint32_t height, uint64_t& out_checksum) {
+  if (!base_ || !rgba || slot >= kSlotCount) return false;
+  if (width == 0 || height == 0) return false;
+
+  uint8_t* slot_ptr = base_ + static_cast<size_t>(slot) * slot_bytes_;
+  uint64_t hash = kFnv1a64OffsetBasis;
+  const size_t active_row_bytes = static_cast<size_t>(width_) * 4u;
+
+  for (uint32_t y = 0; y < height_; ++y) {
+    uint8_t* dst = slot_ptr + static_cast<size_t>(y) * stride_;
+    const uint32_t sy = (y * height) / height_;
+    const uint8_t* src_row = rgba + static_cast<size_t>(sy) * width * 4u;
+    if (width == width_) {
+      for (uint32_t x = 0; x < width_; ++x) {
+        dst[x * 4u + 0u] = src_row[x * 4u + 2u];  // B
+        dst[x * 4u + 1u] = src_row[x * 4u + 1u];  // G
+        dst[x * 4u + 2u] = src_row[x * 4u + 0u];  // R
+        dst[x * 4u + 3u] = src_row[x * 4u + 3u];  // A
+      }
+    } else {
+      for (uint32_t x = 0; x < width_; ++x) {
+        const uint32_t sx = (x * width) / width_;
+        dst[x * 4u + 0u] = src_row[sx * 4u + 2u];
+        dst[x * 4u + 1u] = src_row[sx * 4u + 1u];
+        dst[x * 4u + 2u] = src_row[sx * 4u + 0u];
+        dst[x * 4u + 3u] = src_row[sx * 4u + 3u];
+      }
+    }
+    hash = Fnv1a64Update(hash, dst, active_row_bytes);
+  }
+
+  std::atomic_thread_fence(std::memory_order_release);
+  out_checksum = hash;
+  return true;
+}
+
 }  // namespace Mercury::runtime_host
