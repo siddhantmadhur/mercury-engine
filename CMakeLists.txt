@@ -416,17 +416,23 @@ if (NOT EMSCRIPTEN)
 
     add_subdirectory(tools/model_cook)
 
-    set(MERCURY_RUNTIME_HOST_SOURCES
-            runtime_host/main.cc
-            runtime_host/shm_ring.cc)
+    set(MERCURY_RUNTIME_HOST_CORE_SOURCES
+            runtime_host/host_audio.cc
+            runtime_host/host_renderer.cc
+            runtime_host/host_scene.cc
+            runtime_host/host_ui.cc
+            runtime_host/shm_ring.cc
+            runtime_host/worker_session.cc)
     if (WIN32)
-        list(APPEND MERCURY_RUNTIME_HOST_SOURCES
+        list(APPEND MERCURY_RUNTIME_HOST_CORE_SOURCES
                 runtime_host/ipc_transport_win.cc)
     else ()
-        list(APPEND MERCURY_RUNTIME_HOST_SOURCES
+        list(APPEND MERCURY_RUNTIME_HOST_CORE_SOURCES
                 runtime_host/ipc_transport_posix.cc)
     endif ()
-    add_executable(mercury_runtime_host ${MERCURY_RUNTIME_HOST_SOURCES})
+    add_executable(mercury_runtime_host
+            runtime_host/main.cc
+            ${MERCURY_RUNTIME_HOST_CORE_SOURCES})
     target_include_directories(mercury_runtime_host PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime_host")
     target_link_libraries(mercury_runtime_host PRIVATE
@@ -737,6 +743,26 @@ if (MERCURY_BUILD_TESTS)
 
     mercury_add_test(cooked_fbs_readers_test
             tests/cooked_fbs_readers_test.cc)
+
+    if (TARGET mercury_runtime_host)
+        mercury_add_test(runtime_host_test
+                runtime_host/runtime_host_test.cc
+                ${MERCURY_RUNTIME_HOST_CORE_SOURCES})
+        target_include_directories(runtime_host_test PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime_host")
+        target_link_libraries(runtime_host_test PRIVATE
+                nlohmann_json::nlohmann_json)
+        if (APPLE)
+            target_link_libraries(runtime_host_test PRIVATE
+                    "-framework CoreFoundation"
+                    "-framework CoreVideo"
+                    "-framework Foundation"
+                    "-framework IOSurface")
+        endif ()
+        target_compile_definitions(runtime_host_test PRIVATE
+                MERCURY_RUNTIME_HOST_BIN="$<TARGET_FILE:mercury_runtime_host>")
+        add_dependencies(runtime_host_test mercury_runtime_host)
+    endif ()
 
     mercury_add_test(example_projects_test
             tests/example_projects_test.cc

@@ -419,6 +419,11 @@ impl MacosSurfaceSlot {
         &self.pixel_buffer
     }
 
+    /// Raw retained `IOSurfaceRef` backing this slot. Valid for the lifetime of `&self`.
+    pub fn iosurface_raw(&self) -> *mut c_void {
+        self.iosurface
+    }
+
     /// Lock the backing `IOSurface` read-only and compute its 64-bit FNV-1a
     /// pixel checksum (matching `mercury_runtime_host`'s active-row hash).
     pub fn checksum(&self) -> io::Result<u64> {
@@ -470,6 +475,10 @@ impl MacosSurfaceRing {
 
     pub fn pixel_buffer(&self, slot: usize) -> Option<&CVPixelBuffer> {
         self.slots.get(slot).map(MacosSurfaceSlot::pixel_buffer)
+    }
+
+    pub fn iosurface_raw(&self, slot: usize) -> Option<*mut c_void> {
+        self.slots.get(slot).map(MacosSurfaceSlot::iosurface_raw)
     }
 
     pub fn slot_checksum(&self, slot: usize) -> Option<u64> {
