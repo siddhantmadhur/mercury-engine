@@ -168,7 +168,7 @@ func ValidateOptions(opts Options) (Options, error) {
 		opts.Identity = "-"
 	}
 	if opts.Target == "player" && strings.TrimSpace(opts.PacksDir) == "" {
-		return opts, errors.New("player packaging requires PacksDir containing .mpack and .mindex archives")
+		return opts, errors.New("player packaging requires PacksDir containing .mpk and .mindex archives")
 	}
 	return opts, nil
 }
@@ -968,12 +968,12 @@ func (p *packager) copyPacks(packsDir string) error {
 	if err != nil || !st.IsDir() {
 		return fmt.Errorf("no such pack folder: %s", packsDir)
 	}
-	mpacks, _ := filepath.Glob(filepath.Join(absPacks, "*.mpack"))
+	mpacks, _ := filepath.Glob(filepath.Join(absPacks, "*.mpk"))
 	mindexes, _ := filepath.Glob(filepath.Join(absPacks, "*.mindex"))
 	packs := append(mpacks, mindexes...)
 	sort.Strings(packs)
 	if len(packs) == 0 {
-		return fmt.Errorf("no .mpack or .mindex files in %s", packsDir)
+		return fmt.Errorf("no .mpk or .mindex files in %s", packsDir)
 	}
 	for _, pack := range packs {
 		if err := copyFile(pack, filepath.Join(p.resDir, filepath.Base(pack)), 0o644); err != nil {
@@ -1874,7 +1874,7 @@ func (p *packager) verifyBundle() error {
 	}
 
 	if p.opts.Target == "player" {
-		for _, req := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
+		for _, req := range []string{"game.mpk", "game.mindex", "engine.mpk", "engine.mindex"} {
 			if _, ok := resolveRegularFile(filepath.Join(p.resDir, req)); !ok {
 				return fmt.Errorf("missing Contents/Resources/%s", req)
 			}

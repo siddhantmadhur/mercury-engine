@@ -360,7 +360,7 @@ func TestPackagePlayerWithBundledRuntimeRewritesDylibs(t *testing.T) {
 	if err := os.WriteFile(listFile, []byte("libfakerun.1.4.0.dylib\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
+	for _, f := range []string{"game.mpk", "game.mindex", "engine.mpk", "engine.mindex"} {
 		if err := os.WriteFile(filepath.Join(packsDir, f), []byte("pack"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -439,7 +439,7 @@ func TestCopyDependencyPreservesSymlinkAliasAndArm64AdHocSign(t *testing.T) {
 	compileTestC(t, "int fake_run_init(void);\nint main(void) { return fake_run_init() == 7 ? 0 : 1; }\n",
 		gameExe, "-L"+extLibDir, "-lfakerun.1")
 
-	for _, f := range []string{"game.mpack", "game.mindex", "engine.mpack", "engine.mindex"} {
+	for _, f := range []string{"game.mpk", "game.mindex", "engine.mpk", "engine.mindex"} {
 		if err := os.WriteFile(filepath.Join(packsDir, f), []byte("pack"), 0o644); err != nil {
 			t.Fatal(err)
 		}

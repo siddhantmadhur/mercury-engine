@@ -85,7 +85,7 @@ PlayerArgs ParsePlayerArgs(int argc, char** argv, bool allow_unknown);
  * This is the implementation behind `mercury_player` and custom game
  * executables. It loads the `.mproj`, creates the @ref Mercury::MapScene and
  * runs it with a `Mercury::DefaultApplication`. When the project path is empty
- * it looks for `game.mpack` next to the executable, so a shipped build is
+ * it looks for `game.mpk` next to the executable, so a shipped build is
  * self-contained.
  *
  * The command line is:
