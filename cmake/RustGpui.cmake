@@ -35,9 +35,10 @@ set(MERCURY_GPUI_CARGO_OUT
         "${MERCURY_GPUI_CARGO_TARGET_DIR}/${MERCURY_GPUI_CARGO_SUBDIR}/mercury_editor${CMAKE_EXECUTABLE_SUFFIX}")
 
 file(GLOB_RECURSE MERCURY_GPUI_RUST_SOURCES CONFIGURE_DEPENDS
-        "${MERCURY_GPUI_SOURCE_DIR}/src/*.rs"
-        "${MERCURY_GPUI_SOURCE_DIR}/build.rs"
-        "${MERCURY_GPUI_SOURCE_DIR}/assets/*.svg")
+        "${MERCURY_GPUI_SOURCE_DIR}/crates/*.rs"
+        "${MERCURY_GPUI_SOURCE_DIR}/crates/*/Cargo.toml"
+        "${MERCURY_GPUI_SOURCE_DIR}/crates/*.svg"
+        "${MERCURY_GPUI_SOURCE_DIR}/crates/*.ttf")
 set(MERCURY_GPUI_DEPS
         ${MERCURY_GPUI_RUST_SOURCES}
         "${MERCURY_GPUI_SOURCE_DIR}/Cargo.toml"
