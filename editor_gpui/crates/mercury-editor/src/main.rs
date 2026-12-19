@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod assets;
+pub mod backend;
 mod ffi;
 mod panels;
+mod platform;
 mod store;
 mod theme;
 mod windows;
