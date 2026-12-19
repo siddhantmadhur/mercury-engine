@@ -45,12 +45,13 @@ struct FileChangeEvent {
 
 struct FileWatcherOptions {
   // Background scan interval when Start() is active.
-  std::chrono::milliseconds poll_interval{100};
+  std::chrono::milliseconds poll_interval{400};
   // Coalesce burst edits to the same file until it stays quiet for this long.
   std::chrono::milliseconds debounce{80};
   // Directories skipped at any depth below a watched root.
-  std::vector<std::string> ignored_dirs{".mercury", ".git",  ".hg",
-                                        ".svn",     "build", "node_modules"};
+  std::vector<std::string> ignored_dirs{".mercury",    ".git",        ".hg",
+                                        ".svn",        "build",       "Builds",
+                                        "DerivedData", "node_modules"};
   // Ignore temporary/editor swap files (ending in .tmp, .swp, .part, ~, etc.).
   bool ignore_temp_files = true;
   // Limit maximum file size hashed for content fingerprinting (larger files

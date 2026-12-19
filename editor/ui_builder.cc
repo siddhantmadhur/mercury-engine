@@ -164,6 +164,7 @@ bool UIBuilder::Open(const std::string& res_path) {
   hovered_node_ = nullptr;
   doc_revision_++;
   selection_revision_++;
+  preview_revision_++;
   return true;
 }
 
@@ -186,6 +187,7 @@ void UIBuilder::Close() {
   drag_ = Handle::kNone;
   doc_revision_++;
   selection_revision_++;
+  preview_revision_++;
 }
 
 void UIBuilder::LoadSheets() {
@@ -451,6 +453,7 @@ void UIBuilder::RestoreSnapshot(const Snapshot& snapshot) {
   preview_dirty_ = true;
   doc_revision_++;
   selection_revision_++;
+  preview_revision_++;
 }
 
 void UIBuilder::UpdateDirtyFromSaved() {
@@ -511,6 +514,7 @@ void UIBuilder::MarkChanged(bool coalesced) {
   dirty_ = true;
   preview_dirty_ = true;
   doc_revision_++;
+  preview_revision_++;
 }
 
 void UIBuilder::Undo() {
@@ -1144,7 +1148,7 @@ void UIBuilder::RebuildPreview() {
 
   panel_ = std::make_unique<Panel>(resources_.get());
   PanelSettings settings;
-  settings.scale = zoom_;
+  settings.scale = 1.0f;
   settings.theme_style_sheet = theme_;
   panel_->SetSettings(settings);
   if (clipboard_get) panel_->clipboard.get = clipboard_get;
@@ -1167,29 +1171,34 @@ void UIBuilder::UpdatePreview(RenderHost* host, float dt) {
     return;
   }
   PanelSettings settings = panel_->settings();
-  if (settings.scale != zoom_ || settings.theme_style_sheet != theme_) {
-    settings.scale = zoom_;
+  if (settings.scale != 1.0f || settings.theme_style_sheet != theme_) {
+    settings.scale = 1.0f;
     settings.theme_style_sheet = theme_;
     panel_->SetSettings(settings);
   }
-  const glm::vec2 pixels =
-      glm::max(glm::vec2(canvas_size_) * zoom_, glm::vec2(1.0f));
-  panel_->Update(dt, glm::round(pixels));
+  const glm::vec2 pixels(std::max(canvas_size_.x, 1),
+                         std::max(canvas_size_.y, 1));
+  panel_->Update(dt, pixels);
   if (host) {
-    host->SetUIPreview(&panel_->drawData(),
-                       static_cast<int>(std::round(pixels.x)),
-                       static_cast<int>(std::round(pixels.y)), background_);
+    host->SetUIPreview(&panel_->drawData(), static_cast<int>(pixels.x),
+                       static_cast<int>(pixels.y), background_);
   }
 }
 
 void UIBuilder::DispatchPreviewInput(const UIInputFrame& frame) {
-  if (panel_) panel_->DispatchInput(frame);
+  if (panel_) {
+    panel_->DispatchInput(frame);
+    ++preview_revision_;
+  }
 }
 
 void UIBuilder::SetCanvasSize(glm::ivec2 size, bool fit) {
   size.x = std::clamp(size.x, 16, 8192);
   size.y = std::clamp(size.y, 16, 8192);
-  canvas_size_ = size;
+  if (canvas_size_ != size) {
+    canvas_size_ = size;
+    ++preview_revision_;
+  }
   if (fit) fit_on_open_ = true;
 }
 
@@ -1197,9 +1206,19 @@ void UIBuilder::SetZoom(float zoom) { zoom_ = std::clamp(zoom, 0.1f, 4.0f); }
 
 void UIBuilder::SetPan(glm::vec2 pan) { pan_ = pan; }
 
-void UIBuilder::SetBackground(glm::vec4 bg) { background_ = bg; }
+void UIBuilder::SetBackground(glm::vec4 bg) {
+  if (background_ != bg) {
+    background_ = bg;
+    ++preview_revision_;
+  }
+}
 
-void UIBuilder::SetTheme(const std::string& theme) { theme_ = theme; }
+void UIBuilder::SetTheme(const std::string& theme) {
+  if (theme_ != theme) {
+    theme_ = theme;
+    ++preview_revision_;
+  }
+}
 
 void UIBuilder::SetPreviewMode(bool preview) {
   if (preview_mode_ != preview) {
@@ -1207,6 +1226,7 @@ void UIBuilder::SetPreviewMode(bool preview) {
     drag_ = Handle::kNone;
     hovered_node_ = nullptr;
     selection_revision_++;
+    ++preview_revision_;
   }
 }
 
@@ -1505,15 +1525,17 @@ void UIBuilder::OnCanvasMouseUp() {
   drag_ = Handle::kNone;
 }
 
-void UIBuilder::UpdateHoveredElement(glm::vec2 local_mouse, glm::vec2 origin) {
+bool UIBuilder::UpdateHoveredElement(glm::vec2 local_mouse, glm::vec2 origin) {
+  const UxmlNode* prev = hovered_node_;
   if (preview_mode_) {
     hovered_node_ = nullptr;
-    return;
+    return hovered_node_ != prev;
   }
   const glm::vec2 point = ScreenToCanvas(local_mouse, origin);
   VisualElement* hover = PickForEditing(point);
   hovered_node_ =
       hover ? static_cast<const UxmlNode*>(hover->uxmlSource) : nullptr;
+  return hovered_node_ != prev;
 }
 
 void UIBuilder::SetHoveredNode(const UxmlNode* node) { hovered_node_ = node; }

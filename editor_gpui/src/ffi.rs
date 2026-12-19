@@ -51,6 +51,7 @@ pub struct MeFastTickState {
     pub scene_frame_id: u64,
     pub preview_frame_id: u64,
     pub ui_frame_id: u64,
+    pub asset_preview_rev: u64,
     pub fps: f32,
     pub tool: i32,
     pub handle_space: i32,
@@ -87,6 +88,8 @@ unsafe extern "C" {
     fn me_free_string(s: *mut c_char);
     fn me_set_modal_dialog(ctx: *mut MercuryEditorContext, title: *const c_char);
     fn me_install_macos_gpui_drag_fix();
+    fn me_set_cursor_locked(locked: c_int);
+    fn me_consume_cursor_delta(out_dx: *mut c_float, out_dy: *mut c_float) -> c_int;
     fn me_macos_sync_window_menu(checked_titles_pipe: *const c_char);
     fn me_macos_show_about_panel();
 
@@ -142,6 +145,20 @@ unsafe extern "C" {
 
     fn me_get_inspector_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
     fn me_get_asset_inspector_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
+    fn me_asset_preview_copy_pixels(
+        ctx: *mut MercuryEditorContext,
+        res_path: *const c_char,
+        max_width: c_int,
+        max_height: c_int,
+        yaw_deg: c_float,
+        pitch_deg: c_float,
+        zoom: c_float,
+        swap_rb: c_int,
+        out_w: *mut c_int,
+        out_h: *mut c_int,
+        dst: *mut u8,
+        dst_cap: usize,
+    ) -> usize;
     fn me_set_asset_prop(
         ctx: *mut MercuryEditorContext,
         prop_name: *const c_char,
@@ -361,7 +378,13 @@ unsafe extern "C" {
     );
     fn me_ui_canvas_mouse_drag(ctx: *mut MercuryEditorContext, lx: c_float, ly: c_float, dx: c_float, dy: c_float);
     fn me_ui_canvas_mouse_up(ctx: *mut MercuryEditorContext);
-    fn me_ui_canvas_mouse_move(ctx: *mut MercuryEditorContext, lx: c_float, ly: c_float, vw: c_float, vh: c_float);
+    fn me_ui_canvas_mouse_move(
+        ctx: *mut MercuryEditorContext,
+        lx: c_float,
+        ly: c_float,
+        vw: c_float,
+        vh: c_float,
+    ) -> c_int;
     fn me_ui_canvas_wheel(ctx: *mut MercuryEditorContext, delta: c_float, ctrl_down: c_int);
     // UI Builder UX additions
     fn me_ui_canvas_wheel_ex(
@@ -883,9 +906,19 @@ pub struct InspectorNode {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct AssetInspector {
     pub path: String,
+    #[serde(default)]
+    pub rel_path: String,
+    #[serde(default)]
+    pub abs_path: String,
     pub name: String,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub kind: String,
     #[serde(rename = "type")]
     pub asset_type: String,
+    #[serde(default)]
+    pub is_dir: bool,
     #[serde(default)]
     pub error: String,
     #[serde(default)]
@@ -895,7 +928,74 @@ pub struct AssetInspector {
     #[serde(default)]
     pub size_bytes: u64,
     #[serde(default)]
+    pub modified: String,
+    #[serde(default)]
+    pub modified_unix: i64,
+    #[serde(default)]
+    pub has_preview: bool,
+    #[serde(default)]
+    pub preview_is_3d: bool,
+    #[serde(default)]
+    pub preview_loading: bool,
+    #[serde(default)]
+    pub preview_progress: f32,
+    #[serde(default)]
+    pub dir_item_count: i32,
+    #[serde(default)]
+    pub dir_file_count: i32,
+    #[serde(default)]
+    pub dir_folder_count: i32,
+    #[serde(default)]
+    pub image_width: i32,
+    #[serde(default)]
+    pub image_height: i32,
+    #[serde(default)]
+    pub image_channels: i32,
+    #[serde(default)]
+    pub image_format: String,
+    #[serde(default)]
+    pub image_is_hdr: bool,
+    #[serde(default)]
+    pub image_has_alpha: bool,
+    #[serde(default)]
+    pub model_meshes: i32,
+    #[serde(default)]
+    pub model_vertices: u64,
+    #[serde(default)]
+    pub model_triangles: u64,
+    #[serde(default)]
+    pub model_preview_triangles: u64,
+    #[serde(default)]
+    pub model_simplified: bool,
+    #[serde(default)]
+    pub model_materials: i32,
+    #[serde(default)]
+    pub model_nodes: i32,
+    #[serde(default)]
+    pub model_animations: i32,
+    #[serde(default)]
+    pub model_skinned: bool,
+    #[serde(default)]
+    pub model_bounds_min: [f32; 3],
+    #[serde(default)]
+    pub model_bounds_max: [f32; 3],
+    #[serde(default)]
+    pub model_dimensions: [f32; 3],
+    #[serde(default)]
+    pub model_material_names: Vec<String>,
+    #[serde(default)]
+    pub model_animation_names: Vec<String>,
+    #[serde(default)]
+    pub line_count: i32,
+    #[serde(default)]
     pub properties: Vec<PropertyInfo>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetPreviewImage {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1781,6 +1881,17 @@ pub fn install_macos_gpui_drag_fix() {
     unsafe { me_install_macos_gpui_drag_fix() };
 }
 
+pub fn set_cursor_locked(locked: bool) {
+    unsafe { me_set_cursor_locked(i32::from(locked)) };
+}
+
+pub fn consume_cursor_delta() -> Option<(f32, f32)> {
+    let mut dx: c_float = 0.0;
+    let mut dy: c_float = 0.0;
+    let ok = unsafe { me_consume_cursor_delta(&mut dx, &mut dy) };
+    if ok != 0 { Some((dx, dy)) } else { None }
+}
+
 pub fn macos_sync_window_menu(checked_titles: &[&str]) {
     let joined = checked_titles.join("|");
     let c_str = CString::new(joined).unwrap_or_default();
@@ -2104,6 +2215,65 @@ impl MercuryEngine {
         let raw = unsafe { me_get_asset_inspector_json(self.raw) };
         let s = take_c_string(raw);
         serde_json::from_str(&s).ok().flatten()
+    }
+
+    pub fn asset_preview_bgra(
+        &mut self,
+        res_path: &str,
+        max_w: i32,
+        max_h: i32,
+        yaw_deg: f32,
+        pitch_deg: f32,
+        zoom: f32,
+    ) -> Option<AssetPreviewImage> {
+        let c_path = CString::new(res_path).ok()?;
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let needed = unsafe {
+            me_asset_preview_copy_pixels(
+                self.raw,
+                c_path.as_ptr(),
+                max_w,
+                max_h,
+                yaw_deg,
+                pitch_deg,
+                zoom,
+                1,
+                &mut w,
+                &mut h,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if needed == 0 || w <= 0 || h <= 0 {
+            return None;
+        }
+        let mut buf: Vec<u8> = Vec::with_capacity(needed);
+        let copied = unsafe {
+            me_asset_preview_copy_pixels(
+                self.raw,
+                c_path.as_ptr(),
+                max_w,
+                max_h,
+                yaw_deg,
+                pitch_deg,
+                zoom,
+                1,
+                &mut w,
+                &mut h,
+                buf.as_mut_ptr(),
+                needed,
+            )
+        };
+        if copied != needed {
+            return None;
+        }
+        unsafe { buf.set_len(copied) };
+        Some(AssetPreviewImage {
+            width: w as u32,
+            height: h as u32,
+            bgra: buf,
+        })
     }
 
     pub fn set_asset_prop(&mut self, prop_name: &str, kind: &str, value_json: &str) -> bool {
@@ -2916,8 +3086,8 @@ impl MercuryEngine {
         unsafe { me_ui_canvas_mouse_up(self.raw) };
     }
 
-    pub fn ui_canvas_mouse_move(&mut self, lx: f32, ly: f32, vw: f32, vh: f32) {
-        unsafe { me_ui_canvas_mouse_move(self.raw, lx, ly, vw, vh) };
+    pub fn ui_canvas_mouse_move(&mut self, lx: f32, ly: f32, vw: f32, vh: f32) -> bool {
+        unsafe { me_ui_canvas_mouse_move(self.raw, lx, ly, vw, vh) != 0 }
     }
 
     pub fn ui_canvas_wheel(&mut self, delta: f32, ctrl_down: bool) {

@@ -71,6 +71,7 @@ typedef struct MeFastTickState {
   uint64_t scene_frame_id;
   uint64_t preview_frame_id;
   uint64_t ui_frame_id;
+  uint64_t asset_preview_rev;
   float fps;
   int32_t tool;          // 0=move, 1=rotate, 2=scale
   int32_t handle_space;  // 0=local, 1=global
@@ -109,6 +110,8 @@ MERCURY_FFI_EXPORT void me_set_modal_dialog(MercuryEditorContext* ctx,
 // macOS helper: GPUI 0.2.2 omits `rightMouseDragged:` / `otherMouseDragged:`
 // selectors on `GPUIView` even though its event parser handles them.
 MERCURY_FFI_EXPORT void me_install_macos_gpui_drag_fix(void);
+MERCURY_FFI_EXPORT void me_set_cursor_locked(int locked);
+MERCURY_FFI_EXPORT int me_consume_cursor_delta(float* out_dx, float* out_dy);
 
 // macOS helper: detaches the visible "Window" menu from NSApp.windowsMenu
 // (so macOS does not inject Move & Resize / Full Screen Tile / Move to
@@ -205,6 +208,10 @@ MERCURY_FFI_EXPORT void me_duplicate_selected(MercuryEditorContext* ctx);
 
 MERCURY_FFI_EXPORT char* me_get_inspector_json(MercuryEditorContext* ctx);
 MERCURY_FFI_EXPORT char* me_get_asset_inspector_json(MercuryEditorContext* ctx);
+MERCURY_FFI_EXPORT size_t me_asset_preview_copy_pixels(
+    MercuryEditorContext* ctx, const char* res_path, int max_width,
+    int max_height, float yaw_deg, float pitch_deg, float zoom, int swap_rb,
+    int* out_w, int* out_h, uint8_t* dst, size_t dst_cap);
 MERCURY_FFI_EXPORT int me_set_asset_prop(MercuryEditorContext* ctx,
                                          const char* prop_name,
                                          const char* kind,
@@ -415,9 +422,9 @@ MERCURY_FFI_EXPORT void me_ui_canvas_mouse_drag(MercuryEditorContext* ctx,
                                                 float lx, float ly, float dx,
                                                 float dy);
 MERCURY_FFI_EXPORT void me_ui_canvas_mouse_up(MercuryEditorContext* ctx);
-MERCURY_FFI_EXPORT void me_ui_canvas_mouse_move(MercuryEditorContext* ctx,
-                                                float lx, float ly, float vw,
-                                                float vh);
+MERCURY_FFI_EXPORT int me_ui_canvas_mouse_move(MercuryEditorContext* ctx,
+                                               float lx, float ly, float vw,
+                                               float vh);
 MERCURY_FFI_EXPORT void me_ui_canvas_wheel(MercuryEditorContext* ctx,
                                            float delta, int ctrl_down);
 

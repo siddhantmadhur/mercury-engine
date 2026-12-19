@@ -72,6 +72,7 @@ class BgfxApplication : public Application {
                                    int& width, int& height, uint64_t* frame_id,
                                    uint8_t* dst, size_t dst_cap) override;
   uint64_t UIPreviewFrameId() const override;
+  bool StepUIPreviewOnly(bool submit_draw) override;
   bool HasPendingReadback() const override;
   bool RenderUIPreviewPixelsNow(const UI::UIDrawData& draw_data, int width,
                                 int height, glm::vec4 background,
@@ -234,6 +235,7 @@ class BgfxApplication : public Application {
 
   VideoRecorder video_recorder_;
   bool record_quit_ = false;
+  const void* shader_reload_wired_scene_ = nullptr;
 };
 
 }  // namespace Mercury

@@ -248,6 +248,7 @@ class Application : public RenderHost {
   // few frames, so the editor's play_status can tell a healthy idle game
   // from a hung one.
   std::string status_path_;
+  std::chrono::steady_clock::time_point last_status_write_{};
   uint64_t frame_index_ = 0;
   uint64_t sim_frames_ = 0;
   double sim_time_sec_ = 0.0;

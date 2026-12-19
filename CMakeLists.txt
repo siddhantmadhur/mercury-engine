@@ -413,6 +413,7 @@ endif ()
 if (MERCURY_BUILD_EDITOR)
     set(MERCURY_EDITOR_CORE_SOURCES
             "${CMAKE_CURRENT_SOURCE_DIR}/editor/animator_window.cc"
+            "${CMAKE_CURRENT_SOURCE_DIR}/editor/asset_preview_renderer.cc"
             "${CMAKE_CURRENT_SOURCE_DIR}/editor/console.cc"
             "${CMAKE_CURRENT_SOURCE_DIR}/editor/editor_scene.cc"
             "${CMAKE_CURRENT_SOURCE_DIR}/editor/editor_settings.cc"

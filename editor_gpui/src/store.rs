@@ -8,9 +8,9 @@
 #![allow(dead_code)]
 
 use crate::ffi::{
-    self, ActivityState, AnimatorState, AssetInspector, AvailableComponent, CheckpointListState,
-    CheckpointOpResult, ConsentState, ConsoleEntry, EditorStateSnapshot, FramePixels, HierarchyNode,
-    InputActionsState, InspectorNode, ME_TICK_FLAG_CAN_REDO, ME_TICK_FLAG_CAN_UNDO,
+    self, ActivityState, AnimatorState, AssetInspector, AssetPreviewImage, AvailableComponent,
+    CheckpointListState, CheckpointOpResult, ConsentState, ConsoleEntry, EditorStateSnapshot,
+    FramePixels, HierarchyNode, InputActionsState, InspectorNode, ME_TICK_FLAG_CAN_REDO, ME_TICK_FLAG_CAN_UNDO,
     ME_TICK_FLAG_DIRTY, ME_TICK_FLAG_FOCUS_ANIM, ME_TICK_FLAG_FOCUS_INPUT, ME_TICK_FLAG_FOCUS_UI,
     ME_TICK_FLAG_GPU_BUSY, ME_TICK_FLAG_HAS_PROJECT, ME_TICK_FLAG_HAS_UNSAVED,
     ME_TICK_FLAG_IS_PLAYING, ME_TICK_FLAG_MODEL_PRELOADING, ME_TICK_FLAG_RELEASE_BUSY,
@@ -81,6 +81,7 @@ pub struct EditorStore {
     last_vcs_rev: u64,
     last_activity_rev: u64,
     last_consent_rev: u64,
+    last_engine_asset_preview_rev: u64,
     last_dir_poll: Instant,
     last_profiler_notify: Instant,
 
@@ -90,6 +91,7 @@ pub struct EditorStore {
     pub preview_frame_id: u64,
     pub ui_frame_id: u64,
     pub project_entries_rev: u64,
+    pub asset_preview_rev: u64,
     pub activity_rev: u64,
     pub consent_rev: u64,
     pub agent_edit_count: u64,
@@ -190,12 +192,14 @@ impl EditorStore {
             last_vcs_rev: state.vcs_rev,
             last_activity_rev: init_activity_rev,
             last_consent_rev: init_consent_rev,
+            last_engine_asset_preview_rev: 0,
             last_dir_poll: Instant::now(),
             last_profiler_notify: Instant::now(),
             scene_frame_id: 0,
             preview_frame_id: 0,
             ui_frame_id: 0,
             project_entries_rev: 1,
+            asset_preview_rev: 1,
             activity_rev: init_activity_rev,
             consent_rev: init_consent_rev,
             agent_edit_count: init_agent_edits,
@@ -253,10 +257,7 @@ impl EditorStore {
                 let (active, gpu_busy) = this
                     .update(cx, |store, cx| {
                         store.tick(cx);
-                        (
-                            store.render_active || store.state.is_playing,
-                            store.gpu_busy,
-                        )
+                        (store.render_active, store.gpu_busy)
                     })
                     .unwrap_or((false, false));
                 if this.upgrade().is_none() {
@@ -506,6 +507,14 @@ impl EditorStore {
             self.ui_frame_id = fast.ui_frame_id;
             any_changed = true;
         }
+        if fast.asset_preview_rev != self.last_engine_asset_preview_rev {
+            self.last_engine_asset_preview_rev = fast.asset_preview_rev;
+            if has_project && !self.state.selected_asset.is_empty() {
+                self.asset_inspector = self.engine.asset_inspector();
+            }
+            self.asset_preview_rev = self.asset_preview_rev.wrapping_add(1);
+            any_changed = true;
+        }
 
         if need_full_snapshot {
             self.refresh_cached_models();
@@ -745,8 +754,30 @@ impl EditorStore {
 
     pub fn refresh_ui_builder(&mut self, cx: &mut Context<Self>) {
         self.ui_builder = self.engine.ui_state();
+        if let Some(fast) = self.engine.poll_tick_state() {
+            self.state.ui_builder_rev = fast.ui_builder_rev;
+        }
         self.last_ui_rev = self.state.ui_builder_rev;
+        self.render_active = true;
         cx.notify();
+    }
+
+    pub fn ui_canvas_mouse_drag_local(
+        &mut self,
+        lx: f32,
+        ly: f32,
+        dx: f32,
+        dy: f32,
+        is_pan: bool,
+    ) {
+        self.engine.ui_canvas_mouse_drag(lx, ly, dx, dy);
+        if !is_pan {
+            self.render_active = true;
+            if let Some(fast) = self.engine.poll_tick_state() {
+                self.state.ui_builder_rev = fast.ui_builder_rev;
+                self.last_ui_rev = fast.ui_builder_rev;
+            }
+        }
     }
 
     pub fn refresh_input_actions(&mut self, cx: &mut Context<Self>) {
@@ -757,8 +788,35 @@ impl EditorStore {
 
     pub fn refresh_animator(&mut self, cx: &mut Context<Self>) {
         self.animator = self.engine.anim_state();
+        if let Some(fast) = self.engine.poll_tick_state() {
+            self.state.animator_rev = fast.animator_rev;
+        }
         self.last_anim_rev = self.state.animator_rev;
         cx.notify();
+    }
+
+    pub fn move_anim_node_local(&mut self, nid: i32, nx: f32, ny: f32) {
+        match nid {
+            -2 => {
+                self.engine.anim_set_entry_pos(nx, ny, true);
+                self.animator.entry_pos = [nx, ny];
+            }
+            -1 => {
+                self.engine.anim_set_any_state_pos(nx, ny, true);
+                self.animator.any_state_pos = [nx, ny];
+            }
+            _ => {
+                self.engine.anim_set_state_pos(nid, nx, ny, true);
+                if let Some(st) = self.animator.states.get_mut(nid as usize) {
+                    st.x = nx;
+                    st.y = ny;
+                }
+            }
+        }
+        if let Some(fast) = self.engine.poll_tick_state() {
+            self.state.animator_rev = fast.animator_rev;
+            self.last_anim_rev = fast.animator_rev;
+        }
     }
 
     pub fn refresh_vcs(&mut self, cx: &mut Context<Self>) {
@@ -912,7 +970,21 @@ impl EditorStore {
         cx: &mut Context<Self>,
     ) {
         self.engine.set_asset_prop(prop_name, kind, value_json);
+        self.asset_preview_rev = self.asset_preview_rev.wrapping_add(1);
         self.force_refresh(cx);
+    }
+
+    pub fn asset_preview_bgra(
+        &mut self,
+        res_path: &str,
+        max_w: i32,
+        max_h: i32,
+        yaw_deg: f32,
+        pitch_deg: f32,
+        zoom: f32,
+    ) -> Option<AssetPreviewImage> {
+        self.engine
+            .asset_preview_bgra(res_path, max_w, max_h, yaw_deg, pitch_deg, zoom)
     }
 
     pub fn create_folder(&mut self, rel_dir: &str, name: &str, cx: &mut Context<Self>) {

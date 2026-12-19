@@ -20,7 +20,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render, ScrollDelta,
     ScrollWheelEvent, StatefulInteractiveElement, Styled, Window, WindowBounds, WindowOptions,
-    canvas, div, point, prelude::FluentBuilder as _, px, rgb, rgba, size,
+    canvas, div, fill, point, prelude::FluentBuilder as _, px, rgb, rgba, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -1287,14 +1287,10 @@ impl AnimatorView {
                         let snap = self.snap_to_grid ^ ev.modifiers.shift;
                         let (nx, ny) = snap_pos(raw_x, raw_y, snap);
                         let nid = *id;
-                        self.store.update(cx, |s, cx| {
-                            match nid {
-                                -2 => s.engine_mut().anim_set_entry_pos(nx, ny, true),
-                                -1 => s.engine_mut().anim_set_any_state_pos(nx, ny, true),
-                                _ => s.engine_mut().anim_set_state_pos(nid, nx, ny, true),
-                            }
-                            s.refresh_animator(cx);
+                        self.store.update(cx, |s, _| {
+                            s.move_anim_node_local(nid, nx, ny);
                         });
+                        cx.notify();
                     }
                 }
                 DragTarget::Pan {
@@ -1317,23 +1313,28 @@ impl AnimatorView {
             return;
         }
 
-        let anim = self.store.read(cx).animator.clone();
         if self.connecting_from.is_some() {
-            let hit = hit_test_state_node(&anim, gx, gy);
+            let hit = {
+                let anim = &self.store.read(cx).animator;
+                hit_test_state_node(anim, gx, gy)
+            };
             self.hovered_target_state = hit;
             cx.notify();
             return;
         }
 
-        let new_hover_tr = if hit_test_state_node(&anim, gx, gy).is_some() {
-            None
-        } else {
-            hit_test_transitions(
-                (gx, gy),
-                &anim.transitions,
-                |idx| node_center_from_anim(&anim, idx),
-                self.zoom,
-            )
+        let new_hover_tr = {
+            let anim = &self.store.read(cx).animator;
+            if hit_test_state_node(anim, gx, gy).is_some() {
+                None
+            } else {
+                hit_test_transitions(
+                    (gx, gy),
+                    &anim.transitions,
+                    |idx| node_center_from_anim(anim, idx),
+                    self.zoom,
+                )
+            }
         };
         if new_hover_tr != self.hovered_transition {
             self.hovered_transition = new_hover_tr;
@@ -2637,26 +2638,24 @@ impl AnimatorView {
                             if !is_major && !draw_minor {
                                 continue;
                             }
-                            let sx = ox + pan.0 + (gx_i as f32 * GRID_SPACING) * zoom;
-                            let mut pb = PathBuilder::stroke(px(1.0));
-                            pb.move_to(point(px(sx), px(oy)));
-                            pb.line_to(point(px(sx), px(oy + bh)));
-                            if let Ok(path) = pb.build() {
-                                window.paint_path(path, if is_major { major_col } else { minor_col });
-                            }
+                            let sx = (ox + pan.0 + (gx_i as f32 * GRID_SPACING) * zoom).round();
+                            let col = if is_major { major_col } else { minor_col };
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(sx), px(oy)), size(px(1.0), px(bh))),
+                                col,
+                            ));
                         }
                         for gy_i in y_start..=y_end {
                             let is_major = gy_i.rem_euclid(GRID_MAJOR_EVERY) == 0;
                             if !is_major && !draw_minor {
                                 continue;
                             }
-                            let sy = oy + pan.1 + (gy_i as f32 * GRID_SPACING) * zoom;
-                            let mut pb = PathBuilder::stroke(px(1.0));
-                            pb.move_to(point(px(ox), px(sy)));
-                            pb.line_to(point(px(ox + bw), px(sy)));
-                            if let Ok(path) = pb.build() {
-                                window.paint_path(path, if is_major { major_col } else { minor_col });
-                            }
+                            let sy = (oy + pan.1 + (gy_i as f32 * GRID_SPACING) * zoom).round();
+                            let col = if is_major { major_col } else { minor_col };
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(ox), px(sy)), size(px(bw), px(1.0))),
+                                col,
+                            ));
                         }
 
                         let center_of = |idx: i32| -> Option<(f32, f32)> {

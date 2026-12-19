@@ -321,6 +321,7 @@ pub struct UiBuilderView {
     canvas_bounds: Rc<RefCell<Bounds<Pixels>>>,
     dragging: bool,
     drag_button: i32,
+    drag_is_pan: bool,
     space_down: bool,
     alt_down: bool,
     prev_mouse: (f32, f32),
@@ -418,6 +419,7 @@ impl UiBuilderView {
             canvas_bounds: Rc::new(RefCell::new(Bounds::default())),
             dragging: false,
             drag_button: 0,
+            drag_is_pan: false,
             space_down: false,
             alt_down: false,
             prev_mouse: (0.0, 0.0),
@@ -592,21 +594,21 @@ impl UiBuilderView {
         let b = *self.canvas_bounds.borrow();
         let vw = f32::from(b.size.width).max(100.0);
         let vh = f32::from(b.size.height).max(100.0);
-        self.store.update(cx, |s, cx| {
+        self.store.update(cx, |s, _| {
             s.engine_mut()
                 .ui_canvas_zoom_by(factor, vw * 0.5, vh * 0.5, vw, vh);
-            s.refresh_ui_builder(cx);
         });
+        cx.notify();
     }
 
     fn fit_canvas(&mut self, cx: &mut Context<Self>) {
         let b = *self.canvas_bounds.borrow();
         let vw = f32::from(b.size.width).max(100.0);
         let vh = f32::from(b.size.height).max(100.0);
-        self.store.update(cx, |s, cx| {
+        self.store.update(cx, |s, _| {
             s.engine_mut().ui_fit(vw, vh);
-            s.refresh_ui_builder(cx);
         });
+        cx.notify();
     }
 
     fn on_canvas_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -628,7 +630,9 @@ impl UiBuilderView {
         if preview && !wants_pan {
             self.dragging = true;
             self.drag_button = btn;
+            self.drag_is_pan = false;
             self.store.update(cx, |s, _| {
+                s.render_active = true;
                 s.engine_mut()
                     .ui_preview_pointer(lx, ly, vw, vh, btn, 1, 0.0, 0.0);
             });
@@ -638,6 +642,7 @@ impl UiBuilderView {
         // Handle double-click to cycle through nested/overlapping elements.
         if !wants_pan && btn == 0 && ev.click_count >= 2 {
             self.dragging = false;
+            self.drag_is_pan = false;
             self.store.update(cx, |s, cx| {
                 s.engine_mut().ui_canvas_double_click(lx, ly, vw, vh);
                 s.refresh_ui_builder(cx);
@@ -647,14 +652,23 @@ impl UiBuilderView {
 
         self.dragging = true;
         self.drag_button = btn;
+        self.drag_is_pan = wants_pan;
         // C++ OnCanvasMouseDown uses button == 1 for pan (middle-click) or alt_down.
         let cpp_btn = if btn == 2 { 1 } else { btn };
         let pan_mod = ev.modifiers.alt || self.space_down;
-        self.store.update(cx, |s, cx| {
-            s.engine_mut()
-                .ui_canvas_mouse_down(lx, ly, vw, vh, cpp_btn, pan_mod);
-            s.refresh_ui_builder(cx);
-        });
+        if wants_pan {
+            self.store.update(cx, |s, _| {
+                s.engine_mut()
+                    .ui_canvas_mouse_down(lx, ly, vw, vh, cpp_btn, pan_mod);
+            });
+            cx.notify();
+        } else {
+            self.store.update(cx, |s, cx| {
+                s.engine_mut()
+                    .ui_canvas_mouse_down(lx, ly, vw, vh, cpp_btn, pan_mod);
+                s.refresh_ui_builder(cx);
+            });
+        }
     }
 
     fn on_canvas_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -667,11 +681,19 @@ impl UiBuilderView {
         if self.dragging {
             if ev.pressed_button.is_none() {
                 self.dragging = false;
+                let was_pan = self.drag_is_pan;
+                self.drag_is_pan = false;
                 if preview && !self.space_down && !self.alt_down && self.drag_button != 2 {
                     self.store.update(cx, |s, _| {
+                        s.render_active = true;
                         s.engine_mut()
                             .ui_preview_pointer(lx, ly, vw, vh, self.drag_button, 2, 0.0, 0.0);
                     });
+                } else if was_pan {
+                    self.store.update(cx, |s, _| {
+                        s.engine_mut().ui_canvas_mouse_up();
+                    });
+                    cx.notify();
                 } else {
                     self.store.update(cx, |s, cx| {
                         s.engine_mut().ui_canvas_mouse_up();
@@ -682,25 +704,30 @@ impl UiBuilderView {
             }
             if preview && !self.space_down && !self.alt_down && self.drag_button != 2 {
                 self.store.update(cx, |s, _| {
+                    s.render_active = true;
                     s.engine_mut()
                         .ui_preview_pointer(lx, ly, vw, vh, self.drag_button, 0, 0.0, 0.0);
                 });
                 return;
             }
-            self.store.update(cx, |s, cx| {
-                s.engine_mut().ui_canvas_mouse_drag(lx, ly, dx, dy);
-                s.refresh_ui_builder(cx);
+            let is_pan = self.drag_is_pan;
+            self.store.update(cx, |s, _| {
+                s.ui_canvas_mouse_drag_local(lx, ly, dx, dy, is_pan);
             });
+            cx.notify();
         } else if preview {
             self.store.update(cx, |s, _| {
+                s.render_active = true;
                 s.engine_mut()
                     .ui_preview_pointer(lx, ly, vw, vh, 0, 0, 0.0, 0.0);
             });
         } else {
-            self.store.update(cx, |s, _| {
-                s.engine_mut().ui_canvas_mouse_move(lx, ly, vw, vh);
-            });
-            cx.notify();
+            let changed = self
+                .store
+                .update(cx, |s, _| s.engine_mut().ui_canvas_mouse_move(lx, ly, vw, vh));
+            if changed {
+                cx.notify();
+            }
         }
     }
 
@@ -711,11 +738,19 @@ impl UiBuilderView {
         let (lx, ly, vw, vh) = self.to_local(ev.position);
         let preview = self.store.read(cx).ui_builder.preview_mode;
         self.dragging = false;
+        let was_pan = self.drag_is_pan;
+        self.drag_is_pan = false;
         if preview && !self.space_down && !self.alt_down && self.drag_button != 2 {
             self.store.update(cx, |s, _| {
+                s.render_active = true;
                 s.engine_mut()
                     .ui_preview_pointer(lx, ly, vw, vh, self.drag_button, 2, 0.0, 0.0);
             });
+        } else if was_pan {
+            self.store.update(cx, |s, _| {
+                s.engine_mut().ui_canvas_mouse_up();
+            });
+            cx.notify();
         } else {
             self.store.update(cx, |s, cx| {
                 s.engine_mut().ui_canvas_mouse_up();
@@ -742,16 +777,17 @@ impl UiBuilderView {
         let preview = self.store.read(cx).ui_builder.preview_mode;
         if preview && !ctrl {
             self.store.update(cx, |s, _| {
+                s.render_active = true;
                 s.engine_mut()
                     .ui_preview_pointer(lx, ly, vw, vh, 0, 3, -dy, -dx);
             });
             return;
         }
-        self.store.update(cx, |s, cx| {
+        self.store.update(cx, |s, _| {
             s.engine_mut()
                 .ui_canvas_wheel_ex(dy, dx, lx, ly, vw, vh, ctrl);
-            s.refresh_ui_builder(cx);
         });
+        cx.notify();
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -772,6 +808,7 @@ impl UiBuilderView {
                 .unwrap_or(0);
             if kcode >= 0 || ch >= 32 {
                 self.store.update(cx, |s, _| {
+                    s.render_active = true;
                     s.engine_mut()
                         .ui_preview_key(kcode, true, gpui_mods_to_glfw(mods), ch);
                 });
@@ -837,10 +874,10 @@ impl UiBuilderView {
                 "0" => {
                     window.prevent_default();
                     cx.stop_propagation();
-                    self.store.update(cx, |s, cx| {
+                    self.store.update(cx, |s, _| {
                         s.engine_mut().ui_reset_zoom();
-                        s.refresh_ui_builder(cx);
                     });
+                    cx.notify();
                 }
                 "=" | "+" => {
                     window.prevent_default();
@@ -892,10 +929,10 @@ impl UiBuilderView {
             "0" => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.store.update(cx, |s, cx| {
+                self.store.update(cx, |s, _| {
                     s.engine_mut().ui_reset_zoom();
-                    s.refresh_ui_builder(cx);
                 });
+                cx.notify();
             }
             "up" if mods.alt => {
                 let p = self.store.read(cx).ui_builder.selection.element_path.clone();
@@ -931,6 +968,7 @@ impl UiBuilderView {
             if kcode >= 0 {
                 let mods = gpui_mods_to_glfw(&ev.keystroke.modifiers);
                 self.store.update(cx, |s, _| {
+                    s.render_active = true;
                     s.engine_mut().ui_preview_key(kcode, false, mods, 0);
                 });
             }
@@ -2784,10 +2822,10 @@ impl Render for UiBuilderView {
                                 .hover(|s| s.bg(theme::bg_hover()))
                                 .tooltip(tooltip_builder("Reset zoom to 100%  ⌘0".into()))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| {
+                                    this.store.update(cx, |s, _| {
                                         s.engine_mut().ui_reset_zoom();
-                                        s.refresh_ui_builder(cx);
                                     });
+                                    cx.notify();
                                 }))
                                 .child(zoom_lbl),
                         )

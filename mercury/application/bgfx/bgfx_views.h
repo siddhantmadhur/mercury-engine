@@ -22,7 +22,8 @@ constexpr bgfx::ViewId kProbeShadowBase = 16;   // 16..19 (4 cascades)
 constexpr bgfx::ViewId kProbeCaptureBase = 20;  // 20..25 (6 cubemap faces)
 constexpr bgfx::ViewId kProbeSkyBase = 26;      // 26..31 (sky behind each face)
 constexpr bgfx::ViewId kIblBase = 32;           // 32..87 (see IblViews)
-constexpr bgfx::ViewId kFrameBase = 88;      // 88..239, handed out per camera
+constexpr bgfx::ViewId kReflectionStore = 88;   // 88 (blit prefilter -> array)
+constexpr bgfx::ViewId kFrameBase = 89;      // 89..239, handed out per camera
 constexpr bgfx::ViewId kHookViewBase = 240;  // 240..255 (RenderHooks slots)
 constexpr uint16_t kMaxHookViews = 16;
 }  // namespace Views
@@ -42,7 +43,7 @@ constexpr uint16_t kPrefilter = 20;  // kIblPrefilterMips * 6 faces
 // common.sh samples with the same scale (IBL_MAX_LOD).
 constexpr uint8_t kIblPrefilterMips = 6;
 static_assert(Views::kIblBase + IblViews::kPrefilter + kIblPrefilterMips * 6 <=
-              Views::kFrameBase);
+              Views::kReflectionStore);
 
 // Converts a Mercury [0, 1] standard-Z projection matrix to either Reverse-Z
 // [0, 1] (Metal/Vulkan) or WebGL2 [-1, 1].
