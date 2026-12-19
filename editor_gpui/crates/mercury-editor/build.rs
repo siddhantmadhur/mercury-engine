@@ -9,7 +9,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MERCURY_FFI_LIB_DIR");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let repo_root = manifest_dir.parent().unwrap();
+    // crates/mercury-editor -> crates -> editor_gpui -> <repo_root>
+    let repo_root = manifest_dir
+        .ancestors()
+        .nth(3)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.clone());
 
     // Locate the CMake build's `lib/` directory containing `libmercury_editor_ffi`.
     let lib_dir = env::var("MERCURY_FFI_LIB_DIR")
