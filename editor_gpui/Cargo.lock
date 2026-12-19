@@ -3829,16 +3829,33 @@ dependencies = [
 name = "mercury_editor"
 version = "1.0.0"
 dependencies = [
+ "blake3",
  "cc",
  "core-foundation 0.10.0",
  "core-video",
+ "glam",
  "gpui",
  "gpui-component",
+ "hex",
  "image",
  "libc",
+ "mercury-build",
+ "mercury-cook",
+ "mercury-fbs",
+ "mercury-mpack",
+ "mercury-mtext",
+ "mercury-rpc",
+ "mercury-runtime-ipc",
+ "mercury-scene",
+ "mercury-schema",
+ "mercury-vcs",
+ "rmp-serde",
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
+ "tokio",
+ "walkdir",
 ]
 
 [[package]]

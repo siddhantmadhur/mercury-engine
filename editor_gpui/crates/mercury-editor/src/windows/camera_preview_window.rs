@@ -20,6 +20,8 @@ use std::sync::Arc;
 
 pub struct CameraPreviewView {
     store: Entity<EditorStore>,
+    #[cfg(target_os = "macos")]
+    surface: Option<core_video::pixel_buffer::CVPixelBuffer>,
     image: Option<Arc<RenderImage>>,
     retired_images: Vec<Arc<RenderImage>>,
     last_frame_id: u64,
@@ -39,6 +41,8 @@ impl CameraPreviewView {
 
         Self {
             store,
+            #[cfg(target_os = "macos")]
+            surface: None,
             image: None,
             retired_images: Vec::new(),
             last_frame_id: 0,
@@ -62,23 +66,64 @@ impl CameraPreviewView {
         let h = (f32::from(b.size.height).round() as i32).max(180);
         let last_fid = self.last_frame_id;
 
-        let next = self
-            .store
-            .update(cx, |s, _| s.preview_copy_bgra(w, h, last_fid));
-        if let Some(frame) = next {
-            if !frame.label.is_empty() {
-                self.camera_label = frame.label;
+        #[cfg(target_os = "macos")]
+        {
+            let (surf_opt, label, next_bgra) = self.store.update(cx, |s, _| {
+                let (surf, lbl) = s.preview_acquire_macos_surface(w, h, last_fid);
+                if surf.is_some() {
+                    (surf, lbl, None)
+                } else {
+                    (None, lbl, s.preview_copy_bgra(w, h, last_fid))
+                }
+            });
+            if !label.is_empty() {
+                self.camera_label = label;
             }
-            if let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
-                let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
-                if let Some(old) = self.image.replace(img) {
+            if let Some(surf) = surf_opt {
+                self.surface = Some(surf.pixel_buffer);
+                if let Some(old) = self.image.take() {
                     self.retired_images.push(old);
                 }
-                self.last_frame_id = frame.frame_id;
+                self.last_frame_id = surf.frame_id;
                 return true;
             }
+            if let Some(frame) = next_bgra {
+                if !frame.label.is_empty() {
+                    self.camera_label = frame.label;
+                }
+                if let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
+                    let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
+                    if let Some(old) = self.image.replace(img) {
+                        self.retired_images.push(old);
+                    }
+                    self.surface = None;
+                    self.last_frame_id = frame.frame_id;
+                    return true;
+                }
+            }
+            return false;
         }
-        false
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let next = self
+                .store
+                .update(cx, |s, _| s.preview_copy_bgra(w, h, last_fid));
+            if let Some(frame) = next {
+                if !frame.label.is_empty() {
+                    self.camera_label = frame.label;
+                }
+                if let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
+                    let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
+                    if let Some(old) = self.image.replace(img) {
+                        self.retired_images.push(old);
+                    }
+                    self.last_frame_id = frame.frame_id;
+                    return true;
+                }
+            }
+            false
+        }
     }
 }
 
@@ -94,6 +139,11 @@ impl Render for CameraPreviewView {
         } else {
             "No camera".to_string()
         };
+        #[cfg(target_os = "macos")]
+        let surface_opt = self.surface.clone();
+        #[cfg(target_os = "macos")]
+        let has_image = self.surface.is_some() || self.image.is_some();
+        #[cfg(not(target_os = "macos"))]
         let has_image = self.image.is_some();
         let image_arc = self.image.clone();
         let bounds_cell = self.canvas_bounds.clone();
@@ -160,14 +210,25 @@ impl Render for CameraPreviewView {
                                 bounds
                             },
                             move |bounds, _, window, _| {
-                                if let Some(img) = image_arc.as_ref() {
-                                    let _ = window.paint_image(
-                                        bounds,
-                                        Corners::all(px(0.0)),
-                                        img.clone(),
-                                        0,
-                                        false,
-                                    );
+                                #[cfg(target_os = "macos")]
+                                let painted_surface = if let Some(buf) = surface_opt {
+                                    window.paint_surface(bounds, buf);
+                                    true
+                                } else {
+                                    false
+                                };
+                                #[cfg(not(target_os = "macos"))]
+                                let painted_surface = false;
+                                if !painted_surface {
+                                    if let Some(img) = image_arc.as_ref() {
+                                        let _ = window.paint_image(
+                                            bounds,
+                                            Corners::all(px(0.0)),
+                                            img.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    }
                                 }
                             },
                         )

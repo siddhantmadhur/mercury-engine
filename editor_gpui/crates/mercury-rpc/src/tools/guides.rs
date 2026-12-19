@@ -17,11 +17,11 @@ use crate::backend::{CallContext, CoreUiHost, ProjectSnapshot, ToolOutput};
 use crate::catalogue::{ToolMode, all_tools};
 use crate::util::{resolve_res_path, suggest_one, to_res_path, truncate_utf8, walk_files};
 
-const GUIDE_AGENTS: &str = include_str!("../../../../../editor/rpc/guides/agents.md");
-const GUIDE_CLAUDE: &str = include_str!("../../../../../editor/rpc/guides/claude.md");
-const GUIDE_GEMINI: &str = include_str!("../../../../../editor/rpc/guides/gemini.md");
-const GUIDE_COMMON: &str = include_str!("../../../../../editor/rpc/guides/common.md");
-const GUIDE_CPP: &str = include_str!("../../../../../editor/rpc/guides/cpp.md");
+const GUIDE_AGENTS: &str = include_str!("../../guides/agents.md");
+const GUIDE_CLAUDE: &str = include_str!("../../guides/claude.md");
+const GUIDE_GEMINI: &str = include_str!("../../guides/gemini.md");
+const GUIDE_COMMON: &str = include_str!("../../guides/common.md");
+const GUIDE_CPP: &str = include_str!("../../guides/cpp.md");
 
 /// Guide document names exposed by `get_agent_guides` and `mercury://guides/*`.
 pub const GUIDE_NAMES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md", "cpp"];

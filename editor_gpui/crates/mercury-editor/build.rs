@@ -6,8 +6,6 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=MERCURY_FFI_LIB_DIR");
-
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     // crates/mercury-editor -> crates -> editor_gpui -> <repo_root>
     let repo_root = manifest_dir
@@ -16,27 +14,6 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.clone());
 
-    // Locate the CMake build's `lib/` directory containing `libmercury_editor_ffi`.
-    let lib_dir = env::var("MERCURY_FFI_LIB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            for preset in ["release", "debug", "relwithdebinfo"] {
-                let candidate = repo_root.join("build").join(preset).join("lib");
-                if candidate.exists() {
-                    return candidate;
-                }
-            }
-            repo_root.join("build/release/lib")
-        });
-
-    println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=dylib=mercury_editor_ffi");
-
-    #[cfg(target_os = "macos")]
-    {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../lib");
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());
-    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let helpers_mm = manifest_dir.join("src/platform/macos_helpers.mm");
         println!("cargo:rerun-if-changed={}", helpers_mm.display());
@@ -49,12 +26,13 @@ fn main() {
             .flag("-fobjc-arc")
             .file(&helpers_mm);
 
-        if let Some(build_dir) = lib_dir.parent() {
-            let version_include = build_dir.join("generated/mercury");
+        for preset in ["release", "debug", "relwithdebinfo"] {
+            let version_include = repo_root.join("build").join(preset).join("generated/mercury");
             let version_h = version_include.join("version.h");
             if version_h.exists() {
                 println!("cargo:rerun-if-changed={}", version_h.display());
                 build.include(&version_include);
+                break;
             }
         }
 
@@ -65,11 +43,9 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=dylib=objc");
     }
+
     #[cfg(target_os = "linux")]
     {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
-        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib");
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());
         ensure_linux_soname_shims(&[
             ("libxkbcommon-x11.so", "libxkbcommon-x11.so.0"),
             ("libxkbcommon.so", "libxkbcommon.so.0"),
@@ -102,7 +78,10 @@ fn ensure_linux_soname_shims(libs: &[(&str, &str)]) {
     let mut created_any = false;
 
     for &(unversioned, soname) in libs {
-        if search_dirs.iter().any(|d| Path::new(d).join(unversioned).exists()) {
+        if search_dirs
+            .iter()
+            .any(|d| Path::new(d).join(unversioned).exists())
+        {
             continue;
         }
         let Some(target) = search_dirs

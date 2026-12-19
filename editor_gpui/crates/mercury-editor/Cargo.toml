@@ -9,15 +9,34 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
+blake3.workspace = true
+glam.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
-image.workspace = true
+hex.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tga"] }
+mercury-build.workspace = true
+mercury-cook.workspace = true
+mercury-fbs.workspace = true
+mercury-mpack.workspace = true
+mercury-mtext.workspace = true
+mercury-rpc.workspace = true
+mercury-runtime-ipc.workspace = true
+mercury-scene.workspace = true
+mercury-schema.workspace = true
+mercury-vcs.workspace = true
+rmp-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
 
 [build-dependencies]
 cc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

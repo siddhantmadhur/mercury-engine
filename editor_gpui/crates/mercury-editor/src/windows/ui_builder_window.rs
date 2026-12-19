@@ -315,6 +315,8 @@ fn gpui_mods_to_glfw(m: &gpui::Modifiers) -> i32 {
 pub struct UiBuilderView {
     store: Entity<EditorStore>,
     focus_handle: FocusHandle,
+    #[cfg(target_os = "macos")]
+    surface: Option<core_video::pixel_buffer::CVPixelBuffer>,
     image: Option<Arc<RenderImage>>,
     retired_images: Vec<Arc<RenderImage>>,
     last_frame_id: u64,
@@ -413,6 +415,8 @@ impl UiBuilderView {
         let mut view = Self {
             store,
             focus_handle: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            surface: None,
             image: None,
             retired_images: Vec::new(),
             last_frame_id: 0,
@@ -458,20 +462,53 @@ impl UiBuilderView {
             return false;
         }
         let last_fid = self.last_frame_id;
-        let next = self
-            .store
-            .update(cx, |s, _| s.engine_mut().ui_copy_bgra(last_fid));
-        if let Some(frame) = next {
-            if let Some(rgba_img) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
-                let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba_img)]));
-                if let Some(old) = self.image.replace(img) {
+        #[cfg(target_os = "macos")]
+        {
+            let (surf_opt, next_bgra) = self.store.update(cx, |s, _| {
+                if let Some(surf) = s.ui_acquire_macos_surface(last_fid) {
+                    (Some(surf), None)
+                } else {
+                    (None, s.engine_mut().ui_copy_bgra(last_fid))
+                }
+            });
+            if let Some(surf) = surf_opt {
+                self.surface = Some(surf.pixel_buffer);
+                if let Some(old) = self.image.take() {
                     self.retired_images.push(old);
                 }
-                self.last_frame_id = frame.frame_id;
+                self.last_frame_id = surf.frame_id;
                 return true;
             }
+            if let Some(frame) = next_bgra {
+                if let Some(rgba_img) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
+                    let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba_img)]));
+                    if let Some(old) = self.image.replace(img) {
+                        self.retired_images.push(old);
+                    }
+                    self.surface = None;
+                    self.last_frame_id = frame.frame_id;
+                    return true;
+                }
+            }
+            return false;
         }
-        false
+        #[cfg(not(target_os = "macos"))]
+        {
+            let next = self
+                .store
+                .update(cx, |s, _| s.engine_mut().ui_copy_bgra(last_fid));
+            if let Some(frame) = next {
+                if let Some(rgba_img) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
+                    let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba_img)]));
+                    if let Some(old) = self.image.replace(img) {
+                        self.retired_images.push(old);
+                    }
+                    self.last_frame_id = frame.frame_id;
+                    return true;
+                }
+            }
+            false
+        }
     }
 
     fn submit_new_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1785,6 +1822,8 @@ impl Render for UiBuilderView {
                 let ov = s.engine_mut().ui_overlays(vw, vh);
                 (ox, oy, dw, dh, z, px_val, py_val, ov)
             });
+        #[cfg(target_os = "macos")]
+        let surface_opt = self.surface.clone();
         let image_arc = self.image.clone();
         let bounds_cell = self.canvas_bounds.clone();
         let zoom_pct = format_zoom_pct(live_zoom);
@@ -2736,22 +2775,32 @@ impl Render for UiBuilderView {
                             bounds
                         },
                         move |bounds, _, window, cx| {
-                            if let Some(img) = image_arc.as_ref() {
-                                // Exact match to C++ UIBuilder::ComputeCanvasOrigin (including pan + rounding)
-                                let img_bounds = Bounds::new(
-                                    point(
-                                        bounds.origin.x + px(cam_ox),
-                                        bounds.origin.y + px(cam_oy),
-                                    ),
-                                    size(px(draw_w), px(draw_h)),
-                                );
-                                let _ = window.paint_image(
-                                    img_bounds,
-                                    Corners::all(px(0.0)),
-                                    img.clone(),
-                                    0,
-                                    false,
-                                );
+                            let img_bounds = Bounds::new(
+                                point(
+                                    bounds.origin.x + px(cam_ox),
+                                    bounds.origin.y + px(cam_oy),
+                                ),
+                                size(px(draw_w), px(draw_h)),
+                            );
+                            #[cfg(target_os = "macos")]
+                            let painted_surface = if let Some(buf) = surface_opt {
+                                window.paint_surface(img_bounds, buf);
+                                true
+                            } else {
+                                false
+                            };
+                            #[cfg(not(target_os = "macos"))]
+                            let painted_surface = false;
+                            if !painted_surface {
+                                if let Some(img) = image_arc.as_ref() {
+                                    let _ = window.paint_image(
+                                        img_bounds,
+                                        Corners::all(px(0.0)),
+                                        img.clone(),
+                                        0,
+                                        false,
+                                    );
+                                }
                             }
                             paint_overlays(bounds, &overlays, window, cx);
                         },

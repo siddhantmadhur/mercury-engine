@@ -1285,6 +1285,25 @@ impl EditorStore {
         self.engine.viewport_acquire_macos_surface(last_frame_id)
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn preview_acquire_macos_surface(
+        &mut self,
+        req_w: i32,
+        req_h: i32,
+        last_frame_id: u64,
+    ) -> (Option<ffi::MacosSurfaceFrame>, String) {
+        self.engine
+            .preview_acquire_macos_surface(req_w, req_h, last_frame_id)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn ui_acquire_macos_surface(
+        &mut self,
+        last_frame_id: u64,
+    ) -> Option<ffi::MacosSurfaceFrame> {
+        self.engine.ui_acquire_macos_surface(last_frame_id)
+    }
+
     pub fn preview_copy_bgra(
         &mut self,
         req_w: i32,

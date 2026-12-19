@@ -304,7 +304,7 @@ fn main() {
             let Some(engine) =
                 MercuryEngine::new(initial_project.as_deref(), initial_map.as_deref())
             else {
-                eprintln!("Failed to initialize Mercury Editor FFI context.");
+                eprintln!("Failed to initialize Mercury Editor backend.");
                 cx.quit();
                 return;
             };
