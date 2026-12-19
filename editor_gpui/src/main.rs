@@ -295,6 +295,7 @@ fn main() {
     Application::new()
         .with_assets(assets::Assets)
         .run(move |cx| {
+            let _ = cx.text_system().add_fonts(assets::bundled_fonts());
             gpui_component::init(cx);
             theme::apply_editor_theme(cx);
 
@@ -306,8 +307,6 @@ fn main() {
                 return;
             };
             let store = cx.new(|cx| EditorStore::from_engine(engine, cx));
-            let saved_theme = theme::ThemePreset::from_id(&store.read(cx).state.theme);
-            theme::apply_theme(saved_theme, cx);
 
             // Global shortcuts matching the Mercury Editor menu bar
             // (`secondary` maps to Cmd on macOS and Ctrl on Linux/Windows).

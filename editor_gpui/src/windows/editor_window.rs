@@ -130,7 +130,8 @@ impl Render for FpsIndicator {
         let fps = self.store.read(cx).state.fps;
         div()
             .font_family(theme::font_mono())
-            .text_color(theme::text_secondary())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text_primary())
             .child(format!("{fps:.0} fps"))
     }
 }
@@ -389,9 +390,9 @@ impl Render for EditorWindowView {
         let (mode_label, mode_color) = if busy {
             (play_label, theme::warn_tint())
         } else if state.is_playing {
-            ("Playing", theme::success())
+            ("Playing", theme::accent())
         } else {
-            ("Editing", theme::text_muted())
+            ("Editing", theme::accent())
         };
         let backend_badge = if cfg!(target_os = "macos") {
             "Metal"
@@ -420,50 +421,66 @@ impl Render for EditorWindowView {
             .overflow_hidden()
             .child(
                 div()
-                    .text_size(px(theme::TEXT_MD))
+                    .font_family(theme::font_title())
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_primary())
                     .whitespace_nowrap()
                     .child(proj_name),
             )
-            .child(icon(icons::CHEVRON_RIGHT, 12.0, theme::text_disabled()))
-            .child(icon(icons::MAP, 12.0, theme::text_muted()))
+            .child(icon(icons::CHEVRON_RIGHT, 12.0, theme::text_muted()))
             .child(
                 div()
-                    .text_size(px(theme::TEXT_MD))
-                    .text_color(theme::text_secondary())
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(map_label),
-            )
-            .when(state.dirty, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(theme::warn_tint()),
-                )
-            });
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(8.0))
+                    .h(px(24.0))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(theme::bg_elevated())
+                    .border_1()
+                    .border_color(theme::border())
+                    .min_w_0()
+                    .child(icon(icons::MAP, 12.5, theme::text_secondary()))
+                    .child(
+                        div()
+                            .font_family(theme::font_mono())
+                            .text_size(px(theme::TEXT_SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_primary())
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(map_label),
+                    )
+                    .when(state.dirty, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(theme::warn_tint()),
+                        )
+                    }),
+            );
 
         let command_pill = div()
             .id("tb-cmd-palette")
-            .h(px(22.0))
-            .px(px(7.0))
+            .h(px(theme::CONTROL_H))
+            .px(px(8.0))
             .mr(px(4.0))
-            .gap(px(5.0))
+            .gap(px(6.0))
             .rounded(px(theme::RADIUS_SM))
-            .bg(theme::bg_input())
+            .bg(theme::bg_panel())
             .border_1()
-            .border_color(theme::border_subtle())
+            .border_color(theme::border())
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_size(px(theme::TEXT_XS))
-            .text_color(theme::text_muted())
+            .text_size(px(theme::TEXT_SM))
+            .text_color(theme::text_secondary())
             .hover(|h| {
-                h.bg(theme::bg_hover())
-                    .border_color(theme::border())
+                h.bg(theme::bg_elevated())
+                    .border_color(theme::border_strong())
                     .text_color(theme::text_primary())
             })
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -473,17 +490,18 @@ impl Render for EditorWindowView {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.palette.update(cx, |p, cx| p.toggle(window, cx));
             }))
-            .child(icon(icons::SEARCH, 11.0, theme::text_muted()))
+            .child(icon(icons::SEARCH, 12.0, theme::text_muted()))
             .child(
                 div()
                     .font_family(theme::font_mono())
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(theme::shortcut_label("⌘K", "Ctrl+K")),
             );
 
         let left_actions = div()
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .child(
                 titlebar_action(
                     "tb-save",
@@ -522,7 +540,7 @@ impl Render for EditorWindowView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(6.0))
             .child(
                 play_btn("tb-play", play_label, state.is_playing, busy).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -531,55 +549,79 @@ impl Render for EditorWindowView {
                 ),
             )
             .child(
-                icon_btn("tb-build", icons::HAMMER, "Build scripts  F7").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.build_scripts(cx));
-                    }),
-                ),
-            )
-            .child(
-                icon_btn(
-                    "tb-ide",
-                    icons::CODE,
-                    theme::shortcut_label("Open project in IDE  ⇧⌘I", "Open project in IDE  Ctrl+Shift+I"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.store.update(cx, |s, cx| s.open_project_in_ide(cx));
-                })),
-            )
-            .child(
-                icon_btn(
-                    "tb-pkg",
-                    icons::PACKAGE,
-                    theme::shortcut_label("Build & Package…  ⌘B", "Build & Package…  Ctrl+B"),
-                )
-                .when(state.release_busy, |s| s.opacity(0.4))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.store.read(cx).state.release_busy {
-                        open_build_window(this.store.clone(), None, cx);
-                    }
-                })),
-            )
-            .when(cfg!(target_os = "macos"), |el| {
-                el.child(
-                    icon_toggle(
-                        "tb-metal-hud",
-                        icons::ACTIVITY,
-                        "Metal Performance HUD on Play",
-                        state.show_metal_hud,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .p(px(2.0))
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(theme::bg_panel())
+                    .border_1()
+                    .border_color(theme::border())
+                    .child(
+                        icon_btn("tb-build", icons::HAMMER, "Build scripts  F7")
+                            .size(px(22.0))
+                            .border_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.build_scripts(cx));
+                            })),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.toggle_metal_hud(cx));
-                    })),
-                )
-            });
+                    .child(
+                        icon_btn(
+                            "tb-ide",
+                            icons::CODE,
+                            theme::shortcut_label(
+                                "Open project in IDE  ⇧⌘I",
+                                "Open project in IDE  Ctrl+Shift+I",
+                            ),
+                        )
+                        .size(px(22.0))
+                        .border_0()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.open_project_in_ide(cx));
+                        })),
+                    )
+                    .child(
+                        icon_btn(
+                            "tb-pkg",
+                            icons::PACKAGE,
+                            theme::shortcut_label(
+                                "Build & Package…  ⌘B",
+                                "Build & Package…  Ctrl+B",
+                            ),
+                        )
+                        .size(px(22.0))
+                        .border_0()
+                        .when(state.release_busy, |s| s.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.store.read(cx).state.release_busy {
+                                open_build_window(this.store.clone(), None, cx);
+                            }
+                        })),
+                    )
+                    .when(cfg!(target_os = "macos"), |el| {
+                        el.child(
+                            icon_toggle(
+                                "tb-metal-hud",
+                                icons::ACTIVITY,
+                                "Metal Performance HUD on Play",
+                                state.show_metal_hud,
+                            )
+                            .size(px(22.0))
+                            .border_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.toggle_metal_hud(cx));
+                            })),
+                        )
+                    }),
+            );
 
         let right_actions = div()
             .flex_1()
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .child(command_pill)
             .child(
                 icon_toggle(
@@ -701,7 +743,7 @@ impl Render for EditorWindowView {
                             .gap(px(6.0))
                             .child(self.app_menu.clone())
                             .child(breadcrumb)
-                            .child(div().w(px(6.0)))
+                            .child(vdivider())
                             .child(left_actions),
                     )
                     .child(center_actions)
@@ -733,22 +775,22 @@ impl Render for EditorWindowView {
                 div()
                     .w_full()
                     .flex_none()
-                    .h(px(24.0))
-                    .px(px(10.0))
-                    .gap(px(12.0))
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .gap(px(14.0))
                     .bg(theme::bg_chrome())
                     .border_t_1()
-                    .border_color(theme::border_subtle())
+                    .border_color(theme::border())
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(theme::TEXT_XS + 0.5))
+                    .text_size(px(theme::TEXT_XS))
                     .text_color(theme::text_muted())
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(px(14.0))
                             .min_w_0()
                             .overflow_hidden()
                             .child(
@@ -757,21 +799,30 @@ impl Render for EditorWindowView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(div().size(px(6.0)).rounded_full().bg(mode_color))
+                                    .child(div().size(px(7.0)).rounded_full().bg(mode_color))
                                     .child(
                                         div()
-                                            .text_color(theme::text_secondary())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme::text_primary())
                                             .child(mode_label),
                                     ),
                             )
-                            .child(div().truncate().child(hint)),
+                            .child(
+                                div()
+                                    .font_family(theme::font_mono())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(hint),
+                            ),
                     )
                     .child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(px(14.0))
+                            .font_family(theme::font_mono())
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("BGFX · {backend_badge}"))
                             .child(self.fps_indicator.clone()),
                     ),

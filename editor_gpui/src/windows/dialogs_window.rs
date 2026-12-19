@@ -15,7 +15,7 @@ use crate::theme::{self, badge, ghost_btn, icon, icons, primary_btn, switch};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled,
-    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, rgb, size,
+    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Root, TitleBar};
@@ -23,12 +23,13 @@ use gpui_component::{Root, TitleBar};
 fn section_heading(title: &'static str) -> gpui::Div {
     div()
         .pt(px(6.0))
-        .pb(px(4.0))
+        .pb(px(5.0))
         .border_b_1()
-        .border_color(theme::border_subtle())
-        .text_size(px(theme::TEXT_SM))
+        .border_color(theme::border())
+        .font_family(theme::font_title())
+        .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::text_secondary())
+        .text_color(theme::text_primary())
         .child(title)
 }
 
@@ -97,7 +98,7 @@ fn pill_choice(
         .id(id)
         .h(px(28.0))
         .px(px(10.0))
-        .rounded(px(theme::RADIUS))
+        .rounded(px(theme::RADIUS_SM))
         .border_1()
         .border_color(if selected {
             theme::accent()
@@ -105,29 +106,27 @@ fn pill_choice(
             theme::border()
         })
         .bg(if selected {
-            theme::accent_bg()
+            theme::bg_selected()
         } else {
             theme::bg_elevated()
         })
         .flex()
         .items_center()
         .text_size(px(theme::TEXT_SM))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
+        .font_weight(FontWeight::MEDIUM)
         .text_color(if selected {
-            theme::accent_text()
+            theme::text_primary()
         } else {
             theme::text_secondary()
         })
         .cursor_pointer()
-        .hover(|s| {
+        .hover(move |s| {
             if selected {
                 s
             } else {
-                s.bg(theme::bg_hover()).text_color(theme::text_primary())
+                s.bg(theme::bg_selected())
+                    .border_color(theme::border_strong())
+                    .text_color(theme::text_primary())
             }
         })
         .child(label.into())
@@ -260,172 +259,11 @@ impl Render for PreferencesView {
             (PrefsTab::Privacy, "Privacy & Telemetry", icons::INFO),
         ];
 
-        let current_preset = theme::current_theme();
         let content: gpui::AnyElement = match self.tab {
             PrefsTab::General => div()
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(section_heading("Appearance & Color Theme"))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap(px(8.0))
-                        .children(theme::ThemePreset::ALL.iter().copied().enumerate().map(
-                            |(ix, preset)| {
-                                let selected = current_preset == preset;
-                                let p = preset.palette();
-                                div()
-                                    .id(("pref-theme", ix))
-                                    .p(px(8.0))
-                                    .rounded(px(theme::RADIUS))
-                                    .border_1()
-                                    .border_color(if selected {
-                                        theme::accent()
-                                    } else {
-                                        theme::border_subtle()
-                                    })
-                                    .bg(if selected {
-                                        theme::accent_bg()
-                                    } else {
-                                        theme::bg_chrome()
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        if selected {
-                                            s
-                                        } else {
-                                            s.bg(theme::bg_hover())
-                                                .border_color(theme::border_strong())
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.data.theme = preset.id().to_string();
-                                        theme::apply_theme(preset, cx);
-                                        let _ = this
-                                            .store
-                                            .update(cx, |s, _| s.engine_mut().set_theme(preset.id()));
-                                        this.status = Some((
-                                            true,
-                                            format!("Theme switched to {}.", preset.label()),
-                                        ));
-                                        cx.notify();
-                                    }))
-                                    // Miniature live color-palette preview
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(52.0))
-                                            .h(px(34.0))
-                                            .rounded(px(theme::RADIUS_SM))
-                                            .overflow_hidden()
-                                            .border_1()
-                                            .border_color(rgb(p.border))
-                                            .bg(rgb(p.bg_panel))
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .h(px(9.0))
-                                                    .px(px(4.0))
-                                                    .bg(rgb(p.bg_chrome))
-                                                    .border_b_1()
-                                                    .border_color(rgb(p.border_subtle))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(2.5))
-                                                    .child(
-                                                        div()
-                                                            .size(px(3.5))
-                                                            .rounded_full()
-                                                            .bg(rgb(p.stop)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .size(px(3.5))
-                                                            .rounded_full()
-                                                            .bg(rgb(p.warn_tint)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .size(px(3.5))
-                                                            .rounded_full()
-                                                            .bg(rgb(p.success)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .w_full()
-                                                    .flex()
-                                                    .child(
-                                                        div()
-                                                            .w(px(14.0))
-                                                            .h_full()
-                                                            .bg(rgb(p.bg_chrome))
-                                                            .border_r_1()
-                                                            .border_color(rgb(p.border_subtle)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .h_full()
-                                                            .p(px(4.0))
-                                                            .flex()
-                                                            .flex_col()
-                                                            .justify_center()
-                                                            .gap(px(3.0))
-                                                            .child(
-                                                                div()
-                                                                    .w(px(18.0))
-                                                                    .h(px(4.0))
-                                                                    .rounded_full()
-                                                                    .bg(rgb(p.accent)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .w(px(24.0))
-                                                                    .h(px(3.0))
-                                                                    .rounded_full()
-                                                                    .bg(rgb(p.text_muted)),
-                                                            ),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(1.0))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(px(theme::TEXT_SM + 0.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(theme::text_primary())
-                                                    .child(preset.label()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(px(theme::TEXT_XS))
-                                                    .text_color(theme::text_muted())
-                                                    .child(preset.description()),
-                                            ),
-                                    )
-                                    .when(selected, |el| {
-                                        el.child(icon(icons::CHECK, 14.0, theme::accent_text()))
-                                    })
-                            },
-                        )),
-                )
                 .child(section_heading("External Editor"))
                 .child(form_row(
                     "Editor Command",

@@ -58,15 +58,6 @@ impl Panel for ProjectBrowserPanel {
         panel_title(icons::FOLDER, "Project")
     }
 
-    fn title_suffix(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let count = self.store.read(cx).project_entries.len();
-        Some(meta_text(format!("{count}")))
-    }
-
     fn inner_padding(&self, _cx: &App) -> bool {
         false
     }
@@ -162,28 +153,69 @@ impl ProjectBrowserPanel {
     }
 }
 
-/// Icon + tint for a directory entry, keyed by extension.
+/// Monochromatic icon + luminance tier for a directory entry, keyed by extension.
 fn entry_glyph(is_dir: bool, ext: &str) -> (&'static str, Hsla) {
     if is_dir {
-        return (icons::FOLDER, theme::accent_text());
+        return (icons::FOLDER, theme::text_secondary());
     }
-    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
-        "mmap" => (icons::MAP, theme::success()),
-        "uxml" => (icons::LAYOUT_TEMPLATE, theme::accent_text()),
-        "uss" => (icons::CODE, theme::info_tint()),
-        "minput" => (icons::GAMEPAD, theme::warn_tint()),
-        "manim" => (icons::WORKFLOW, theme::accent_text()),
-        "masset" => (icons::COMPONENT, theme::text_secondary()),
+    let glyph = match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "mmap" => icons::MAP,
+        "uxml" => icons::LAYOUT_TEMPLATE,
+        "uss" => icons::CODE,
+        "minput" => icons::GAMEPAD,
+        "manim" => icons::WORKFLOW,
+        "masset" => icons::COMPONENT,
         "cc" | "cpp" | "cxx" | "c" | "h" | "hpp" | "hh" | "lua" | "as" | "js" | "ts" | "py"
-        | "rs" | "glsl" | "sc" => (icons::FILE_CODE, theme::warn_tint()),
+        | "rs" | "glsl" | "sc" => icons::FILE_CODE,
         "png" | "jpg" | "jpeg" | "tga" | "bmp" | "gif" | "psd" | "svg" | "ktx" | "ktx2" | "hdr"
-        | "webp" | "exr" => (icons::IMAGE, theme::info_tint()),
-        "mprefab" | "glb" | "gltf" | "obj" | "fbx" | "dae" => {
-            (icons::BOX, theme::accent_text())
+        | "webp" | "exr" => icons::IMAGE,
+        "mprefab" | "glb" | "gltf" | "obj" | "fbx" | "dae" => icons::BOX,
+        "wav" | "mp3" | "ogg" | "flac" => icons::PLAY,
+        _ => icons::FILE,
+    };
+    (glyph, theme::text_muted())
+}
+
+/// Builds a compact, tail-anchored breadcrumb trail that always keeps the
+/// latest folder(s) visible within `max_chars` instead of clipping them off
+/// the right edge on deep paths. When earlier ancestors are elided, a leading
+/// `"…"` crumb is prepended that navigates to the parent of the first shown
+/// segment.
+fn visible_breadcrumbs(cur_dir: &str, max_chars: usize) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = vec![("res://".into(), String::new())];
+    let mut acc = String::new();
+    for seg in cur_dir.split('/').filter(|s| !s.is_empty()) {
+        if !acc.is_empty() {
+            acc.push('/');
         }
-        "wav" | "mp3" | "ogg" | "flac" => (icons::PLAY, theme::success()),
-        _ => (icons::FILE, theme::text_muted()),
+        acc.push_str(seg);
+        all.push((seg.to_string(), acc.clone()));
     }
+
+    if all.len() <= 1 {
+        return all;
+    }
+
+    // Reserve space for a leading `… > ` indicator whenever earlier crumbs may be elided.
+    let mut start = all.len() - 1;
+    let mut used = all[start].0.chars().count();
+    while start > 0 {
+        let prev_len = all[start - 1].0.chars().count();
+        let ellipsis_reserve = if start - 1 > 0 { 3 } else { 0 };
+        if used + 2 + prev_len + ellipsis_reserve <= max_chars {
+            used += 2 + prev_len;
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut out = Vec::with_capacity(all.len() - start + usize::from(start > 0));
+    if start > 0 {
+        out.push(("…".into(), all[start - 1].1.clone()));
+    }
+    out.extend(all.into_iter().skip(start));
+    out
 }
 
 /// Activates the default action for a project entry (on double-click or Enter).
@@ -544,15 +576,7 @@ impl Render for ProjectBrowserPanel {
             Some(p)
         };
 
-        let mut crumbs: Vec<(String, String)> = vec![("res://".into(), String::new())];
-        let mut acc = String::new();
-        for seg in cur_dir.split('/').filter(|s| !s.is_empty()) {
-            if !acc.is_empty() {
-                acc.push('/');
-            }
-            acc.push_str(seg);
-            crumbs.push((seg.to_string(), acc.clone()));
-        }
+        let crumbs = visible_breadcrumbs(&cur_dir, 20);
         let last_ix = crumbs.len() - 1;
 
         let panel_for_new = cx.entity().clone();
@@ -659,7 +683,8 @@ impl Render for ProjectBrowserPanel {
                             .children(crumbs.into_iter().enumerate().map(|(ix, (label, rel))| {
                                 let is_last = ix == last_ix;
                                 div()
-                                    .flex_none()
+                                    .when(is_last, |s| s.flex_1().min_w_0())
+                                    .when(!is_last, |s| s.flex_none())
                                     .flex()
                                     .items_center()
                                     .gap(px(1.0))
@@ -678,16 +703,16 @@ impl Render for ProjectBrowserPanel {
                                             .rounded(px(theme::RADIUS_SM))
                                             .flex()
                                             .items_center()
-                                            .text_size(px(theme::TEXT_SM + 0.5))
-                                            .when(is_last, |s| {
-                                                s.text_color(theme::text_primary())
-                                                    .font_weight(FontWeight::MEDIUM)
-                                            })
+                                            .when(is_last, |s| s.flex_1().min_w_0())
+                                            .font_family(theme::font_mono())
+                                            .text_size(px(theme::TEXT_XS))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .when(is_last, |s| s.text_color(theme::text_primary()))
                                             .when(!is_last, |s| {
                                                 s.text_color(theme::text_muted())
                                                     .cursor_pointer()
                                                     .hover(|s| {
-                                                        s.bg(theme::bg_hover())
+                                                        s.bg(theme::bg_elevated())
                                                             .text_color(theme::text_primary())
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -696,7 +721,11 @@ impl Render for ProjectBrowserPanel {
                                                         });
                                                     }))
                                             })
-                                            .child(label),
+                                            .child(
+                                                div()
+                                                    .when(is_last, |s| s.min_w_0().truncate())
+                                                    .child(label),
+                                            ),
                                     )
                             })),
                     )
@@ -879,14 +908,19 @@ impl Render for ProjectBrowserPanel {
                                         div()
                                             .w_full()
                                             .flex_none()
-                                            .h(px(26.0))
+                                            .h(px(28.0))
                                             .pr(px(4.0))
                                             .rounded(px(theme::RADIUS_SM))
+                                            .border_1()
                                             .flex()
                                             .items_center()
-                                            .when(is_selected, |s| s.bg(theme::bg_selected()))
+                                            .when(is_selected, |s| {
+                                                s.bg(theme::bg_selected())
+                                                    .border_color(theme::accent())
+                                            })
                                             .when(!is_selected, |s| {
-                                                s.hover(|s| s.bg(theme::bg_hover()))
+                                                s.border_color(gpui::transparent_black())
+                                                    .hover(|s| s.bg(theme::bg_elevated()))
                                             })
                                             .context_menu(move |menu, _, _| {
                                                 populate_entry_menu(
@@ -909,7 +943,15 @@ impl Render for ProjectBrowserPanel {
                                                     .on_click(cx.listener(
                                                         move |this, ev: &ClickEvent, window, cx| {
                                                             this.focus_handle.focus(window);
-                                                            if ev.click_count() >= 2 {
+                                                            if entry_for_click.is_dir {
+                                                                if ev.click_count() == 1 {
+                                                                    activate_entry(
+                                                                        &this.store,
+                                                                        &entry_for_click,
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            } else if ev.click_count() >= 2 {
                                                                 activate_entry(
                                                                     &this.store,
                                                                     &entry_for_click,
@@ -922,13 +964,24 @@ impl Render for ProjectBrowserPanel {
                                                             }
                                                         },
                                                     ))
-                                                    .child(icon(glyph, 14.0, tint))
+                                                    .child(icon(
+                                                        glyph,
+                                                        14.0,
+                                                        if is_selected {
+                                                            theme::text_primary()
+                                                        } else {
+                                                            tint
+                                                        },
+                                                    ))
                                                     .child(
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(px(theme::TEXT_MD))
+                                                            .text_size(px(theme::TEXT_SM + 0.5))
+                                                            .when(is_selected, |s| {
+                                                                s.font_weight(FontWeight::MEDIUM)
+                                                            })
                                                             .text_color(
                                                                 if is_selected
                                                                     || is_dir
@@ -1036,5 +1089,37 @@ impl Render for ProjectBrowserPanel {
                             .into_any_element()
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breadcrumbs_keep_latest_folders_for_long_paths() {
+        assert_eq!(visible_breadcrumbs("", 20), vec![("res://".into(), "".into())]);
+        assert_eq!(
+            visible_breadcrumbs("Builds", 20),
+            vec![("res://".into(), "".into()), ("Builds".into(), "Builds".into())]
+        );
+        assert_eq!(
+            visible_breadcrumbs("Builds/WrenchingSpace", 20),
+            vec![
+                ("…".into(), "Builds".into()),
+                ("WrenchingSpace".into(), "Builds/WrenchingSpace".into()),
+            ]
+        );
+        assert_eq!(
+            visible_breadcrumbs("Builds/WrenchingSpace.app/Contents/MacOS", 20),
+            vec![
+                ("…".into(), "Builds/WrenchingSpace.app".into()),
+                ("Contents".into(), "Builds/WrenchingSpace.app/Contents".into()),
+                (
+                    "MacOS".into(),
+                    "Builds/WrenchingSpace.app/Contents/MacOS".into()
+                ),
+            ]
+        );
     }
 }

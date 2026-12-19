@@ -17,7 +17,7 @@ use crate::OpenCommandPalette;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled,
-    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, rgb, size,
+    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
@@ -37,15 +37,6 @@ pub struct LauncherView {
     folder_input: Entity<InputState>,
     is_3d: bool,
     error_msg: Option<String>,
-}
-
-/// Deterministic tile tint for a project initial.
-fn tile_color(name: &str) -> gpui::Hsla {
-    const TINTS: [u32; 6] = [0x4d8ff5, 0x34a86a, 0xc77dff, 0xe2b05a, 0xef6b67, 0x3fb6c6];
-    let h = name
-        .bytes()
-        .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-    rgb(TINTS[(h as usize) % TINTS.len()]).into()
 }
 
 fn default_projects_folder() -> String {
@@ -260,9 +251,10 @@ impl LauncherView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(theme::TEXT_SM))
+                            .font_family(theme::font_title())
+                            .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text_muted())
+                            .text_color(theme::text_primary())
                             .child(title),
                     )
                     .child(badge(format!("{}", items.len()))),
@@ -293,19 +285,23 @@ impl LauncherView {
                             .next()
                             .map(|c| c.to_uppercase().to_string())
                             .unwrap_or_else(|| "?".into());
-                        let tint = tile_color(&entry.name);
                         let exists = entry.exists;
                         div()
                             .id((id_prefix, ix))
                             .w_full()
                             .px(px(10.0))
                             .py(px(8.0))
-                            .rounded(px(theme::RADIUS + 2.0))
+                            .rounded(px(theme::RADIUS_MD))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
                             .flex()
                             .items_center()
                             .gap(px(12.0))
                             .group("proj-row")
-                            .hover(|s| s.bg(theme::bg_hover()))
+                            .hover(|s| {
+                                s.bg(theme::bg_elevated())
+                                    .border_color(theme::border())
+                            })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let opened = this
@@ -329,16 +325,17 @@ impl LauncherView {
                                 div()
                                     .flex_none()
                                     .size(px(34.0))
-                                    .rounded(px(theme::RADIUS + 2.0))
-                                    .bg(tint.opacity(0.16))
+                                    .rounded(px(theme::RADIUS_SM))
+                                    .bg(theme::bg_chrome())
                                     .border_1()
-                                    .border_color(tint.opacity(0.28))
+                                    .border_color(theme::border())
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(14.0))
+                                    .font_family(theme::font_title())
+                                    .text_size(px(15.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(tint)
+                                    .text_color(theme::text_primary())
                                     .child(initial),
                             )
                             .child(
@@ -738,22 +735,22 @@ impl Render for LauncherView {
 
         let command_pill = div()
             .id("launcher-cmd-palette")
-            .h(px(22.0))
+            .h(px(theme::CONTROL_H))
             .w(px(240.0))
             .px(px(8.0))
             .rounded(px(theme::RADIUS_SM))
-            .bg(theme::bg_input())
+            .bg(theme::bg_panel())
             .border_1()
-            .border_color(theme::border_subtle())
+            .border_color(theme::border())
             .flex()
             .items_center()
             .justify_between()
             .cursor_pointer()
-            .text_size(px(theme::TEXT_XS))
+            .text_size(px(theme::TEXT_SM))
             .text_color(theme::text_muted())
             .hover(|h| {
-                h.bg(theme::bg_hover())
-                    .border_color(theme::border())
+                h.bg(theme::bg_elevated())
+                    .border_color(theme::border_strong())
                     .text_color(theme::text_primary())
             })
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -828,7 +825,7 @@ impl Render for LauncherView {
                             .p(px(20.0))
                             .bg(theme::bg_chrome())
                             .border_r_1()
-                            .border_color(theme::border_subtle())
+                            .border_color(theme::border())
                             .flex()
                             .flex_col()
                             .justify_between()
@@ -837,7 +834,7 @@ impl Render for LauncherView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(14.0))
-                                    // Mercury serif "Hg" brand mark
+                                    // Mercury brand mark
                                     .child(
                                         div()
                                             .flex()
@@ -851,7 +848,8 @@ impl Render for LauncherView {
                                                     .gap(px(1.0))
                                                     .child(
                                                         div()
-                                                            .text_size(px(16.0))
+                                                            .font_family(theme::font_title())
+                                                            .text_size(px(18.0))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(theme::text_primary())
                                                             .child("Mercury"),

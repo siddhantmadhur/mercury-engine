@@ -23,11 +23,11 @@ pub struct ProfilerView {
 
 fn category_color(cat: &str) -> Hsla {
     match cat {
-        "render" | "gpu" => rgb(0x4d8ff5).into(),
-        "physics" => rgb(0x34a86a).into(),
-        "ui" => rgb(0xc77dff).into(),
-        "editor" => rgb(0xe2b05a).into(),
-        _ => rgb(0x52a8c2).into(),
+        "render" | "gpu" => rgb(0xe5e2e1).into(),
+        "physics" => rgb(0xc6c6cb).into(),
+        "ui" => rgb(0xd1c4be).into(),
+        "editor" => rgb(0x909095).into(),
+        _ => rgb(0xa8a8ad).into(),
     }
 }
 
@@ -81,10 +81,11 @@ impl Render for ProfilerView {
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(icon(icons::FLAME, 14.0, theme::warn_tint()))
+                        .child(icon(icons::FLAME, 14.0, theme::text_secondary()))
                         .child(
                             div()
-                                .text_size(px(theme::TEXT_MD))
+                                .font_family(theme::font_title())
+                                .text_size(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::text_primary())
                                 .child("Flamegraph Profiler"),

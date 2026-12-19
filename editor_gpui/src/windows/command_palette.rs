@@ -7,7 +7,7 @@
 //! Project Launcher. Pure GPUI with zero platform-specific chrome.
 
 use crate::store::{EditorStore, is_window_open};
-use crate::theme::{self, ThemePreset, icon, icons};
+use crate::theme::{self, icon, icons};
 use crate::{
     AboutApp, BakeSceneGi, BuildGame, BuildScripts, CloseProject, CreateAreaLight, CreateCamera,
     CreateCapsule, CreateCube, CreateCylinder, CreateDirLight, CreateEmpty, CreateLightProbe,
@@ -21,10 +21,9 @@ use crate::{
     ToggleProjectPanel, ToggleUiBuilderWindow, ToggleVcsPanel, Undo,
 };
 use gpui::{
-    Action, App, AppContext as _, BoxShadow, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, deferred, div, point,
-    prelude::FluentBuilder as _, px,
+    Action, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
@@ -32,12 +31,6 @@ use gpui_component::input::{Input, InputEvent, InputState};
 pub enum PaletteMode {
     Editor,
     Launcher,
-}
-
-#[derive(Clone, Copy)]
-enum CommandKind {
-    Action(fn() -> Box<dyn Action>),
-    Theme(ThemePreset),
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +43,7 @@ struct PaletteCommand {
     shortcut_mac: &'static str,
     shortcut_other: &'static str,
     editor_only: bool,
-    kind: CommandKind,
+    ctor: fn() -> Box<dyn Action>,
 }
 
 impl PaletteCommand {
@@ -74,21 +67,7 @@ impl PaletteCommand {
             shortcut_mac,
             shortcut_other,
             editor_only,
-            kind: CommandKind::Action(ctor),
-        }
-    }
-
-    const fn theme(id: &'static str, label: &'static str, preset: ThemePreset) -> Self {
-        Self {
-            id,
-            category: "Theme",
-            label,
-            keywords: "appearance color palette dark light style",
-            icon_path: icons::SUN,
-            shortcut_mac: "",
-            shortcut_other: "",
-            editor_only: false,
-            kind: CommandKind::Theme(preset),
+            ctor,
         }
     }
 
@@ -115,7 +94,7 @@ const COMMANDS: &[PaletteCommand] = &[
     cmd_action!("file-new-project", "File", "New Project…", "create scaffold", icons::FOLDER_PLUS, "⇧⌘N", "Ctrl+Shift+N", false, NewProject),
     cmd_action!("file-open-project", "File", "Open Project…", "browse mproj", icons::FOLDER_OPEN, "⇧⌘O", "Ctrl+Shift+O", false, OpenProject),
     cmd_action!("file-close-project", "File", "Close Project (Return to Launcher)", "launcher switch", icons::LAYOUT_GRID, "", "", true, CloseProject),
-    cmd_action!("file-prefs", "File", "Preferences…", "settings config theme", icons::SLIDERS, "⌘,", "Ctrl+,", false, OpenPreferences),
+    cmd_action!("file-prefs", "File", "Preferences…", "settings config", icons::SLIDERS, "⌘,", "Ctrl+,", false, OpenPreferences),
     cmd_action!("file-quit", "File", "Quit Mercury Editor", "exit close app", icons::CLOSE, "⌘Q", "Ctrl+Q", false, Quit),
     // Edit
     cmd_action!("edit-undo", "Edit", "Undo", "revert", icons::UNDO, "⌘Z", "Ctrl+Z", true, Undo),
@@ -161,15 +140,6 @@ const COMMANDS: &[PaletteCommand] = &[
     cmd_action!("win-profiler", "Window", "Toggle Flamegraph Profiler Window", "performance fps trace", icons::FLAME, "", "", true, ToggleProfilerWindow),
     cmd_action!("win-cam", "Window", "Toggle Camera Preview Window", "pip preview", icons::VIDEO, "⇧⌘C", "Ctrl+Shift+C", true, ToggleCameraPreviewWindow),
     cmd_action!("win-reset", "Window", "Reset Window Layout", "restore docks default", icons::LAYOUT_GRID, "", "", true, ResetWindowLayout),
-    // Themes
-    PaletteCommand::theme("theme-dark", "Switch Theme: Mercury Dark", ThemePreset::MercuryDark),
-    PaletteCommand::theme("theme-light", "Switch Theme: Mercury Light", ThemePreset::MercuryLight),
-    PaletteCommand::theme("theme-dracula", "Switch Theme: Dracula", ThemePreset::Dracula),
-    PaletteCommand::theme("theme-catppuccin", "Switch Theme: Catppuccin Mocha", ThemePreset::CatppuccinMocha),
-    PaletteCommand::theme("theme-nord", "Switch Theme: Nord", ThemePreset::Nord),
-    PaletteCommand::theme("theme-tokyo", "Switch Theme: Tokyo Night", ThemePreset::TokyoNight),
-    PaletteCommand::theme("theme-gruvbox", "Switch Theme: Gruvbox Dark", ThemePreset::GruvboxDark),
-    PaletteCommand::theme("theme-solarized", "Switch Theme: Solarized Light", ThemePreset::SolarizedLight),
     // Help
     cmd_action!("help-updates", "Help", "Check for Updates…", "version upgrade release", icons::DOWNLOAD, "", "", false, OpenUpdates),
     cmd_action!("help-crashes", "Help", "Crash Reports…", "diagnostics errors logs", icons::CIRCLE_X, "", "", false, OpenCrashReports),
@@ -336,18 +306,7 @@ impl CommandPalette {
             return;
         };
         self.close(window, cx);
-        match cmd.kind {
-            CommandKind::Action(ctor) => {
-                window.dispatch_action(ctor(), cx);
-            }
-            CommandKind::Theme(preset) => {
-                theme::apply_theme(preset, cx);
-                let _ = self
-                    .store
-                    .update(cx, |s, _| s.engine_mut().set_theme(preset.id()));
-                window.refresh();
-            }
-        }
+        window.dispatch_action((cmd.ctor)(), cx);
     }
 
     fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -357,32 +316,22 @@ impl CommandPalette {
     }
 
     fn status_badge(&self, cmd: &PaletteCommand, cx: &App) -> Option<&'static str> {
-        match cmd.kind {
-            CommandKind::Theme(preset) => {
-                if theme::current_theme() == preset {
-                    Some("Active")
-                } else {
-                    None
-                }
-            }
-            CommandKind::Action(_) => {
-                let s = self.store.read(cx);
-                let on = match cmd.id {
-                    "win-hierarchy" => s.panels.hierarchy,
-                    "win-vcs" => s.panels.vcs,
-                    "win-inspector" => s.panels.inspector,
-                    "win-project" => s.panels.project,
-                    "win-console" => s.panels.console,
-                    "win-ui" => is_window_open(s.ui_builder_window, cx),
-                    "win-input" => is_window_open(s.input_actions_window, cx),
-                    "win-animator" => is_window_open(s.animator_window, cx),
-                    "win-profiler" => is_window_open(s.profiler_window, cx),
-                    "win-cam" => is_window_open(s.camera_preview_window, cx),
-                    _ => return None,
-                };
-                if on { Some("Open") } else { None }
-            }
-        }
+        let s = self.store.read(cx);
+        let on = match cmd.id {
+            "win-hierarchy" => s.panels.hierarchy,
+            "win-vcs" => s.panels.vcs,
+            "win-inspector" => s.panels.inspector,
+            "win-activity" => s.panels.activity,
+            "win-project" => s.panels.project,
+            "win-console" => s.panels.console,
+            "win-ui" => is_window_open(s.ui_builder_window, cx),
+            "win-input" => is_window_open(s.input_actions_window, cx),
+            "win-animator" => is_window_open(s.animator_window, cx),
+            "win-profiler" => is_window_open(s.profiler_window, cx),
+            "win-cam" => is_window_open(s.camera_preview_window, cx),
+            _ => return None,
+        };
+        if on { Some("Open") } else { None }
     }
 }
 
@@ -417,11 +366,16 @@ impl Render for CommandPalette {
                     .gap(px(8.0))
                     .cursor_pointer()
                     .when(selected, |s| {
-                        s.bg(theme::bg_selected()).text_color(theme::text_primary())
+                        s.bg(theme::bg_selected())
+                            .border_1()
+                            .border_color(theme::accent())
+                            .text_color(theme::text_primary())
                     })
                     .when(!selected, |s| {
-                        s.text_color(theme::text_secondary())
-                            .hover(|h| h.bg(theme::bg_hover()).text_color(theme::text_primary()))
+                        s.border_1()
+                            .border_color(gpui::transparent_black())
+                            .text_color(theme::text_secondary())
+                            .hover(|h| h.bg(theme::bg_elevated()).text_color(theme::text_primary()))
                     })
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if this.selected_ix != row_ix {
@@ -538,16 +492,10 @@ impl Render for CommandPalette {
                         .id("command-palette-card")
                         .w(px(540.0))
                         .max_w_full()
-                        .rounded(px(theme::RADIUS_LG))
-                        .bg(theme::bg_elevated())
+                        .rounded(px(theme::RADIUS_MD))
+                        .bg(theme::bg_chrome())
                         .border_1()
                         .border_color(theme::border_strong())
-                        .shadow(vec![BoxShadow {
-                            color: theme::overlay(),
-                            offset: point(px(0.0), px(12.0)),
-                            blur_radius: px(28.0),
-                            spread_radius: px(0.0),
-                        }])
                         .overflow_hidden()
                         .flex()
                         .flex_col()
@@ -671,9 +619,9 @@ mod tests {
         assert!(!save.is_empty());
         assert_eq!(COMMANDS[save[0]].id, "file-save");
 
-        let nord = filter_commands(PaletteMode::Launcher, "theme nord");
-        assert!(!nord.is_empty());
-        assert_eq!(COMMANDS[nord[0]].id, "theme-nord");
+        let prefs = filter_commands(PaletteMode::Launcher, "preferences");
+        assert!(!prefs.is_empty());
+        assert_eq!(COMMANDS[prefs[0]].id, "file-prefs");
 
         let cube = filter_commands(PaletteMode::Editor, "cube");
         assert!(!cube.is_empty());

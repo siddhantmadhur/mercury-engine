@@ -305,12 +305,12 @@ impl Render for ActivityPanel {
                 let bg = if st.ok {
                     theme::accent_bg()
                 } else {
-                    theme::err_tint()
+                    theme::err_bg()
                 };
                 let fg = if st.ok {
                     theme::accent_text()
                 } else {
-                    theme::stop()
+                    theme::err_fg()
                 };
                 el.child(
                     div()
@@ -424,7 +424,7 @@ impl Render for ActivityPanel {
                                 let status_icon = if entry.ok {
                                     icon(icons::CHECK, 12.0, theme::success())
                                 } else {
-                                    icon(icons::CIRCLE_X, 12.0, theme::stop())
+                                    icon(icons::CIRCLE_X, 12.0, theme::err_tint())
                                 };
                                 let undo_changed =
                                     entry.undo_depth_before != entry.undo_depth_after;

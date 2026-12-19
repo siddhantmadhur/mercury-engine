@@ -138,47 +138,151 @@ impl Render for ConsolePanel {
             .track_focus(&self.focus_handle)
             .child(
                 panel_toolbar()
+                    .bg(theme::bg_chrome())
                     .justify_between()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(5.0))
                             .child(
-                                ghost_btn(
-                                    "log-info",
-                                    Some(icons::INFO),
-                                    format!("{n_info}"),
-                                    self.show_info,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_info = !this.show_info;
-                                    cx.notify();
-                                })),
+                                div()
+                                    .id("log-info")
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .gap(px(5.0))
+                                    .rounded_full()
+                                    .bg(if self.show_info {
+                                        theme::bg_elevated()
+                                    } else {
+                                        theme::bg_input()
+                                    })
+                                    .border_1()
+                                    .border_color(if self.show_info {
+                                        theme::border_strong()
+                                    } else {
+                                        theme::border()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .font_family(theme::font_mono())
+                                    .text_size(px(theme::TEXT_XS))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if self.show_info {
+                                        theme::text_primary()
+                                    } else {
+                                        theme::text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(theme::border_strong()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_info = !this.show_info;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(
+                                        icons::INFO,
+                                        11.5,
+                                        if self.show_info {
+                                            theme::text_primary()
+                                        } else {
+                                            theme::text_muted()
+                                        },
+                                    ))
+                                    .child(format!("{n_info}")),
                             )
                             .child(
-                                ghost_btn(
-                                    "log-warn",
-                                    Some(icons::TRIANGLE_ALERT),
-                                    format!("{n_warn}"),
-                                    self.show_warn,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_warn = !this.show_warn;
-                                    cx.notify();
-                                })),
+                                div()
+                                    .id("log-warn")
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .gap(px(5.0))
+                                    .rounded_full()
+                                    .bg(if self.show_warn && n_warn > 0 {
+                                        theme::warn_bg()
+                                    } else if self.show_warn {
+                                        theme::bg_elevated()
+                                    } else {
+                                        theme::bg_input()
+                                    })
+                                    .border_1()
+                                    .border_color(if self.show_warn {
+                                        theme::border_strong()
+                                    } else {
+                                        theme::border()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .font_family(theme::font_mono())
+                                    .text_size(px(theme::TEXT_XS))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if self.show_warn && n_warn > 0 {
+                                        theme::warn_tint()
+                                    } else if self.show_warn {
+                                        theme::text_secondary()
+                                    } else {
+                                        theme::text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(theme::border_strong()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_warn = !this.show_warn;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(
+                                        icons::TRIANGLE_ALERT,
+                                        11.5,
+                                        if self.show_warn && n_warn > 0 {
+                                            theme::warn_tint()
+                                        } else {
+                                            theme::text_muted()
+                                        },
+                                    ))
+                                    .child(format!("{n_warn}")),
                             )
                             .child(
-                                ghost_btn(
-                                    "log-err",
-                                    Some(icons::CIRCLE_X),
-                                    format!("{n_err}"),
-                                    self.show_error,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_error = !this.show_error;
-                                    cx.notify();
-                                })),
+                                div()
+                                    .id("log-err")
+                                    .h(px(22.0))
+                                    .px(px(8.0))
+                                    .gap(px(5.0))
+                                    .rounded_full()
+                                    .bg(if self.show_error && n_err > 0 {
+                                        theme::err_bg()
+                                    } else {
+                                        theme::bg_input()
+                                    })
+                                    .border_1()
+                                    .border_color(if self.show_error && n_err > 0 {
+                                        theme::err_tint()
+                                    } else {
+                                        theme::border()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .font_family(theme::font_mono())
+                                    .text_size(px(theme::TEXT_XS))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if self.show_error && n_err > 0 {
+                                        theme::err_fg()
+                                    } else {
+                                        theme::text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(theme::border_strong()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_error = !this.show_error;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(
+                                        icons::CIRCLE_X,
+                                        11.5,
+                                        if self.show_error && n_err > 0 {
+                                            theme::err_tint()
+                                        } else {
+                                            theme::text_muted()
+                                        },
+                                    ))
+                                    .child(format!("{n_err}")),
                             )
                             .child(vdivider())
                             .child(
@@ -259,6 +363,7 @@ impl Render for ConsolePanel {
                 div()
                     .id("console-scroll")
                     .flex_1()
+                    .bg(theme::bg_canvas())
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
@@ -290,8 +395,8 @@ impl Render for ConsolePanel {
                             _ => (icons::INFO, theme::text_disabled(), theme::text_secondary()),
                         };
                         let row_bg = match line.level.as_str() {
-                            "error" => Some(theme::err_tint().opacity(0.08)),
-                            "warn" => Some(theme::warn_tint().opacity(0.07)),
+                            "error" => Some(theme::err_bg().opacity(0.45)),
+                            "warn" => Some(theme::warn_bg().opacity(0.6)),
                             _ => None,
                         };
                         let text_for_jump = line.text.clone();
@@ -319,7 +424,8 @@ impl Render for ConsolePanel {
                                     .pt(px(1.0))
                                     .font_family(theme::font_mono())
                                     .text_size(px(theme::TEXT_XS))
-                                    .text_color(theme::text_disabled())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_primary())
                                     .child(format!("[{}]", line.source)),
                             )
                             .child(
