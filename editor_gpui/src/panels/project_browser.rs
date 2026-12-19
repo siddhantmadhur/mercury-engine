@@ -58,15 +58,6 @@ impl Panel for ProjectBrowserPanel {
         panel_title(icons::FOLDER, "Project")
     }
 
-    fn title_suffix(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let count = self.store.read(cx).project_entries.len();
-        Some(meta_text(format!("{count}")))
-    }
-
     fn inner_padding(&self, _cx: &App) -> bool {
         false
     }
@@ -183,6 +174,48 @@ fn entry_glyph(is_dir: bool, ext: &str) -> (&'static str, Hsla) {
         _ => icons::FILE,
     };
     (glyph, theme::text_muted())
+}
+
+/// Builds a compact, tail-anchored breadcrumb trail that always keeps the
+/// latest folder(s) visible within `max_chars` instead of clipping them off
+/// the right edge on deep paths. When earlier ancestors are elided, a leading
+/// `"…"` crumb is prepended that navigates to the parent of the first shown
+/// segment.
+fn visible_breadcrumbs(cur_dir: &str, max_chars: usize) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = vec![("res://".into(), String::new())];
+    let mut acc = String::new();
+    for seg in cur_dir.split('/').filter(|s| !s.is_empty()) {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        all.push((seg.to_string(), acc.clone()));
+    }
+
+    if all.len() <= 1 {
+        return all;
+    }
+
+    // Reserve space for a leading `… > ` indicator whenever earlier crumbs may be elided.
+    let mut start = all.len() - 1;
+    let mut used = all[start].0.chars().count();
+    while start > 0 {
+        let prev_len = all[start - 1].0.chars().count();
+        let ellipsis_reserve = if start - 1 > 0 { 3 } else { 0 };
+        if used + 2 + prev_len + ellipsis_reserve <= max_chars {
+            used += 2 + prev_len;
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+
+    let mut out = Vec::with_capacity(all.len() - start + usize::from(start > 0));
+    if start > 0 {
+        out.push(("…".into(), all[start - 1].1.clone()));
+    }
+    out.extend(all.into_iter().skip(start));
+    out
 }
 
 /// Activates the default action for a project entry (on double-click or Enter).
@@ -543,15 +576,7 @@ impl Render for ProjectBrowserPanel {
             Some(p)
         };
 
-        let mut crumbs: Vec<(String, String)> = vec![("res://".into(), String::new())];
-        let mut acc = String::new();
-        for seg in cur_dir.split('/').filter(|s| !s.is_empty()) {
-            if !acc.is_empty() {
-                acc.push('/');
-            }
-            acc.push_str(seg);
-            crumbs.push((seg.to_string(), acc.clone()));
-        }
+        let crumbs = visible_breadcrumbs(&cur_dir, 20);
         let last_ix = crumbs.len() - 1;
 
         let panel_for_new = cx.entity().clone();
@@ -658,7 +683,8 @@ impl Render for ProjectBrowserPanel {
                             .children(crumbs.into_iter().enumerate().map(|(ix, (label, rel))| {
                                 let is_last = ix == last_ix;
                                 div()
-                                    .flex_none()
+                                    .when(is_last, |s| s.flex_1().min_w_0())
+                                    .when(!is_last, |s| s.flex_none())
                                     .flex()
                                     .items_center()
                                     .gap(px(1.0))
@@ -677,6 +703,7 @@ impl Render for ProjectBrowserPanel {
                                             .rounded(px(theme::RADIUS_SM))
                                             .flex()
                                             .items_center()
+                                            .when(is_last, |s| s.flex_1().min_w_0())
                                             .font_family(theme::font_mono())
                                             .text_size(px(theme::TEXT_XS))
                                             .font_weight(FontWeight::SEMIBOLD)
@@ -694,7 +721,11 @@ impl Render for ProjectBrowserPanel {
                                                         });
                                                     }))
                                             })
-                                            .child(label),
+                                            .child(
+                                                div()
+                                                    .when(is_last, |s| s.min_w_0().truncate())
+                                                    .child(label),
+                                            ),
                                     )
                             })),
                     )
@@ -912,7 +943,15 @@ impl Render for ProjectBrowserPanel {
                                                     .on_click(cx.listener(
                                                         move |this, ev: &ClickEvent, window, cx| {
                                                             this.focus_handle.focus(window);
-                                                            if ev.click_count() >= 2 {
+                                                            if entry_for_click.is_dir {
+                                                                if ev.click_count() == 1 {
+                                                                    activate_entry(
+                                                                        &this.store,
+                                                                        &entry_for_click,
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            } else if ev.click_count() >= 2 {
                                                                 activate_entry(
                                                                     &this.store,
                                                                     &entry_for_click,
@@ -1050,5 +1089,37 @@ impl Render for ProjectBrowserPanel {
                             .into_any_element()
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breadcrumbs_keep_latest_folders_for_long_paths() {
+        assert_eq!(visible_breadcrumbs("", 20), vec![("res://".into(), "".into())]);
+        assert_eq!(
+            visible_breadcrumbs("Builds", 20),
+            vec![("res://".into(), "".into()), ("Builds".into(), "Builds".into())]
+        );
+        assert_eq!(
+            visible_breadcrumbs("Builds/WrenchingSpace", 20),
+            vec![
+                ("…".into(), "Builds".into()),
+                ("WrenchingSpace".into(), "Builds/WrenchingSpace".into()),
+            ]
+        );
+        assert_eq!(
+            visible_breadcrumbs("Builds/WrenchingSpace.app/Contents/MacOS", 20),
+            vec![
+                ("…".into(), "Builds/WrenchingSpace.app".into()),
+                ("Contents".into(), "Builds/WrenchingSpace.app/Contents".into()),
+                (
+                    "MacOS".into(),
+                    "Builds/WrenchingSpace.app/Contents/MacOS".into()
+                ),
+            ]
+        );
     }
 }

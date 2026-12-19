@@ -450,22 +450,7 @@ impl Render for HierarchyPanel {
                                             .text_size(px(theme::TEXT_MD))
                                             .text_color(name_color)
                                             .child(node.name),
-                                    )
-                                    .when(node.component_count > 0, |s| {
-                                        s.child(
-                                            div()
-                                                .flex_none()
-                                                .font_family(theme::font_mono())
-                                                .text_size(px(theme::TEXT_XS))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(if is_selected {
-                                                    theme::text_primary()
-                                                } else {
-                                                    theme::text_muted()
-                                                })
-                                                .child(format!("{}", node.component_count)),
-                                        )
-                                    }),
+                                    ),
                             )
                     }))
                     // Empty space below rows: click deselects, right-click creates top-level object
