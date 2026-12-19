@@ -690,13 +690,18 @@ void BgfxApplication::Render() {
   frame_counter_++;
   resources_.Tick(frame_counter_);
 
-  // Wire shader hot-reload callback when the active MapScene enables it.
+  // Wire shader hot-reload callback once when the active MapScene enables it.
   if (auto* map_scene = dynamic_cast<MapScene*>(game_scene_.get());
       map_scene && map_scene->HasHotReload()) {
-    map_scene->HotReload().SetShaderReloadCallback(
-        [this](std::string_view name) {
-          return shaders_.ReloadShader(std::string(name).c_str());
-        });
+    if (shader_reload_wired_scene_ != map_scene) {
+      shader_reload_wired_scene_ = map_scene;
+      map_scene->HotReload().SetShaderReloadCallback(
+          [this](std::string_view name) {
+            return shaders_.ReloadShader(std::string(name).c_str());
+          });
+    }
+  } else {
+    shader_reload_wired_scene_ = nullptr;
   }
 
   // A scripted capture counts the frames of the loaded map.

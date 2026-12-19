@@ -160,6 +160,7 @@ void FileWatcher::ScanRootsLocked(
     std::unordered_map<std::string, FileMeta>& current,
     std::vector<std::pair<std::string, FileChangeEvent>>& raw) {
   const auto now = std::chrono::steady_clock::now();
+  const auto file_now = fs::file_time_type::clock::now();
   const auto record_file = [&](const fs::path& file_path,
                                const std::string& rel_str,
                                const std::string& tag) {
@@ -181,7 +182,15 @@ void FileWatcher::ScanRootsLocked(
     bool is_new = (prev_it == baseline_.end());
 
     if (is_new) {
-      meta.has_hash = HashFile(file_path, options_.max_hash_bytes, &meta.hash);
+      // On initial baseline, skip reading & hashing old unchanged assets
+      // (their mtime will advance on any future edit). Still hash recently
+      // written files (<= 3s) so rapid same-tick edits are caught reliably.
+      const bool recently_modified =
+          (mtime > file_now) || ((file_now - mtime) <= std::chrono::seconds(3));
+      if (baselined_ || recently_modified) {
+        meta.has_hash =
+            HashFile(file_path, options_.max_hash_bytes, &meta.hash);
+      }
       changed = baselined_;
     } else {
       const FileMeta& prev = prev_it->second;
@@ -377,7 +386,9 @@ void FileWatcher::Stop() {
 }
 
 void FileWatcher::ThreadMain() {
-  const auto sleep_step =
+  const auto idle_step =
+      std::max(std::chrono::milliseconds(10), options_.poll_interval);
+  const auto active_step =
       std::max(std::chrono::milliseconds(10),
                std::min(options_.poll_interval, options_.debounce.count() > 0
                                                     ? options_.debounce
@@ -387,6 +398,7 @@ void FileWatcher::ThreadMain() {
     Callback cb;
     {
       std::unique_lock lock(mutex_);
+      const auto sleep_step = pending_.empty() ? idle_step : active_step;
       cv_.wait_for(lock, sleep_step, [this] { return stop_requested_.load(); });
       if (stop_requested_.load()) break;
 

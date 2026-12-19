@@ -125,15 +125,7 @@ bool ColorsDiffer(const glm::vec3& a, const glm::vec3& b) {
 }
 
 // Whether the lights changed enough to see it in what they bounce.
-bool LightsDiffer(const SceneLighting& a, const SceneLighting& b) {
-  if (ColorsDiffer(a.color, b.color) || ColorsDiffer(a.ambient, b.ambient) ||
-      ColorsDiffer(a.ambient_ground, b.ambient_ground) ||
-      std::abs(a.environment_intensity - b.environment_intensity) >
-          0.08f * std::max(a.environment_intensity, 1e-4f) ||
-      glm::length(a.direction - b.direction) >
-          0.02f * std::max(glm::length(a.direction), 1e-4f)) {
-    return true;
-  }
+bool LocalLightsDiffer(const SceneLighting& a, const SceneLighting& b) {
   if (a.point_lights.size() != b.point_lights.size() ||
       a.area_lights.size() != b.area_lights.size()) {
     return true;
@@ -158,6 +150,18 @@ bool LightsDiffer(const SceneLighting& a, const SceneLighting& b) {
     }
   }
   return false;
+}
+
+bool LightsDiffer(const SceneLighting& a, const SceneLighting& b) {
+  if (ColorsDiffer(a.color, b.color) || ColorsDiffer(a.ambient, b.ambient) ||
+      ColorsDiffer(a.ambient_ground, b.ambient_ground) ||
+      std::abs(a.environment_intensity - b.environment_intensity) >
+          0.08f * std::max(a.environment_intensity, 1e-4f) ||
+      glm::length(a.direction - b.direction) >
+          0.15f * std::max(glm::length(a.direction), 1e-4f)) {
+    return true;
+  }
+  return LocalLightsDiffer(a, b);
 }
 
 glm::vec3 SafeNorm(const glm::vec3& v, const glm::vec3& fallback) {
@@ -812,6 +816,7 @@ void BgfxSceneRenderer::SyncScene(GameScene& game) {
 }
 
 void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
+  ibl_views_used_this_frame_ = false;
   const SceneLighting& l = game.GetLighting();
   const bool local_changed =
       !SameLights(l.point_lights, lighting_.point_lights) ||
@@ -865,17 +870,21 @@ void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
       skybox_path_ = sky_path;
       resources_->BuildIblFromEquirectFile(sky_path, *shaders_, Views::kIblBase,
                                            sky_ibl_);
+      ibl_views_used_this_frame_ = true;
       scene_revision_++;
     }
   } else if (wants_procedural_sky) {
-    if (!procedural_sky_active_ || sun_dir != procedural_sun_dir_ ||
-        sun_col != procedural_sun_color_) {
+    const bool sun_moved =
+        glm::length(sun_dir - procedural_sun_dir_) > 0.015f ||
+        glm::length(sun_col - procedural_sun_color_) > 0.015f;
+    if (!procedural_sky_active_ || sun_moved) {
       ProceduralSkyParams params;
       params.sun_direction = sun_dir;
       params.sun_color = sun_col;
       params.include_sun_disk = true;
       resources_->BuildIblFromProceduralSky(params, *shaders_, Views::kIblBase,
                                             sky_ibl_);
+      ibl_views_used_this_frame_ = true;
       scene_revision_++;
       procedural_sky_active_ = true;
       procedural_sun_dir_ = sun_dir;
@@ -1042,6 +1051,12 @@ void BgfxSceneRenderer::SyncGI(GameScene& game) {
     auto scene = std::make_shared<GIBakeScene>(
         GIBakeScene::Collect(game, BakeSky(game)));
     if (scene->TriangleCount() < 32) return;
+    // Keep the collected static geometry when reasonably sized so FollowLights
+    // does not have to re-collect on the main thread later.
+    constexpr size_t kMaxFollowTriangles = 3000000;
+    if (scene->TriangleCount() <= kMaxFollowTriangles) {
+      gi_scene_ = scene;
+    }
     GIBakeSettings settings = BakeSettings();
     if (!wait_for_gi_) {
       // Leave some cores to the game.
@@ -1095,6 +1110,8 @@ void BgfxSceneRenderer::FollowLights([[maybe_unused]] GameScene& game) {
     return;
   }
   // Wait for a light to come to rest, but not for long: the sun may never.
+  // Keep discrete local-light toggles responsive while preventing smooth
+  // day-night cycles from re-baking GI every second.
   using namespace std::chrono_literals;
   const auto now = std::chrono::steady_clock::now();
   if (!gi_change_seen_ || LightsDiffer(lighting_, gi_seen_lights_)) {
@@ -1102,7 +1119,15 @@ void BgfxSceneRenderer::FollowLights([[maybe_unused]] GameScene& game) {
     gi_seen_lights_ = lighting_;
     gi_change_time_ = now;
   }
-  if (now - gi_change_time_ < 200ms && now - gi_done_time_ < 1s) return;
+  const bool local_changed = LocalLightsDiffer(lighting_, gi_lights_);
+  const auto min_interval =
+      (local_changed || new_sky || wait_for_gi_) ? 1s : 6s;
+  if (now - gi_done_time_ < min_interval) {
+    if (!local_changed && !new_sky && !wait_for_gi_) return;
+    if (now - gi_change_time_ < 200ms) return;
+  } else if (now - gi_change_time_ < 200ms && !wait_for_gi_) {
+    return;
+  }
   gi_change_seen_ = false;
   gi_lights_ = lighting_;
   gi_sky_path_ = game.GetSkyboxPath();
@@ -1198,25 +1223,46 @@ void BgfxSceneRenderer::SyncReflections() {
     reflections_pending_ = false;
     return;
   }
+  if (!wait_for_gi_) {
+    // Share the normal game frame instead of injecting mid-frame bgfx::frame()
+    // presents (which stall VSync and cut live gameplay framerate by 3x).
+    if (ibl_views_used_this_frame_) return;
+    const uint64_t pace = (reflections_ready_ >= count) ? 4u : 2u;
+    if (last_reflection_capture_frame_ != 0 &&
+        frame_ < last_reflection_capture_frame_ + pace) {
+      return;
+    }
+  } else if (ibl_views_used_this_frame_) {
+    bgfx::frame();
+    ibl_views_used_this_frame_ = false;
+  }
   if (reflections_next_ == 0) reflection_lights_ = lighting_;
   do {
     IblEnvironment image;
     capturing_ = true;
     const bool captured =
         CaptureRoom(gi_volume_.reflections[reflections_next_].position,
-                    BgfxResourceCache::kReflectionSize, true, &image);
+                    BgfxResourceCache::kReflectionSize, true, &image,
+                    /*flush_frame=*/false);
     capturing_ = false;
     if (!captured) {
       reflections_pending_ = false;
       return;
     }
-    resources_->StoreReflection(Views::kIblBase,
+    resources_->StoreReflection(Views::kReflectionStore,
                                 static_cast<uint16_t>(reflections_next_),
                                 image.prefilter);
-    bgfx::frame();
     resources_->RetireIbl(image);
+    ibl_views_used_this_frame_ = true;
+    last_reflection_capture_frame_ = frame_;
     ++reflections_next_;
     reflections_ready_ = std::max(reflections_ready_, reflections_next_);
+    if (wait_for_gi_ && reflections_next_ < count) {
+      // Synchronous multi-probe loop reuses probe & IBL views for the next
+      // probe, so flush between iterations only when waiting synchronously.
+      bgfx::frame();
+      ibl_views_used_this_frame_ = false;
+    }
   } while (wait_for_gi_ && reflections_next_ < count);
   // The shaders use them once all are there, so captures never show each other.
   if (reflections_next_ >= count) reflections_pending_ = false;
@@ -1313,7 +1359,8 @@ void BgfxSceneRenderer::DestroyProbeTargets() {
 }
 
 bool BgfxSceneRenderer::CaptureRoom(const glm::vec3& center, uint16_t size,
-                                    bool emission, IblEnvironment* out) {
+                                    bool emission, IblEnvironment* out,
+                                    bool flush_frame) {
   if (!shaders_ || !resources_ ||
       bgfx::getRendererType() == bgfx::RendererType::Noop) {
     return false;
@@ -1434,12 +1481,20 @@ bool BgfxSceneRenderer::CaptureRoom(const glm::vec3& center, uint16_t size,
 
   const bool filtered = resources_->FilterCubemapToIbl(
       probe_cube_, probe_size_, *shaders_, Views::kIblBase, *out, false);
-  // The next capture reuses these views, so let them run first.
-  bgfx::frame();
+  if (flush_frame) {
+    // Only flush when a subsequent capture in the same call will reuse these
+    // views; live frames let the single normal bgfx::frame() submit them.
+    bgfx::frame();
+  }
   return filtered;
 }
 
 bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
+  if (ibl_views_used_this_frame_) {
+    if (!wait_for_gi_) return false;
+    bgfx::frame();
+    ibl_views_used_this_frame_ = false;
+  }
   const uint16_t size = static_cast<uint16_t>(std::bit_floor(
       static_cast<uint32_t>(std::clamp(probe.capture_size, 64, 1024))));
   const glm::vec3 center = (probe.min + probe.max) * 0.5f;
@@ -1449,7 +1504,11 @@ bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
   const int bounces = std::clamp(probe.bounces, 1, 4);
   for (int bounce = 0; bounce < bounces; ++bounce) {
     IblEnvironment next;
-    if (!CaptureRoom(center, size, probe.include_emission, &next)) return false;
+    const bool more_bounces = (bounce + 1) < bounces;
+    if (!CaptureRoom(center, size, probe.include_emission, &next,
+                     more_bounces)) {
+      return false;
+    }
     resources_->RetireIbl(probe_ibl_);
     probe_ibl_ = next;
     // The user's intensity scales only the light that ends up on screen; a
@@ -1457,6 +1516,7 @@ bool BgfxSceneRenderer::CaptureProbe(const ProbeVolumeData& probe) {
     probe_scale_ =
         bounce == bounces - 1 ? std::max(probe.intensity, 0.0f) : 1.0f;
   }
+  ibl_views_used_this_frame_ = true;
   probe_captures_++;
   return true;
 }

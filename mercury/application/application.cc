@@ -468,7 +468,14 @@ void Application::StepFrame() {
   }
 #endif
   frame_index_++;
-  if (frame_index_ % 5 == 0 || finish_step_after_render) WriteStatusFile();
+  if (!status_path_.empty()) {
+    const auto status_now = std::chrono::steady_clock::now();
+    if (finish_step_after_render ||
+        last_status_write_.time_since_epoch().count() == 0 ||
+        (status_now - last_status_write_) >= std::chrono::milliseconds(250)) {
+      WriteStatusFile();
+    }
+  }
   if (sim_frozen && !finish_step_after_render && !HasPendingCapture() &&
       !quit_after_frame_) {
     // Avoid busy-spinning the GPU/CPU at thousands of FPS while paused.
@@ -817,6 +824,7 @@ void Application::WritePendingDumps() {
 
 void Application::WriteStatusFile() {
   if (status_path_.empty()) return;
+  last_status_write_ = std::chrono::steady_clock::now();
   const glm::vec2 cursor = input_manager_.GetCursorPos();
   nlohmann::json status = {
       {"frames", frame_index_},

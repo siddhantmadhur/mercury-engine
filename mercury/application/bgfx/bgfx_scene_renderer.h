@@ -351,7 +351,7 @@ class BgfxSceneRenderer {
   void SyncReflections();
   // Renders what is seen from `center` into a filtered cubemap.
   bool CaptureRoom(const glm::vec3& center, uint16_t size, bool emission,
-                   IblEnvironment* out);
+                   IblEnvironment* out, bool flush_frame = false);
   void SyncProbe(GameScene& game);
   bool CaptureProbe(const ProbeVolumeData& probe);
   bool EnsureProbeTargets(uint16_t size);
@@ -512,8 +512,10 @@ class BgfxSceneRenderer {
   std::chrono::steady_clock::time_point gi_done_time_;
   size_t reflections_ready_ = 0;  // captured at least once
   size_t reflections_next_ = 0;   // the next one to capture
+  uint64_t last_reflection_capture_frame_ = 0;
   bool capturing_ = false;
   bool reflections_pending_ = false;
+  bool ibl_views_used_this_frame_ = false;
 
   // LightProbeVolume state
   bgfx::TextureHandle probe_cube_ = BGFX_INVALID_HANDLE;

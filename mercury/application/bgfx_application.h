@@ -235,6 +235,7 @@ class BgfxApplication : public Application {
 
   VideoRecorder video_recorder_;
   bool record_quit_ = false;
+  const void* shader_reload_wired_scene_ = nullptr;
 };
 
 }  // namespace Mercury

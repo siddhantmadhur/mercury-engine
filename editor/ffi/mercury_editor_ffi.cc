@@ -1061,8 +1061,7 @@ void me_step_frame(MercuryEditorContext* ctx) {
     ctx->settle_attempts = 0;
   }
   const bool continuous = scene.NeedsContinuousRedraw() ||
-                          scene.IsModelPreloading() ||
-                          scene.PlayRef().IsBusy() || ctx->preview_requested;
+                          scene.IsModelPreloading() || ctx->preview_requested;
   ctx->preview_requested = false;
 
   const bool need_scene_step =

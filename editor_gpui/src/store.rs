@@ -257,10 +257,7 @@ impl EditorStore {
                 let (active, gpu_busy) = this
                     .update(cx, |store, cx| {
                         store.tick(cx);
-                        (
-                            store.render_active || store.state.is_playing,
-                            store.gpu_busy,
-                        )
+                        (store.render_active, store.gpu_busy)
                     })
                     .unwrap_or((false, false));
                 if this.upgrade().is_none() {
