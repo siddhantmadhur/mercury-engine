@@ -107,23 +107,6 @@ MERCURY_FFI_EXPORT void me_free_string(char* str);
 MERCURY_FFI_EXPORT void me_set_modal_dialog(MercuryEditorContext* ctx,
                                             const char* title);
 
-// macOS helper: GPUI 0.2.2 omits `rightMouseDragged:` / `otherMouseDragged:`
-// selectors on `GPUIView` even though its event parser handles them.
-MERCURY_FFI_EXPORT void me_install_macos_gpui_drag_fix(void);
-MERCURY_FFI_EXPORT void me_set_cursor_locked(int locked);
-MERCURY_FFI_EXPORT int me_consume_cursor_delta(float* out_dx, float* out_dy);
-
-// macOS helper: detaches the visible "Window" menu from NSApp.windowsMenu
-// (so macOS does not inject Move & Resize / Full Screen Tile / Move to
-// <Display> / window list items), strips any system-injected items, and updates
-// native checkmarks for items whose titles appear in `checked_titles_pipe`
-// (pipe `|` separated).
-MERCURY_FFI_EXPORT void me_macos_sync_window_menu(
-    const char* checked_titles_pipe);
-
-// macOS helper: shows the standard native About panel for Mercury Editor.
-MERCURY_FFI_EXPORT void me_macos_show_about_panel(void);
-
 // --- State Snapshot & Project Actions ---------------------------------------
 
 MERCURY_FFI_EXPORT int me_has_project(const MercuryEditorContext* ctx);

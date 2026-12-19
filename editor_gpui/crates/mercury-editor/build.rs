@@ -37,6 +37,34 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../lib");
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let helpers_mm = manifest_dir.join("src/platform/macos_helpers.mm");
+        println!("cargo:rerun-if-changed={}", helpers_mm.display());
+
+        let mut build = cc::Build::new();
+        build
+            .cpp(true)
+            .std("c++20")
+            .flag("-ObjC++")
+            .flag("-fobjc-arc")
+            .file(&helpers_mm);
+
+        if let Some(build_dir) = lib_dir.parent() {
+            let version_include = build_dir.join("generated/mercury");
+            let version_h = version_include.join("version.h");
+            if version_h.exists() {
+                println!("cargo:rerun-if-changed={}", version_h.display());
+                build.include(&version_include);
+            }
+        }
+
+        build.compile("mercury_macos_helpers");
+
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=dylib=objc");
+    }
     #[cfg(target_os = "linux")]
     {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");

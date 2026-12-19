@@ -5,6 +5,7 @@
 mod assets;
 mod ffi;
 mod panels;
+mod platform;
 mod store;
 mod theme;
 mod windows;

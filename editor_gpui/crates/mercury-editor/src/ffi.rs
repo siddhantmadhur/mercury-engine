@@ -87,11 +87,6 @@ unsafe extern "C" {
     fn me_poll_tick_state(ctx: *mut MercuryEditorContext, out: *mut MeFastTickState) -> c_int;
     fn me_free_string(s: *mut c_char);
     fn me_set_modal_dialog(ctx: *mut MercuryEditorContext, title: *const c_char);
-    fn me_install_macos_gpui_drag_fix();
-    fn me_set_cursor_locked(locked: c_int);
-    fn me_consume_cursor_delta(out_dx: *mut c_float, out_dy: *mut c_float) -> c_int;
-    fn me_macos_sync_window_menu(checked_titles_pipe: *const c_char);
-    fn me_macos_show_about_panel();
 
     fn me_has_project(ctx: *const MercuryEditorContext) -> c_int;
     fn me_get_state_json(ctx: *mut MercuryEditorContext) -> *mut c_char;
@@ -1873,31 +1868,6 @@ fn take_c_string(ptr: *mut c_char) -> String {
     s
 }
 
-pub fn install_macos_gpui_drag_fix() {
-    unsafe { me_install_macos_gpui_drag_fix() };
-}
-
-pub fn set_cursor_locked(locked: bool) {
-    unsafe { me_set_cursor_locked(i32::from(locked)) };
-}
-
-pub fn consume_cursor_delta() -> Option<(f32, f32)> {
-    let mut dx: c_float = 0.0;
-    let mut dy: c_float = 0.0;
-    let ok = unsafe { me_consume_cursor_delta(&mut dx, &mut dy) };
-    if ok != 0 { Some((dx, dy)) } else { None }
-}
-
-pub fn macos_sync_window_menu(checked_titles: &[&str]) {
-    let joined = checked_titles.join("|");
-    let c_str = CString::new(joined).unwrap_or_default();
-    unsafe { me_macos_sync_window_menu(c_str.as_ptr()) };
-}
-
-pub fn macos_show_about_panel() {
-    unsafe { me_macos_show_about_panel() };
-}
-
 pub struct MercuryEngine {
     raw: *mut MercuryEditorContext,
     last_scene_bytes: usize,
@@ -1908,6 +1878,7 @@ pub struct MercuryEngine {
 impl Drop for MercuryEngine {
     fn drop(&mut self) {
         if !self.raw.is_null() {
+            crate::platform::set_cursor_locked(false);
             unsafe { me_destroy(self.raw) };
             self.raw = ptr::null_mut();
         }
