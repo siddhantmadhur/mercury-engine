@@ -15,17 +15,27 @@ sdk="${1:?usage: relink_sdk_player.sh <sdk-dir>}"
 player="$sdk/bin/mercury_player"
 [[ -f "$player" ]] || { echo "missing $player" >&2; exit 1; }
 
-otool -L "$player" | tail -n +2 | awk '{print $1}' | while read -r dep; do
-  name="$(basename "$dep")"
-  if [[ -f "$sdk/lib/$name" && "$dep" != "@rpath/$name" ]]; then
-    install_name_tool -change "$dep" "@rpath/$name" "$player"
+relink_bin() {
+  local bin="$1"
+  otool -L "$bin" | tail -n +2 | awk '{print $1}' | while read -r dep; do
+    name="$(basename "$dep")"
+    if [[ -f "$sdk/lib/$name" && "$dep" != "@rpath/$name" ]]; then
+      install_name_tool -change "$dep" "@rpath/$name" "$bin"
+    fi
+  done
+
+  otool -l "$bin" | awk '/cmd LC_RPATH/{r=1} r && $1=="path"{print $2; r=0}' | while read -r rp; do
+    [[ "$rp" == @* ]] || install_name_tool -delete_rpath "$rp" "$bin"
+  done
+  if ! otool -l "$bin" | grep -q "path @executable_path/../lib "; then
+    install_name_tool -add_rpath @executable_path/../lib "$bin"
+  fi
+  codesign -f -s - "$bin"
+}
+
+relink_bin "$player"
+for extra in mercury_runtime_host mercury_model_cook mercury-cook; do
+  if [[ -f "$sdk/bin/$extra" ]]; then
+    relink_bin "$sdk/bin/$extra"
   fi
 done
-
-otool -l "$player" | awk '/cmd LC_RPATH/{r=1} r && $1=="path"{print $2; r=0}' | while read -r rp; do
-  [[ "$rp" == @* ]] || install_name_tool -delete_rpath "$rp" "$player"
-done
-if ! otool -l "$player" | grep -q "path @executable_path/../lib "; then
-  install_name_tool -add_rpath @executable_path/../lib "$player"
-fi
-codesign -f -s - "$player"

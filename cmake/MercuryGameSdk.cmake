@@ -1,7 +1,6 @@
 # MercuryGame.cmake (installed SDK)
 #
-# mercury_add_game / mercury_add_editor_system for a project built against an
-# installed Mercury SDK. MercuryConfig.cmake sets Mercury_INCLUDE_DIRS and
+# mercury_add_game for a project built against an installed Mercury SDK. MercuryConfig.cmake sets Mercury_INCLUDE_DIRS and
 # Mercury_LIBRARIES before including this file, so these functions do not
 # depend on an engine checkout or absolute build paths.
 #
@@ -193,87 +192,4 @@ function(mercury_add_game TARGET)
                 WORKING_DIRECTORY "${GAME_PROJECT}"
                 COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
     endif ()
-endfunction()
-
-# mercury_add_editor_system(<target> PROJECT <dir> [EXTENSIONS_DIR <rel>] [SOURCES <extra.cc>...])
-#
-# Builds <dir>/Extensions (v2+) or <dir>/system (legacy v1) into a MODULE
-# library. Engine and editor symbols resolve at load time, so the module links
-# no Mercury libraries.
-function(mercury_add_editor_system TARGET)
-    if (EMSCRIPTEN OR (DEFINED MERCURY_BUILD_EDITOR_SYSTEMS AND NOT MERCURY_BUILD_EDITOR_SYSTEMS))
-        return()
-    endif ()
-    cmake_parse_arguments(PARSE_ARGV 1 SYSTEM "" "PROJECT;EXTENSIONS_DIR" "SOURCES")
-    if (NOT SYSTEM_PROJECT)
-        message(FATAL_ERROR
-                "mercury_add_editor_system(${TARGET}) needs PROJECT <dir>")
-    endif ()
-    get_filename_component(SYSTEM_PROJECT "${SYSTEM_PROJECT}" ABSOLUTE)
-
-    _mercury_escape_glob("${SYSTEM_PROJECT}" _SYS_PROJECT_GLOB)
-    if (NOT SYSTEM_EXTENSIONS_DIR)
-        file(GLOB _SYS_MPROJ RELATIVE "${SYSTEM_PROJECT}" "${_SYS_PROJECT_GLOB}/*.mproj")
-        list(LENGTH _SYS_MPROJ _SYS_MPROJ_COUNT)
-        set(_SYS_LAYOUT_VERSION 1)
-        if (_SYS_MPROJ_COUNT EQUAL 1)
-            list(GET _SYS_MPROJ 0 _SYS_MPROJ_REL)
-            _mercury_detect_layout_version("${SYSTEM_PROJECT}/${_SYS_MPROJ_REL}" _SYS_LAYOUT_VERSION)
-        endif ()
-        if (_SYS_LAYOUT_VERSION GREATER_EQUAL 2)
-            set(SYSTEM_EXTENSIONS_DIR "Extensions")
-        else ()
-            set(SYSTEM_EXTENSIONS_DIR "system")
-        endif ()
-    endif ()
-
-    _mercury_escape_glob("${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}" _SYS_EXT_GLOB)
-    file(GLOB_RECURSE SYSTEM_GLOB_SOURCES CONFIGURE_DEPENDS
-            "${_SYS_EXT_GLOB}/*.cc"
-            "${_SYS_EXT_GLOB}/*.cpp")
-    if (NOT SYSTEM_GLOB_SOURCES AND NOT SYSTEM_SOURCES)
-        # A project without editor extensions still uses the same CMakeLists.
-        return()
-    endif ()
-
-    add_library(${TARGET} MODULE ${SYSTEM_GLOB_SOURCES} ${SYSTEM_SOURCES})
-    target_compile_features(${TARGET} PRIVATE cxx_std_20)
-    target_include_directories(${TARGET} SYSTEM PRIVATE ${Mercury_INCLUDE_DIRS})
-    target_include_directories(${TARGET} PRIVATE
-            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}")
-    if (APPLE)
-        target_compile_definitions(${TARGET} PRIVATE
-                MERCURY_GRAPHICS_BGFX=1
-                MERCURY_GRAPHICS_METAL=1
-                GLFW_INCLUDE_NONE=1
-                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
-    elseif (WIN32)
-        target_compile_definitions(${TARGET} PRIVATE
-                MERCURY_GRAPHICS_BGFX=1
-                MERCURY_GRAPHICS_VULKAN=1
-                GLFW_INCLUDE_NONE=1
-                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
-    else ()
-        target_compile_definitions(${TARGET} PRIVATE
-                MERCURY_GRAPHICS_BGFX=1
-                MERCURY_GRAPHICS_VULKAN=1
-                GLFW_INCLUDE_NONE=1
-                GLM_FORCE_DEPTH_ZERO_TO_ONE=1)
-    endif ()
-    if (APPLE)
-        target_link_options(${TARGET} PRIVATE "-Wl,-undefined,dynamic_lookup")
-    endif ()
-    set_target_properties(${TARGET} PROPERTIES
-            PREFIX ""
-            LIBRARY_OUTPUT_DIRECTORY "${SYSTEM_PROJECT}/.mercury/systems"
-            RUNTIME_OUTPUT_DIRECTORY "${SYSTEM_PROJECT}/.mercury/systems"
-            CXX_SCAN_FOR_MODULES OFF)
-    foreach (CONFIG Debug Release RelWithDebInfo MinSizeRel)
-        string(TOUPPER "${CONFIG}" CONFIG_UPPER)
-        set_target_properties(${TARGET} PROPERTIES
-                "LIBRARY_OUTPUT_DIRECTORY_${CONFIG_UPPER}"
-                "${SYSTEM_PROJECT}/.mercury/systems"
-                "RUNTIME_OUTPUT_DIRECTORY_${CONFIG_UPPER}"
-                "${SYSTEM_PROJECT}/.mercury/systems")
-    endforeach ()
 endfunction()

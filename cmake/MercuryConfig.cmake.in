@@ -81,7 +81,6 @@ endif ()
 
 set(Mercury_INCLUDE_DIRS
         "${Mercury_SDK_INCLUDE_DIR}/mercury"
-        "${Mercury_SDK_INCLUDE_DIR}/editor"
         "${Mercury_SDK_INCLUDE_DIR}")
 if (NOT EMSCRIPTEN AND EXISTS "${Mercury_SDK_DIR}/include-glfw")
     list(APPEND Mercury_INCLUDE_DIRS "${Mercury_SDK_DIR}/include-glfw")

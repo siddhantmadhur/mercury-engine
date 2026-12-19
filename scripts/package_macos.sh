@@ -93,7 +93,7 @@ if [[ "$NO_CACHE" -eq 1 ]]; then
 fi
 
 cmake "${CMAKE_ARGS[@]}"
-cmake --build build/release --target mercury_cli mercury_editor mercury_player mercury_materials_web
+cmake --build build/release --target mercury_cli mercury_editor mercury_player mercury_runtime_host mercury_model_cook mercury-cook mercury_materials_web
 
 mkdir -p "$DIST_DIR"
 rm -rf "${DIST_DIR}/macos-editor" "${DIST_DIR}/sdk-stage"
@@ -122,7 +122,10 @@ mv "${DIST_DIR}/macos-editor/Mercury-${VERSION}-macos.zip" \
 cmake --install build/release --prefix "${DIST_DIR}/sdk-stage" --component sdk
 mkdir -p "${DIST_DIR}/sdk-stage/sdk/bin"
 cp build/release/bin/mercury_player "${DIST_DIR}/sdk-stage/sdk/bin/mercury_player"
-# Point the standalone player at the SDK's own embree/tbb (sdk/lib), not Homebrew.
+cp build/release/bin/mercury_runtime_host "${DIST_DIR}/sdk-stage/sdk/bin/mercury_runtime_host"
+cp build/release/bin/mercury_model_cook "${DIST_DIR}/sdk-stage/sdk/bin/mercury_model_cook"
+cp build/release/bin/mercury-cook "${DIST_DIR}/sdk-stage/sdk/bin/mercury-cook"
+# Point bundled SDK binaries at the SDK's own embree/tbb (sdk/lib), not Homebrew.
 bash scripts/relink_sdk_player.sh "${DIST_DIR}/sdk-stage/sdk"
 find "${DIST_DIR}/sdk-stage/sdk/lib" -name '*.a' -exec strip -S {} +
 

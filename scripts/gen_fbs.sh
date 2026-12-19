@@ -4,7 +4,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
 # Regenerates C++ headers (generated/fbs/) and Rust bindings
-# (editor_gpui/crates/mercury-fbs/src/generated/) from schemas/*.fbs.
+# (editor/crates/mercury-fbs/src/generated/) from schemas/*.fbs.
 
 set -euo pipefail
 
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SCHEMA_DIR="${ROOT_DIR}/schemas"
 CPP_OUT="${ROOT_DIR}/generated/fbs"
-RUST_OUT="${ROOT_DIR}/editor_gpui/crates/mercury-fbs/src/generated"
+RUST_OUT="${ROOT_DIR}/editor/crates/mercury-fbs/src/generated"
 EXPECTED_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/third_party/flatbuffers/VERSION")"
 
 FLATC="${FLATC:-flatc}"

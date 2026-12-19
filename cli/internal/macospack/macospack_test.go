@@ -229,6 +229,9 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 
 	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury_editor"))
 	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury_player"))
+	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury_runtime_host"))
+	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury_model_cook"))
+	compileTestC(t, "int main(void) { return 0; }\n", filepath.Join(binDir, "mercury-cook"))
 	if err := os.WriteFile(filepath.Join(binDir, "mercury"), []byte("cli-must-not-be-bundled"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -286,6 +289,11 @@ func TestPackageEditorBundleExcludesMercuryCLI(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(macosDir, "mercury_player")); err != nil {
 		t.Fatalf("missing mercury_player: %v", err)
+	}
+	for _, helper := range []string{"mercury_runtime_host", "mercury_model_cook", "mercury-cook"} {
+		if _, err := os.Stat(filepath.Join(macosDir, helper)); err != nil {
+			t.Fatalf("missing %s: %v", helper, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(macosDir, "mercury")); !os.IsNotExist(err) {
 		t.Fatalf("mercury CLI binary must NOT be bundled into editor .app (err=%v)", err)

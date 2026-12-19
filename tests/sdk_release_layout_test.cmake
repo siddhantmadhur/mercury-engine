@@ -91,12 +91,20 @@ foreach (FORBIDDEN_PATH
         "${SDK_DIR}/include/mercury/rpc"
         "${SDK_DIR}/include/mercury/mcp"
         "${SDK_DIR}/include/mcp"
-        "${SDK_DIR}/include/editor/rpc/tools"
-        "${SDK_DIR}/include/editor/rpc/tool_registry.h"
-        "${SDK_DIR}/include/editor/rpc/json_util.h"
+        "${SDK_DIR}/include/editor"
         "${SDK_DIR}/include/GLFW")
     if (EXISTS "${FORBIDDEN_PATH}")
         message(FATAL_ERROR "forbidden/internal path leaked into SDK: ${FORBIDDEN_PATH}")
+    endif ()
+endforeach ()
+
+set(_EXE_SUF "")
+if (CMAKE_HOST_WIN32)
+    set(_EXE_SUF ".exe")
+endif ()
+foreach (TOOL_BIN mercury_runtime_host mercury_model_cook mercury-cook)
+    if (NOT EXISTS "${SDK_DIR}/bin/${TOOL_BIN}${_EXE_SUF}")
+        message(FATAL_ERROR "expected SDK tool missing: ${SDK_DIR}/bin/${TOOL_BIN}${_EXE_SUF}")
     endif ()
 endforeach ()
 
@@ -116,8 +124,18 @@ endif ()
 set(TINY_GAME "${WORK}/tiny_game")
 set(TINY_GAME_CMAKE "${TINY_GAME}/.mercury/cmake")
 file(MAKE_DIRECTORY "${TINY_GAME}/src" "${TINY_GAME_CMAKE}")
-file(WRITE "${TINY_GAME}/tiny_game.mproj"
-        "[project]\nname = \"Tiny Game\"\n[build]\ntarget = \"tiny_game\"\n")
+file(WRITE "${TINY_GAME}/tiny_game.mproj" [=[
+[project]
+format = 2
+editor_version = "1.0.0"
+
+[project.props]
+name = "Tiny Game"
+
+[[build]]
+[build.props]
+target = "tiny_game"
+]=])
 file(WRITE "${TINY_GAME}/src/spin.cc" [=[
 #include "scripting/behaviour.h"
 

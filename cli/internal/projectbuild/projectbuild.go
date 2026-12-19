@@ -644,14 +644,7 @@ set(MERCURY_PROJECT_DIR "%s")
 
 # Game code in %s/ is linked into the game executable.
 mercury_add_game(%s PROJECT "${MERCURY_PROJECT_DIR}")
-
-# Editor extensions in %s/ are built as a module the editor loads. A
-# release/packaging configure can turn them off when building standalone games.
-option(MERCURY_BUILD_EDITOR_SYSTEMS "Build the project's editor extensions" ON)
-if (MERCURY_BUILD_EDITOR_SYSTEMS)
-    mercury_add_editor_system(%s PROJECT "${MERCURY_PROJECT_DIR}")
-endif ()
-`, projectName, escapedRoot, cfg.SourceDir(), gameTarget, cfg.ExtensionsDir(), systemsTarget)
+`, projectName, escapedRoot, cfg.SourceDir(), gameTarget)
 
 	if len(cfg.Defines) > 0 {
 		fmt.Fprintf(&b, "\ntarget_compile_definitions(%s PRIVATE", gameTarget)
@@ -659,11 +652,6 @@ endif ()
 			fmt.Fprintf(&b, "\n    \"%s\"", cmakeEscape(def))
 		}
 		b.WriteString("\n)\n")
-		fmt.Fprintf(&b, "if (TARGET %s)\n    target_compile_definitions(%s PRIVATE", systemsTarget, systemsTarget)
-		for _, def := range cfg.Defines {
-			fmt.Fprintf(&b, "\n        \"%s\"", cmakeEscape(def))
-		}
-		b.WriteString("\n    )\nendif ()\n")
 	}
 
 	if len(cfg.IncludeDirs) > 0 {
@@ -672,11 +660,6 @@ endif ()
 			fmt.Fprintf(&b, "\n    \"${MERCURY_PROJECT_DIR}/%s\"", cmakeEscape(dir))
 		}
 		b.WriteString("\n)\n")
-		fmt.Fprintf(&b, "if (TARGET %s)\n    target_include_directories(%s PRIVATE", systemsTarget, systemsTarget)
-		for _, dir := range cfg.IncludeDirs {
-			fmt.Fprintf(&b, "\n        \"${MERCURY_PROJECT_DIR}/%s\"", cmakeEscape(dir))
-		}
-		b.WriteString("\n    )\nendif ()\n")
 	}
 
 	if len(cfg.Libraries) > 0 {

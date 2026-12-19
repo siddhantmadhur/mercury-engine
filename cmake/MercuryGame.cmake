@@ -108,108 +108,43 @@ function(mercury_add_game TARGET)
             EXPORT_COMPILE_COMMANDS ON
             CXX_SCAN_FOR_MODULES OFF)
 
-    # Optional incremental asset cooking via mercury-cook when available.
-    # Builds where mercury-cook has not been built yet proceed normally.
-    if (NOT DEFINED MERCURY_COOK_BIN)
-        find_program(MERCURY_COOK_BIN
-                NAMES mercury-cook mercury-cook.exe
-                HINTS "${CMAKE_BINARY_DIR}/bin"
-                      "${MERCURY_ENGINE_SOURCE_DIR}/editor_gpui/target/release")
-    endif ()
-    if (MERCURY_COOK_BIN AND EXISTS "${MERCURY_COOK_BIN}" AND NOT MERCURY_SKIP_COOK)
+    # Incremental asset cooking via mercury-cook when available.
+    if (TARGET mercury-cook AND NOT MERCURY_SKIP_COOK)
         if (EMSCRIPTEN)
             set(_MERCURY_COOK_PROFILE "web")
         else ()
             set(_MERCURY_COOK_PROFILE "desktop")
         endif ()
+        add_dependencies(${TARGET} mercury-cook mercury_model_cook)
         add_custom_command(TARGET ${TARGET} PRE_BUILD
-                COMMAND "${MERCURY_COOK_BIN}"
+                COMMAND "${CMAKE_COMMAND}" -E env
+                        "MERCURY_MODEL_COOK_BIN=$<TARGET_FILE:mercury_model_cook>"
+                        "${MERCURY_COOK_EXECUTABLE}"
                         --project "${GAME_PROJECT}"
                         --profile "${_MERCURY_COOK_PROFILE}"
                         --quiet
                 WORKING_DIRECTORY "${GAME_PROJECT}"
                 COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
-    endif ()
-endfunction()
-
-# mercury_add_editor_system(<target> PROJECT <dir> [EXTENSIONS_DIR <rel>] [SOURCES <extra.cc>...])
-#
-# Builds the project's editor extensions from <dir>/Extensions (v2+) or
-# <dir>/system (legacy v1) into a MODULE library. Engine and editor symbols
-# resolve at load time. Because of that the target is added only when
-# MERCURY_BUILD_EDITOR is on.
-#
-# The library is written to <dir>/.mercury/systems, where
-# EditorExtensionLoader looks for it. The editor derives the target name from
-# the project's [build] target: for [build] target = "my_game" it builds
-# "my_game_systems".
-function(mercury_add_editor_system TARGET)
-    if (EMSCRIPTEN OR (DEFINED MERCURY_BUILD_EDITOR_SYSTEMS AND NOT MERCURY_BUILD_EDITOR_SYSTEMS))
-        return()
-    endif ()
-    cmake_parse_arguments(PARSE_ARGV 1 SYSTEM "" "PROJECT;EXTENSIONS_DIR" "SOURCES")
-    if (NOT SYSTEM_PROJECT)
-        message(FATAL_ERROR
-                "mercury_add_editor_system(${TARGET}) needs PROJECT <dir>")
-    endif ()
-    if (NOT MERCURY_BUILD_EDITOR)
-        message(FATAL_ERROR
-                "mercury_add_editor_system(${TARGET}) needs an editor build "
-                "(configure the engine with MERCURY_BUILD_EDITOR=ON)")
-    endif ()
-    get_filename_component(SYSTEM_PROJECT "${SYSTEM_PROJECT}" ABSOLUTE)
-
-    _mercury_escape_glob("${SYSTEM_PROJECT}" _SYS_PROJECT_GLOB)
-    if (NOT SYSTEM_EXTENSIONS_DIR)
-        file(GLOB _SYS_MPROJ RELATIVE "${SYSTEM_PROJECT}" "${_SYS_PROJECT_GLOB}/*.mproj")
-        list(LENGTH _SYS_MPROJ _SYS_MPROJ_COUNT)
-        set(_SYS_LAYOUT_VERSION 1)
-        if (_SYS_MPROJ_COUNT EQUAL 1)
-            list(GET _SYS_MPROJ 0 _SYS_MPROJ_REL)
-            _mercury_detect_layout_version("${SYSTEM_PROJECT}/${_SYS_MPROJ_REL}" _SYS_LAYOUT_VERSION)
+    else ()
+        if (NOT DEFINED MERCURY_COOK_BIN)
+            find_program(MERCURY_COOK_BIN
+                    NAMES mercury-cook mercury-cook.exe
+                    HINTS "${CMAKE_BINARY_DIR}/bin"
+                          "${MERCURY_ENGINE_SOURCE_DIR}/editor/target/release")
         endif ()
-        if (_SYS_LAYOUT_VERSION GREATER_EQUAL 2)
-            set(SYSTEM_EXTENSIONS_DIR "Extensions")
-        else ()
-            set(SYSTEM_EXTENSIONS_DIR "system")
+        if (MERCURY_COOK_BIN AND EXISTS "${MERCURY_COOK_BIN}" AND NOT MERCURY_SKIP_COOK)
+            if (EMSCRIPTEN)
+                set(_MERCURY_COOK_PROFILE "web")
+            else ()
+                set(_MERCURY_COOK_PROFILE "desktop")
+            endif ()
+            add_custom_command(TARGET ${TARGET} PRE_BUILD
+                    COMMAND "${MERCURY_COOK_BIN}"
+                            --project "${GAME_PROJECT}"
+                            --profile "${_MERCURY_COOK_PROFILE}"
+                            --quiet
+                    WORKING_DIRECTORY "${GAME_PROJECT}"
+                    COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
         endif ()
     endif ()
-
-    _mercury_escape_glob("${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}" _SYS_EXT_GLOB)
-    file(GLOB_RECURSE SYSTEM_GLOB_SOURCES CONFIGURE_DEPENDS
-            "${_SYS_EXT_GLOB}/*.cc"
-            "${_SYS_EXT_GLOB}/*.cpp")
-    if (NOT SYSTEM_GLOB_SOURCES AND NOT SYSTEM_SOURCES)
-        # A project without editor extensions still uses the same CMakeLists.
-        return()
-    endif ()
-
-    add_library(${TARGET} MODULE ${SYSTEM_GLOB_SOURCES} ${SYSTEM_SOURCES})
-    target_compile_features(${TARGET} PRIVATE cxx_std_20)
-    target_include_directories(${TARGET} SYSTEM PRIVATE
-            $<TARGET_PROPERTY:mercury,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_include_directories(${TARGET} PRIVATE
-            "${SYSTEM_PROJECT}/${SYSTEM_EXTENSIONS_DIR}"
-            "${MERCURY_ENGINE_SOURCE_DIR}/editor")
-    target_compile_definitions(${TARGET} PRIVATE
-            $<TARGET_PROPERTY:mercury,INTERFACE_COMPILE_DEFINITIONS>)
-    if (APPLE)
-        # Resolve engine/editor symbols from the executable that loads us.
-        target_link_options(${TARGET} PRIVATE "-Wl,-undefined,dynamic_lookup")
-    endif ()
-    set_target_properties(${TARGET} PROPERTIES
-            PREFIX ""
-            LIBRARY_OUTPUT_DIRECTORY "${SYSTEM_PROJECT}/.mercury/systems"
-            RUNTIME_OUTPUT_DIRECTORY "${SYSTEM_PROJECT}/.mercury/systems"
-            CXX_SCAN_FOR_MODULES OFF)
-    # The top-level project sets CMAKE_LIBRARY_OUTPUT_DIRECTORY_<CONFIG> for
-    # every target, and a per-config value wins over the generic property.
-    foreach (CONFIG Debug Release RelWithDebInfo MinSizeRel)
-        string(TOUPPER "${CONFIG}" CONFIG_UPPER)
-        set_target_properties(${TARGET} PROPERTIES
-                "LIBRARY_OUTPUT_DIRECTORY_${CONFIG_UPPER}"
-                "${SYSTEM_PROJECT}/.mercury/systems"
-                "RUNTIME_OUTPUT_DIRECTORY_${CONFIG_UPPER}"
-                "${SYSTEM_PROJECT}/.mercury/systems")
-    endforeach ()
 endfunction()

@@ -66,7 +66,6 @@ libraries = ["enet", "Foo::Bar"]
 	for _, want := range []string{
 		`project(my_demo CXX)`,
 		`mercury_add_game(my_demo PROJECT "${MERCURY_PROJECT_DIR}")`,
-		`mercury_add_editor_system(my_demo_systems PROJECT "${MERCURY_PROJECT_DIR}")`,
 		`"ENABLE_HUD=1"`,
 		`"${MERCURY_PROJECT_DIR}/third_party/enet/include"`,
 		`"Foo::Bar"`,
@@ -74,6 +73,9 @@ libraries = ["enet", "Foo::Bar"]
 		if !strings.Contains(cmakeText, want) {
 			t.Errorf("generated CMakeLists.txt missing %q:\n%s", want, cmakeText)
 		}
+	}
+	if strings.Contains(cmakeText, "mercury_add_editor_system(") {
+		t.Errorf("generated CMakeLists.txt must not emit retired mercury_add_editor_system:\n%s", cmakeText)
 	}
 }
 
