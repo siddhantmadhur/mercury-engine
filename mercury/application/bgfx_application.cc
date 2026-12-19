@@ -1257,6 +1257,24 @@ uint64_t BgfxApplication::UIPreviewFrameId() const {
   return OffscreenFrameId(ui_preview_target_);
 }
 
+bool BgfxApplication::StepUIPreviewOnly(bool submit_draw) {
+  if (!bgfx_initialized_) return false;
+  if (submit_draw && ui_preview_data_ && bgfx::isValid(ui_preview_target_.fb)) {
+    frame_counter_++;
+    bgfx::ViewId v = gfx::Views::kFrameBase;
+    uint32_t dc = 0;
+    ui_preview_renderer_.Render(
+        v++, ui_preview_target_.fb, *ui_preview_data_, ui_preview_target_.width,
+        ui_preview_target_.height, true,
+        PackSrgbClearColor(ui_preview_background_), &dc);
+    QueueReadback(ui_preview_target_, v++, ui_preview_target_.color);
+    bgfx::setViewOrder();
+  }
+  last_bgfx_frame_ = bgfx::frame();
+  FinalizeAllReadbacks();
+  return true;
+}
+
 bool BgfxApplication::HasPendingReadback() const {
   auto target_pending = [](const OffscreenTarget& target, bool require_first) {
     std::lock_guard<std::mutex> lock(target.mutex);
@@ -1366,6 +1384,11 @@ bool BgfxApplication::RenderPreviewSceneNow(GameScene& preview_scene,
     bgfx::setViewOrder();
     FlushAndWait();
     FinalizeReadback(target);
+    for (int i = 0; i < 6 && target.readback_pending; ++i) {
+      last_bgfx_frame_ = bgfx::frame();
+      FinalizeAllReadbacks();
+      FinalizeReadback(target);
+    }
 
     int out_w = 0;
     int out_h = 0;

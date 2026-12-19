@@ -15,9 +15,9 @@ use crate::windows::animator_window::open_or_focus_animator;
 use crate::windows::input_actions_window::open_or_focus_input_actions;
 use crate::windows::ui_builder_window::open_or_focus_ui_builder;
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext, ClickEvent, ClipboardItem, Context, Corner, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -174,10 +174,50 @@ fn entry_glyph(is_dir: bool, ext: &str) -> (&'static str, Hsla) {
         "minput" => (icons::GAMEPAD, theme::warn_tint()),
         "manim" => (icons::WORKFLOW, theme::accent_text()),
         "masset" => (icons::COMPONENT, theme::text_secondary()),
-        "cc" | "cpp" | "h" | "hpp" | "lua" | "js" | "ts" => (icons::FILE_CODE, theme::warn_tint()),
-        "png" | "jpg" | "jpeg" | "tga" | "ktx" | "hdr" => (icons::IMAGE, theme::info_tint()),
-        "mprefab" | "glb" | "gltf" | "obj" | "fbx" => (icons::BOX, theme::text_secondary()),
+        "cc" | "cpp" | "cxx" | "c" | "h" | "hpp" | "hh" | "lua" | "as" | "js" | "ts" | "py"
+        | "rs" | "glsl" | "sc" => (icons::FILE_CODE, theme::warn_tint()),
+        "png" | "jpg" | "jpeg" | "tga" | "bmp" | "gif" | "psd" | "svg" | "ktx" | "ktx2" | "hdr"
+        | "webp" | "exr" => (icons::IMAGE, theme::info_tint()),
+        "mprefab" | "glb" | "gltf" | "obj" | "fbx" | "dae" => {
+            (icons::BOX, theme::accent_text())
+        }
+        "wav" | "mp3" | "ogg" | "flac" => (icons::PLAY, theme::success()),
         _ => (icons::FILE, theme::text_muted()),
+    }
+}
+
+/// Activates the default action for a project entry (on double-click or Enter).
+fn activate_entry(store: &Entity<EditorStore>, entry: &ProjectDirEntry, cx: &mut App) {
+    let ext_low = entry.ext.to_ascii_lowercase();
+    if entry.is_dir {
+        let rel = entry.rel_path.clone();
+        store.update(cx, |s, cx| s.open_project_dir(rel, cx));
+    } else if ext_low == ".mmap" {
+        let res = entry.res_path.clone();
+        store.update(cx, |s, cx| {
+            s.open_map_res(&res, cx);
+        });
+    } else if ext_low == ".uxml" {
+        let res = entry.res_path.clone();
+        store.update(cx, |s, cx| s.open_in_ui_builder(&res, cx));
+        open_or_focus_ui_builder(store.clone(), cx);
+    } else if ext_low == ".minput" {
+        let res = entry.res_path.clone();
+        store.update(cx, |s, cx| s.open_in_input_actions(&res, cx));
+        open_or_focus_input_actions(store.clone(), cx);
+    } else if ext_low == ".manim" {
+        let res = entry.res_path.clone();
+        store.update(cx, |s, cx| s.open_in_animator(&res, cx));
+        open_or_focus_animator(store.clone(), cx);
+    } else if ext_low == ".masset" {
+        let res = entry.res_path.clone();
+        store.update(cx, |s, cx| s.select_asset(&res, cx));
+    } else if matches!(ext_low.as_str(), ".obj" | ".glb" | ".gltf" | ".fbx" | ".dae") {
+        let res = entry.res_path.clone();
+        store.update(cx, |s, cx| s.import_model(&res, cx));
+    } else {
+        let rel = entry.rel_path.clone();
+        store.update(cx, |s, _| s.open_in_external_editor(&rel));
     }
 }
 
@@ -403,7 +443,7 @@ fn populate_entry_menu(mut menu: PopupMenu, store: Entity<EditorStore>, entry: P
                     st.update(cx, |s, cx| s.select_asset(&rp, cx));
                 }),
         );
-    } else if matches!(ext_low.as_str(), ".obj" | ".glb" | ".gltf" | ".fbx") {
+    } else if matches!(ext_low.as_str(), ".obj" | ".glb" | ".gltf" | ".fbx" | ".dae") {
         let st = store.clone();
         let rp = res.clone();
         menu = menu.item(
@@ -411,6 +451,18 @@ fn populate_entry_menu(mut menu: PopupMenu, store: Entity<EditorStore>, entry: P
                 .icon(menu_icon(icons::BOX))
                 .on_click(move |_, _, cx| {
                     st.update(cx, |s, cx| s.import_model(&rp, cx));
+                }),
+        );
+    }
+
+    if ext_low != ".masset" {
+        let st_insp = store.clone();
+        let rp_insp = res.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Inspect")
+                .icon(menu_icon(icons::INFO))
+                .on_click(move |_, _, cx| {
+                    st_insp.update(cx, |s, cx| s.select_asset(&rp_insp, cx));
                 }),
         );
     }
@@ -461,6 +513,7 @@ impl Render for ProjectBrowserPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store_ref = self.store.read(cx);
         let cur_dir = store_ref.project_dir.clone();
+        let selected_asset = store_ref.state.selected_asset.clone();
         let all_entries = store_ref.project_entries.clone();
         let filter_q = self.search_input.read(cx).value().trim().to_string();
         let entries: Vec<_> = if filter_q.is_empty() {
@@ -468,6 +521,17 @@ impl Render for ProjectBrowserPanel {
         } else {
             self.store
                 .update(cx, |s, _| s.search_project_files(&filter_q))
+        };
+        let entries_for_keys = entries.clone();
+        let parent_for_keys = if cur_dir.is_empty() {
+            None
+        } else {
+            Some(
+                std::path::Path::new(&cur_dir)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
         };
 
         let parent_dir = if cur_dir.is_empty() {
@@ -514,6 +578,58 @@ impl Render for ProjectBrowserPanel {
             .flex_col()
             .bg(theme::bg_panel())
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                // Do not intercept keys while typing in search or prompt inputs.
+                if this.prompt_kind.is_some()
+                    || this.search_input.focus_handle(cx).is_focused(window)
+                {
+                    return;
+                }
+                let key = ev.keystroke.key.as_str();
+                if entries_for_keys.is_empty() {
+                    if key == "backspace"
+                        && let Some(parent) = parent_for_keys.clone()
+                    {
+                        this.store
+                            .update(cx, |s, cx| s.open_project_dir(parent, cx));
+                    }
+                    return;
+                }
+                let cur_sel = this.store.read(cx).state.selected_asset.clone();
+                let cur_ix = entries_for_keys
+                    .iter()
+                    .position(|e| e.res_path == cur_sel);
+                match key {
+                    "down" => {
+                        let next_ix = match cur_ix {
+                            Some(i) => (i + 1).min(entries_for_keys.len() - 1),
+                            None => 0,
+                        };
+                        let rp = entries_for_keys[next_ix].res_path.clone();
+                        this.store.update(cx, |s, cx| s.select_asset(&rp, cx));
+                    }
+                    "up" => {
+                        let prev_ix = match cur_ix {
+                            Some(i) => i.saturating_sub(1),
+                            None => entries_for_keys.len() - 1,
+                        };
+                        let rp = entries_for_keys[prev_ix].res_path.clone();
+                        this.store.update(cx, |s, cx| s.select_asset(&rp, cx));
+                    }
+                    "enter" => {
+                        if let Some(i) = cur_ix {
+                            activate_entry(&this.store, &entries_for_keys[i], cx);
+                        }
+                    }
+                    "backspace" => {
+                        if let Some(parent) = parent_for_keys.clone() {
+                            this.store
+                                .update(cx, |s, cx| s.open_project_dir(parent, cx));
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             // Row 1: Up button + breadcrumbs + "+ New ▾" floating dropdown
             .child(
                 panel_toolbar()
@@ -736,6 +852,8 @@ impl Render for ProjectBrowserPanel {
                             .flex_col()
                             .children(entries.into_iter().enumerate().map(|(ix, entry)| {
                                 let is_dir = entry.is_dir;
+                                let is_selected =
+                                    !selected_asset.is_empty() && selected_asset == entry.res_path;
                                 let rel = entry.rel_path.clone();
                                 let res = entry.res_path.clone();
                                 let ext_low = entry.ext.to_ascii_lowercase();
@@ -743,14 +861,10 @@ impl Render for ProjectBrowserPanel {
                                 let is_uxml = ext_low == ".uxml";
                                 let is_minput = ext_low == ".minput";
                                 let is_manim = ext_low == ".manim";
-                                let is_asset = ext_low == ".masset";
-                                let is_model = matches!(
-                                    ext_low.as_str(),
-                                    ".obj" | ".glb" | ".gltf" | ".fbx"
-                                );
                                 let (glyph, tint) = entry_glyph(is_dir, &entry.ext);
                                 let ext_label = entry.ext.trim_start_matches('.').to_lowercase();
 
+                                let entry_for_click = entry.clone();
                                 let entry_for_dd = entry.clone();
                                 let entry_for_ctx = entry.clone();
                                 let store_dd = self.store.clone();
@@ -770,7 +884,10 @@ impl Render for ProjectBrowserPanel {
                                             .rounded(px(theme::RADIUS_SM))
                                             .flex()
                                             .items_center()
-                                            .hover(|s| s.bg(theme::bg_hover()))
+                                            .when(is_selected, |s| s.bg(theme::bg_selected()))
+                                            .when(!is_selected, |s| {
+                                                s.hover(|s| s.bg(theme::bg_hover()))
+                                            })
                                             .context_menu(move |menu, _, _| {
                                                 populate_entry_menu(
                                                     menu,
@@ -789,53 +906,22 @@ impl Render for ProjectBrowserPanel {
                                                     .flex()
                                                     .items_center()
                                                     .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if is_dir {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.open_project_dir(rel.clone(), cx)
-                                                            });
-                                                        } else if is_map {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.open_map_res(&res, cx);
-                                                            });
-                                                        } else if is_uxml {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.open_in_ui_builder(&res, cx)
-                                                            });
-                                                            open_or_focus_ui_builder(
-                                                                this.store.clone(),
-                                                                cx,
-                                                            );
-                                                        } else if is_minput {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.open_in_input_actions(&res, cx)
-                                                            });
-                                                            open_or_focus_input_actions(
-                                                                this.store.clone(),
-                                                                cx,
-                                                            );
-                                                        } else if is_manim {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.open_in_animator(&res, cx)
-                                                            });
-                                                            open_or_focus_animator(
-                                                                this.store.clone(),
-                                                                cx,
-                                                            );
-                                                        } else if is_asset {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.select_asset(&res, cx)
-                                                            });
-                                                        } else if is_model {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.import_model(&res, cx)
-                                                            });
-                                                        } else {
-                                                            this.store.update(cx, |s, _| {
-                                                                s.open_in_external_editor(&rel)
-                                                            });
-                                                        }
-                                                    }))
+                                                    .on_click(cx.listener(
+                                                        move |this, ev: &ClickEvent, window, cx| {
+                                                            this.focus_handle.focus(window);
+                                                            if ev.click_count() >= 2 {
+                                                                activate_entry(
+                                                                    &this.store,
+                                                                    &entry_for_click,
+                                                                    cx,
+                                                                );
+                                                            } else {
+                                                                this.store.update(cx, |s, cx| {
+                                                                    s.select_asset(&res, cx)
+                                                                });
+                                                            }
+                                                        },
+                                                    ))
                                                     .child(icon(glyph, 14.0, tint))
                                                     .child(
                                                         div()
@@ -844,7 +930,8 @@ impl Render for ProjectBrowserPanel {
                                                             .truncate()
                                                             .text_size(px(theme::TEXT_MD))
                                                             .text_color(
-                                                                if is_dir
+                                                                if is_selected
+                                                                    || is_dir
                                                                     || is_map
                                                                     || is_uxml
                                                                     || is_minput
@@ -867,11 +954,39 @@ impl Render for ProjectBrowserPanel {
                                                         } else if is_manim {
                                                             s.child(accent_badge("Animator"))
                                                         } else if is_dir {
-                                                            s.child(icon(
-                                                                icons::CHEVRON_RIGHT,
-                                                                12.0,
-                                                                theme::text_disabled(),
-                                                            ))
+                                                            let rel_open = rel.clone();
+                                                            s.child(
+                                                                div()
+                                                                    .id(("proj-dir-go", ix))
+                                                                    .size(px(18.0))
+                                                                    .rounded(px(theme::RADIUS_SM))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .hover(|s| {
+                                                                        s.bg(theme::bg_hover())
+                                                                    })
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.store.update(
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.open_project_dir(
+                                                                                        rel_open
+                                                                                            .clone(),
+                                                                                        cx,
+                                                                                    )
+                                                                                },
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(icon(
+                                                                        icons::CHEVRON_RIGHT,
+                                                                        12.0,
+                                                                        theme::text_disabled(),
+                                                                    )),
+                                                            )
                                                         } else if !ext_label.is_empty() {
                                                             s.child(meta_text(ext_label))
                                                         } else {

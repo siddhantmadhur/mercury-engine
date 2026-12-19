@@ -160,6 +160,7 @@ void BgfxUiRenderer::Render(bgfx::ViewId view, bgfx::FrameBufferHandle fb,
 
   if (clear_bg) {
     bgfx::setViewName(view, "UI Pass");
+    bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
     bgfx::setViewFrameBuffer(view, fb);
     bgfx::setViewRect(view, 0, 0, static_cast<uint16_t>(target_w),
                       static_cast<uint16_t>(target_h));
@@ -215,6 +216,7 @@ void BgfxUiRenderer::Render(bgfx::ViewId view, bgfx::FrameBufferHandle fb,
   }
 
   bgfx::setViewName(view, "UI Pass");
+  bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
   bgfx::setViewFrameBuffer(view, fb);
   bgfx::setViewRect(view, 0, 0, static_cast<uint16_t>(target_w),
                     static_cast<uint16_t>(target_h));
@@ -252,6 +254,8 @@ void BgfxUiRenderer::Render(bgfx::ViewId view, bgfx::FrameBufferHandle fb,
       bgfx::setScissor(static_cast<uint16_t>(x0), static_cast<uint16_t>(y0),
                        static_cast<uint16_t>(x1 - x0),
                        static_cast<uint16_t>(y1 - y0));
+    } else {
+      bgfx::setScissor();
     }
 
     bgfx::setUniform(u.screen_params, scr);

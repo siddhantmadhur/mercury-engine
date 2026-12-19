@@ -105,6 +105,8 @@ class UIBuilder {
 
   uint64_t DocRevision() const { return doc_revision_; }
   uint64_t SelectionRevision() const { return selection_revision_; }
+  uint64_t PreviewRevision() const { return preview_revision_; }
+  void TouchPreview() { ++preview_revision_; }
 
   // Callbacks provided by the UI host.
   std::function<std::vector<std::string>(const std::vector<std::string>&)>
@@ -252,7 +254,7 @@ class UIBuilder {
   bool IsDraggingCanvas() const { return drag_ != Handle::kNone; }
   Handle ActiveDragHandle() const { return drag_; }
 
-  void UpdateHoveredElement(glm::vec2 local_mouse, glm::vec2 origin);
+  bool UpdateHoveredElement(glm::vec2 local_mouse, glm::vec2 origin);
   void SetHoveredNode(const UI::UxmlNode* node);
   void ClearHoveredNode() { hovered_node_ = nullptr; }
 
@@ -298,6 +300,7 @@ class UIBuilder {
 
   uint64_t doc_revision_ = 1;
   uint64_t selection_revision_ = 1;
+  uint64_t preview_revision_ = 1;
 
   std::unique_ptr<UI::UIResources> resources_;
   std::unique_ptr<UI::Panel> panel_;

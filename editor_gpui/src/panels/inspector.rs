@@ -7,7 +7,7 @@
 //! floating dropdowns for enums & resources (+ "Edit in UI Builder" shortcuts),
 //! and `.masset` Asset Inspector.
 
-use crate::ffi::PropertyInfo;
+use crate::ffi::{self, AssetInspector, PropertyInfo};
 use crate::store::EditorStore;
 use crate::theme::{
     self, badge, ghost_btn, icon, icon_btn, icon_toggle, icons, menu_icon, meta_text, panel_title,
@@ -17,10 +17,11 @@ use crate::windows::animator_window::open_or_focus_animator;
 use crate::windows::input_actions_window::open_or_focus_input_actions;
 use crate::windows::ui_builder_window::open_or_focus_ui_builder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px, rgba,
+    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corner, Corners, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, point, prelude::FluentBuilder as _, px, rgba, size,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -28,7 +29,10 @@ use gpui_component::dock::{Panel, PanelEvent};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::popover::Popover;
+use image::{Frame, RgbaImage};
+use smallvec::smallvec;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 const LABEL_W: f32 = 88.0;
 
@@ -58,6 +62,13 @@ enum TextEditTarget {
     AssetColorHex(String),
 }
 
+#[derive(Clone, Copy)]
+struct PreviewDrag {
+    last_x: f32,
+    last_y: f32,
+    locked_cursor: bool,
+}
+
 pub struct InspectorPanel {
     store: Entity<EditorStore>,
     focus_handle: FocusHandle,
@@ -67,7 +78,28 @@ pub struct InspectorPanel {
     comp_search: Entity<InputState>,
     text_target: Option<TextEditTarget>,
     text_input: Entity<InputState>,
-    last_key: (bool, u64, u64, u64, String),
+    last_key: (bool, u64, u64, u64, String, u64),
+
+    // Cached preview image (2D image or 3D model/material/prefab render)
+    preview_image: Option<Arc<RenderImage>>,
+    preview_dims: (u32, u32),
+    retired_preview_images: Vec<Arc<RenderImage>>,
+    preview_key: Option<(String, u64, i32, i32, i32)>,
+    preview_asset_path: String,
+    preview_yaw: f32,
+    preview_pitch: f32,
+    preview_zoom: f32,
+    preview_drag: Option<PreviewDrag>,
+}
+
+impl Drop for InspectorPanel {
+    fn drop(&mut self) {
+        if let Some(d) = self.preview_drag.take()
+            && d.locked_cursor
+        {
+            ffi::set_cursor_locked(false);
+        }
+    }
 }
 
 impl EventEmitter<PanelEvent> for InspectorPanel {}
@@ -147,6 +179,92 @@ fn section() -> gpui::Div {
         .pb(px(6.0))
         .border_b_1()
         .border_color(theme::border_subtle())
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.2} MB", b / MB)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+fn format_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn channels_label(ch: i32) -> &'static str {
+    match ch {
+        1 => "Grayscale (1 ch)",
+        2 => "Grayscale + Alpha (2 ch)",
+        3 => "RGB (3 ch)",
+        4 => "RGBA (4 ch)",
+        _ => "Unknown",
+    }
+}
+
+fn asset_kind_glyph(kind: &str) -> (&'static str, Hsla) {
+    match kind {
+        "folder" => (icons::FOLDER, theme::accent_text()),
+        "image" => (icons::IMAGE, theme::info_tint()),
+        "model" | "prefab" => (icons::BOX, theme::accent_text()),
+        "material" | "asset" => (icons::COMPONENT, theme::accent_text()),
+        "map" => (icons::MAP, theme::success()),
+        "audio" => (icons::PLAY, theme::success()),
+        "ui" => (icons::LAYOUT_TEMPLATE, theme::accent_text()),
+        "input" => (icons::GAMEPAD, theme::warn_tint()),
+        "animator" => (icons::WORKFLOW, theme::accent_text()),
+        "script" => (icons::FILE_CODE, theme::warn_tint()),
+        _ => (icons::FILE, theme::text_secondary()),
+    }
+}
+
+fn meta_section_header(glyph: &'static str, title: &'static str) -> gpui::Div {
+    div()
+        .w_full()
+        .h(px(30.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(icon(glyph, 12.5, theme::text_muted()))
+        .child(
+            div()
+                .text_size(px(theme::TEXT_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_primary())
+                .child(title),
+        )
+}
+
+fn meta_kv_row(label: impl Into<SharedString>, value: impl Into<SharedString>, mono: bool) -> gpui::Div {
+    prop_row(
+        label,
+        div()
+            .w_full()
+            .min_w_0()
+            .truncate()
+            .when(mono, |s| s.font_family(theme::font_mono()))
+            .text_size(px(theme::TEXT_SM))
+            .text_color(theme::text_primary())
+            .child(value.into()),
+    )
 }
 
 fn parse_hex_color(input: &str) -> Option<[f32; 4]> {
@@ -234,7 +352,8 @@ impl InspectorPanel {
                 || this.last_key.1 != s.state.map_revision
                 || this.last_key.2 != s.state.selection_revision
                 || this.last_key.3 != s.state.selected_uid
-                || this.last_key.4 != s.state.selected_asset;
+                || this.last_key.4 != s.state.selected_asset
+                || this.last_key.5 != s.asset_preview_rev;
             if changed {
                 this.last_key = (
                     s.state.has_project,
@@ -242,6 +361,7 @@ impl InspectorPanel {
                     s.state.selection_revision,
                     s.state.selected_uid,
                     s.state.selected_asset.clone(),
+                    s.asset_preview_rev,
                 );
                 cx.notify();
             }
@@ -264,6 +384,13 @@ impl InspectorPanel {
         })
         .detach();
 
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.end_preview_orbit(cx);
+            }
+        })
+        .detach();
+
         Self {
             store,
             focus_handle: cx.focus_handle(),
@@ -272,8 +399,204 @@ impl InspectorPanel {
             comp_search,
             text_target: None,
             text_input,
-            last_key: (false, u64::MAX, u64::MAX, u64::MAX, String::new()),
+            last_key: (false, u64::MAX, u64::MAX, u64::MAX, String::new(), 0),
+            preview_image: None,
+            preview_dims: (0, 0),
+            retired_preview_images: Vec::new(),
+            preview_key: None,
+            preview_asset_path: String::new(),
+            preview_yaw: 35.0,
+            preview_pitch: 22.0,
+            preview_zoom: 1.0,
+            preview_drag: None,
         }
+    }
+
+    fn end_preview_orbit(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.preview_drag.take() {
+            if d.locked_cursor {
+                ffi::set_cursor_locked(false);
+            }
+            cx.notify();
+        }
+    }
+
+    fn clear_asset_preview(&mut self) {
+        if let Some(d) = self.preview_drag.take()
+            && d.locked_cursor
+        {
+            ffi::set_cursor_locked(false);
+        }
+        if let Some(old) = self.preview_image.take() {
+            self.retired_preview_images.push(old);
+        }
+        self.preview_dims = (0, 0);
+        self.preview_key = None;
+    }
+
+    fn ensure_asset_preview(
+        &mut self,
+        asset: &AssetInspector,
+        preview_rev: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !asset.has_preview {
+            self.clear_asset_preview();
+            self.preview_asset_path = asset.path.clone();
+            return;
+        }
+        if self.preview_asset_path != asset.path {
+            if let Some(d) = self.preview_drag.take()
+                && d.locked_cursor
+            {
+                ffi::set_cursor_locked(false);
+            }
+            self.preview_asset_path = asset.path.clone();
+            self.preview_yaw = 35.0;
+            self.preview_pitch = 22.0;
+            self.preview_zoom = 1.0;
+        }
+        if asset.preview_loading {
+            if let Some(old) = self.preview_image.take() {
+                self.retired_preview_images.push(old);
+            }
+            self.preview_dims = (0, 0);
+            self.preview_key = None;
+            return;
+        }
+        let yaw_tenths = (self.preview_yaw * 10.0).round() as i32;
+        let pitch_tenths = (self.preview_pitch * 10.0).round() as i32;
+        let zoom_hundredths = (self.preview_zoom * 100.0).round() as i32;
+        let key = (
+            asset.path.clone(),
+            preview_rev,
+            yaw_tenths,
+            pitch_tenths,
+            zoom_hundredths,
+        );
+        if self.preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.preview_key = Some(key);
+
+        let (req_w, req_h) = if asset.preview_is_3d {
+            (320, 220)
+        } else {
+            (512, 512)
+        };
+        let yaw = self.preview_yaw;
+        let pitch = self.preview_pitch;
+        let zoom = self.preview_zoom;
+        let path = asset.path.clone();
+
+        let next = self.store.update(cx, |s, _| {
+            s.asset_preview_bgra(&path, req_w, req_h, yaw, pitch, zoom)
+        });
+        if let Some(frame) = next
+            && let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)
+        {
+            let img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
+            if let Some(old) = self.preview_image.replace(img) {
+                self.retired_preview_images.push(old);
+            }
+            self.preview_dims = (frame.width, frame.height);
+            return;
+        }
+        if let Some(old) = self.preview_image.take() {
+            self.retired_preview_images.push(old);
+        }
+        self.preview_dims = (0, 0);
+    }
+
+    fn begin_preview_orbit(
+        &mut self,
+        ev: &MouseDownEvent,
+        locked_cursor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        if let Some(prev) = self.preview_drag.take()
+            && prev.locked_cursor
+        {
+            ffi::set_cursor_locked(false);
+        }
+        if locked_cursor {
+            ffi::set_cursor_locked(true);
+        }
+        self.preview_drag = Some(PreviewDrag {
+            last_x: f32::from(ev.position.x),
+            last_y: f32::from(ev.position.y),
+            locked_cursor,
+        });
+        cx.notify();
+    }
+
+    fn on_preview_orbit_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.preview_drag.as_mut() else {
+            return;
+        };
+        if ev.pressed_button.is_none() {
+            self.end_preview_orbit(cx);
+            return;
+        }
+        let (dx, dy) = if drag.locked_cursor {
+            if let Some((hdx, hdy)) = ffi::consume_cursor_delta() {
+                (hdx, hdy)
+            } else {
+                let x = f32::from(ev.position.x);
+                let y = f32::from(ev.position.y);
+                let d = (x - drag.last_x, y - drag.last_y);
+                drag.last_x = x;
+                drag.last_y = y;
+                d
+            }
+        } else {
+            let x = f32::from(ev.position.x);
+            let y = f32::from(ev.position.y);
+            let d = (x - drag.last_x, y - drag.last_y);
+            drag.last_x = x;
+            drag.last_y = y;
+            d
+        };
+        if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+            return;
+        }
+        self.preview_yaw = (self.preview_yaw - dx * 0.65).rem_euclid(360.0);
+        self.preview_pitch = (self.preview_pitch + dy * 0.5).clamp(-80.0, 80.0);
+        cx.notify();
+    }
+
+    fn on_preview_orbit_up(
+        &mut self,
+        _ev: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_preview_orbit(cx);
+    }
+
+    fn on_preview_wheel(
+        &mut self,
+        ev: &ScrollWheelEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta_y = match ev.delta {
+            ScrollDelta::Lines(d) => d.y,
+            ScrollDelta::Pixels(d) => f32::from(d.y) / 40.0,
+        };
+        if delta_y.abs() <= 1e-4 {
+            return;
+        }
+        let factor = (1.12_f32).powf(delta_y.clamp(-4.0, 4.0));
+        self.preview_zoom = (self.preview_zoom * factor).clamp(0.4, 3.0);
+        cx.notify();
     }
 
     fn begin_text_edit(
@@ -1008,90 +1331,476 @@ impl InspectorPanel {
         )
         .into_any_element()
     }
-}
 
-impl Render for InspectorPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store_ref = self.store.read(cx);
-        let inspector = store_ref.inspector.clone();
-        let asset_insp = store_ref.asset_inspector.clone();
+    fn render_asset_inspector(
+        &mut self,
+        asset: AssetInspector,
+        preview_rev: u64,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.ensure_asset_preview(&asset, preview_rev, cx);
 
-        // If no scene node is selected, show Asset Inspector if a `.masset` is selected.
-        let Some(node) = inspector else {
-            if let Some(asset) = asset_insp {
-                return div()
-                    .size_full()
+        let (kind_glyph, kind_tint) = asset_kind_glyph(&asset.kind);
+        let is_3d_preview = asset.preview_is_3d;
+        let is_image = asset.kind == "image";
+        let is_model = asset.kind == "model";
+        let is_folder = asset.is_dir || asset.kind == "folder";
+        let is_map = asset.ext == ".mmap";
+        let is_uxml = asset.ext == ".uxml";
+        let is_minput = asset.ext == ".minput";
+        let is_manim = asset.ext == ".manim";
+
+        let preview_img = self.preview_image.clone();
+        let preview_dims = self.preview_dims;
+        let is_dragging_orbit = self.preview_drag.is_some();
+        let orbit_modified = is_3d_preview
+            && ((self.preview_yaw - 35.0).abs() > 0.5
+                || (self.preview_pitch - 22.0).abs() > 0.5
+                || (self.preview_zoom - 1.0).abs() > 0.02);
+        let cur_yaw = self.preview_yaw;
+        let cur_pitch = self.preview_pitch;
+        let is_loading_preview = asset.preview_loading;
+        let loading_pct = (asset.preview_progress.clamp(0.0, 1.0) * 100.0).round() as i32;
+
+        let res_for_primary = asset.path.clone();
+        let rel_for_primary = asset.rel_path.clone();
+        let rel_for_ext = if asset.rel_path.is_empty() {
+            asset.path.trim_start_matches("res://").to_string()
+        } else {
+            asset.rel_path.clone()
+        };
+        let rel_for_reveal = rel_for_ext.clone();
+        let res_for_copy = asset.path.clone();
+        let res_for_audio = asset.path.clone();
+
+        let img_overlay_label = if is_image && asset.image_width > 0 && asset.image_height > 0 {
+            if asset.image_format.is_empty() {
+                Some(format!("{} × {}", asset.image_width, asset.image_height))
+            } else {
+                Some(format!(
+                    "{} × {} · {}",
+                    asset.image_width, asset.image_height, asset.image_format
+                ))
+            }
+        } else {
+            None
+        };
+
+        let size_display = if is_folder {
+            format_bytes(asset.size_bytes)
+        } else if asset.size_bytes >= 1024 {
+            format!(
+                "{} ({} B)",
+                format_bytes(asset.size_bytes),
+                format_count(asset.size_bytes)
+            )
+        } else {
+            format_bytes(asset.size_bytes)
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::bg_panel())
+            .track_focus(&self.focus_handle)
+            .when(is_3d_preview, |s| {
+                s.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        this.begin_preview_orbit(ev, true, window, cx);
+                    }),
+                )
+            })
+            .on_mouse_move(cx.listener(Self::on_preview_orbit_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_preview_orbit_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_preview_orbit_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_preview_orbit_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_preview_orbit_up))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.end_preview_orbit(cx);
+                }
+            }))
+            // Header
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .gap(px(10.0))
+                    .border_b_1()
+                    .border_color(theme::border_subtle())
                     .flex()
-                    .flex_col()
-                    .bg(theme::bg_panel())
-                    .track_focus(&self.focus_handle)
+                    .items_center()
                     .child(
                         div()
-                            .w_full()
                             .flex_none()
-                            .px(px(12.0))
-                            .py(px(10.0))
-                            .gap(px(10.0))
-                            .border_b_1()
-                            .border_color(theme::border_subtle())
+                            .size(px(32.0))
+                            .rounded(px(theme::RADIUS + 1.0))
+                            .bg(theme::bg_elevated())
+                            .border_1()
+                            .border_color(theme::border())
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(32.0))
-                                    .rounded(px(theme::RADIUS + 1.0))
-                                    .bg(theme::bg_elevated())
-                                    .border_1()
-                                    .border_color(theme::border())
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(icons::COMPONENT, 16.0, theme::accent_text())),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::text_primary())
-                                            .child(asset.name),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_family(theme::font_mono())
-                                            .text_size(px(theme::TEXT_XS))
-                                            .text_color(theme::text_muted())
-                                            .child(asset.path.clone()),
-                                    ),
-                            )
-                            .child(badge(asset.asset_type)),
+                            .justify_center()
+                            .child(icon(kind_glyph, 16.0, kind_tint)),
                     )
                     .child(
                         div()
-                            .id("asset-insp-scroll")
                             .flex_1()
-                            .overflow_y_scroll()
-                            .py(px(6.0))
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .when(asset.is_audio, |el| {
-                                let res_play = asset.path.clone();
-                                el.child(
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text_primary())
+                                    .child(asset.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(theme::font_mono())
+                                    .text_size(px(theme::TEXT_XS))
+                                    .text_color(theme::text_muted())
+                                    .child(asset.path.clone()),
+                            ),
+                    )
+                    .child(badge(asset.asset_type.clone())),
+            )
+            // Scrollable body
+            .child(
+                div()
+                    .id("asset-insp-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    // Error banner (e.g. corrupt image or failed model import)
+                    .when(!asset.error.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mx(px(12.0))
+                                .mt(px(10.0))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(theme::RADIUS))
+                                .bg(theme::bg_elevated())
+                                .border_1()
+                                .border_color(theme::err_tint())
+                                .flex()
+                                .items_start()
+                                .gap(px(8.0))
+                                .child(icon(icons::TRIANGLE_ALERT, 14.0, theme::err_tint()))
+                                .child(
                                     div()
-                                        .px(px(12.0))
-                                        .py(px(8.0))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(theme::TEXT_SM))
+                                        .text_color(theme::text_primary())
+                                        .child(asset.error.clone()),
+                                ),
+                        )
+                    })
+                    // Visual preview card (images, 3D models, prefabs, materials)
+                    .when(asset.has_preview, |el| {
+                        el.child(
+                            section()
+                                .px(px(12.0))
+                                .pt(px(10.0))
+                                .pb(px(10.0))
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("asset-preview-box")
+                                        .w_full()
+                                        .h(px(210.0))
+                                        .rounded(px(theme::RADIUS + 2.0))
+                                        .overflow_hidden()
+                                        .relative()
+                                        .bg(rgba(0x1c1f26ff))
+                                        .border_1()
+                                        .border_color(theme::border())
+                                        .when(is_3d_preview, |s| {
+                                            s.cursor_grab()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        |this, ev: &MouseDownEvent, window, cx| {
+                                                            this.begin_preview_orbit(
+                                                                ev, false, window, cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                )
+                                                .on_scroll_wheel(cx.listener(Self::on_preview_wheel))
+                                        })
+                                        .child(
+                                            canvas(
+                                                move |bounds, _, _| bounds,
+                                                move |bounds, _, window, _| {
+                                                    let Some(img) = preview_img.as_ref() else {
+                                                        return;
+                                                    };
+                                                    let (iw, ih) = preview_dims;
+                                                    if iw == 0 || ih == 0 {
+                                                        return;
+                                                    }
+                                                    let pad = if is_3d_preview { 0.0 } else { 8.0 };
+                                                    let bw =
+                                                        (f32::from(bounds.size.width) - pad * 2.0)
+                                                            .max(1.0);
+                                                    let bh =
+                                                        (f32::from(bounds.size.height) - pad * 2.0)
+                                                            .max(1.0);
+                                                    let scale =
+                                                        (bw / iw as f32).min(bh / ih as f32);
+                                                    let draw_w = iw as f32 * scale;
+                                                    let draw_h = ih as f32 * scale;
+                                                    let ox = f32::from(bounds.origin.x)
+                                                        + (f32::from(bounds.size.width) - draw_w)
+                                                            * 0.5;
+                                                    let oy = f32::from(bounds.origin.y)
+                                                        + (f32::from(bounds.size.height) - draw_h)
+                                                            * 0.5;
+                                                    let dest = Bounds::new(
+                                                        point(px(ox), px(oy)),
+                                                        size(px(draw_w), px(draw_h)),
+                                                    );
+                                                    let _ = window.paint_image(
+                                                        dest,
+                                                        Corners::all(px(if is_3d_preview {
+                                                            0.0
+                                                        } else {
+                                                            3.0
+                                                        })),
+                                                        img.clone(),
+                                                        0,
+                                                        false,
+                                                    );
+                                                },
+                                            )
+                                            .size_full(),
+                                        )
+                                        .when(self.preview_image.is_none(), |s| {
+                                            s.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .gap(px(6.0))
+                                                    .child(icon(
+                                                        kind_glyph,
+                                                        22.0,
+                                                        theme::text_disabled(),
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(theme::TEXT_XS))
+                                                            .text_color(theme::text_muted())
+                                                            .child(if is_loading_preview {
+                                                                if loading_pct > 0 {
+                                                                    format!(
+                                                                        "Loading 3D preview… {loading_pct}%"
+                                                                    )
+                                                                } else {
+                                                                    "Loading 3D preview…".to_string()
+                                                                }
+                                                            } else {
+                                                                "Preview unavailable".to_string()
+                                                            }),
+                                                    ),
+                                            )
+                                        })
+                                        // 3D orbit hint pill
+                                        .when(is_3d_preview && self.preview_image.is_some(), |s| {
+                                            s.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(8.0))
+                                                    .bottom(px(8.0))
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(theme::RADIUS_SM))
+                                                    .bg(rgba(0x0b0d12b8))
+                                                    .text_size(px(theme::TEXT_XS))
+                                                    .text_color(theme::text_secondary())
+                                                    .child(if is_dragging_orbit {
+                                                        format!(
+                                                            "Yaw {:.0}° · Pitch {:.0}°",
+                                                            cur_yaw, cur_pitch
+                                                        )
+                                                    } else {
+                                                        "Right-drag or drag to orbit · Scroll to zoom"
+                                                            .to_string()
+                                                    }),
+                                            )
+                                        })
+                                        // 3D reset view button
+                                        .when(orbit_modified, |s| {
+                                            s.child(
+                                                div()
+                                                    .absolute()
+                                                    .right(px(6.0))
+                                                    .top(px(6.0))
+                                                    .rounded(px(theme::RADIUS_SM))
+                                                    .bg(rgba(0x0b0d12b8))
+                                                    .child(
+                                                        icon_btn(
+                                                            "asset-preview-reset",
+                                                            icons::ROTATE_CCW,
+                                                            "Reset 3D preview camera",
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.preview_yaw = 35.0;
+                                                            this.preview_pitch = 22.0;
+                                                            this.preview_zoom = 1.0;
+                                                            this.end_preview_orbit(cx);
+                                                            cx.notify();
+                                                        })),
+                                                    ),
+                                            )
+                                        })
+                                        // Image dimensions pill
+                                        .when_some(img_overlay_label, |s, lbl| {
+                                            s.child(
+                                                div()
+                                                    .absolute()
+                                                    .right(px(8.0))
+                                                    .bottom(px(8.0))
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(theme::RADIUS_SM))
+                                                    .bg(rgba(0x0b0d12b8))
+                                                    .font_family(theme::font_mono())
+                                                    .text_size(px(theme::TEXT_XS))
+                                                    .text_color(theme::text_secondary())
+                                                    .child(lbl),
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
+                    // Quick action buttons
+                    .child(
+                        section()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .gap(px(6.0))
+                            .when(is_folder, |s| {
+                                let rel = rel_for_primary.clone();
+                                s.child(
+                                    ghost_btn(
+                                        "asset-open-dir",
+                                        Some(icons::FOLDER_OPEN),
+                                        "Open Folder",
+                                        true,
+                                    )
+                                    .w_full()
+                                    .justify_center()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store
+                                            .update(cx, |s, cx| s.open_project_dir(rel.clone(), cx));
+                                    })),
+                                )
+                            })
+                            .when(is_map, |s| {
+                                let rp = res_for_primary.clone();
+                                s.child(
+                                    ghost_btn("asset-open-map", Some(icons::MAP), "Open Map", true)
+                                        .w_full()
+                                        .justify_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |s, cx| {
+                                                s.open_map_res(&rp, cx);
+                                            });
+                                        })),
+                                )
+                            })
+                            .when(is_model, |s| {
+                                let rp = res_for_primary.clone();
+                                s.child(
+                                    ghost_btn(
+                                        "asset-import-model",
+                                        Some(icons::BOX),
+                                        "Import into Scene",
+                                        true,
+                                    )
+                                    .w_full()
+                                    .justify_center()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| s.import_model(&rp, cx));
+                                    })),
+                                )
+                            })
+                            .when(is_uxml, |s| {
+                                let rp = res_for_primary.clone();
+                                s.child(
+                                    ghost_btn(
+                                        "asset-open-uxml",
+                                        Some(icons::LAYOUT_TEMPLATE),
+                                        "Open in UI Builder",
+                                        true,
+                                    )
+                                    .w_full()
+                                    .justify_center()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| s.open_in_ui_builder(&rp, cx));
+                                        open_or_focus_ui_builder(this.store.clone(), cx);
+                                    })),
+                                )
+                            })
+                            .when(is_minput, |s| {
+                                let rp = res_for_primary.clone();
+                                s.child(
+                                    ghost_btn(
+                                        "asset-open-minput",
+                                        Some(icons::GAMEPAD),
+                                        "Open in Input Actions",
+                                        true,
+                                    )
+                                    .w_full()
+                                    .justify_center()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store
+                                            .update(cx, |s, cx| s.open_in_input_actions(&rp, cx));
+                                        open_or_focus_input_actions(this.store.clone(), cx);
+                                    })),
+                                )
+                            })
+                            .when(is_manim, |s| {
+                                let rp = res_for_primary.clone();
+                                s.child(
+                                    ghost_btn(
+                                        "asset-open-manim",
+                                        Some(icons::WORKFLOW),
+                                        "Open in Animator",
+                                        true,
+                                    )
+                                    .w_full()
+                                    .justify_center()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| s.open_in_animator(&rp, cx));
+                                        open_or_focus_animator(this.store.clone(), cx);
+                                    })),
+                                )
+                            })
+                            .when(asset.is_audio, |s| {
+                                let rp = res_for_audio.clone();
+                                s.child(
+                                    div()
+                                        .w_full()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(px(6.0))
                                         .child(
                                             ghost_btn(
                                                 "asset-audio-play",
@@ -1099,9 +1808,11 @@ impl Render for InspectorPanel {
                                                 format!("Preview ({:.2}s)", asset.audio_length),
                                                 true,
                                             )
+                                            .flex_1()
+                                            .justify_center()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.store.update(cx, |s, _| {
-                                                    s.preview_audio_clip(&res_play);
+                                                    s.preview_audio_clip(&rp);
                                                 });
                                             })),
                                         )
@@ -1119,46 +1830,317 @@ impl Render for InspectorPanel {
                                         ),
                                 )
                             })
-                            .when(asset.properties.is_empty() && !asset.is_audio, |el| {
-                                let open_p = asset.path.trim_start_matches("res://").to_string();
-                                el.child(
-                                    div()
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(theme::TEXT_SM))
-                                                .text_color(theme::text_muted())
-                                                .child(format!("Size: {} bytes", asset.size_bytes)),
-                                        )
-                                        .child(
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(!is_folder, |row| {
+                                        let p = rel_for_ext.clone();
+                                        row.child(
                                             ghost_btn(
                                                 "asset-open-ext",
                                                 Some(icons::EXTERNAL_LINK),
-                                                "Open in External Editor",
+                                                "Open",
                                                 false,
                                             )
+                                            .flex_1()
+                                            .justify_center()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.store.update(cx, |s, _| {
-                                                    s.open_in_external_editor(&open_p);
+                                                    s.open_in_external_editor(&p);
                                                 });
                                             })),
-                                        ),
-                                )
-                            })
-                            .children(
-                                asset
-                                    .properties
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(pi, prop)| self.render_property(None, pi, prop, cx)),
+                                        )
+                                    })
+                                    .child(
+                                        ghost_btn(
+                                            "asset-reveal",
+                                            Some(icons::FOLDER_OPEN),
+                                            "Reveal",
+                                            false,
+                                        )
+                                        .flex_1()
+                                        .justify_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |s, _| {
+                                                s.reveal_in_os(&rel_for_reveal);
+                                            });
+                                        })),
+                                    )
+                                    .child(
+                                        icon_btn("asset-copy-res", icons::COPY, "Copy res:// Path")
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    res_for_copy.clone(),
+                                                ));
+                                            }),
+                                    ),
                             ),
-                    );
+                    )
+                    // Image metadata section
+                    .when(is_image && asset.image_width > 0 && asset.image_height > 0, |el| {
+                        let w = asset.image_width as u64;
+                        let h = asset.image_height as u64;
+                        let aspect = asset.image_width as f64 / asset.image_height as f64;
+                        let raw_rgba = w.saturating_mul(h).saturating_mul(4);
+                        el.child(
+                            section()
+                                .child(meta_section_header(icons::IMAGE, "Image"))
+                                .child(meta_kv_row(
+                                    "Dimensions",
+                                    format!("{} × {} px", asset.image_width, asset.image_height),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Aspect Ratio",
+                                    format!("{aspect:.2} : 1"),
+                                    true,
+                                ))
+                                .when(!asset.image_format.is_empty(), |s| {
+                                    s.child(meta_kv_row("Format", asset.image_format.clone(), false))
+                                })
+                                .when(asset.image_channels > 0, |s| {
+                                    s.child(meta_kv_row(
+                                        "Channels",
+                                        channels_label(asset.image_channels),
+                                        false,
+                                    ))
+                                })
+                                .child(meta_kv_row(
+                                    "Alpha",
+                                    if asset.image_has_alpha { "Yes" } else { "No" },
+                                    false,
+                                ))
+                                .when(asset.image_is_hdr, |s| {
+                                    s.child(meta_kv_row("Dynamic Range", "HDR (float)", false))
+                                })
+                                .child(meta_kv_row(
+                                    "Raw RGBA",
+                                    format_bytes(raw_rgba),
+                                    true,
+                                )),
+                        )
+                    })
+                    // 3D Model metadata section
+                    .when(is_model && (asset.model_meshes > 0 || asset.model_nodes > 0), |el| {
+                        let d = asset.model_dimensions;
+                        let mat_names = asset.model_material_names.clone();
+                        let anim_names = asset.model_animation_names.clone();
+                        el.child(
+                            section()
+                                .child(meta_section_header(icons::BOX, "3D Model"))
+                                .child(meta_kv_row(
+                                    "Triangles",
+                                    format_count(asset.model_triangles),
+                                    true,
+                                ))
+                                .when(asset.model_simplified && asset.model_preview_triangles > 0, |s| {
+                                    s.child(meta_kv_row(
+                                        "Preview Mesh",
+                                        format!(
+                                            "{} tris (capped)",
+                                            format_count(asset.model_preview_triangles)
+                                        ),
+                                        true,
+                                    ))
+                                })
+                                .child(meta_kv_row(
+                                    "Vertices",
+                                    format_count(asset.model_vertices),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Meshes",
+                                    format!("{}", asset.model_meshes),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Materials",
+                                    format!("{}", asset.model_materials),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Nodes",
+                                    format!("{}", asset.model_nodes),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Bounds Size",
+                                    format!("{:.2} × {:.2} × {:.2} m", d[0], d[1], d[2]),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Rigging",
+                                    if asset.model_skinned { "Skinned" } else { "Rigid" },
+                                    false,
+                                ))
+                                .when(asset.model_animations > 0, |s| {
+                                    s.child(meta_kv_row(
+                                        "Animations",
+                                        format!("{} clips", asset.model_animations),
+                                        true,
+                                    ))
+                                })
+                                .when(!mat_names.is_empty(), |s| {
+                                    s.child(
+                                        div()
+                                            .px(px(12.0))
+                                            .pt(px(6.0))
+                                            .pb(px(2.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(theme::TEXT_XS))
+                                                    .text_color(theme::text_muted())
+                                                    .child("Material Slots"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(px(4.0))
+                                                    .children(mat_names.into_iter().map(badge)),
+                                            ),
+                                    )
+                                })
+                                .when(!anim_names.is_empty(), |s| {
+                                    s.child(
+                                        div()
+                                            .px(px(12.0))
+                                            .pt(px(6.0))
+                                            .pb(px(2.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(theme::TEXT_XS))
+                                                    .text_color(theme::text_muted())
+                                                    .child("Animation Clips"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(px(4.0))
+                                                    .children(anim_names.into_iter().map(badge)),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
+                    // Folder metadata section
+                    .when(is_folder, |el| {
+                        el.child(
+                            section()
+                                .child(meta_section_header(icons::FOLDER, "Folder"))
+                                .child(meta_kv_row(
+                                    "Items",
+                                    format!("{}", asset.dir_item_count),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Folders",
+                                    format!("{}", asset.dir_folder_count),
+                                    true,
+                                ))
+                                .child(meta_kv_row(
+                                    "Files",
+                                    format!("{}", asset.dir_file_count),
+                                    true,
+                                )),
+                        )
+                    })
+                    // Audio metadata section
+                    .when(asset.is_audio, |el| {
+                        el.child(
+                            section()
+                                .child(meta_section_header(icons::PLAY, "Audio"))
+                                .child(meta_kv_row(
+                                    "Duration",
+                                    format!("{:.2} s", asset.audio_length),
+                                    true,
+                                ))
+                                .when(!asset.ext.is_empty(), |s| {
+                                    s.child(meta_kv_row(
+                                        "Format",
+                                        asset.ext.trim_start_matches('.').to_uppercase(),
+                                        false,
+                                    ))
+                                }),
+                        )
+                    })
+                    // Editable `.masset` properties section
+                    .when(!asset.properties.is_empty(), |el| {
+                        el.child(
+                            section()
+                                .child(meta_section_header(icons::SLIDERS, "Properties"))
+                                .children(
+                                    asset
+                                        .properties
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(pi, prop)| self.render_property(None, pi, prop, cx)),
+                                ),
+                        )
+                    })
+                    // Universal File Info metadata section
+                    .child(
+                        section()
+                            .child(meta_section_header(icons::INFO, "File Info"))
+                            .child(meta_kv_row("Type", asset.asset_type, false))
+                            .child(meta_kv_row(
+                                if is_folder { "Direct Size" } else { "Size" },
+                                size_display,
+                                true,
+                            ))
+                            .when(asset.line_count > 0, |s| {
+                                s.child(meta_kv_row(
+                                    "Lines",
+                                    format_count(asset.line_count as u64),
+                                    true,
+                                ))
+                            })
+                            .when(!asset.modified.is_empty(), |s| {
+                                s.child(meta_kv_row("Modified", asset.modified, true))
+                            })
+                            .when(!asset.ext.is_empty(), |s| {
+                                s.child(meta_kv_row("Extension", asset.ext, true))
+                            })
+                            .when(!asset.rel_path.is_empty(), |s| {
+                                s.child(meta_kv_row("Location", asset.rel_path, true))
+                            }),
+                    ),
+            )
+    }
+}
+
+impl Render for InspectorPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for old in self.retired_preview_images.drain(..) {
+            let _ = window.drop_image(old);
+        }
+
+        let (inspector, asset_insp, preview_rev) = {
+            let store_ref = self.store.read(cx);
+            (
+                store_ref.inspector.clone(),
+                store_ref.asset_inspector.clone(),
+                store_ref.asset_preview_rev,
+            )
+        };
+
+        // If no scene node is selected, show File / Asset Inspector for the selected item.
+        let Some(node) = inspector else {
+            if let Some(asset) = asset_insp {
+                return self.render_asset_inspector(asset, preview_rev, cx);
             }
 
+            self.clear_asset_preview();
             return div()
                 .size_full()
                 .bg(theme::bg_panel())
@@ -1169,6 +2151,8 @@ impl Render for InspectorPanel {
                     "Select an object in the Hierarchy or an asset in the Project Browser",
                 ));
         };
+
+        self.clear_asset_preview();
 
         let active = node.active;
         let pos = node.position;

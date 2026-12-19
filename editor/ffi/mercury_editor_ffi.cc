@@ -5,17 +5,23 @@
 #include "mercury_editor_ffi.h"
 
 #if defined(__APPLE__)
+#include <CoreGraphics/CoreGraphics.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #endif
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <glm/gtc/matrix_transform.hpp>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -25,6 +31,7 @@
 #include <vector>
 
 #include "application/default_application.h"
+#include "asset_preview_renderer.h"
 #include "cmake_build.h"
 #include "debugger/crash_reporter.h"
 #include "debugger/profiler.h"
@@ -35,10 +42,16 @@
 #include "os/filesystem.h"
 #include "overlay_canvas.h"
 #include "project/asset_database.h"
+#include "project/prefab_cache.h"
 #include "project/project_migration.h"
 #include "project_trust.h"
+#include "properties/model.h"
+#include "properties/render_mesh.h"
+#include "properties/texture2d.h"
+#include "properties/transform.h"
 #include "rpc/rpc_host.h"
 #include "rpc/tools/async_tick.h"
+#include "scene/map_scene.h"
 #include "scripting/type_registry.h"
 #include "serialization/mtext.h"
 #include "templates.h"
@@ -540,6 +553,318 @@ Mercury::VcsSection VcsSectionFromInt(int s) {
   }
 }
 
+std::string LowerExt(const fs::path& p) {
+  std::string ext = p.extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return ext;
+}
+
+bool IsImagePreviewExt(const std::string& ext) {
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" ||
+         ext == ".bmp" || ext == ".gif" || ext == ".psd" || ext == ".hdr" ||
+         ext == ".svg" || ext == ".pic" || ext == ".pnm" || ext == ".ppm" ||
+         ext == ".pgm";
+}
+
+bool IsImageExt(const std::string& ext) {
+  return IsImagePreviewExt(ext) || ext == ".ktx" || ext == ".ktx2" ||
+         ext == ".webp" || ext == ".dds" || ext == ".exr" || ext == ".tif" ||
+         ext == ".tiff";
+}
+
+bool IsModelExt(const std::string& ext) {
+  return ext == ".glb" || ext == ".gltf" || ext == ".obj" || ext == ".fbx" ||
+         ext == ".dae";
+}
+
+bool IsAudioExt(const std::string& ext) {
+  return ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".flac";
+}
+
+bool IsScriptExt(const std::string& ext) {
+  return ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".c" ||
+         ext == ".h" || ext == ".hpp" || ext == ".hh" || ext == ".lua" ||
+         ext == ".as" || ext == ".js" || ext == ".ts" || ext == ".py" ||
+         ext == ".rs" || ext == ".glsl" || ext == ".sc" || ext == ".sh";
+}
+
+bool IsTextExt(const std::string& ext) {
+  return IsScriptExt(ext) || ext == ".txt" || ext == ".md" || ext == ".json" ||
+         ext == ".toml" || ext == ".yaml" || ext == ".yml" || ext == ".xml" ||
+         ext == ".csv" || ext == ".ini" || ext == ".cfg" || ext == ".uxml" ||
+         ext == ".uss" || ext == ".mmap" || ext == ".mprefab" ||
+         ext == ".minput" || ext == ".manim" || ext == ".masset" ||
+         ext == ".mproj" || ext == ".mimport" || ext == ".cmake" ||
+         ext == ".mtl";
+}
+
+std::string ImageFormatLabel(const std::string& ext) {
+  if (ext == ".png") return "PNG";
+  if (ext == ".jpg" || ext == ".jpeg") return "JPEG";
+  if (ext == ".tga") return "TGA";
+  if (ext == ".bmp") return "BMP";
+  if (ext == ".gif") return "GIF";
+  if (ext == ".psd") return "PSD";
+  if (ext == ".hdr") return "HDR";
+  if (ext == ".svg") return "SVG";
+  if (ext == ".ktx" || ext == ".ktx2") return "KTX";
+  if (ext == ".webp") return "WebP";
+  if (ext == ".dds") return "DDS";
+  if (ext == ".exr") return "EXR";
+  if (ext == ".tif" || ext == ".tiff") return "TIFF";
+  if (ext.size() > 1) {
+    std::string up = ext.substr(1);
+    std::transform(up.begin(), up.end(), up.begin(), [](unsigned char c) {
+      return static_cast<char>(std::toupper(c));
+    });
+    return up;
+  }
+  return "Image";
+}
+
+std::pair<std::string, std::string> ClassifyEntry(bool is_dir,
+                                                  const std::string& ext) {
+  if (is_dir) return {"folder", "Folder"};
+  if (IsImageExt(ext)) return {"image", ImageFormatLabel(ext) + " Image"};
+  if (IsModelExt(ext)) {
+    if (ext == ".glb") return {"model", "glTF Binary"};
+    if (ext == ".gltf") return {"model", "glTF Model"};
+    if (ext == ".obj") return {"model", "OBJ Model"};
+    if (ext == ".fbx") return {"model", "FBX Model"};
+    if (ext == ".dae") return {"model", "COLLADA Model"};
+    if (ext == ".stl") return {"model", "STL Mesh"};
+    if (ext == ".ply") return {"model", "PLY Mesh"};
+    return {"model", "3D Model"};
+  }
+  if (IsAudioExt(ext)) return {"audio", "AudioClip"};
+  if (ext == ".mmap") return {"map", "Map"};
+  if (ext == ".mprefab") return {"prefab", "Prefab"};
+  if (ext == ".uxml") return {"ui", "UI Document"};
+  if (ext == ".uss") return {"ui", "Style Sheet"};
+  if (ext == ".minput") return {"input", "Input Actions"};
+  if (ext == ".manim") return {"animator", "Animator"};
+  if (ext == ".mproj") return {"text", "Project"};
+  if (ext == ".mimport") return {"text", "Import Settings"};
+  if (ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".c") {
+    return {"script", "C++ Source"};
+  }
+  if (ext == ".h" || ext == ".hpp" || ext == ".hh") {
+    return {"script", "C++ Header"};
+  }
+  if (ext == ".glsl" || ext == ".sc") return {"script", "Shader"};
+  if (IsScriptExt(ext)) return {"script", "Script"};
+  if (ext == ".json") return {"text", "JSON"};
+  if (ext == ".toml") return {"text", "TOML"};
+  if (ext == ".md") return {"text", "Markdown"};
+  if (IsTextExt(ext)) return {"text", "Text File"};
+  return {"file", "File"};
+}
+
+int64_t FileModifiedUnix(const fs::path& abs, std::string* formatted_out) {
+  std::error_code ec;
+  const auto ftime = fs::last_write_time(abs, ec);
+  if (ec) {
+    if (formatted_out) formatted_out->clear();
+    return 0;
+  }
+  const auto sys_tp = std::chrono::time_point_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now() +
+      (ftime - fs::file_time_type::clock::now()));
+  const std::time_t tt = std::chrono::system_clock::to_time_t(sys_tp);
+  if (formatted_out) {
+    std::tm tm_buf{};
+#if defined(_WIN32)
+    localtime_s(&tm_buf, &tt);
+#else
+    localtime_r(&tt, &tm_buf);
+#endif
+    char buf[32] = {};
+    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &tm_buf) > 0) {
+      *formatted_out = buf;
+    } else {
+      formatted_out->clear();
+    }
+  }
+  return static_cast<int64_t>(tt);
+}
+
+int CountTextLines(const fs::path& abs, uintmax_t size_bytes) {
+  if (size_bytes == 0 || size_bytes > 2 * 1024 * 1024) return 0;
+  std::ifstream in(abs, std::ios::binary);
+  if (!in) return 0;
+  int lines = 0;
+  char buf[8192];
+  bool last_was_newline = true;
+  bool any_bytes = false;
+  while (in.read(buf, sizeof(buf)) || in.gcount() > 0) {
+    const std::streamsize n = in.gcount();
+    any_bytes = true;
+    for (std::streamsize i = 0; i < n; ++i) {
+      if (buf[i] == '\n') {
+        ++lines;
+        last_was_newline = true;
+      } else {
+        last_was_newline = false;
+      }
+    }
+  }
+  if (any_bytes && !last_was_newline) ++lines;
+  return lines;
+}
+
+std::vector<uint8_t> BoxDownscaleRgba(const uint8_t* src, int sw, int sh,
+                                      int dw, int dh) {
+  std::vector<uint8_t> out(static_cast<size_t>(dw) * dh * 4u, 0);
+  const float sx = static_cast<float>(sw) / static_cast<float>(dw);
+  const float sy = static_cast<float>(sh) / static_cast<float>(dh);
+  for (int y = 0; y < dh; ++y) {
+    const int y0 = std::clamp(static_cast<int>(std::floor(y * sy)), 0, sh - 1);
+    const int y1 =
+        std::clamp(static_cast<int>(std::ceil((y + 1) * sy)), y0 + 1, sh);
+    for (int x = 0; x < dw; ++x) {
+      const int x0 =
+          std::clamp(static_cast<int>(std::floor(x * sx)), 0, sw - 1);
+      const int x1 =
+          std::clamp(static_cast<int>(std::ceil((x + 1) * sx)), x0 + 1, sw);
+      uint64_t r = 0, g = 0, b = 0, a = 0;
+      uint64_t count = 0;
+      for (int py = y0; py < y1; ++py) {
+        const uint8_t* row = src + (static_cast<size_t>(py) * sw + x0) * 4u;
+        for (int px = x0; px < x1; ++px) {
+          r += row[0];
+          g += row[1];
+          b += row[2];
+          a += row[3];
+          row += 4;
+          ++count;
+        }
+      }
+      if (count == 0) count = 1;
+      uint8_t* dst = out.data() + (static_cast<size_t>(y) * dw + x) * 4u;
+      dst[0] = static_cast<uint8_t>((r + count / 2) / count);
+      dst[1] = static_cast<uint8_t>((g + count / 2) / count);
+      dst[2] = static_cast<uint8_t>((b + count / 2) / count);
+      dst[3] = static_cast<uint8_t>((a + count / 2) / count);
+    }
+  }
+  return out;
+}
+
+void CompositeCheckerboardIfAlpha(std::vector<uint8_t>& rgba, int w, int h) {
+  bool has_alpha = false;
+  for (size_t i = 3; i < rgba.size(); i += 4) {
+    if (rgba[i] < 255) {
+      has_alpha = true;
+      break;
+    }
+  }
+  if (!has_alpha) return;
+  constexpr int kTile = 8;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      uint8_t* p = rgba.data() + (static_cast<size_t>(y) * w + x) * 4u;
+      const uint8_t a = p[3];
+      if (a == 255) continue;
+      const bool light = (((x / kTile) + (y / kTile)) & 1) == 0;
+      const uint8_t bg_r = light ? 44 : 32;
+      const uint8_t bg_g = light ? 48 : 36;
+      const uint8_t bg_b = light ? 56 : 42;
+      const uint32_t alpha = a;
+      const uint32_t inv = 255u - alpha;
+      p[0] = static_cast<uint8_t>((p[0] * alpha + bg_r * inv + 127u) / 255u);
+      p[1] = static_cast<uint8_t>((p[1] * alpha + bg_g * inv + 127u) / 255u);
+      p[2] = static_cast<uint8_t>((p[2] * alpha + bg_b * inv + 127u) / 255u);
+      p[3] = 255;
+    }
+  }
+}
+
+size_t CopyRgbaOrBgra(const std::vector<uint8_t>& rgba, bool swap_rb,
+                      uint8_t* dst, size_t dst_cap) {
+  const size_t bytes = rgba.size();
+  if (!dst || dst_cap < bytes) return bytes;
+  if (!swap_rb) {
+    std::memcpy(dst, rgba.data(), bytes);
+    return bytes;
+  }
+  for (size_t i = 0; i < bytes; i += 4) {
+    dst[i + 0] = rgba[i + 2];
+    dst[i + 1] = rgba[i + 1];
+    dst[i + 2] = rgba[i + 0];
+    dst[i + 3] = rgba[i + 3];
+  }
+  return bytes;
+}
+
+bool DecodeImagePreviewRgba(const fs::path& abs, int max_w, int max_h,
+                            std::vector<uint8_t>& rgba_out, int& out_w,
+                            int& out_h) {
+  out_w = 0;
+  out_h = 0;
+  rgba_out.clear();
+
+  const std::string path_str = abs.string();
+  const std::string ext = LowerExt(abs);
+  int src_w = 0;
+  int src_h = 0;
+  int src_comp = 0;
+  std::vector<uint8_t> decoded;
+
+  if (ext == ".hdr") {
+    auto bytes = Mercury::os::ReadBytes(path_str);
+    if (!bytes || bytes->empty() || bytes->size() > INT32_MAX) return false;
+    float* hdr =
+        stbi_loadf_from_memory(bytes->data(), static_cast<int>(bytes->size()),
+                               &src_w, &src_h, &src_comp, 4);
+    if (!hdr || src_w <= 0 || src_h <= 0) {
+      if (hdr) stbi_image_free(hdr);
+      return false;
+    }
+    const size_t px_count = static_cast<size_t>(src_w) * src_h;
+    decoded.resize(px_count * 4u);
+    for (size_t i = 0; i < px_count; ++i) {
+      for (int c = 0; c < 3; ++c) {
+        const float v = std::max(0.0f, hdr[i * 4 + c]);
+        const float mapped = v / (1.0f + v);
+        const float srgb = std::pow(mapped, 1.0f / 2.2f);
+        decoded[i * 4 + c] = static_cast<uint8_t>(
+            std::clamp(srgb * 255.0f + 0.5f, 0.0f, 255.0f));
+      }
+      decoded[i * 4 + 3] = 255;
+    }
+    stbi_image_free(hdr);
+  } else {
+    stbi_uc* px =
+        Mercury::LoadImageFile(path_str, &src_w, &src_h, &src_comp, 4);
+    if (!px || src_w <= 0 || src_h <= 0) {
+      if (px) stbi_image_free(px);
+      return false;
+    }
+    const size_t bytes = static_cast<size_t>(src_w) * src_h * 4u;
+    decoded.assign(px, px + bytes);
+    stbi_image_free(px);
+  }
+
+  int dst_w = src_w;
+  int dst_h = src_h;
+  if (src_w > max_w || src_h > max_h) {
+    const double scale =
+        std::min(static_cast<double>(max_w) / static_cast<double>(src_w),
+                 static_cast<double>(max_h) / static_cast<double>(src_h));
+    dst_w = std::max(1, static_cast<int>(std::round(src_w * scale)));
+    dst_h = std::max(1, static_cast<int>(std::round(src_h * scale)));
+    rgba_out = BoxDownscaleRgba(decoded.data(), src_w, src_h, dst_w, dst_h);
+  } else {
+    rgba_out = std::move(decoded);
+  }
+  CompositeCheckerboardIfAlpha(rgba_out, dst_w, dst_h);
+  out_w = dst_w;
+  out_h = dst_h;
+  return true;
+}
+
 }  // namespace
 
 struct MercuryEditorContext {
@@ -569,6 +894,25 @@ struct MercuryEditorContext {
   bool preview_requested = false;
   bool last_step_rendered = false;
   bool last_step_gpu_busy = false;
+
+  // Cached decoded image or rasterized 3D preview for the Inspector panel.
+  struct AssetPreviewCache {
+    std::string res_path;
+    int max_w = 0;
+    int max_h = 0;
+    int yaw_tenths = 0;
+    int pitch_tenths = 0;
+    int zoom_hundredths = 100;
+    int64_t mtime_unix = 0;
+    uint64_t rev = 0;
+    int width = 0;
+    int height = 0;
+    bool is_bgra = false;
+    std::vector<uint8_t> pixels;
+  } asset_preview;
+  uint64_t asset_preview_rev = 1;
+  Mercury::AssetPreviewManager preview_manager;
+  bool ui_preview_was_open = false;
 
   void DrainDispatchQueue() {
     std::deque<std::function<void()>> pending;
@@ -657,6 +1001,7 @@ MercuryEditorContext* me_create(const char* initial_project,
 
 void me_destroy(MercuryEditorContext* ctx) {
   if (!ctx) return;
+  me_set_cursor_locked(0);
   Mercury::rpc::SetSpatialCaptureFrameLoopActive(false);
   Mercury::RpcHost::SetDefaultDispatcher({});
   if (ctx->scene) {
@@ -684,15 +1029,33 @@ void me_step_frame(MercuryEditorContext* ctx) {
   }
 
   auto& scene = *ctx->scene;
+  auto* host = scene.GetRenderHost();
+
+  // Keep UI Builder preview draw data synchronized BEFORE any GPU render pass
+  // so the first frame after opening or editing a .uxml draws live elements.
+  auto& ub = scene.UIBuilderRef();
+  const bool ui_open = ub.IsOpen();
+  const uint64_t ui_prev_rev = ui_open ? ub.PreviewRevision() : 0;
+  bool ui_dirty = false;
+  if (ui_open) {
+    ctx->ui_preview_was_open = true;
+    ui_dirty =
+        (ui_prev_rev != ctx->last_rendered_ui_rev) ||
+        (host && host->UIPreviewFrameId() == 0 && !host->HasPendingReadback());
+    if (ui_dirty) {
+      ub.UpdatePreview(host, 1.0f / 60.0f);
+    }
+  } else if (ctx->ui_preview_was_open) {
+    ctx->ui_preview_was_open = false;
+    ctx->last_rendered_ui_rev = UINT64_MAX;
+    if (host) host->SetUIPreview(nullptr, 1, 1, ub.Background());
+  }
+
   const uint64_t view_rev = scene.ViewRevision();
   const uint64_t map_rev = scene.MapRevision();
-  const uint64_t ui_rev = scene.UIBuilderRef().DocRevision() +
-                          scene.UIBuilderRef().SelectionRevision();
-  const auto* host = scene.GetRenderHost();
-  const bool rev_changed = (view_rev != ctx->last_rendered_view_rev) ||
-                           (map_rev != ctx->last_rendered_map_rev) ||
-                           (ui_rev != ctx->last_rendered_ui_rev);
-  if (rev_changed) {
+  const bool scene_rev_changed = (view_rev != ctx->last_rendered_view_rev) ||
+                                 (map_rev != ctx->last_rendered_map_rev);
+  if (scene_rev_changed) {
     ctx->idle_settle_frames = MercuryEditorContext::kIdleSettleFrames;
     ctx->settle_min_frame_id = host ? host->SceneFrameId() : 0;
     ctx->settle_attempts = 0;
@@ -702,9 +1065,12 @@ void me_step_frame(MercuryEditorContext* ctx) {
                           scene.PlayRef().IsBusy() || ctx->preview_requested;
   ctx->preview_requested = false;
 
-  if (!rev_changed && !continuous && ctx->idle_settle_frames <= 0) {
-    // Scene is static: still pump lightweight background tasks / VCS / schema
-    // sync without burning a full 3D render pass.
+  const bool need_scene_step =
+      scene_rev_changed || continuous || ctx->idle_settle_frames > 0;
+  const bool pending_readback = host && host->HasPendingReadback();
+
+  if (!need_scene_step) {
+    // Scene is static: pump lightweight background tasks / VCS / schema sync.
     scene.OnFrame(0.0);
     if (scene.ViewRevision() != ctx->last_rendered_view_rev ||
         scene.MapRevision() != ctx->last_rendered_map_rev ||
@@ -713,6 +1079,17 @@ void me_step_frame(MercuryEditorContext* ctx) {
       ctx->settle_min_frame_id = host ? host->SceneFrameId() : 0;
       ctx->settle_attempts = 0;
     }
+
+    // Fast UI-only GPU step when UI Builder needs a render or is draining an
+    // async readback: completely skips re-rendering the 3D scene!
+    if (host && (ui_dirty || pending_readback)) {
+      host->StepUIPreviewOnly(ui_dirty);
+      if (ui_dirty) ctx->last_rendered_ui_rev = ui_prev_rev;
+      ctx->last_step_rendered = host->HasPendingReadback();
+      ctx->last_step_gpu_busy = false;
+      return;
+    }
+
     ctx->last_step_rendered = false;
     ctx->last_step_gpu_busy = false;
     return;
@@ -730,9 +1107,6 @@ void me_step_frame(MercuryEditorContext* ctx) {
   {
     MERCURY_PROFILE_SCOPE_CAT("EditorStep", "editor");
     ctx->application->StepFrame();
-    if (scene.UIBuilderRef().IsOpen()) {
-      scene.UIBuilderRef().UpdatePreview(scene.GetRenderHost(), 1.0f / 60.0f);
-    }
   }
   Mercury::Profiler::EndFrame();
 
@@ -741,10 +1115,8 @@ void me_step_frame(MercuryEditorContext* ctx) {
 
   const uint64_t post_view = scene.ViewRevision();
   const uint64_t post_map = scene.MapRevision();
-  const uint64_t post_ui = scene.UIBuilderRef().DocRevision() +
-                           scene.UIBuilderRef().SelectionRevision();
   const uint64_t cur_fid = host ? host->SceneFrameId() : 0;
-  if (post_view != view_rev || post_map != map_rev || post_ui != ui_rev) {
+  if (post_view != view_rev || post_map != map_rev) {
     ctx->idle_settle_frames = MercuryEditorContext::kIdleSettleFrames;
     ctx->settle_min_frame_id = cur_fid;
     ctx->settle_attempts = 0;
@@ -763,7 +1135,9 @@ void me_step_frame(MercuryEditorContext* ctx) {
   }
   ctx->last_rendered_view_rev = post_view;
   ctx->last_rendered_map_rev = post_map;
-  ctx->last_rendered_ui_rev = post_ui;
+  if (ui_open && ui_dirty) {
+    ctx->last_rendered_ui_rev = ui_prev_rev;
+  }
 
   if (!gpu_busy) {
     ++ctx->frame_counter;
@@ -805,6 +1179,8 @@ int me_poll_tick_state(MercuryEditorContext* ctx, MeFastTickState* out) {
   out->scene_frame_id = host ? host->SceneFrameId() : 0;
   out->preview_frame_id = host ? host->PreviewFrameId() : 0;
   out->ui_frame_id = host ? host->UIPreviewFrameId() : 0;
+  out->asset_preview_rev =
+      ctx->preview_manager.ReadyRevision() + ctx->asset_preview_rev;
   out->fps = ctx->measured_fps;
 
   switch (s.GetTool()) {
@@ -882,6 +1258,49 @@ void me_install_macos_gpui_drag_fix(void) {
   class_addMethod(cls, sel_registerName("rightMouseDragged:"), imp, types);
   class_addMethod(cls, sel_registerName("otherMouseDragged:"), imp, types);
   installed = true;
+#endif
+}
+
+void me_set_cursor_locked(int locked) {
+#if defined(__APPLE__)
+  static bool g_cursor_locked = false;
+  const bool want = (locked != 0);
+  if (want == g_cursor_locked) return;
+  Class ns_cursor = objc_getClass("NSCursor");
+  if (want) {
+    CGAssociateMouseAndMouseCursorPosition(false);
+    int32_t dx = 0, dy = 0;
+    CGGetLastMouseDelta(&dx, &dy);  // flush stale delta
+    if (ns_cursor) {
+      reinterpret_cast<void (*)(Class, SEL)>(objc_msgSend)(
+          ns_cursor, sel_registerName("hide"));
+    }
+    g_cursor_locked = true;
+  } else {
+    CGAssociateMouseAndMouseCursorPosition(true);
+    if (ns_cursor) {
+      reinterpret_cast<void (*)(Class, SEL)>(objc_msgSend)(
+          ns_cursor, sel_registerName("unhide"));
+    }
+    g_cursor_locked = false;
+  }
+#else
+  (void)locked;
+#endif
+}
+
+int me_consume_cursor_delta(float* out_dx, float* out_dy) {
+  if (out_dx) *out_dx = 0.0f;
+  if (out_dy) *out_dy = 0.0f;
+#if defined(__APPLE__)
+  int32_t dx = 0;
+  int32_t dy = 0;
+  CGGetLastMouseDelta(&dx, &dy);
+  if (out_dx) *out_dx = static_cast<float>(dx);
+  if (out_dy) *out_dy = static_cast<float>(dy);
+  return 1;
+#else
+  return 0;
 #endif
 }
 
@@ -1506,7 +1925,21 @@ int me_delete_project_path(MercuryEditorContext* ctx, const char* rel_path) {
       return 0;
     }
   }
-  return ctx->scene->DeleteProjectPath(target) ? 1 : 0;
+  const bool deleted = ctx->scene->DeleteProjectPath(target);
+  if (deleted) {
+    const std::string sel = ctx->scene->GetSelectedAsset();
+    if (!sel.empty()) {
+      std::error_code ec;
+      const fs::path sel_abs = proj->Resolve(sel);
+      if (sel_abs.empty() || !fs::exists(sel_abs, ec)) {
+        ctx->scene->SelectAsset("");
+      }
+    }
+    ctx->asset_preview.res_path.clear();
+    ctx->asset_preview.pixels.clear();
+    ctx->preview_manager.Invalidate();
+  }
+  return deleted ? 1 : 0;
 }
 
 char* me_list_project_files_json(MercuryEditorContext* ctx,
@@ -1724,59 +2157,312 @@ char* me_get_asset_inspector_json(MercuryEditorContext* ctx) {
   if (res_path.empty()) return AllocCString("null");
   const auto proj = ctx->scene->GetProject();
   const fs::path abs = proj->Resolve(res_path);
-  std::string ext = abs.extension().string();
-  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
-
-  // Non-.masset files: handle audio clips (with duration + preview) and general
-  // files cleanly.
-  if (ext != ".masset") {
-    const bool is_audio =
-        (ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".flac");
-    float audio_len =
-        is_audio ? ctx->scene->GetAudioClipLength(res_path) : 0.0f;
-    std::error_code ec;
-    const uintmax_t size_bytes =
-        fs::exists(abs, ec) ? fs::file_size(abs, ec) : 0;
-    json out = {
-        {"path", res_path},
-        {"name", abs.filename().string()},
-        {"type", is_audio ? "AudioClip" : "File"},
-        {"error", ""},
-        {"is_audio", is_audio},
-        {"audio_length", audio_len},
-        {"size_bytes", size_bytes},
-        {"properties", json::array()},
-    };
-    return AllocCString(out.dump());
+  std::error_code ec;
+  if (abs.empty() || !fs::exists(abs, ec) || ec) {
+    return AllocCString("null");
   }
 
-  Mercury::Asset asset;
+  const bool is_dir = fs::is_directory(abs, ec);
+  const std::string ext = is_dir ? std::string() : LowerExt(abs);
+  const std::string rel_path =
+      fs::relative(abs, proj->GetRoot(), ec).generic_string();
+  std::string modified_str;
+  const int64_t modified_unix = FileModifiedUnix(abs, &modified_str);
+
+  auto [kind, type_label] = ClassifyEntry(is_dir, ext);
+
+  uintmax_t size_bytes = 0;
+  int dir_item_count = 0;
+  int dir_file_count = 0;
+  int dir_folder_count = 0;
+  if (is_dir) {
+    for (const auto& it : fs::directory_iterator(abs, ec)) {
+      const std::string n = it.path().filename().string();
+      if (n.empty() || n[0] == '.') continue;
+      ++dir_item_count;
+      std::error_code iec;
+      if (it.is_directory(iec)) {
+        ++dir_folder_count;
+      } else {
+        ++dir_file_count;
+        size_bytes += it.file_size(iec);
+      }
+    }
+  } else {
+    size_bytes = fs::file_size(abs, ec);
+  }
+
+  const bool is_audio = (!is_dir && IsAudioExt(ext));
+  const float audio_len =
+      is_audio ? ctx->scene->GetAudioClipLength(res_path) : 0.0f;
+
+  // Image metadata (fast header read without full decode for raster images).
+  int image_width = 0;
+  int image_height = 0;
+  int image_channels = 0;
+  std::string image_format;
+  bool image_is_hdr = false;
+  bool image_has_alpha = false;
+  bool has_preview = false;
+  bool preview_is_3d = false;
   std::string error;
-  if (!Mercury::LoadAssetFile(abs, asset, &error)) {
-    json out = {
-        {"path", res_path},  {"name", abs.filename().string()},
-        {"type", "Error"},   {"error", error},
-        {"is_audio", false}, {"audio_length", 0.0f},
-        {"size_bytes", 0},   {"properties", json::array()},
-    };
-    return AllocCString(out.dump());
+
+  if (!is_dir && kind == "image") {
+    image_format = ImageFormatLabel(ext);
+    if (ext == ".svg") {
+      int w = 0, h = 0, ch = 0;
+      if (stbi_uc* px = Mercury::LoadImageFile(abs.string(), &w, &h, &ch, 4)) {
+        stbi_image_free(px);
+        image_width = w;
+        image_height = h;
+        image_channels = ch;
+        image_has_alpha = true;
+        has_preview = true;
+      }
+    } else if (IsImagePreviewExt(ext)) {
+      if (auto bytes = Mercury::os::ReadBytes(abs.string());
+          bytes && !bytes->empty() && bytes->size() <= INT32_MAX) {
+        int w = 0, h = 0, ch = 0;
+        if (stbi_info_from_memory(
+                bytes->data(), static_cast<int>(bytes->size()), &w, &h, &ch)) {
+          image_width = w;
+          image_height = h;
+          image_channels = ch;
+          image_is_hdr =
+              stbi_is_hdr_from_memory(bytes->data(),
+                                      static_cast<int>(bytes->size())) != 0;
+          image_has_alpha = (ch == 2 || ch == 4);
+          has_preview = (w > 0 && h > 0);
+        }
+      }
+    }
   }
-  const auto* info =
-      Mercury::TypeRegistry::Instance().FindAssetType(asset.type);
+
+  // 3D model / prefab / material metadata & async proxy mesh (non-blocking).
+  int model_meshes = 0;
+  uint64_t model_vertices = 0;
+  uint64_t model_triangles = 0;
+  uint64_t model_preview_triangles = 0;
+  bool model_simplified = false;
+  int model_materials = 0;
+  int model_nodes = 0;
+  int model_animations = 0;
+  bool model_skinned = false;
+  json model_bounds_min = {0.0f, 0.0f, 0.0f};
+  json model_bounds_max = {0.0f, 0.0f, 0.0f};
+  json model_dimensions = {0.0f, 0.0f, 0.0f};
+  json model_material_names = json::array();
+  json model_animation_names = json::array();
+  bool preview_loading = false;
+  float preview_progress = 0.0f;
+
+  if (!is_dir && kind == "model") {
+    has_preview = true;
+    preview_is_3d = true;
+    auto proxy = ctx->preview_manager.RequestOrGet(
+        proj, res_path, abs, ext, modified_unix, ctx->asset_preview_rev,
+        &preview_loading, &preview_progress);
+    if (proxy) {
+      if (!proxy->error.empty()) {
+        error = proxy->error;
+      } else {
+        const auto& st = proxy->stats;
+        model_meshes = st.meshes;
+        model_vertices = st.vertices;
+        model_triangles = st.triangles;
+        model_preview_triangles = st.preview_triangles;
+        model_simplified = st.simplified;
+        model_materials = st.materials;
+        model_nodes = st.nodes;
+        model_animations = st.animations;
+        model_skinned = st.skinned;
+        model_bounds_min = {st.bounds_min.x, st.bounds_min.y, st.bounds_min.z};
+        model_bounds_max = {st.bounds_max.x, st.bounds_max.y, st.bounds_max.z};
+        model_dimensions = {st.dimensions.x, st.dimensions.y, st.dimensions.z};
+        for (const auto& mn : st.material_names) {
+          model_material_names.push_back(mn);
+        }
+        for (const auto& an : st.animation_names) {
+          model_animation_names.push_back(an);
+        }
+      }
+    }
+  }
+
+  if (!is_dir && kind == "prefab") {
+    has_preview = true;
+    preview_is_3d = true;
+    ctx->preview_manager.RequestOrGet(proj, res_path, abs, ext, modified_unix,
+                                      ctx->asset_preview_rev, &preview_loading,
+                                      &preview_progress);
+  }
+
+  int line_count = 0;
+  if (!is_dir && IsTextExt(ext)) {
+    line_count = CountTextLines(abs, size_bytes);
+  }
+
+  json properties = json::array();
+  if (!is_dir && ext == ".masset") {
+    Mercury::Asset asset;
+    std::string aerr;
+    if (!Mercury::LoadAssetFile(abs, asset, &aerr)) {
+      kind = "asset";
+      type_label = "Error";
+      error = aerr;
+    } else {
+      const auto* info =
+          Mercury::TypeRegistry::Instance().FindAssetType(asset.type);
+      type_label = asset.type;
+      if (asset.type == "Material") {
+        kind = "material";
+        has_preview = true;
+        preview_is_3d = true;
+        ctx->preview_manager.RequestOrGet(proj, res_path, abs, ext,
+                                          modified_unix, ctx->asset_preview_rev,
+                                          &preview_loading, &preview_progress);
+      } else {
+        kind = "asset";
+      }
+      properties = SerializePropertyList(asset.properties,
+                                         info ? &info->fields : nullptr);
+    }
+  }
+
   json out = {
       {"path", res_path},
+      {"rel_path", rel_path},
+      {"abs_path", abs.string()},
       {"name", abs.filename().string()},
-      {"type", asset.type},
-      {"error", ""},
-      {"is_audio", false},
-      {"audio_length", 0.0f},
-      {"size_bytes", 0},
-      {"properties",
-       SerializePropertyList(asset.properties, info ? &info->fields : nullptr)},
+      {"ext", ext},
+      {"kind", kind},
+      {"type", type_label},
+      {"is_dir", is_dir},
+      {"error", error},
+      {"is_audio", is_audio},
+      {"audio_length", audio_len},
+      {"size_bytes", size_bytes},
+      {"modified", modified_str},
+      {"modified_unix", modified_unix},
+      {"has_preview", has_preview},
+      {"preview_is_3d", preview_is_3d},
+      {"preview_loading", preview_loading},
+      {"preview_progress", preview_progress},
+      {"dir_item_count", dir_item_count},
+      {"dir_file_count", dir_file_count},
+      {"dir_folder_count", dir_folder_count},
+      {"image_width", image_width},
+      {"image_height", image_height},
+      {"image_channels", image_channels},
+      {"image_format", image_format},
+      {"image_is_hdr", image_is_hdr},
+      {"image_has_alpha", image_has_alpha},
+      {"model_meshes", model_meshes},
+      {"model_vertices", model_vertices},
+      {"model_triangles", model_triangles},
+      {"model_preview_triangles", model_preview_triangles},
+      {"model_simplified", model_simplified},
+      {"model_materials", model_materials},
+      {"model_nodes", model_nodes},
+      {"model_animations", model_animations},
+      {"model_skinned", model_skinned},
+      {"model_bounds_min", model_bounds_min},
+      {"model_bounds_max", model_bounds_max},
+      {"model_dimensions", model_dimensions},
+      {"model_material_names", model_material_names},
+      {"model_animation_names", model_animation_names},
+      {"line_count", line_count},
+      {"properties", properties},
   };
-  return AllocCString(out.dump());
+  return AllocJson(out);
+}
+
+size_t me_asset_preview_copy_pixels(MercuryEditorContext* ctx,
+                                    const char* res_path, int max_width,
+                                    int max_height, float yaw_deg,
+                                    float pitch_deg, float zoom, int swap_rb,
+                                    int* out_w, int* out_h, uint8_t* dst,
+                                    size_t dst_cap) {
+  if (out_w) *out_w = 0;
+  if (out_h) *out_h = 0;
+  if (!ctx || !ctx->scene || !ctx->scene->GetProject() || !res_path ||
+      res_path[0] == '\0') {
+    return 0;
+  }
+  const int mw = std::clamp(max_width, 32, 1024);
+  const int mh = std::clamp(max_height, 32, 1024);
+  const float safe_zoom = std::clamp(zoom > 0.0f ? zoom : 1.0f, 0.35f, 3.5f);
+  const auto proj = ctx->scene->GetProject();
+  const fs::path abs = proj->Resolve(res_path);
+  std::error_code ec;
+  if (abs.empty() || !fs::exists(abs, ec) || fs::is_directory(abs, ec)) {
+    return 0;
+  }
+
+  const int64_t mtime_unix = FileModifiedUnix(abs, nullptr);
+  const int yaw_tenths = static_cast<int>(std::round(yaw_deg * 10.0f));
+  const int pitch_tenths = static_cast<int>(std::round(pitch_deg * 10.0f));
+  const int zoom_hundredths = static_cast<int>(std::round(safe_zoom * 100.0f));
+  const std::string path_str(res_path);
+  const bool want_bgra = (swap_rb != 0);
+
+  auto& cache = ctx->asset_preview;
+  const bool cache_hit =
+      !cache.pixels.empty() && cache.res_path == path_str &&
+      cache.max_w == mw && cache.max_h == mh &&
+      cache.yaw_tenths == yaw_tenths && cache.pitch_tenths == pitch_tenths &&
+      cache.zoom_hundredths == zoom_hundredths &&
+      cache.mtime_unix == mtime_unix && cache.rev == ctx->asset_preview_rev &&
+      cache.is_bgra == want_bgra;
+
+  if (!cache_hit) {
+    const std::string ext = LowerExt(abs);
+    std::vector<uint8_t> pixels;
+    int pw = 0;
+    int ph = 0;
+    bool ok = false;
+    if (IsImagePreviewExt(ext)) {
+      std::vector<uint8_t> rgba;
+      if (DecodeImagePreviewRgba(abs, mw, mh, rgba, pw, ph)) {
+        pixels.resize(rgba.size());
+        CopyRgbaOrBgra(rgba, want_bgra, pixels.data(), pixels.size());
+        ok = true;
+      }
+    } else if (IsModelExt(ext) || ext == ".mprefab" || ext == ".masset") {
+      auto proxy = ctx->preview_manager.RequestOrGet(
+          proj, path_str, abs, ext, mtime_unix, ctx->asset_preview_rev);
+      if (proxy && proxy->HasGeometry()) {
+        ok = Mercury::RasterizePreviewProxy(*proxy, mw, mh, yaw_deg, pitch_deg,
+                                            safe_zoom, want_bgra, pixels);
+        if (ok) {
+          pw = mw;
+          ph = mh;
+        }
+      }
+    }
+    if (!ok || pw <= 0 || ph <= 0 || pixels.empty()) {
+      return 0;
+    }
+    cache.res_path = path_str;
+    cache.max_w = mw;
+    cache.max_h = mh;
+    cache.yaw_tenths = yaw_tenths;
+    cache.pitch_tenths = pitch_tenths;
+    cache.zoom_hundredths = zoom_hundredths;
+    cache.mtime_unix = mtime_unix;
+    cache.rev = ctx->asset_preview_rev;
+    cache.width = pw;
+    cache.height = ph;
+    cache.is_bgra = want_bgra;
+    cache.pixels = std::move(pixels);
+  }
+
+  if (out_w) *out_w = cache.width;
+  if (out_h) *out_h = cache.height;
+  const size_t bytes = cache.pixels.size();
+  if (!dst || dst_cap < bytes) return bytes;
+  std::memcpy(dst, cache.pixels.data(), bytes);
+  return bytes;
 }
 
 int me_set_asset_prop(MercuryEditorContext* ctx, const char* prop_name,
@@ -1821,7 +2507,14 @@ int me_set_asset_prop(MercuryEditorContext* ctx, const char* prop_name,
   } else {
     return 0;
   }
-  return ctx->scene->SaveAsset(asset) ? 1 : 0;
+  const bool saved = ctx->scene->SaveAsset(asset);
+  if (saved) {
+    ++ctx->asset_preview_rev;
+    ctx->asset_preview.res_path.clear();
+    ctx->asset_preview.pixels.clear();
+    ctx->preview_manager.Invalidate(res_path);
+  }
+  return saved ? 1 : 0;
 }
 
 char* me_get_available_components_json(MercuryEditorContext* ctx) {
@@ -2889,12 +3582,12 @@ void me_ui_canvas_mouse_up(MercuryEditorContext* ctx) {
   if (ctx && ctx->scene) ctx->scene->UIBuilderRef().OnCanvasMouseUp();
 }
 
-void me_ui_canvas_mouse_move(MercuryEditorContext* ctx, float lx, float ly,
-                             float vw, float vh) {
-  if (!ctx || !ctx->scene) return;
+int me_ui_canvas_mouse_move(MercuryEditorContext* ctx, float lx, float ly,
+                            float vw, float vh) {
+  if (!ctx || !ctx->scene) return 0;
   auto& ub = ctx->scene->UIBuilderRef();
   const glm::vec2 origin = ub.ComputeCanvasOrigin({vw, vh});
-  ub.UpdateHoveredElement({lx, ly}, origin);
+  return ub.UpdateHoveredElement({lx, ly}, origin) ? 1 : 0;
 }
 
 void me_ui_canvas_wheel(MercuryEditorContext* ctx, float delta, int ctrl_down) {
@@ -3035,7 +3728,7 @@ void me_ui_preview_pointer(MercuryEditorContext* ctx, float lx, float ly,
   if (!ub.PreviewMode()) return;
   const glm::vec2 origin = ub.ComputeCanvasOrigin({vw, vh});
   Mercury::UI::UIInputFrame frame;
-  frame.pointer = {lx - origin.x, ly - origin.y};
+  frame.pointer = ub.ScreenToCanvas({lx, ly}, origin);
   frame.pointer_inside = true;
   if (action == 1) {
     Mercury::UI::UIInputEvent ev;

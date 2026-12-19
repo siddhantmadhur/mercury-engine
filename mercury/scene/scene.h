@@ -124,6 +124,12 @@ class RenderHost {
     return 0;
   }
   virtual uint64_t UIPreviewFrameId() const { return 0; }
+  // Lightweight frame step that updates only the 2D UI Builder offscreen
+  // target (and drains async readbacks) without re-rendering the 3D scene.
+  virtual bool StepUIPreviewOnly(bool submit_draw) {
+    (void)submit_draw;
+    return false;
+  }
   // True while an offscreen render target has an in-flight async readPixels
   // callback or has not yet produced its first frame.
   virtual bool HasPendingReadback() const { return false; }
