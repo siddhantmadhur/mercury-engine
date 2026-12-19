@@ -8,7 +8,6 @@
 //! UI Builder, Input Actions, Animator, Profiler, and Camera Preview, and a
 //! quiet status bar.
 
-use crate::ffi;
 use crate::panels::activity::ActivityPanel;
 use crate::panels::console::ConsolePanel;
 use crate::panels::hierarchy::HierarchyPanel;
@@ -864,7 +863,7 @@ pub fn open_editor_window(store: Entity<EditorStore>, cx: &mut App) {
         }
         crate::install_editor_menus(&store, cx);
     }
-    ffi::install_macos_gpui_drag_fix();
+    crate::platform::install_gpui_drag_fix();
 }
 
 pub fn close_project_to_launcher(store: Entity<EditorStore>, cx: &mut App) {

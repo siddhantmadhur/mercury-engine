@@ -7,7 +7,7 @@
 //! floating dropdowns for enums & resources (+ "Edit in UI Builder" shortcuts),
 //! and `.masset` Asset Inspector.
 
-use crate::ffi::{self, AssetInspector, PropertyInfo};
+use crate::ffi::{AssetInspector, PropertyInfo};
 use crate::store::EditorStore;
 use crate::theme::{
     self, badge, ghost_btn, icon, icon_btn, icon_toggle, icons, menu_icon, meta_text, panel_title,
@@ -97,7 +97,7 @@ impl Drop for InspectorPanel {
         if let Some(d) = self.preview_drag.take()
             && d.locked_cursor
         {
-            ffi::set_cursor_locked(false);
+            crate::platform::set_cursor_locked(false);
         }
     }
 }
@@ -451,7 +451,7 @@ impl InspectorPanel {
     fn end_preview_orbit(&mut self, cx: &mut Context<Self>) {
         if let Some(d) = self.preview_drag.take() {
             if d.locked_cursor {
-                ffi::set_cursor_locked(false);
+                crate::platform::set_cursor_locked(false);
             }
             cx.notify();
         }
@@ -461,7 +461,7 @@ impl InspectorPanel {
         if let Some(d) = self.preview_drag.take()
             && d.locked_cursor
         {
-            ffi::set_cursor_locked(false);
+            crate::platform::set_cursor_locked(false);
         }
         if let Some(old) = self.preview_image.take() {
             self.retired_preview_images.push(old);
@@ -485,7 +485,7 @@ impl InspectorPanel {
             if let Some(d) = self.preview_drag.take()
                 && d.locked_cursor
             {
-                ffi::set_cursor_locked(false);
+                crate::platform::set_cursor_locked(false);
             }
             self.preview_asset_path = asset.path.clone();
             self.preview_yaw = 35.0;
@@ -555,10 +555,10 @@ impl InspectorPanel {
         if let Some(prev) = self.preview_drag.take()
             && prev.locked_cursor
         {
-            ffi::set_cursor_locked(false);
+            crate::platform::set_cursor_locked(false);
         }
         if locked_cursor {
-            ffi::set_cursor_locked(true);
+            crate::platform::set_cursor_locked(true);
         }
         self.preview_drag = Some(PreviewDrag {
             last_x: f32::from(ev.position.x),
@@ -582,7 +582,7 @@ impl InspectorPanel {
             return;
         }
         let (dx, dy) = if drag.locked_cursor {
-            if let Some((hdx, hdy)) = ffi::consume_cursor_delta() {
+            if let Some((hdx, hdy)) = crate::platform::consume_cursor_delta() {
                 (hdx, hdy)
             } else {
                 let x = f32::from(ev.position.x);

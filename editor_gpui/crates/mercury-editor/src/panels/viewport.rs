@@ -6,7 +6,7 @@
 //! responsive camera/gizmo navigation.
 
 use crate::ffi::{
-    self, ME_OVERLAY_CIRCLE, ME_OVERLAY_CIRCLE_FILLED, ME_OVERLAY_LINE, ME_OVERLAY_QUAD,
+    ME_OVERLAY_CIRCLE, ME_OVERLAY_CIRCLE_FILLED, ME_OVERLAY_LINE, ME_OVERLAY_QUAD,
     ME_OVERLAY_QUAD_FILLED, ME_OVERLAY_RECT, ME_OVERLAY_RECT_FILLED, ME_OVERLAY_TEXT,
     ME_OVERLAY_TRIANGLE_FILLED, OverlayBatch,
 };
@@ -115,7 +115,7 @@ impl Panel for SceneViewportPanel {
 
 impl SceneViewportPanel {
     pub fn new(store: Entity<EditorStore>, cx: &mut Context<Self>) -> Self {
-        ffi::install_macos_gpui_drag_fix();
+        crate::platform::install_gpui_drag_fix();
         cx.observe(&store, |this, _, cx| {
             if this.sync_frame(cx) {
                 cx.notify();
@@ -277,7 +277,7 @@ impl SceneViewportPanel {
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        ffi::install_macos_gpui_drag_fix();
+        crate::platform::install_gpui_drag_fix();
         window.focus(&self.focus_handle);
         cx.stop_propagation();
 

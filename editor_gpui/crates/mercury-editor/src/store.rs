@@ -1494,5 +1494,5 @@ pub fn sync_window_menu_checkmarks(store: &Entity<EditorStore>, cx: &App) {
     if is_window_open(s.camera_preview_window, cx) {
         checked.push("Camera Preview");
     }
-    ffi::macos_sync_window_menu(&checked);
+    crate::platform::sync_window_menu(&checked);
 }
