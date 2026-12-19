@@ -3,3 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Editor scene model, undo/redo history, prefab editing, and runtime IPC sync.
+
+pub mod animator;
+pub mod input_actions;
