@@ -467,14 +467,28 @@ func cmakeTargetsForComponents(components []string) []string {
 			need["mercury_cli"] = true
 		case "sdk":
 			need["mercury_player"] = true
+			need["mercury_runtime_host"] = true
+			need["mercury_model_cook"] = true
+			need["mercury-cook"] = true
 		case "editor":
 			need["mercury_editor"] = true
 			need["mercury_player"] = true
+			need["mercury_runtime_host"] = true
+			need["mercury_model_cook"] = true
+			need["mercury-cook"] = true
 			need["mercury_materials_web"] = true
 		}
 	}
 	var targets []string
-	for _, t := range []string{"mercury_cli", "mercury_editor", "mercury_player", "mercury_materials_web"} {
+	for _, t := range []string{
+		"mercury_cli",
+		"mercury_editor",
+		"mercury_player",
+		"mercury_runtime_host",
+		"mercury_model_cook",
+		"mercury-cook",
+		"mercury_materials_web",
+	} {
 		if need[t] {
 			targets = append(targets, t)
 		}
@@ -920,19 +934,12 @@ func stageLocalEditorDir(repoRoot, buildDir, stageDir, prebuiltSDKDir string, ve
 		return err
 	}
 
-	// Copy the editor's C++ FFI shared library next to mercury_editor (and under lib/
-	// on Linux) so $ORIGIN / $ORIGIN/../lib rpaths resolve cleanly.
-	if opts.OS == "windows" {
-		ffiSrc := filepath.Join(buildDir, "bin", "mercury_editor_ffi.dll")
-		if fileExists(ffiSrc) {
-			if err := copySingleFile(ffiSrc, filepath.Join(stageDir, "mercury_editor_ffi.dll"), 0o755); err != nil {
-				return err
-			}
-		}
-	} else {
-		ffiSrc := filepath.Join(buildDir, "lib", "libmercury_editor_ffi.so")
-		if fileExists(ffiSrc) {
-			if err := copySingleFile(ffiSrc, filepath.Join(stageDir, "libmercury_editor_ffi.so"), 0o755); err != nil {
+	// Copy runtime host and asset cooker binaries alongside mercury_editor.
+	for _, helper := range []string{"mercury_runtime_host", "mercury_model_cook", "mercury-cook"} {
+		helperName := helper + ext
+		helperSrc := filepath.Join(buildDir, "bin", helperName)
+		if fileExists(helperSrc) {
+			if err := copySingleFile(helperSrc, filepath.Join(stageDir, helperName), 0o755); err != nil {
 				return err
 			}
 		}

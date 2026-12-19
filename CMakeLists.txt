@@ -450,140 +450,10 @@ if (NOT EMSCRIPTEN)
 endif ()
 
 # --------------------------------------------------------------------------
-# Editor Core (toolkit-independent model, scene controller, VCS, RPC host)
+# Rust Asset Cooker (`mercury-cook`) & Pure-Rust GPUI Editor (`mercury_editor`)
 # --------------------------------------------------------------------------
 
-if (MERCURY_BUILD_EDITOR)
-    set(MERCURY_EDITOR_CORE_SOURCES
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/animator_window.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/asset_preview_renderer.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/console.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/editor_scene.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/editor_settings.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/editor_version.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/git_vcs.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/input_actions_codegen_util.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/input_actions_window.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/lore_vcs.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/pack_dependencies.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/play_session.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/project_scaffold.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/project_trust.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/release_build.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/scene_view.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/templates.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/ui_builder.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/updater.cc"
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/vcs_backend.cc")
-    file(GLOB MERCURY_RPC_HOST_SOURCES CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/*.cc")
-
-    add_library(mercury_editor_core STATIC
-            ${MERCURY_EDITOR_CORE_SOURCES}
-            ${MERCURY_RPC_HOST_SOURCES})
-    target_include_directories(mercury_editor_core PUBLIC
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor")
-    target_link_libraries(mercury_editor_core PUBLIC mercury)
-    add_dependencies(mercury_editor_core mercury_rpc_go_build)
-    # lore_vcs.cc parses .lore/config.toml with toml++; the library is internal
-    # (not installed), so the PRIVATE link keeps toml++ out of the SDK surface.
-    target_link_libraries(mercury_editor_core PRIVATE mercury_tomlplusplus)
-    # The RPC host: Go gRPC c-archive, tool registry, settings plumbing, and
-    # per-process instance descriptor management.
-    target_link_libraries(mercury_editor_core PRIVATE mercury_rpc_go)
-    # Tool handlers pass nlohmann::json values around; the library is internal
-    # to the editor (not installed as a link dependency), like toml++ above.
-    target_link_libraries(mercury_editor_core PRIVATE nlohmann_json::nlohmann_json)
-    if (MERCURY_ENABLE_COVERAGE)
-        target_compile_options(mercury_editor_core PRIVATE
-                -fprofile-instr-generate -fcoverage-mapping)
-    endif ()
-    if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
-        target_precompile_headers(mercury_editor_core PRIVATE
-                $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
-                $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
-                $<$<COMPILE_LANGUAGE:CXX>:<format>>
-                $<$<COMPILE_LANGUAGE:CXX>:<functional>>
-                $<$<COMPILE_LANGUAGE:CXX>:<memory>>
-                $<$<COMPILE_LANGUAGE:CXX>:<optional>>
-                $<$<COMPILE_LANGUAGE:CXX>:<string>>
-                $<$<COMPILE_LANGUAGE:CXX>:<vector>>
-                $<$<COMPILE_LANGUAGE:CXX>:<glm/glm.hpp>>
-                $<$<COMPILE_LANGUAGE:CXX>:<entt/entt.hpp>>)
-    endif ()
-    file(GLOB MERCURY_RPC_TOOL_SOURCES CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/tools/*.cc")
-    add_library(mercury_rpc_tools OBJECT ${MERCURY_RPC_TOOL_SOURCES})
-    target_include_directories(mercury_rpc_tools PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor")
-    target_link_libraries(mercury_rpc_tools PRIVATE
-            mercury_editor_core nlohmann_json::nlohmann_json)
-    if (TARGET mercury_examples_index)
-        add_dependencies(mercury_rpc_tools mercury_examples_index)
-        target_compile_definitions(mercury_rpc_tools PRIVATE
-                MERCURY_EXAMPLES_INDEX_PATH="${MERCURY_EXAMPLES_INDEX_FILE}")
-    endif ()
-    if (MERCURY_ENABLE_COVERAGE)
-        target_compile_options(mercury_rpc_tools PRIVATE
-                -fprofile-instr-generate -fcoverage-mapping)
-    endif ()
-    if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
-        target_precompile_headers(mercury_rpc_tools PRIVATE
-                $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
-                $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
-                $<$<COMPILE_LANGUAGE:CXX>:<format>>
-                $<$<COMPILE_LANGUAGE:CXX>:<memory>>
-                $<$<COMPILE_LANGUAGE:CXX>:<string>>
-                $<$<COMPILE_LANGUAGE:CXX>:<vector>>
-                $<$<COMPILE_LANGUAGE:CXX>:<glm/glm.hpp>>
-                $<$<COMPILE_LANGUAGE:CXX>:<entt/entt.hpp>>
-                $<$<COMPILE_LANGUAGE:CXX>:<nlohmann/json.hpp>>)
-    endif ()
-
-    file(GLOB MERCURY_RPC_GUIDE_TEMPLATES CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/guides/*.md")
-    set(MERCURY_RPC_GUIDES_CC
-            "${CMAKE_CURRENT_BINARY_DIR}/generated/rpc_guide_templates.cc")
-    add_custom_command(
-            OUTPUT "${MERCURY_RPC_GUIDES_CC}"
-            COMMAND "${CMAKE_COMMAND}"
-                    "-DGUIDES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/editor/rpc/guides"
-                    "-DOUTPUT=${MERCURY_RPC_GUIDES_CC}"
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRpcGuides.cmake"
-            DEPENDS ${MERCURY_RPC_GUIDE_TEMPLATES}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedRpcGuides.cmake"
-            COMMENT "Embedding the RPC guide templates"
-            VERBATIM)
-    target_sources(mercury_rpc_tools PRIVATE "${MERCURY_RPC_GUIDES_CC}")
-
-    function(mercury_link_rpc_tools TARGET)
-        target_sources(${TARGET} PRIVATE $<TARGET_OBJECTS:mercury_rpc_tools>)
-    endfunction()
-endif ()
-
-# --------------------------------------------------------------------------
-# Editor (C ABI FFI bridge + Rust GPUI frontend)
-# --------------------------------------------------------------------------
-
-if (MERCURY_BUILD_EDITOR)
-    add_library(mercury_editor_ffi SHARED
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/ffi/mercury_editor_ffi.cc")
-    mercury_link_rpc_tools(mercury_editor_ffi)
-    target_include_directories(mercury_editor_ffi PUBLIC
-            "${CMAKE_CURRENT_SOURCE_DIR}/editor/ffi")
-    target_link_libraries(mercury_editor_ffi PRIVATE
-            mercury_editor_core
-            nlohmann_json::nlohmann_json)
-    set_target_properties(mercury_editor_ffi PROPERTIES
-            C_VISIBILITY_PRESET hidden
-            CXX_VISIBILITY_PRESET hidden
-            VISIBILITY_INLINES_HIDDEN ON)
-    if (APPLE)
-        set_target_properties(mercury_editor_ffi PROPERTIES
-                INSTALL_RPATH "@loader_path"
-                BUILD_WITH_INSTALL_RPATH ON)
-    endif ()
-    add_dependencies(mercury_editor_ffi mercury_materials)
+if (NOT EMSCRIPTEN)
     include(cmake/RustGpui.cmake)
 endif ()
 
@@ -623,14 +493,13 @@ if (MERCURY_BUILD_TESTS)
             "Folder of the benchmark project (models and maps) used by tests")
     set(MERCURY_TEST_TARGETS "")
 
-    # mercury_add_test(<target> [EDITOR] [DISCOVER] <sources...>)
+    # mercury_add_test(<target> [DISCOVER] <sources...>)
     #
-    # EDITOR marks tests that link mercury_editor_core and its RPC tool handlers.
     # DISCOVER registers each GoogleTest case as its own CTest entry so slow
     # integration/GPU tests run in parallel across cores; fast unit binaries
     # omit it and run in a single process to avoid hundreds of process spawns.
     function(mercury_add_test TARGET)
-        cmake_parse_arguments(TEST "EDITOR;DISCOVER;CUSTOM_DISCOVER" "" "" ${ARGN})
+        cmake_parse_arguments(TEST "DISCOVER;CUSTOM_DISCOVER" "" "" ${ARGN})
         add_executable(${TARGET} ${TEST_UNPARSED_ARGUMENTS})
         target_compile_definitions(${TARGET} PRIVATE
                 MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -648,13 +517,7 @@ if (MERCURY_BUILD_TESTS)
         elseif (NOT TEST_CUSTOM_DISCOVER)
             add_test(NAME ${TARGET} COMMAND ${TARGET})
         endif ()
-        if (TEST_EDITOR)
-            target_link_libraries(${TARGET} PRIVATE mercury_editor_core)
-            mercury_link_rpc_tools(${TARGET})
-        else ()
-            target_link_libraries(${TARGET} PRIVATE mercury)
-        endif ()
-        target_link_libraries(${TARGET} PRIVATE GTest::gtest_main)
+        target_link_libraries(${TARGET} PRIVATE mercury GTest::gtest_main)
         set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} ${TARGET} PARENT_SCOPE)
     endfunction()
 
@@ -807,93 +670,10 @@ if (MERCURY_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/examples/roll_a_ball/roll_a_ball.mproj
             --headless --frames 30)
 
-    if (MERCURY_BUILD_EDITOR)
-        mercury_add_test(editor_test EDITOR DISCOVER
-                tests/animator_window_test.cc
-                tests/editor_settings_test.cc
-                tests/editor_templates_test.cc
-                tests/editor_version_test.cc
-                tests/git_vcs_test.cc
-                tests/lore_config_test.cc
-                tests/project_scaffold_test.cc
-                tests/release_build_test.cc
-                tests/ui_builder_test.cc
-                tests/test_paths.h)
-
-        add_test(NAME editor_version_cmake_test
-                COMMAND "${CMAKE_COMMAND}"
-                        "-DMERCURY_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
-                        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/version_cmake_test.cmake")
-
-        mercury_add_test(project_trust_test EDITOR
-                tests/project_trust_test.cc)
-
-        # The RPC host: registry dispatch, mode re-check, instance descriptor
-        # management, disabled-means-no-socket rule, and CLI end-to-end checks.
-        mercury_add_test(rpc_host_test EDITOR DISCOVER
-                tests/rpc_host_test.cc)
-        # The test includes <nlohmann/json.hpp> directly; mercury_editor_core
-        # links it PRIVATE, so the usage requirement does not propagate.
-        target_link_libraries(rpc_host_test PRIVATE nlohmann_json::nlohmann_json)
-        target_compile_definitions(rpc_host_test PRIVATE
-                MERCURY_CLI_PATH="${MERCURY_CLI_EXECUTABLE}")
-        add_dependencies(rpc_host_test mercury_cli)
-
-        # The RPC tool groups' tests: every tests/rpc_tools_*_test.cc joins one
-        # executable, so a new tool group needs no CMake edit. The glob is
-        # re-run on every build (CONFIGURE_DEPENDS); with no matching file no
-        # target is made (gtest discovery of an empty executable would fail).
-        file(GLOB RPC_TOOLS_TESTS CONFIGURE_DEPENDS
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/rpc_tools_*_test.cc")
-        if (RPC_TOOLS_TESTS)
-            mercury_add_test(rpc_tools_test EDITOR CUSTOM_DISCOVER ${RPC_TOOLS_TESTS}
-                    tests/rpc_tools_fixture.h)
-            if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
-                # rpc_tools_test links Go's c-archive (libmercury_rpc_server.a)
-                # and also runs headless Vulkan/lavapipe in-process; disable Go's
-                # SIGURG async preemption signals so they do not interrupt Mesa
-                # LLVM-JIT threads.
-                gtest_discover_tests(rpc_tools_test
-                        DISCOVERY_MODE PRE_TEST
-                        PROPERTIES ENVIRONMENT "GODEBUG=asyncpreemptoff=1")
-            else ()
-                gtest_discover_tests(rpc_tools_test DISCOVERY_MODE PRE_TEST)
-            endif ()
-            target_link_libraries(rpc_tools_test PRIVATE
-                    nlohmann_json::nlohmann_json)
-            add_dependencies(rpc_tools_test mercury_player)
-            if (MERCURY_ENABLE_PCH AND NOT EMSCRIPTEN)
-                target_precompile_headers(rpc_tools_test PRIVATE
-                        $<$<COMPILE_LANGUAGE:CXX>:<algorithm>>
-                        $<$<COMPILE_LANGUAGE:CXX>:<filesystem>>
-                        $<$<COMPILE_LANGUAGE:CXX>:<memory>>
-                        $<$<COMPILE_LANGUAGE:CXX>:<string>>
-                        $<$<COMPILE_LANGUAGE:CXX>:<vector>>
-                        $<$<COMPILE_LANGUAGE:CXX>:<gtest/gtest.h>>
-                        $<$<COMPILE_LANGUAGE:CXX>:<nlohmann/json.hpp>>)
-            endif ()
-        endif ()
-
-        add_executable(editor_ffi_test tests/editor_ffi_test.cc)
-        target_link_libraries(editor_ffi_test PRIVATE
-                mercury_editor_ffi
-                nlohmann_json::nlohmann_json
-                GTest::gtest_main)
-        if (APPLE)
-            target_link_libraries(editor_ffi_test PRIVATE "-framework CoreFoundation")
-        endif ()
-        target_compile_definitions(editor_ffi_test PRIVATE
-                MERCURY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-        set_target_properties(editor_ffi_test PROPERTIES EXCLUDE_FROM_ALL TRUE)
-        if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
-            gtest_discover_tests(editor_ffi_test
-                    DISCOVERY_MODE PRE_TEST
-                    PROPERTIES PROCESSORS 2 ENVIRONMENT "LP_NUM_THREADS=1;GODEBUG=asyncpreemptoff=1")
-        else ()
-            gtest_discover_tests(editor_ffi_test DISCOVERY_MODE PRE_TEST)
-        endif ()
-        set(MERCURY_TEST_TARGETS ${MERCURY_TEST_TARGETS} editor_ffi_test)
-    endif ()
+    add_test(NAME editor_version_cmake_test
+            COMMAND "${CMAKE_COMMAND}"
+                    "-DMERCURY_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/version_cmake_test.cmake")
 
     include(ProcessorCount)
     ProcessorCount(MERCURY_CTEST_JOBS)
@@ -915,12 +695,22 @@ if (MERCURY_BUILD_TESTS)
             DEPENDS ${MERCURY_TEST_TARGETS}
             COMMENT "Running the Mercury tests"
             USES_TERMINAL)
-    add_dependencies(check mercury_materials)
-    # The headless player CTest runs the whole mercury_player executable.
-    add_dependencies(check mercury_player)
+    add_dependencies(check mercury_materials mercury_player)
+    if (TARGET mercury_runtime_host)
+        add_dependencies(check mercury_runtime_host)
+    endif ()
+    if (TARGET mercury_model_cook)
+        add_dependencies(check mercury_model_cook)
+    endif ()
+    if (TARGET mercury-cook)
+        add_dependencies(check mercury-cook)
+    endif ()
+    if (TARGET mercury_examples_index)
+        add_dependencies(check mercury_examples_index)
+    endif ()
 
-    # Run the Go unit & gRPC server tests inside cli/.
-    if (NOT EMSCRIPTEN)
+    # Run the Go unit tests inside cli/.
+    if (NOT EMSCRIPTEN AND GO_EXECUTABLE)
         add_test(NAME mercury_go_test
                 COMMAND "${GO_EXECUTABLE}" test -v ./...
                 WORKING_DIRECTORY "${MERCURY_ENGINE_SOURCE_DIR}/cli")
@@ -942,17 +732,6 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mercury/"
         FILES_MATCHING PATTERN "*.h"
         # Internal: includes nlohmann/json (see the header's comment).
         PATTERN "introspection/variant_json.h" EXCLUDE)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/editor/"
-        DESTINATION sdk/include/editor
-        COMPONENT sdk
-        FILES_MATCHING PATTERN "*.h"
-        # The RPC registry's headers pass nlohmann::json values around; the
-        # SDK installs rpc/rpc_host.h, which stays plain C++ (the pimpl keeps
-        # the Go c-archive bridge in rpc_host.cc).
-        PATTERN "rpc/tool_registry.h" EXCLUDE
-        PATTERN "rpc/json_util.h" EXCLUDE
-        PATTERN "rpc/tools" EXCLUDE
-        PATTERN "ffi" EXCLUDE)
 install(DIRECTORY "${MERCURY_GENERATED_DIR}/"
         DESTINATION sdk/include
         COMPONENT sdk
@@ -1082,6 +861,26 @@ install(DIRECTORY "${CMAKE_BINARY_DIR}/materials/"
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mercury/ui/resources/"
         DESTINATION sdk/ui
         COMPONENT sdk)
+if (NOT EMSCRIPTEN)
+    if (TARGET mercury_runtime_host)
+        install(TARGETS mercury_runtime_host
+                RUNTIME DESTINATION sdk/bin
+                COMPONENT sdk
+                OPTIONAL)
+    endif ()
+    if (TARGET mercury_model_cook)
+        install(TARGETS mercury_model_cook
+                RUNTIME DESTINATION sdk/bin
+                COMPONENT sdk
+                OPTIONAL)
+    endif ()
+    if (TARGET mercury-cook)
+        install(PROGRAMS "${MERCURY_COOK_EXECUTABLE}"
+                DESTINATION sdk/bin
+                COMPONENT sdk
+                OPTIONAL)
+    endif ()
+endif ()
 
 if (MERCURY_BUILD_TESTS AND NOT EMSCRIPTEN)
     list(JOIN MERCURY_SDK_INSTALL_NAMES "," MERCURY_EXPECTED_SDK_LIBS_CSV)
@@ -1113,8 +912,11 @@ install(FILES
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MercuryGameSdk.cmake"
         DESTINATION sdk/cmake RENAME MercuryGame.cmake COMPONENT sdk)
 if (TARGET mercury_examples_index)
+    if (TARGET mercury_editor)
+        add_dependencies(mercury_editor mercury_examples_index)
+    endif ()
     install(FILES "${MERCURY_EXAMPLES_INDEX_FILE}"
-            DESTINATION sdk/share COMPONENT sdk)
+            DESTINATION sdk/share COMPONENT sdk OPTIONAL)
 endif ()
 
 # A development editor configures and builds each project's own tree the same
@@ -1124,7 +926,6 @@ set(MERCURY_DEV_SDK_DIR "${CMAKE_BINARY_DIR}/dev-sdk")
 file(MAKE_DIRECTORY "${MERCURY_DEV_SDK_DIR}")
 set(MERCURY_DEV_SDK_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury"
-        "${CMAKE_CURRENT_SOURCE_DIR}/editor"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"

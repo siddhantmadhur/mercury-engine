@@ -24,18 +24,17 @@ from pathlib import Path
 
 COVERAGE_BINARIES = (
     "mercury_test",
-    "editor_test",
-    "project_trust_test",
-    "rpc_host_test",
-    "rpc_tools_test",
-    "editor_ffi_test",
+    "cooked_fbs_readers_test",
+    "runtime_host_test",
+    "mercury_model_cook_test",
     "example_projects_test",
     "renderer_smoke_test",
     "mercury_player",
+    "mercury_runtime_host",
     "roll_a_ball",
 )
 
-ALLOWED_SOURCE_SUBDIRS = ("mercury", "editor")
+ALLOWED_SOURCE_SUBDIRS = ("mercury", "runtime_host")
 IGNORE_FILENAME_REGEX = r"(third_party|tests|build|_deps)/"
 
 
