@@ -11,8 +11,10 @@
 #include <utility>
 
 #include "debugger/debugger.h"
+#include "map_generated.h"
 #include "os/filesystem.h"
 #include "project/asset_database.h"
+#include "project/cooked_asset.h"
 
 namespace Mercury {
 
@@ -483,8 +485,133 @@ bool Map::LoadFromString(std::string_view source, std::string* error,
   return true;
 }
 
+bool Map::LoadCooked(std::span<const uint8_t> data, std::string* error) {
+  auto fail = [&](std::string message) {
+    if (error) *error = std::move(message);
+    return false;
+  };
+
+  if (data.size() < 8 ||
+      !Mercury::Fbs::CookedMapBufferHasIdentifier(data.data())) {
+    return fail("invalid cooked map buffer identifier");
+  }
+  flatbuffers::Verifier verifier(data.data(), data.size());
+  if (!Mercury::Fbs::VerifyCookedMapBuffer(verifier)) {
+    return fail("corrupted cooked map FlatBuffers payload");
+  }
+  const auto* fbs = Mercury::Fbs::GetCookedMap(data.data());
+  if (!fbs) return fail("empty cooked map root table");
+
+  if (fbs->format_version() > static_cast<uint32_t>(kMapFormatVersion)) {
+    return fail(std::format("cooked map format {} is newer than this engine ({})",
+                            fbs->format_version(), kMapFormatVersion));
+  }
+
+  const auto* fbs_nodes = fbs->nodes();
+  if (!fbs_nodes || fbs_nodes->empty()) {
+    return fail("cooked map has no nodes");
+  }
+
+  constexpr size_t kMaxCookedNodes = 100000;
+  constexpr int kMaxCookedDepth = 128;
+  if (fbs_nodes->size() > kMaxCookedNodes) {
+    return fail("cooked map exceeds maximum node count");
+  }
+
+  std::map<std::string, std::string> ext_paths;
+  std::map<std::string, std::string> resource_types;
+  if (const auto* exts = fbs->ext_resources()) {
+    for (const auto* ext : *exts) {
+      if (!ext) continue;
+      const std::string id = ext->id() ? ext->id()->str() : std::string{};
+      const std::string res_path = cooked::FbsResourcePath(ext->resource());
+      const std::string type_name =
+          ext->type_name() ? ext->type_name()->str() : std::string{};
+      if (!id.empty() && !res_path.empty()) ext_paths[id] = res_path;
+      if (!res_path.empty() && !type_name.empty()) {
+        resource_types[res_path] = type_name;
+      }
+    }
+  }
+
+  const size_t n = fbs_nodes->size();
+  std::unique_ptr<MapNode> root;
+  std::vector<MapNode*> ptrs(n, nullptr);
+  std::vector<int> depths(n, 0);
+
+  for (size_t i = 0; i < n; ++i) {
+    const auto* cn = fbs_nodes->Get(i);
+    if (!cn) return fail("cooked map contains null node entry");
+    const int32_t parent_idx = cn->parent_idx();
+    if (i == 0) {
+      if (parent_idx != -1) {
+        return fail("cooked map root node must have parent_idx == -1");
+      }
+    } else {
+      if (parent_idx < 0 || static_cast<size_t>(parent_idx) >= i) {
+        return fail("cooked map node has invalid pre-order parent_idx");
+      }
+      depths[i] = depths[static_cast<size_t>(parent_idx)] + 1;
+      if (depths[i] > kMaxCookedDepth) {
+        return fail("cooked map node hierarchy exceeds maximum depth");
+      }
+    }
+
+    auto node = std::make_unique<MapNode>();
+    node->name = cn->name() ? cn->name()->str() : std::string("Node");
+    node->uid = cn->uid() != 0 ? cn->uid() : NextUid();
+    node->tag = cn->tag() ? cn->tag()->str() : std::string{};
+    node->layer = cn->layer();
+    node->active = cn->active();
+    node->prefab = cooked::FbsResourcePath(cn->prefab());
+    node->from_prefab = cn->from_prefab();
+
+    if (const auto* comps = cn->components()) {
+      node->components.reserve(comps->size());
+      for (const auto* cc : *comps) {
+        if (!cc) continue;
+        ComponentData comp;
+        comp.type = cc->type_name() ? cc->type_name()->str() : std::string{};
+        comp.properties = cooked::FbsToPropertyList(cc->properties());
+        if (!ext_paths.empty()) {
+          ForEachValue(comp.properties, [&](mtext::Variant& value) {
+            if (auto* ext = value.Get<mtext::ExtResource>()) {
+              if (auto it = ext_paths.find(ext->id); it != ext_paths.end()) {
+                value = mtext::Variant(mtext::Resource{it->second});
+              }
+            }
+          });
+        }
+        node->components.push_back(std::move(comp));
+      }
+    }
+
+    MapNode* raw = node.get();
+    ptrs[i] = raw;
+    if (i == 0) {
+      root = std::move(node);
+    } else {
+      MapNode* parent = ptrs[static_cast<size_t>(parent_idx)];
+      raw->parent = parent;
+      parent->children.push_back(std::move(node));
+    }
+  }
+
+  root_ = std::move(root);
+  resource_types_ = std::move(resource_types);
+  return true;
+}
+
 bool Map::Load(const std::filesystem::path& path, std::string* error,
                const PrefabLoaderFn& prefabs) {
+  if (auto cooked = cooked::TryReadCookedBytes(path, "MMAP")) {
+    std::string inner_error;
+    if (!LoadCooked(*cooked, &inner_error)) {
+      if (error) *error = path.string() + ":" + inner_error;
+      return false;
+    }
+    return true;
+  }
   auto text = os::ReadText(path);
   if (!text) {
     if (error) *error = "could not open " + path.string();

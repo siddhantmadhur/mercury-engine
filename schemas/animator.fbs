@@ -1,0 +1,103 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked .manim (AnimatorController) binary schema.
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+enum AnimatorParamType : ubyte {
+  Float = 0,
+  Int = 1,
+  Bool = 2,
+  Trigger = 3,
+}
+
+enum AnimatorBlendType : ubyte {
+  Clip = 0,
+  Blend1D = 1,
+  Blend2DSimple = 2,
+  Blend2DFreeform = 3,
+  Blend2DCartesian = 4,
+}
+
+enum AnimatorConditionMode : ubyte {
+  If = 0,
+  IfNot = 1,
+  Greater = 2,
+  Less = 3,
+  Equals = 4,
+  NotEqual = 5,
+}
+
+table CookedAnimatorParameter {
+  name: string;
+  param_type: AnimatorParamType = Float;
+  default_value: float = 0.0;
+}
+
+table CookedBlendMotion {
+  clip: string;
+  threshold: float = 0.0;
+  position: Vec2;
+  time_scale: float = 1.0;
+}
+
+table CookedAnimatorState {
+  name: string;
+  speed: float = 1.0;
+  speed_parameter: string;
+  blend: AnimatorBlendType = Clip;
+  clip: string;
+  parameter: string;
+  parameter_y: string;
+  motions: [CookedBlendMotion];
+  has_editor_pos: bool = false;
+  editor_pos: Vec2;
+}
+
+table CookedAnimatorCondition {
+  parameter: string;
+  parameter_idx: int32 = -1;
+  mode: AnimatorConditionMode = If;
+  threshold: float = 0.0;
+}
+
+table CookedAnimatorTransition {
+  from_state: int32 = -1;
+  to_state: int32 = 0;
+  duration: float = 0.25;
+  fixed_duration: bool = true;
+  offset: float = 0.0;
+  has_exit_time: bool = false;
+  exit_time: float = 1.0;
+  conditions: [CookedAnimatorCondition];
+}
+
+table CookedAnimatorLayer {
+  name: string;
+  weight: float = 1.0;
+  additive: bool = false;
+  states: [CookedAnimatorState];
+  default_state: int32 = 0;
+  transitions: [CookedAnimatorTransition];
+  has_entry_pos: bool = false;
+  entry_pos: Vec2;
+  has_any_state_pos: bool = false;
+  any_state_pos: Vec2;
+}
+
+table CookedAnimatorController {
+  format_version: uint32 = 2;
+  model: ResourceRef;
+  loop_all: bool = true;
+  loop_clips: [string];
+  root_motion_node: string;
+  parameters: [CookedAnimatorParameter];
+  layers: [CookedAnimatorLayer];
+}
+
+root_type CookedAnimatorController;
+file_identifier "MANM";

@@ -1,0 +1,22 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked .masset (Material, PhysicsMaterial, PanelSettings, PostProcessProfile,
+// RenderTexture, AudioMixer, or custom reflected asset) binary schema.
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+table CookedAsset {
+  format_version: uint32 = 2;
+  type_name: string;
+  type_hash: uint64 = 0;
+  resource: ResourceRef;
+  properties: [PropertyEntry];
+  dependencies: [ResourceRef];
+}
+
+root_type CookedAsset;
+file_identifier "MAST";

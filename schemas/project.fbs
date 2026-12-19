@@ -1,0 +1,132 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked .mproj (Mercury Project) binary schema.
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+enum RenderPipeline : ubyte {
+  Deferred = 0,
+  ForwardPlus = 1,
+}
+
+enum AntiAliasingMode : ubyte {
+  None = 0,
+  Fxaa = 1,
+  Taa = 2,
+}
+
+enum FsrQuality : ubyte {
+  High = 0,
+  Ultra = 1,
+}
+
+table CookedWindowSettings {
+  title: string;
+  width: int32 = 1280;
+  height: int32 = 720;
+}
+
+table CookedPackageSettings {
+  title: string;
+  publisher: string;
+  version: string;
+  bundle_id: string;
+  description: string;
+  icon: ResourceRef;
+}
+
+table CookedCrashReportingSettings {
+  enabled: bool = false;
+  sentry_dsn: string;
+}
+
+table CookedBuildSettings {
+  output: string;
+  target: string;
+  systems_target: string;
+  defines: [string];
+  include_dirs: [string];
+  libraries: [string];
+}
+
+table CookedRenderSettings {
+  pipeline: RenderPipeline = Deferred;
+  anti_aliasing: AntiAliasingMode = Taa;
+  fsr: bool = false;
+  fsr_quality: FsrQuality = Ultra;
+  render_scale: float = 0.75;
+  fsr_sharpness: float = 0.9;
+  post_processing: bool = false;
+  ssao_intensity: float = 1.0;
+  ssao_radius: float = 0.5;
+  ssao_samples: int32 = 16;
+  ao_bent_normals: bool = false;
+  contact_shadows: bool = false;
+  ssct_enabled: bool = false;
+  ssct_intensity: float = 0.7;
+  high_quality_ao: bool = false;
+  gi_enabled: bool = true;
+  gi_auto_bake: bool = true;
+  gi_follow_lights: bool = false;
+  gi_intensity: float = 1.0;
+  gi_sky_occlusion: float = 1.0;
+  procedural_sky: bool = false;
+  skybox_rotation: float = 0.0;
+  fog_enabled: bool = false;
+  volumetric_fog: bool = false;
+  fog_distance: float = 25.0;
+  fog_density: float = 0.015;
+  fog_height: float = 0.0;
+  fog_height_falloff: float = 0.25;
+  fog_color: Color;
+  fog_color_from_ibl: bool = true;
+  fog_in_scattering_start: float = 12.0;
+  fog_in_scattering_size: float = 24.0;
+  screen_space_reflections: bool = true;
+  reflection_distance: float = 50.0;
+  reflection_thickness: float = 0.5;
+  gpu_occlusion_culling: bool = false;
+  soft_shadows: bool = true;
+  outline_layers: uint32 = 0;
+  outline_width: float = 3.0;
+  outline_color: Color;
+  profile: ResourceRef;
+}
+
+table CookedPhysicsSettings {
+  gravity: Vec3;
+  tick_rate: int32 = 60;
+  queries_hit_triggers: bool = true;
+}
+
+table CookedImportSettings {
+  model_convention: string;
+}
+
+table CookedProject {
+  format_version: uint32 = 2;
+  editor_version: string;
+  engine_version: string;
+  layout_version: int32 = 2;
+  name: string;
+  version: string;
+  main_map: ResourceRef;
+  window: CookedWindowSettings;
+  package: CookedPackageSettings;
+  crash_reporting: CookedCrashReportingSettings;
+  build: CookedBuildSettings;
+  render: CookedRenderSettings;
+  physics: CookedPhysicsSettings;
+  import_settings: CookedImportSettings;
+  input_actions: ResourceRef;
+  layers: [string];
+  tags: [string];
+  extra_sections: [CookedSection];
+}
+
+root_type CookedProject;
+file_identifier "MPRJ";

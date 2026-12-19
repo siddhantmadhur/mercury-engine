@@ -190,8 +190,32 @@ class UserStorage {
       std::string_view prefix = {});
   static StorageStatus Flush();
 
+  // Flat key -> Variant map backed by FlatBuffers CookedSaveData ("MSAV").
+  using ValueMap = mtext::PropertyList;
+
+  static StorageStatus SaveData(std::string_view key, const ValueMap& data);
+  static StorageResult<ValueMap> LoadData(std::string_view key);
+
+  // Full document save/load backed by FlatBuffers CookedSaveData ("MSAV").
+  static StorageStatus SaveDataDocument(std::string_view key,
+                                        const mtext::Document& document);
+  static StorageResult<mtext::Document> LoadDataDocument(std::string_view key);
+
+  // Direct FlatBuffers serialization/deserialization helpers for CookedSaveData.
+  static std::vector<uint8_t> SerializeSaveData(
+      const ValueMap& entries, const mtext::Document* sections = nullptr);
+  static StorageResult<ValueMap> DeserializeSaveData(
+      std::span<const uint8_t> bytes, mtext::Document* out_sections = nullptr);
+
+  // Human-readable JSON save/load (validates JSON syntax on save and load).
+  static StorageStatus SaveJson(std::string_view key,
+                                std::string_view json_text);
+  static StorageResult<std::string> LoadJson(std::string_view key);
+
+  [[deprecated("Use UserStorage::SaveData/LoadData or SaveJson/LoadJson")]]
   static StorageStatus SaveMText(std::string_view key,
                                  const mtext::Document& document);
+  [[deprecated("Use UserStorage::SaveData/LoadData or SaveJson/LoadJson")]]
   static StorageResult<mtext::Document> LoadMText(std::string_view key);
 
   // --- Asynchronous API ---------------------------------------------------
@@ -213,9 +237,23 @@ class UserStorage {
       std::function<void(StorageResult<std::vector<std::string>>)> callback);
   static void FlushAsync(std::function<void(StorageStatus)> callback);
 
+  static void SaveDataAsync(std::string_view key, const ValueMap& data,
+                            std::function<void(StorageStatus)> callback);
+  static void LoadDataAsync(
+      std::string_view key,
+      std::function<void(StorageResult<ValueMap>)> callback);
+
+  static void SaveJsonAsync(std::string_view key, std::string json_text,
+                            std::function<void(StorageStatus)> callback);
+  static void LoadJsonAsync(
+      std::string_view key,
+      std::function<void(StorageResult<std::string>)> callback);
+
+  [[deprecated("Use UserStorage::SaveDataAsync/LoadDataAsync or SaveJsonAsync/LoadJsonAsync")]]
   static void SaveMTextAsync(std::string_view key,
                              const mtext::Document& document,
                              std::function<void(StorageStatus)> callback);
+  [[deprecated("Use UserStorage::SaveDataAsync/LoadDataAsync or SaveJsonAsync/LoadJsonAsync")]]
   static void LoadMTextAsync(
       std::string_view key,
       std::function<void(StorageResult<mtext::Document>)> callback);

@@ -1,0 +1,21 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked .uss (StyleSheet) binary schema with file_identifier "MUSS".
+// Shared UI style types (StylePropertyId, StyleValue, selectors, rules) are
+// defined once in ui.fbs.
+
+include "ui.fbs";
+
+namespace Mercury.Fbs;
+
+table CookedStyleSheet {
+  format_version: uint32 = 1;
+  source: ResourceRef;
+  imports: [ResourceRef];
+  rules: [CookedStyleRule];
+}
+
+root_type CookedStyleSheet;
+file_identifier "MUSS";

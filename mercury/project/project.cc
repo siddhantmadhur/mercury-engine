@@ -11,6 +11,8 @@
 #include "debugger/debugger.h"
 #include "debugger/sentry_reporting.h"
 #include "os/filesystem.h"
+#include "project/cooked_asset.h"
+#include "project_generated.h"
 #include "version.h"
 
 namespace Mercury {
@@ -109,6 +111,17 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
                                        std::string* error) {
   std::error_code ec;
   fs::path file = fs::weakly_canonical(fs::absolute(mproj_file, ec), ec);
+  const fs::path root = file.parent_path();
+
+  if (auto cooked = cooked::TryReadCookedBytes(file, "MPRJ", root)) {
+    auto project = LoadCooked(*cooked, root, error);
+    if (project) {
+      project->file_ = file;
+      return project;
+    }
+    return nullptr;
+  }
+
   auto project = std::shared_ptr<Project>(new Project());
   mtext::ParseError parse_error;
   if (!mtext::LoadFile(file, project->document_, &parse_error)) {
@@ -204,6 +217,287 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
       return nullptr;
     }
   }
+  return project;
+}
+
+std::shared_ptr<Project> Project::LoadCooked(std::span<const uint8_t> data,
+                                             const fs::path& project_root,
+                                             std::string* error) {
+  if (data.size() < 8 ||
+      !Mercury::Fbs::CookedProjectBufferHasIdentifier(data.data())) {
+    if (error) *error = "invalid cooked project buffer identifier";
+    return nullptr;
+  }
+  flatbuffers::Verifier verifier(data.data(), data.size());
+  if (!Mercury::Fbs::VerifyCookedProjectBuffer(verifier)) {
+    if (error) *error = "corrupted cooked project FlatBuffers payload";
+    return nullptr;
+  }
+  const auto* fbs = Mercury::Fbs::GetCookedProject(data.data());
+  if (!fbs) {
+    if (error) *error = "empty cooked project root table";
+    return nullptr;
+  }
+
+  const int layout_version = fbs->layout_version();
+  if (layout_version < kLegacyProjectLayoutVersion) {
+    if (error) *error = "invalid cooked project layout_version";
+    return nullptr;
+  }
+  if (layout_version > kLatestProjectLayoutVersion) {
+    if (error) {
+      *error = "cooked project layout_version " +
+               std::to_string(layout_version) +
+               " is newer than this engine supports (" +
+               std::to_string(kLatestProjectLayoutVersion) + ")";
+    }
+    return nullptr;
+  }
+
+  auto project = std::shared_ptr<Project>(new Project());
+  if (!project_root.empty()) {
+    std::error_code ec;
+    project->root_ = fs::weakly_canonical(fs::absolute(project_root, ec), ec);
+    project->canonical_root_ = project->root_;
+  }
+
+  auto& proj_sec = project->GetOrAddSection("project");
+  proj_sec.attributes.Set("format", static_cast<int64_t>(fbs->format_version()));
+  if (fbs->editor_version() && !fbs->editor_version()->empty()) {
+    proj_sec.attributes.Set("editor_version", fbs->editor_version()->str());
+  }
+  if (fbs->name() && !fbs->name()->empty()) {
+    proj_sec.properties.Set("name", fbs->name()->str());
+  }
+  if (fbs->version() && !fbs->version()->empty()) {
+    proj_sec.properties.Set("version", fbs->version()->str());
+  }
+  if (fbs->engine_version() && !fbs->engine_version()->empty()) {
+    proj_sec.properties.Set("engine_version", fbs->engine_version()->str());
+  }
+  proj_sec.properties.Set("layout_version",
+                          static_cast<int64_t>(layout_version));
+  if (const std::string main_map = cooked::FbsResourcePath(fbs->main_map());
+      !main_map.empty()) {
+    proj_sec.properties.Set("main_map", main_map);
+  }
+
+  if (const auto* w = fbs->window()) {
+    auto& sec = project->GetOrAddSection("window");
+    if (w->title() && !w->title()->empty()) {
+      sec.properties.Set("title", w->title()->str());
+    }
+    sec.properties.Set("width", static_cast<int64_t>(w->width()));
+    sec.properties.Set("height", static_cast<int64_t>(w->height()));
+  }
+
+  if (const auto* pkg = fbs->package()) {
+    auto& sec = project->GetOrAddSection("package");
+    if (pkg->title() && !pkg->title()->empty())
+      sec.properties.Set("title", pkg->title()->str());
+    if (pkg->publisher() && !pkg->publisher()->empty())
+      sec.properties.Set("publisher", pkg->publisher()->str());
+    if (pkg->version() && !pkg->version()->empty())
+      sec.properties.Set("version", pkg->version()->str());
+    if (pkg->bundle_id() && !pkg->bundle_id()->empty())
+      sec.properties.Set("bundle_id", pkg->bundle_id()->str());
+    if (pkg->description() && !pkg->description()->empty())
+      sec.properties.Set("description", pkg->description()->str());
+    if (const std::string icon = cooked::FbsResourcePath(pkg->icon());
+        !icon.empty()) {
+      sec.properties.Set("icon", icon);
+    }
+  }
+
+  if (const auto* cr = fbs->crash_reporting()) {
+    auto& sec = project->GetOrAddSection("crash_reporting");
+    sec.properties.Set("enabled", cr->enabled());
+    if (cr->sentry_dsn() && !cr->sentry_dsn()->empty()) {
+      sec.properties.Set("sentry_dsn", cr->sentry_dsn()->str());
+    }
+  }
+
+  if (const auto* b = fbs->build()) {
+    auto& sec = project->GetOrAddSection("build");
+    if (b->output() && !b->output()->empty()) {
+      sec.properties.Set("output", b->output()->str());
+    }
+    if (b->target() && !b->target()->empty()) {
+      const std::string target = b->target()->str();
+      if (!IsValidTargetName(target)) {
+        if (error) *error = "invalid cooked [build] target \"" + target + "\"";
+        return nullptr;
+      }
+      sec.properties.Set("target", target);
+    }
+    if (b->systems_target() && !b->systems_target()->empty()) {
+      const std::string st = b->systems_target()->str();
+      if (!IsValidTargetName(st)) {
+        if (error)
+          *error = "invalid cooked [build] systems_target \"" + st + "\"";
+        return nullptr;
+      }
+      sec.properties.Set("systems_target", st);
+    }
+    auto copy_validated_list =
+        [&](const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
+                vec,
+            const char* key, bool (*validator)(std::string_view)) -> bool {
+      if (!vec || vec->empty()) return true;
+      mtext::Array arr;
+      arr.reserve(vec->size());
+      for (const auto* s : *vec) {
+        const std::string str = s ? s->str() : std::string{};
+        if (!validator(str)) {
+          if (error) {
+            *error = std::string("invalid cooked [build] ") + key +
+                     " entry \"" + str + "\"";
+          }
+          return false;
+        }
+        arr.emplace_back(str);
+      }
+      sec.properties.Set(key, std::move(arr));
+      return true;
+    };
+    if (!copy_validated_list(b->defines(), "defines", &IsValidBuildDefine) ||
+        !copy_validated_list(b->include_dirs(), "include_dirs",
+                             &IsValidBuildIncludeDir) ||
+        !copy_validated_list(b->libraries(), "libraries",
+                             &IsValidBuildLibrary)) {
+      return nullptr;
+    }
+  }
+
+  if (const auto* r = fbs->render()) {
+    auto& sec = project->GetOrAddSection("render");
+    sec.properties.Set(
+        "renderer",
+        r->pipeline() == Mercury::Fbs::RenderPipeline::ForwardPlus
+            ? std::string("forward_plus")
+            : std::string("deferred"));
+    switch (r->anti_aliasing()) {
+      case Mercury::Fbs::AntiAliasingMode::None:
+        sec.properties.Set("anti_aliasing", std::string("none"));
+        break;
+      case Mercury::Fbs::AntiAliasingMode::Fxaa:
+        sec.properties.Set("anti_aliasing", std::string("fxaa"));
+        break;
+      case Mercury::Fbs::AntiAliasingMode::Taa:
+      default:
+        sec.properties.Set("anti_aliasing", std::string("taa"));
+        break;
+    }
+    sec.properties.Set("fsr", r->fsr());
+    sec.properties.Set("fsr_quality",
+                       r->fsr_quality() == Mercury::Fbs::FsrQuality::High
+                           ? std::string("high")
+                           : std::string("ultra"));
+    sec.properties.Set("render_scale", static_cast<double>(r->render_scale()));
+    sec.properties.Set("fsr_sharpness",
+                       static_cast<double>(r->fsr_sharpness()));
+    sec.properties.Set("post_processing", r->post_processing());
+    sec.properties.Set("ssao_intensity",
+                       static_cast<double>(r->ssao_intensity()));
+    sec.properties.Set("ssao_radius", static_cast<double>(r->ssao_radius()));
+    sec.properties.Set("ssao_samples", static_cast<int64_t>(r->ssao_samples()));
+    sec.properties.Set("ao_bent_normals", r->ao_bent_normals());
+    sec.properties.Set("contact_shadows", r->contact_shadows());
+    sec.properties.Set("ssct_enabled", r->ssct_enabled());
+    sec.properties.Set("ssct_intensity",
+                       static_cast<double>(r->ssct_intensity()));
+    sec.properties.Set("high_quality_ao", r->high_quality_ao());
+    sec.properties.Set("gi_enabled", r->gi_enabled());
+    sec.properties.Set("gi_auto_bake", r->gi_auto_bake());
+    sec.properties.Set("gi_follow_lights", r->gi_follow_lights());
+    sec.properties.Set("gi_intensity", static_cast<double>(r->gi_intensity()));
+    sec.properties.Set("gi_sky_occlusion",
+                       static_cast<double>(r->gi_sky_occlusion()));
+    sec.properties.Set("procedural_sky", r->procedural_sky());
+    sec.properties.Set("skybox_rotation",
+                       static_cast<double>(r->skybox_rotation()));
+    sec.properties.Set("fog_enabled", r->fog_enabled());
+    sec.properties.Set("volumetric_fog", r->volumetric_fog());
+    sec.properties.Set("fog_distance", static_cast<double>(r->fog_distance()));
+    sec.properties.Set("fog_density", static_cast<double>(r->fog_density()));
+    sec.properties.Set("fog_height", static_cast<double>(r->fog_height()));
+    sec.properties.Set("fog_height_falloff",
+                       static_cast<double>(r->fog_height_falloff()));
+    if (const auto* fc = r->fog_color()) {
+      sec.properties.Set(
+          "fog_color", mtext::Color{glm::vec4(fc->r(), fc->g(), fc->b(), fc->a())});
+    }
+    sec.properties.Set("fog_color_from_ibl", r->fog_color_from_ibl());
+    sec.properties.Set("fog_in_scattering_start",
+                       static_cast<double>(r->fog_in_scattering_start()));
+    sec.properties.Set("fog_in_scattering_size",
+                       static_cast<double>(r->fog_in_scattering_size()));
+    sec.properties.Set("screen_space_reflections",
+                       r->screen_space_reflections());
+    sec.properties.Set("reflection_distance",
+                       static_cast<double>(r->reflection_distance()));
+    sec.properties.Set("reflection_thickness",
+                       static_cast<double>(r->reflection_thickness()));
+    sec.properties.Set("gpu_occlusion_culling", r->gpu_occlusion_culling());
+    sec.properties.Set("soft_shadows", r->soft_shadows());
+    sec.properties.Set("outline_layers",
+                       static_cast<int64_t>(r->outline_layers()));
+    sec.properties.Set("outline_width",
+                       static_cast<double>(r->outline_width()));
+    if (const auto* oc = r->outline_color()) {
+      sec.properties.Set(
+          "outline_color",
+          mtext::Color{glm::vec4(oc->r(), oc->g(), oc->b(), oc->a())});
+    }
+    if (const std::string profile = cooked::FbsResourcePath(r->profile());
+        !profile.empty()) {
+      sec.properties.Set("profile", profile);
+    }
+  }
+
+  if (const auto* p = fbs->physics()) {
+    auto& sec = project->GetOrAddSection("physics");
+    if (const auto* g = p->gravity()) {
+      sec.properties.Set("gravity", glm::vec3(g->x(), g->y(), g->z()));
+    }
+    sec.properties.Set("tick_rate", static_cast<int64_t>(p->tick_rate()));
+    sec.properties.Set("queries_hit_triggers", p->queries_hit_triggers());
+  }
+
+  if (const auto* imp = fbs->import_settings()) {
+    auto& sec = project->GetOrAddSection("import");
+    if (imp->model_convention() && !imp->model_convention()->empty()) {
+      sec.properties.Set("model_convention", imp->model_convention()->str());
+    }
+  }
+
+  if (const std::string input_path =
+          cooked::FbsResourcePath(fbs->input_actions());
+      !input_path.empty()) {
+    project->GetOrAddSection("input").properties.Set("actions", input_path);
+  }
+
+  if (const auto* layers = fbs->layers(); layers && !layers->empty()) {
+    mtext::Array arr;
+    arr.reserve(layers->size());
+    for (const auto* s : *layers) arr.emplace_back(s ? s->str() : std::string{});
+    project->GetOrAddSection("layers").properties.Set("names", std::move(arr));
+  }
+
+  if (const auto* tags = fbs->tags(); tags && !tags->empty()) {
+    mtext::Array arr;
+    arr.reserve(tags->size());
+    for (const auto* s : *tags) arr.emplace_back(s ? s->str() : std::string{});
+    project->GetOrAddSection("tags").properties.Set("names", std::move(arr));
+  }
+
+  if (const auto* extras = fbs->extra_sections()) {
+    for (const auto* extra : *extras) {
+      if (!extra) continue;
+      project->document_.sections.push_back(cooked::FbsToSection(extra));
+    }
+  }
+
   return project;
 }
 
