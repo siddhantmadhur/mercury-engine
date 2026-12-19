@@ -233,9 +233,18 @@ void CloneNode(const UxmlNode& node, VisualElement* parent,
                    node.line, name ? *name : "");
     }
     const UxmlTypeInfo* info = registry.Find("TemplateContainer");
+    const bool has_cooked_inline = !node.inline_style.empty();
     for (const auto& a : node.attributes) {
       if (a.name == "template") continue;
+      if (has_cooked_inline && a.name == "style") continue;
       ApplyUxmlAttribute(container.get(), info, a.name, a.value, asset.path);
+    }
+    for (const auto& td : node.inline_style) {
+      if (td.kind == TypedStyleDeclaration::Kind::kValue) {
+        container->style().Set(td.id, td.value);
+      } else if (td.kind == TypedStyleDeclaration::Kind::kInitial) {
+        container->style().Set(td.id, DefaultStyleValue(td.id));
+      }
     }
     for (const auto& o : node.overrides) {
       if (o.element_name.empty()) continue;
@@ -265,8 +274,17 @@ void CloneNode(const UxmlNode& node, VisualElement* parent,
     element = std::make_unique<VisualElement>();
   }
   element->uxmlSource = &node;
+  const bool has_cooked_inline = !node.inline_style.empty();
   for (const auto& a : node.attributes) {
+    if (has_cooked_inline && a.name == "style") continue;
     ApplyUxmlAttribute(element.get(), info, a.name, a.value, asset.path);
+  }
+  for (const auto& td : node.inline_style) {
+    if (td.kind == TypedStyleDeclaration::Kind::kValue) {
+      element->style().Set(td.id, td.value);
+    } else if (td.kind == TypedStyleDeclaration::Kind::kInitial) {
+      element->style().Set(td.id, DefaultStyleValue(td.id));
+    }
   }
   for (const auto& sheet : node.style_sheets) {
     element->AddStyleSheet(

@@ -21,6 +21,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -102,9 +103,20 @@ struct StyleDeclaration {
   int line = 0;
 };
 
+// Pre-parsed, shorthand-expanded style declaration produced at cook time
+// (StyleSheet::LoadCooked / VisualTreeAsset::LoadCooked) for zero CSS parsing
+// at runtime.
+struct TypedStyleDeclaration {
+  enum class Kind : uint8_t { kValue, kInherit, kInitial };
+  StylePropertyId id = StylePropertyId::kWidth;
+  Kind kind = Kind::kValue;
+  StyleValue value;
+};
+
 struct StyleRule {
   std::vector<ComplexSelector> selectors;
   std::vector<StyleDeclaration> declarations;
+  std::vector<TypedStyleDeclaration> typed_declarations;
   int line = 0;
 
   std::string SelectorText() const;
@@ -128,6 +140,11 @@ class StyleSheet {
   static std::shared_ptr<StyleSheet> Parse(
       std::string_view text, std::string path = "",
       std::vector<StyleParseError>* errors = nullptr);
+
+  // Zero-copy load from a cooked FlatBuffers CookedStyleSheet ("MUSS") binary.
+  // Populates typed_declarations directly with zero CSS parsing at runtime.
+  static std::shared_ptr<StyleSheet> LoadCooked(
+      std::span<const uint8_t> data, std::string* error = nullptr);
 
   std::string Write() const;
 

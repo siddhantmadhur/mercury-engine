@@ -47,6 +47,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -120,6 +121,9 @@ class Map {
                       const PrefabLoaderFn& prefabs = {});
   bool Load(const std::filesystem::path& path, std::string* error = nullptr,
             const PrefabLoaderFn& prefabs = {});
+  // Zero-copy load from a cooked FlatBuffers CookedMap ("MMAP") binary.
+  // Prefab inheritance is already flattened at cook time.
+  bool LoadCooked(std::span<const uint8_t> data, std::string* error = nullptr);
 
   std::string SaveToString(const ResourceTypeFn& resource_type = {}) const;
   bool Save(const std::filesystem::path& path,

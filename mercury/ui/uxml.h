@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,6 +63,7 @@ struct UxmlNode {
   std::string type;  // "VisualElement", "Button", or "Instance"
   std::vector<UxmlAttribute> attributes;
   std::vector<std::string> style_sheets;  // <Style src> children
+  std::vector<TypedStyleDeclaration> inline_style;  // pre-parsed cooked style
   std::vector<UxmlBindingDesc> bindings;
   std::vector<UxmlAttributeOverride> overrides;  // for Instance
   std::vector<UxmlNode> children;
@@ -97,6 +99,9 @@ class VisualTreeAsset {
   static std::shared_ptr<VisualTreeAsset> Parse(
       std::string_view xml, std::string path = "",
       std::vector<UxmlError>* errors = nullptr);
+  // Zero-copy load from a cooked FlatBuffers CookedVisualTree ("MUIX") binary.
+  static std::shared_ptr<VisualTreeAsset> LoadCooked(
+      std::span<const uint8_t> data, std::string* error = nullptr);
   std::string Write() const;
 
   /**

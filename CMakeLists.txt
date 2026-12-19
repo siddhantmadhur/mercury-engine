@@ -733,6 +733,9 @@ if (MERCURY_BUILD_TESTS)
                 MERCURY_HOT_RELOAD_TEST_MOD_BAD_ABI="$<TARGET_FILE:hot_reload_test_mod_bad_abi>")
     endif ()
 
+    mercury_add_test(cooked_fbs_readers_test
+            tests/cooked_fbs_readers_test.cc)
+
     mercury_add_test(example_projects_test
             tests/example_projects_test.cc
             tests/test_paths.h)

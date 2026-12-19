@@ -6,9 +6,12 @@
 
 #include <cctype>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <utility>
 
+#include "project/cooked_asset.h"
 #include "project/project.h"
+#include "save_data_generated.h"
 #include "storage/local_storage_backend.h"
 #include "storage/web_storage_backend.h"
 
@@ -314,6 +317,110 @@ StorageStatus UserStorage::Flush() {
   return backend->Flush();
 }
 
+std::vector<uint8_t> UserStorage::SerializeSaveData(
+    const ValueMap& entries, const mtext::Document* sections) {
+  flatbuffers::FlatBufferBuilder fbb(256);
+  const auto entries_off = cooked::PropertyListToFbs(fbb, entries);
+  flatbuffers::Offset<
+      flatbuffers::Vector<flatbuffers::Offset<Mercury::Fbs::CookedSection>>>
+      sections_off = 0;
+  if (sections && !sections->sections.empty()) {
+    std::vector<flatbuffers::Offset<Mercury::Fbs::CookedSection>> secs;
+    secs.reserve(sections->sections.size());
+    for (const auto& sec : sections->sections) {
+      secs.push_back(cooked::SectionToFbs(fbb, sec));
+    }
+    sections_off = fbb.CreateVector(secs);
+  }
+  const auto root =
+      Mercury::Fbs::CreateCookedSaveData(fbb, 1, entries_off, sections_off);
+  Mercury::Fbs::FinishCookedSaveDataBuffer(fbb, root);
+  return std::vector<uint8_t>(fbb.GetBufferPointer(),
+                              fbb.GetBufferPointer() + fbb.GetSize());
+}
+
+StorageResult<UserStorage::ValueMap> UserStorage::DeserializeSaveData(
+    std::span<const uint8_t> bytes, mtext::Document* out_sections) {
+  if (bytes.size() < 8 ||
+      !Mercury::Fbs::CookedSaveDataBufferHasIdentifier(bytes.data())) {
+    return StorageResult<ValueMap>::Fail(
+        "invalid cooked save data buffer identifier");
+  }
+  flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+  if (!Mercury::Fbs::VerifyCookedSaveDataBuffer(verifier)) {
+    return StorageResult<ValueMap>::Fail(
+        "corrupted cooked save data FlatBuffers payload");
+  }
+  const auto* fbs = Mercury::Fbs::GetCookedSaveData(bytes.data());
+  if (!fbs) {
+    return StorageResult<ValueMap>::Fail("empty cooked save data root table");
+  }
+  ValueMap entries = cooked::FbsToPropertyList(fbs->entries());
+  if (out_sections) {
+    out_sections->sections.clear();
+    if (const auto* secs = fbs->sections()) {
+      out_sections->sections.reserve(secs->size());
+      for (const auto* s : *secs) {
+        if (s) out_sections->sections.push_back(cooked::FbsToSection(s));
+      }
+    }
+  }
+  return StorageResult<ValueMap>::Ok(std::move(entries));
+}
+
+StorageStatus UserStorage::SaveData(std::string_view key,
+                                    const ValueMap& data) {
+  const auto bytes = SerializeSaveData(data);
+  return WriteBytes(key, bytes);
+}
+
+StorageResult<UserStorage::ValueMap> UserStorage::LoadData(
+    std::string_view key) {
+  auto raw = ReadBytes(key);
+  if (!raw) {
+    return StorageResult<ValueMap>::Fail(std::move(raw.error));
+  }
+  return DeserializeSaveData(raw.value);
+}
+
+StorageStatus UserStorage::SaveDataDocument(std::string_view key,
+                                            const mtext::Document& document) {
+  ValueMap empty;
+  const auto bytes = SerializeSaveData(empty, &document);
+  return WriteBytes(key, bytes);
+}
+
+StorageResult<mtext::Document> UserStorage::LoadDataDocument(
+    std::string_view key) {
+  auto raw = ReadBytes(key);
+  if (!raw) {
+    return StorageResult<mtext::Document>::Fail(std::move(raw.error));
+  }
+  mtext::Document doc;
+  auto res = DeserializeSaveData(raw.value, &doc);
+  if (!res) {
+    return StorageResult<mtext::Document>::Fail(std::move(res.error));
+  }
+  return StorageResult<mtext::Document>::Ok(std::move(doc));
+}
+
+StorageStatus UserStorage::SaveJson(std::string_view key,
+                                    std::string_view json_text) {
+  if (!nlohmann::json::accept(json_text.begin(), json_text.end())) {
+    return StorageStatus::Fail("invalid JSON payload");
+  }
+  return WriteText(key, json_text);
+}
+
+StorageResult<std::string> UserStorage::LoadJson(std::string_view key) {
+  auto text = ReadText(key);
+  if (!text) return text;
+  if (!nlohmann::json::accept(text.value.begin(), text.value.end())) {
+    return StorageResult<std::string>::Fail("could not parse JSON save file");
+  }
+  return text;
+}
+
 StorageStatus UserStorage::SaveMText(std::string_view key,
                                      const mtext::Document& document) {
   return WriteText(key, mtext::Write(document));
@@ -445,6 +552,52 @@ void UserStorage::FlushAsync(std::function<void(StorageStatus)> callback) {
     return;
   }
   backend->FlushAsync(std::move(callback));
+}
+
+void UserStorage::SaveDataAsync(std::string_view key, const ValueMap& data,
+                                std::function<void(StorageStatus)> callback) {
+  WriteBytesAsync(key, SerializeSaveData(data), std::move(callback));
+}
+
+void UserStorage::LoadDataAsync(
+    std::string_view key,
+    std::function<void(StorageResult<ValueMap>)> callback) {
+  ReadBytesAsync(key, [cb = std::move(callback)](
+                          StorageResult<std::vector<uint8_t>> result) mutable {
+    if (!cb) return;
+    if (!result) {
+      cb(StorageResult<ValueMap>::Fail(std::move(result.error)));
+      return;
+    }
+    cb(DeserializeSaveData(result.value));
+  });
+}
+
+void UserStorage::SaveJsonAsync(std::string_view key, std::string json_text,
+                                std::function<void(StorageStatus)> callback) {
+  if (!nlohmann::json::accept(json_text.begin(), json_text.end())) {
+    if (callback) callback(StorageStatus::Fail("invalid JSON payload"));
+    return;
+  }
+  WriteTextAsync(key, std::move(json_text), std::move(callback));
+}
+
+void UserStorage::LoadJsonAsync(
+    std::string_view key,
+    std::function<void(StorageResult<std::string>)> callback) {
+  ReadTextAsync(key, [cb = std::move(callback)](
+                         StorageResult<std::string> result) mutable {
+    if (!cb) return;
+    if (!result) {
+      cb(std::move(result));
+      return;
+    }
+    if (!nlohmann::json::accept(result.value.begin(), result.value.end())) {
+      cb(StorageResult<std::string>::Fail("could not parse JSON save file"));
+      return;
+    }
+    cb(std::move(result));
+  });
 }
 
 void UserStorage::SaveMTextAsync(std::string_view key,

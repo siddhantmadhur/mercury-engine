@@ -55,10 +55,23 @@ bool MatchFrom(const ComplexSelector& s, int i, const VisualElement* e,
 }
 
 void ApplyDeclarations(
-    const StyleSheet* sheet, const std::vector<StyleDeclaration>& declarations,
+    const StyleSheet* sheet, const StyleRule& rule,
     const std::unordered_map<std::string, TokenList>& variables,
     ComputedStyle& computed, const ComputedStyle& parent) {
-  for (const auto& d : declarations) {
+  for (const auto& td : rule.typed_declarations) {
+    switch (td.kind) {
+      case TypedStyleDeclaration::Kind::kValue:
+        computed.Set(td.id, td.value);
+        break;
+      case TypedStyleDeclaration::Kind::kInherit:
+        computed.Set(td.id, parent.Get(td.id));
+        break;
+      case TypedStyleDeclaration::Kind::kInitial:
+        computed.Set(td.id, DefaultStyleValue(td.id));
+        break;
+    }
+  }
+  for (const auto& d : rule.declarations) {
     if (d.property.starts_with("--")) continue;
     TokenList tokens;
     if (!SubstituteVariables(d.tokens, variables, tokens)) continue;
@@ -263,8 +276,7 @@ void ResolveStyles(VisualElement* root, UIResources& resources,
         }
       }
       for (const auto& m : matches) {
-        ApplyDeclarations(m.sheet, m.rule->declarations, variables, computed,
-                          parent_style);
+        ApplyDeclarations(m.sheet, *m.rule, variables, computed, parent_style);
       }
       std::as_const(*e).style().ApplyTo(computed);
       e->ClearStyleDirty();

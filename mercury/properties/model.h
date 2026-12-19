@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -256,6 +257,11 @@ class Model {
                                      std::string* error = nullptr,
                                      std::atomic<float>* progress = nullptr,
                                      std::atomic<bool>* cancel = nullptr);
+
+  // Zero-copy load from a cooked FlatBuffers CookedModel ("MMDL") binary
+  // without invoking Assimp.
+  static std::shared_ptr<Model> LoadCooked(std::span<const uint8_t> data,
+                                           std::string* error = nullptr);
 
   // Constructs a Model directly from in-memory geometry, skeleton and
   // materials (e.g. native ROM/format loaders) without file import.
