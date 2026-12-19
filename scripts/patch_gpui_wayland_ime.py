@@ -352,22 +352,55 @@ def ensure_symlink(target: Path, link: Path) -> None:
 
 
 def prepare_workspace(editor_dir: Path, out_dir: Path) -> None:
-    """Create a Cargo workspace under out_dir with a symlinked editor_gpui
-    member (Cargo requires workspace members to live under the workspace root)."""
-    member_dir = out_dir / "editor_gpui"
-    member_dir.mkdir(parents=True, exist_ok=True)
-    ensure_symlink(editor_dir / "src", member_dir / "src")
-    ensure_symlink(editor_dir / "assets", member_dir / "assets")
-    ensure_symlink(editor_dir / "build.rs", member_dir / "build.rs")
-    # Strip [profile.*] from member Cargo.toml since profiles live in the root workspace.
-    member_toml = (editor_dir / "Cargo.toml").read_text(encoding="utf-8")
-    member_toml = re.sub(r"\n?\[profile\.[^\]]+\][\s\S]*$", "\n", member_toml)
-    dst_member_toml = member_dir / "Cargo.toml"
-    if not dst_member_toml.exists() or dst_member_toml.read_text(encoding="utf-8") != member_toml:
-        dst_member_toml.write_text(member_toml, encoding="utf-8")
+    """Create a Cargo workspace under out_dir mirroring editor_gpui's workspace
+    members via symlinks (Cargo requires workspace members to live under the
+    workspace root) and adding `[patch.crates-io]` for the local patched gpui."""
+    legacy_member = out_dir / "editor_gpui"
+    if legacy_member.is_symlink():
+        legacy_member.unlink()
+    elif legacy_member.is_dir():
+        shutil.rmtree(legacy_member)
 
-    dst_toml = out_dir / "Cargo.toml"
-    content = """[workspace]
+    crates_src = editor_dir / "crates"
+    crates_dst = out_dir / "crates"
+    if crates_src.is_dir():
+        crates_dst.mkdir(parents=True, exist_ok=True)
+        for member_src in sorted(crates_src.iterdir()):
+            if not member_src.is_dir() or not (member_src / "Cargo.toml").is_file():
+                continue
+            member_dst = crates_dst / member_src.name
+            member_dst.mkdir(parents=True, exist_ok=True)
+            for entry in sorted(member_src.iterdir()):
+                if entry.name == "Cargo.toml":
+                    member_toml = entry.read_text(encoding="utf-8")
+                    member_toml = re.sub(r"\n?\[profile\.[^\]]+\][\s\S]*$", "\n", member_toml)
+                    dst_member_toml = member_dst / "Cargo.toml"
+                    if not dst_member_toml.exists() or dst_member_toml.read_text(encoding="utf-8") != member_toml:
+                        dst_member_toml.write_text(member_toml, encoding="utf-8")
+                else:
+                    ensure_symlink(entry, member_dst / entry.name)
+
+        root_toml = (editor_dir / "Cargo.toml").read_text(encoding="utf-8")
+        # Remove any existing [patch.crates-io] block before appending our override.
+        root_toml = re.sub(
+            r"\n?\[patch\.crates-io\]\n(?:(?!\[)[^\n]*\n?)*",
+            "\n",
+            root_toml,
+        ).rstrip()
+        content = f'{root_toml}\n\n[patch.crates-io]\ngpui = {{ path = "gpui" }}\n'
+    else:
+        # Fallback for legacy single-package layout.
+        member_dir = out_dir / "editor_gpui"
+        member_dir.mkdir(parents=True, exist_ok=True)
+        ensure_symlink(editor_dir / "src", member_dir / "src")
+        ensure_symlink(editor_dir / "assets", member_dir / "assets")
+        ensure_symlink(editor_dir / "build.rs", member_dir / "build.rs")
+        member_toml = (editor_dir / "Cargo.toml").read_text(encoding="utf-8")
+        member_toml = re.sub(r"\n?\[profile\.[^\]]+\][\s\S]*$", "\n", member_toml)
+        dst_member_toml = member_dir / "Cargo.toml"
+        if not dst_member_toml.exists() or dst_member_toml.read_text(encoding="utf-8") != member_toml:
+            dst_member_toml.write_text(member_toml, encoding="utf-8")
+        content = """[workspace]
 members = ["editor_gpui"]
 resolver = "2"
 
@@ -378,6 +411,8 @@ gpui = { path = "gpui" }
 # Preserve proc-macro metadata sections on newer Apple ld/strip toolchains.
 strip = "none"
 """
+
+    dst_toml = out_dir / "Cargo.toml"
     if not dst_toml.exists() or dst_toml.read_text(encoding="utf-8") != content:
         dst_toml.write_text(content, encoding="utf-8")
 
