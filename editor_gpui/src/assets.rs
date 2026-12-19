@@ -2,11 +2,29 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Embedded editor assets: official Lucide SVG icons and the Mercury logo
-//! (`docs/favicon.svg`), compiled into the binary under `icons/<name>.svg`.
+//! Embedded editor assets: official Lucide SVG icons, the Mercury logo
+//! (`docs/favicon.svg`), and bundled typography (Jost, Instrument Sans,
+//! Source Code Pro), compiled directly into the binary.
 
 use gpui::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
+
+static FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Jost-Regular.ttf"),
+    include_bytes!("../assets/fonts/Jost-Medium.ttf"),
+    include_bytes!("../assets/fonts/Jost-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/SourceCodePro-Regular.ttf"),
+    include_bytes!("../assets/fonts/SourceCodePro-Medium.ttf"),
+    include_bytes!("../assets/fonts/SourceCodePro-SemiBold.ttf"),
+];
+
+/// Returns all bundled TrueType font faces for registration with GPUI.
+pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect()
+}
 
 macro_rules! embed_icons {
     ($($name:literal),* $(,)?) => {
@@ -158,5 +176,15 @@ mod tests {
             assert!(Assets.load(path).unwrap().is_some(), "missing {path}");
         }
         assert!(Assets.load("icons/sparkles.svg").unwrap().is_none());
+    }
+
+    #[test]
+    fn embeds_all_bundled_truetype_fonts() {
+        let fonts = bundled_fonts();
+        assert_eq!(fonts.len(), 9);
+        for bytes in fonts {
+            assert!(bytes.len() > 10_000, "unexpectedly small font payload");
+            assert_eq!(&bytes[0..4], &[0x00, 0x01, 0x00, 0x00], "expected TrueType sfnt header");
+        }
     }
 }

@@ -162,28 +162,27 @@ impl ProjectBrowserPanel {
     }
 }
 
-/// Icon + tint for a directory entry, keyed by extension.
+/// Monochromatic icon + luminance tier for a directory entry, keyed by extension.
 fn entry_glyph(is_dir: bool, ext: &str) -> (&'static str, Hsla) {
     if is_dir {
-        return (icons::FOLDER, theme::accent_text());
+        return (icons::FOLDER, theme::text_secondary());
     }
-    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
-        "mmap" => (icons::MAP, theme::success()),
-        "uxml" => (icons::LAYOUT_TEMPLATE, theme::accent_text()),
-        "uss" => (icons::CODE, theme::info_tint()),
-        "minput" => (icons::GAMEPAD, theme::warn_tint()),
-        "manim" => (icons::WORKFLOW, theme::accent_text()),
-        "masset" => (icons::COMPONENT, theme::text_secondary()),
+    let glyph = match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "mmap" => icons::MAP,
+        "uxml" => icons::LAYOUT_TEMPLATE,
+        "uss" => icons::CODE,
+        "minput" => icons::GAMEPAD,
+        "manim" => icons::WORKFLOW,
+        "masset" => icons::COMPONENT,
         "cc" | "cpp" | "cxx" | "c" | "h" | "hpp" | "hh" | "lua" | "as" | "js" | "ts" | "py"
-        | "rs" | "glsl" | "sc" => (icons::FILE_CODE, theme::warn_tint()),
+        | "rs" | "glsl" | "sc" => icons::FILE_CODE,
         "png" | "jpg" | "jpeg" | "tga" | "bmp" | "gif" | "psd" | "svg" | "ktx" | "ktx2" | "hdr"
-        | "webp" | "exr" => (icons::IMAGE, theme::info_tint()),
-        "mprefab" | "glb" | "gltf" | "obj" | "fbx" | "dae" => {
-            (icons::BOX, theme::accent_text())
-        }
-        "wav" | "mp3" | "ogg" | "flac" => (icons::PLAY, theme::success()),
-        _ => (icons::FILE, theme::text_muted()),
-    }
+        | "webp" | "exr" => icons::IMAGE,
+        "mprefab" | "glb" | "gltf" | "obj" | "fbx" | "dae" => icons::BOX,
+        "wav" | "mp3" | "ogg" | "flac" => icons::PLAY,
+        _ => icons::FILE,
+    };
+    (glyph, theme::text_muted())
 }
 
 /// Activates the default action for a project entry (on double-click or Enter).
@@ -678,16 +677,15 @@ impl Render for ProjectBrowserPanel {
                                             .rounded(px(theme::RADIUS_SM))
                                             .flex()
                                             .items_center()
-                                            .text_size(px(theme::TEXT_SM + 0.5))
-                                            .when(is_last, |s| {
-                                                s.text_color(theme::text_primary())
-                                                    .font_weight(FontWeight::MEDIUM)
-                                            })
+                                            .font_family(theme::font_mono())
+                                            .text_size(px(theme::TEXT_XS))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .when(is_last, |s| s.text_color(theme::text_primary()))
                                             .when(!is_last, |s| {
                                                 s.text_color(theme::text_muted())
                                                     .cursor_pointer()
                                                     .hover(|s| {
-                                                        s.bg(theme::bg_hover())
+                                                        s.bg(theme::bg_elevated())
                                                             .text_color(theme::text_primary())
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -879,14 +877,19 @@ impl Render for ProjectBrowserPanel {
                                         div()
                                             .w_full()
                                             .flex_none()
-                                            .h(px(26.0))
+                                            .h(px(28.0))
                                             .pr(px(4.0))
                                             .rounded(px(theme::RADIUS_SM))
+                                            .border_1()
                                             .flex()
                                             .items_center()
-                                            .when(is_selected, |s| s.bg(theme::bg_selected()))
+                                            .when(is_selected, |s| {
+                                                s.bg(theme::bg_selected())
+                                                    .border_color(theme::accent())
+                                            })
                                             .when(!is_selected, |s| {
-                                                s.hover(|s| s.bg(theme::bg_hover()))
+                                                s.border_color(gpui::transparent_black())
+                                                    .hover(|s| s.bg(theme::bg_elevated()))
                                             })
                                             .context_menu(move |menu, _, _| {
                                                 populate_entry_menu(
@@ -922,13 +925,24 @@ impl Render for ProjectBrowserPanel {
                                                             }
                                                         },
                                                     ))
-                                                    .child(icon(glyph, 14.0, tint))
+                                                    .child(icon(
+                                                        glyph,
+                                                        14.0,
+                                                        if is_selected {
+                                                            theme::text_primary()
+                                                        } else {
+                                                            tint
+                                                        },
+                                                    ))
                                                     .child(
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(px(theme::TEXT_MD))
+                                                            .text_size(px(theme::TEXT_SM + 0.5))
+                                                            .when(is_selected, |s| {
+                                                                s.font_weight(FontWeight::MEDIUM)
+                                                            })
                                                             .text_color(
                                                                 if is_selected
                                                                     || is_dir

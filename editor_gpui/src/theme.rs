@@ -2,17 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Mercury GPUI design system: a calm, low-contrast dark palette in the spirit
-//! of Zed, plus the small set of reusable primitives (icon buttons, segmented
-//! controls, switches, badges, field rows) every panel is built from.
-//!
-//! Guidelines:
-//! * Surfaces are layered by luminance, not by borders. Borders are hairlines
-//!   used only where two surfaces of the same tone meet.
-//! * Interactive states are translucent overlays (`bg_hover`, `bg_active`,
-//!   `bg_selected`) so they read correctly on any surface.
-//! * Toolbar actions are ghost icon buttons; colour is reserved for state
-//!   (accent = selection/focus, green = play, red = stop/error).
+//! Unified Mercury Editor design system: monochromatic obsidian and graphite
+//! tonal layering, razor-thin 1px outlines, pure alabaster active focus states,
+//! three-role technical typography (Jost, Instrument Sans, Source Code Pro),
+//! and reusable UI primitives shared across every panel and window.
 
 use gpui::{
     AnyView, App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString, Stateful,
@@ -21,594 +14,219 @@ use gpui::{
 };
 use gpui_component::theme::{Theme, ThemeMode};
 use gpui_component::tooltip::Tooltip;
-use std::sync::atomic::{AtomicU8, Ordering};
-
-// ------------------------------------------------------------------- Themes
-
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ThemePreset {
-    #[default]
-    MercuryDark = 0,
-    MercuryLight = 1,
-    Dracula = 2,
-    CatppuccinMocha = 3,
-    Nord = 4,
-    TokyoNight = 5,
-    GruvboxDark = 6,
-    SolarizedLight = 7,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ThemePalette {
-    pub is_dark: bool,
-    pub bg_canvas: u32,
-    pub bg_input: u32,
-    pub bg_chrome: u32,
-    pub bg_panel: u32,
-    pub bg_elevated: u32,
-    pub bg_hover: u32,
-    pub bg_active: u32,
-    pub bg_selected: u32,
-    pub border_subtle: u32,
-    pub border: u32,
-    pub border_strong: u32,
-    pub switch_off_hover: u32,
-    pub text_primary: u32,
-    pub text_secondary: u32,
-    pub text_muted: u32,
-    pub text_disabled: u32,
-    pub accent: u32,
-    pub accent_hover: u32,
-    pub accent_bg: u32,
-    pub accent_text: u32,
-    pub accent_fg: u32,
-    pub play: u32,
-    pub play_hover: u32,
-    pub stop: u32,
-    pub stop_hover: u32,
-    pub success: u32,
-    pub warn_tint: u32,
-    pub err_tint: u32,
-    pub info_tint: u32,
-    pub scrollbar_thumb: u32,
-    pub scrollbar_thumb_hover: u32,
-    pub drop_target: u32,
-    pub overlay: u32,
-}
-
-static ACTIVE_THEME: AtomicU8 = AtomicU8::new(ThemePreset::MercuryDark as u8);
-
-impl ThemePreset {
-    pub const ALL: &'static [ThemePreset] = &[
-        ThemePreset::MercuryDark,
-        ThemePreset::MercuryLight,
-        ThemePreset::Dracula,
-        ThemePreset::CatppuccinMocha,
-        ThemePreset::Nord,
-        ThemePreset::TokyoNight,
-        ThemePreset::GruvboxDark,
-        ThemePreset::SolarizedLight,
-    ];
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            ThemePreset::MercuryDark => "dark",
-            ThemePreset::MercuryLight => "light",
-            ThemePreset::Dracula => "dracula",
-            ThemePreset::CatppuccinMocha => "catppuccin_mocha",
-            ThemePreset::Nord => "nord",
-            ThemePreset::TokyoNight => "tokyo_night",
-            ThemePreset::GruvboxDark => "gruvbox_dark",
-            ThemePreset::SolarizedLight => "solarized_light",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            ThemePreset::MercuryDark => "Mercury Dark",
-            ThemePreset::MercuryLight => "Mercury Light",
-            ThemePreset::Dracula => "Dracula",
-            ThemePreset::CatppuccinMocha => "Catppuccin Mocha",
-            ThemePreset::Nord => "Nord",
-            ThemePreset::TokyoNight => "Tokyo Night",
-            ThemePreset::GruvboxDark => "Gruvbox Dark",
-            ThemePreset::SolarizedLight => "Solarized Light",
-        }
-    }
-
-    pub const fn description(self) -> &'static str {
-        match self {
-            ThemePreset::MercuryDark => "Calm slate dark",
-            ThemePreset::MercuryLight => "Clean daylight",
-            ThemePreset::Dracula => "Purple & cyan dark",
-            ThemePreset::CatppuccinMocha => "Warm pastel dark",
-            ThemePreset::Nord => "Arctic frost blue",
-            ThemePreset::TokyoNight => "Midnight indigo",
-            ThemePreset::GruvboxDark => "Warm retro earth",
-            ThemePreset::SolarizedLight => "Warm parchment light",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Self {
-        match id.trim().to_ascii_lowercase().as_str() {
-            "light" | "mercury_light" => ThemePreset::MercuryLight,
-            "dracula" => ThemePreset::Dracula,
-            "catppuccin" | "catppuccin_mocha" | "mocha" => ThemePreset::CatppuccinMocha,
-            "nord" => ThemePreset::Nord,
-            "tokyo_night" | "tokyonight" => ThemePreset::TokyoNight,
-            "gruvbox" | "gruvbox_dark" => ThemePreset::GruvboxDark,
-            "solarized_light" | "solarized" => ThemePreset::SolarizedLight,
-            _ => ThemePreset::MercuryDark,
-        }
-    }
-
-    const fn from_u8(v: u8) -> Self {
-        match v {
-            1 => ThemePreset::MercuryLight,
-            2 => ThemePreset::Dracula,
-            3 => ThemePreset::CatppuccinMocha,
-            4 => ThemePreset::Nord,
-            5 => ThemePreset::TokyoNight,
-            6 => ThemePreset::GruvboxDark,
-            7 => ThemePreset::SolarizedLight,
-            _ => ThemePreset::MercuryDark,
-        }
-    }
-
-    pub const fn palette(self) -> &'static ThemePalette {
-        &PALETTES[self as usize]
-    }
-}
-
-const PALETTES: [ThemePalette; 8] = [
-    // 0: Mercury Dark (default)
-    ThemePalette {
-        is_dark: true,
-        bg_canvas: 0x131518,
-        bg_input: 0x16181c,
-        bg_chrome: 0x1a1c20,
-        bg_panel: 0x1f2125,
-        bg_elevated: 0x2a2d33,
-        bg_hover: 0xffffff0d,
-        bg_active: 0xffffff17,
-        bg_selected: 0x4d8ff52e,
-        border_subtle: 0x25282d,
-        border: 0x2d3036,
-        border_strong: 0x3d414a,
-        switch_off_hover: 0x4a4f59,
-        text_primary: 0xe4e6ea,
-        text_secondary: 0xa5abb5,
-        text_muted: 0x6e7581,
-        text_disabled: 0x4b5059,
-        accent: 0x4d8ff5,
-        accent_hover: 0x67a1f7,
-        accent_bg: 0x4d8ff526,
-        accent_text: 0x9cc3fb,
-        accent_fg: 0xffffff,
-        play: 0x34a86a,
-        play_hover: 0x3dbb78,
-        stop: 0xd5534f,
-        stop_hover: 0xe0625e,
-        success: 0x4cc38a,
-        warn_tint: 0xe2b05a,
-        err_tint: 0xef6b67,
-        info_tint: 0x6fa6f6,
-        scrollbar_thumb: 0xffffff1f,
-        scrollbar_thumb_hover: 0xffffff33,
-        drop_target: 0x4d8ff51f,
-        overlay: 0x00000066,
-    },
-    // 1: Mercury Light
-    ThemePalette {
-        is_dark: false,
-        bg_canvas: 0xe2e5ec,
-        bg_input: 0xffffff,
-        bg_chrome: 0xebedf2,
-        bg_panel: 0xf7f8fa,
-        bg_elevated: 0xffffff,
-        bg_hover: 0x0000000d,
-        bg_active: 0x00000017,
-        bg_selected: 0x2563eb22,
-        border_subtle: 0xdce0e8,
-        border: 0xcbd1dc,
-        border_strong: 0xadb5c4,
-        switch_off_hover: 0x97a1b3,
-        text_primary: 0x181c24,
-        text_secondary: 0x4b5565,
-        text_muted: 0x6e7787,
-        text_disabled: 0x9aa3b2,
-        accent: 0x2563eb,
-        accent_hover: 0x1d4ed8,
-        accent_bg: 0x2563eb1c,
-        accent_text: 0x1d4ed8,
-        accent_fg: 0xffffff,
-        play: 0x16a34a,
-        play_hover: 0x15803d,
-        stop: 0xdc2626,
-        stop_hover: 0xb91c1c,
-        success: 0x15803d,
-        warn_tint: 0xb45309,
-        err_tint: 0xdc2626,
-        info_tint: 0x2563eb,
-        scrollbar_thumb: 0x00000024,
-        scrollbar_thumb_hover: 0x0000003d,
-        drop_target: 0x2563eb22,
-        overlay: 0x00000038,
-    },
-    // 2: Dracula
-    ThemePalette {
-        is_dark: true,
-        bg_canvas: 0x191a21,
-        bg_input: 0x1e2029,
-        bg_chrome: 0x21222c,
-        bg_panel: 0x282a36,
-        bg_elevated: 0x343746,
-        bg_hover: 0xffffff0f,
-        bg_active: 0xffffff1a,
-        bg_selected: 0xbd93f933,
-        border_subtle: 0x313444,
-        border: 0x44475a,
-        border_strong: 0x565a72,
-        switch_off_hover: 0x6272a4,
-        text_primary: 0xf8f8f2,
-        text_secondary: 0xc5c8d8,
-        text_muted: 0x8390b8,
-        text_disabled: 0x6272a4,
-        accent: 0x9568e8,
-        accent_hover: 0xa880f2,
-        accent_bg: 0xbd93f92b,
-        accent_text: 0xcba6fc,
-        accent_fg: 0xffffff,
-        play: 0x2fa85b,
-        play_hover: 0x38be69,
-        stop: 0xe04848,
-        stop_hover: 0xf05656,
-        success: 0x50fa7b,
-        warn_tint: 0xffb86c,
-        err_tint: 0xff5555,
-        info_tint: 0x8be9fd,
-        scrollbar_thumb: 0xf8f8f222,
-        scrollbar_thumb_hover: 0xf8f8f238,
-        drop_target: 0xbd93f924,
-        overlay: 0x00000066,
-    },
-    // 3: Catppuccin Mocha
-    ThemePalette {
-        is_dark: true,
-        bg_canvas: 0x11111b,
-        bg_input: 0x141420,
-        bg_chrome: 0x181825,
-        bg_panel: 0x1e1e2e,
-        bg_elevated: 0x313244,
-        bg_hover: 0xcdd6f40f,
-        bg_active: 0xcdd6f41a,
-        bg_selected: 0x89b4fa30,
-        border_subtle: 0x28293a,
-        border: 0x313244,
-        border_strong: 0x45475a,
-        switch_off_hover: 0x585b70,
-        text_primary: 0xcdd6f4,
-        text_secondary: 0xa6adc8,
-        text_muted: 0x7f849c,
-        text_disabled: 0x585b70,
-        accent: 0x89b4fa,
-        accent_hover: 0xa1c4fc,
-        accent_bg: 0x89b4fa26,
-        accent_text: 0xb4befe,
-        accent_fg: 0x11111b,
-        play: 0x40a02b,
-        play_hover: 0x4cb536,
-        stop: 0xd24b69,
-        stop_hover: 0xe35b79,
-        success: 0xa6e3a1,
-        warn_tint: 0xf9e2af,
-        err_tint: 0xf38ba8,
-        info_tint: 0x89dceb,
-        scrollbar_thumb: 0xcdd6f420,
-        scrollbar_thumb_hover: 0xcdd6f436,
-        drop_target: 0x89b4fa24,
-        overlay: 0x00000066,
-    },
-    // 4: Nord
-    ThemePalette {
-        is_dark: true,
-        bg_canvas: 0x20252e,
-        bg_input: 0x242933,
-        bg_chrome: 0x292e39,
-        bg_panel: 0x2e3440,
-        bg_elevated: 0x3b4252,
-        bg_hover: 0xeceff40d,
-        bg_active: 0xeceff417,
-        bg_selected: 0x88c0d02b,
-        border_subtle: 0x363d4c,
-        border: 0x434c5e,
-        border_strong: 0x4c566a,
-        switch_off_hover: 0x5c677d,
-        text_primary: 0xeceff4,
-        text_secondary: 0xd8dee9,
-        text_muted: 0x8a96ad,
-        text_disabled: 0x616e88,
-        accent: 0x5e81ac,
-        accent_hover: 0x6f93be,
-        accent_bg: 0x88c0d024,
-        accent_text: 0x88c0d0,
-        accent_fg: 0xffffff,
-        play: 0x6b9e6e,
-        play_hover: 0x7bb07e,
-        stop: 0xbf616a,
-        stop_hover: 0xcf727b,
-        success: 0xa3be8c,
-        warn_tint: 0xebcb8b,
-        err_tint: 0xbf616a,
-        info_tint: 0x88c0d0,
-        scrollbar_thumb: 0xeceff420,
-        scrollbar_thumb_hover: 0xeceff436,
-        drop_target: 0x88c0d022,
-        overlay: 0x00000066,
-    },
-    // 5: Tokyo Night
-    ThemePalette {
-        is_dark: true,
-        bg_canvas: 0x11121a,
-        bg_input: 0x13141d,
-        bg_chrome: 0x16161e,
-        bg_panel: 0x1a1b26,
-        bg_elevated: 0x24283b,
-        bg_hover: 0xc0caf50d,
-        bg_active: 0xc0caf517,
-        bg_selected: 0x7aa2f72e,
-        border_subtle: 0x222638,
-        border: 0x292e42,
-        border_strong: 0x3b4261,
-        switch_off_hover: 0x4e567a,
-        text_primary: 0xc0caf5,
-        text_secondary: 0xa9b1d6,
-        text_muted: 0x737aa2,
-        text_disabled: 0x565f89,
-        accent: 0x5a82e0,
-        accent_hover: 0x7aa2f7,
-        accent_bg: 0x7aa2f726,
-        accent_text: 0x7aa2f7,
-        accent_fg: 0xffffff,
-        play: 0x41a66b,
-        play_hover: 0x4eb87a,
-        stop: 0xdb4b64,
-        stop_hover: 0xeb5b74,
-        success: 0x9ece6a,
-        warn_tint: 0xe0af68,
-        err_tint: 0xf7768e,
-        info_tint: 0x7dcfff,
-        scrollbar_thumb: 0xc0caf520,
-        scrollbar_thumb_hover: 0xc0caf536,
-        drop_target: 0x7aa2f722,
-        overlay: 0x00000066,
-    },
-    // 6: Gruvbox Dark
-    ThemePalette {
-        is_dark: true,
-        bg_canvas: 0x181a1b,
-        bg_input: 0x1d2021,
-        bg_chrome: 0x222222,
-        bg_panel: 0x282828,
-        bg_elevated: 0x3c3836,
-        bg_hover: 0xebdbb20f,
-        bg_active: 0xebdbb21a,
-        bg_selected: 0xd7992130,
-        border_subtle: 0x32302f,
-        border: 0x3c3836,
-        border_strong: 0x504945,
-        switch_off_hover: 0x665c54,
-        text_primary: 0xebdbb2,
-        text_secondary: 0xd5c4a1,
-        text_muted: 0xa89984,
-        text_disabled: 0x665c54,
-        accent: 0xd79921,
-        accent_hover: 0xe5a82e,
-        accent_bg: 0xd7992129,
-        accent_text: 0xfabd2f,
-        accent_fg: 0x1d2021,
-        play: 0x798f1e,
-        play_hover: 0x8ea625,
-        stop: 0xcc241d,
-        stop_hover: 0xde352e,
-        success: 0xb8bb26,
-        warn_tint: 0xfabd2f,
-        err_tint: 0xfb4934,
-        info_tint: 0x83a598,
-        scrollbar_thumb: 0xebdbb222,
-        scrollbar_thumb_hover: 0xebdbb238,
-        drop_target: 0xd7992124,
-        overlay: 0x00000066,
-    },
-    // 7: Solarized Light
-    ThemePalette {
-        is_dark: false,
-        bg_canvas: 0xe4ddc8,
-        bg_input: 0xfdf6e3,
-        bg_chrome: 0xeee8d5,
-        bg_panel: 0xfdf6e3,
-        bg_elevated: 0xf5efdc,
-        bg_hover: 0x0736420d,
-        bg_active: 0x07364217,
-        bg_selected: 0x268bd226,
-        border_subtle: 0xe2dbc7,
-        border: 0xd3cbb4,
-        border_strong: 0x93a1a1,
-        switch_off_hover: 0x839496,
-        text_primary: 0x073642,
-        text_secondary: 0x586e75,
-        text_muted: 0x657b83,
-        text_disabled: 0x93a1a1,
-        accent: 0x268bd2,
-        accent_hover: 0x1f76b4,
-        accent_bg: 0x268bd21f,
-        accent_text: 0x1b6ea8,
-        accent_fg: 0xffffff,
-        play: 0x6c8200,
-        play_hover: 0x7d9600,
-        stop: 0xdc322f,
-        stop_hover: 0xc42825,
-        success: 0x6c8200,
-        warn_tint: 0xb58900,
-        err_tint: 0xdc322f,
-        info_tint: 0x268bd2,
-        scrollbar_thumb: 0x07364224,
-        scrollbar_thumb_hover: 0x0736423d,
-        drop_target: 0x268bd222,
-        overlay: 0x00000038,
-    },
-];
-
-pub fn current_theme() -> ThemePreset {
-    ThemePreset::from_u8(ACTIVE_THEME.load(Ordering::Relaxed))
-}
-
-#[inline]
-fn pal() -> &'static ThemePalette {
-    current_theme().palette()
-}
 
 // ------------------------------------------------------------------ Palette
+// Strictly monochromatic obsidian-to-graphite tonal hierarchy with pure
+// alabaster active focus states and restrained semantic tones for warnings
+// and errors.
 
-/// Viewport / camera preview backdrop.
+const SURFACE_LOWEST: u32 = 0x0e0e0e;
+const SURFACE: u32 = 0x141313;
+const SURFACE_LOW: u32 = 0x1c1b1c;
+const SURFACE_CONTAINER: u32 = 0x201f20;
+const SURFACE_HIGH: u32 = 0x2a2a2a;
+const SURFACE_HIGHEST: u32 = 0x353435;
+const SURFACE_BRIGHT: u32 = 0x3a3939;
+
+const OUTLINE_VARIANT: u32 = 0x45474a;
+const OUTLINE_SUBTLE: u32 = 0x333437;
+const OUTLINE: u32 = 0x909095;
+
+const ON_SURFACE: u32 = 0xe5e2e1;
+const ON_SURFACE_VARIANT: u32 = 0xc6c6cb;
+const TEXT_DISABLED_HEX: u32 = 0x64656a;
+
+const ACCENT: u32 = 0xffffff;
+const PRIMARY: u32 = 0xc6c6cb;
+const ON_PRIMARY: u32 = 0x2e3034;
+
+const TERTIARY: u32 = 0xd1c4be;
+const TERTIARY_CONTAINER: u32 = 0x332b27;
+
+const ERROR: u32 = 0xffb4ab;
+const ERROR_CONTAINER: u32 = 0x93000a;
+const ERROR_CONTAINER_HOVER: u32 = 0xba1a1a;
+const ON_ERROR_CONTAINER: u32 = 0xffdad6;
+
+/// Deepest recessed surface: 3D viewport backdrop, preview canvas, console log body.
 pub fn bg_canvas() -> Hsla {
-    rgb(pal().bg_canvas).into()
+    rgb(SURFACE_LOWEST).into()
 }
-/// Recessed fields: inputs, scrub fields, console body.
+/// Root obsidian surface (`#141313`).
+#[allow(dead_code)]
+pub fn bg_surface() -> Hsla {
+    rgb(SURFACE).into()
+}
+/// Recessed input fields, scrub controls, segmented wells, and code chips (`#0E0E0E`).
 pub fn bg_input() -> Hsla {
-    rgb(pal().bg_input).into()
+    rgb(SURFACE_LOWEST).into()
 }
-/// Window chrome: title bar, dock tab strip, status bar.
-pub fn bg_chrome() -> Hsla {
-    rgb(pal().bg_chrome).into()
-}
-/// Panel bodies (Hierarchy, Inspector, Project, Console).
+/// Panel bodies: Hierarchy, Project, Inspector, Console dock, sidebars (`#1C1B1C`).
 pub fn bg_panel() -> Hsla {
-    rgb(pal().bg_panel).into()
+    rgb(SURFACE_LOW).into()
 }
-/// Raised surfaces: popovers, segmented thumbs, launcher tiles.
+/// Structural chrome: top app bar, tab strips, panel headers, cards, status bar (`#201F20`).
+pub fn bg_chrome() -> Hsla {
+    rgb(SURFACE_CONTAINER).into()
+}
+/// Elevated interactive surfaces: secondary buttons, breadcrumb pills, badges (`#2A2A2A`).
 pub fn bg_elevated() -> Hsla {
-    rgb(pal().bg_elevated).into()
+    rgb(SURFACE_HIGH).into()
 }
-/// Translucent hover overlay.
+/// Translucent hover step across obsidian and graphite surfaces.
 pub fn bg_hover() -> Hsla {
-    rgba(pal().bg_hover).into()
+    rgba(0xffffff12).into()
 }
-/// Translucent pressed / toggled overlay.
+/// Translucent pressed overlay.
+#[allow(dead_code)]
 pub fn bg_active() -> Hsla {
-    rgba(pal().bg_active).into()
+    rgba(0xffffff1f).into()
 }
-/// Selected row (accent tint).
+/// Selected slot / active row surface (`#353435`).
 pub fn bg_selected() -> Hsla {
-    rgba(pal().bg_selected).into()
+    rgb(SURFACE_HIGHEST).into()
+}
+/// Brightest neutral highlight surface (`#3A3939`).
+#[allow(dead_code)]
+pub fn bg_bright() -> Hsla {
+    rgb(SURFACE_BRIGHT).into()
 }
 
+/// Subtle interior divider hairline (`#333437`).
 pub fn border_subtle() -> Hsla {
-    rgb(pal().border_subtle).into()
+    rgb(OUTLINE_SUBTLE).into()
 }
+/// Crisp 1px structural border (`#45474A`).
 pub fn border() -> Hsla {
-    rgb(pal().border).into()
+    rgb(OUTLINE_VARIANT).into()
 }
+/// Bright hover / focus outline (`#909095`).
 pub fn border_strong() -> Hsla {
-    rgb(pal().border_strong).into()
+    rgb(OUTLINE).into()
 }
 
+/// High-contrast primary foreground (`#E5E2E1`).
 pub fn text_primary() -> Hsla {
-    rgb(pal().text_primary).into()
+    rgb(ON_SURFACE).into()
 }
+/// Secondary labels and icons (`#C6C6CB`).
 pub fn text_secondary() -> Hsla {
-    rgb(pal().text_secondary).into()
+    rgb(ON_SURFACE_VARIANT).into()
 }
+/// Muted metadata, captions, and inactive icons (`#909095`).
 pub fn text_muted() -> Hsla {
-    rgb(pal().text_muted).into()
+    rgb(OUTLINE).into()
 }
+/// Disabled / inactive text (`#64656A`).
 pub fn text_disabled() -> Hsla {
-    rgb(pal().text_disabled).into()
+    rgb(TEXT_DISABLED_HEX).into()
 }
 
+/// Pure alabaster active focus frame and primary highlight (`#FFFFFF`).
 pub fn accent() -> Hsla {
-    rgb(pal().accent).into()
+    rgb(ACCENT).into()
 }
+/// High-contrast alabaster primary CTA fill (`#C6C6CB`).
+pub fn primary() -> Hsla {
+    rgb(PRIMARY).into()
+}
+/// Dark ink foreground on alabaster primary fills (`#2E3034`).
+pub fn on_primary() -> Hsla {
+    rgb(ON_PRIMARY).into()
+}
+/// Hover state on alabaster primary fills (`#FFFFFF`).
 pub fn accent_hover() -> Hsla {
-    rgb(pal().accent_hover).into()
+    rgb(ACCENT).into()
 }
-/// Soft accent fill for toggled controls.
+/// Selected / toggled container fill (`#353435`).
 pub fn accent_bg() -> Hsla {
-    rgba(pal().accent_bg).into()
+    rgb(SURFACE_HIGHEST).into()
 }
-/// Foreground used on top of `accent_bg`.
+/// Foreground on top of `accent_bg()` (`#E5E2E1`).
 pub fn accent_text() -> Hsla {
-    rgb(pal().accent_text).into()
+    rgb(ON_SURFACE).into()
 }
-/// High-contrast foreground used on solid `accent()` buttons.
+/// High-contrast dark ink on solid alabaster primary buttons (`#2E3034`).
+#[allow(dead_code)]
 pub fn accent_fg() -> Hsla {
-    rgb(pal().accent_fg).into()
+    rgb(ON_PRIMARY).into()
 }
 
-pub fn play() -> Hsla {
-    rgb(pal().play).into()
-}
-pub fn play_hover() -> Hsla {
-    rgb(pal().play_hover).into()
-}
-pub fn stop() -> Hsla {
-    rgb(pal().stop).into()
-}
+/// Semantic Stop / danger hover fill (`#BA1A1A`).
 pub fn stop_hover() -> Hsla {
-    rgb(pal().stop_hover).into()
+    rgb(ERROR_CONTAINER_HOVER).into()
 }
+/// Clean monochromatic positive / active indicator (`#E5E2E1`).
 pub fn success() -> Hsla {
-    rgb(pal().success).into()
+    rgb(ON_SURFACE).into()
 }
+/// Warm muted tertiary warning foreground (`#D1C4BE`).
 pub fn warn_tint() -> Hsla {
-    rgb(pal().warn_tint).into()
+    rgb(TERTIARY).into()
 }
+/// Warm muted tertiary warning container (`#332B27`).
+pub fn warn_bg() -> Hsla {
+    rgb(TERTIARY_CONTAINER).into()
+}
+/// Semantic error foreground (`#FFB4AB`).
 pub fn err_tint() -> Hsla {
-    rgb(pal().err_tint).into()
+    rgb(ERROR).into()
 }
+/// Semantic error container fill (`#93000A`).
+pub fn err_bg() -> Hsla {
+    rgb(ERROR_CONTAINER).into()
+}
+/// Foreground text on `err_bg()` (`#FFDAD6`).
+pub fn err_fg() -> Hsla {
+    rgb(ON_ERROR_CONTAINER).into()
+}
+/// Monochromatic info tint (`#C6C6CB`).
 pub fn info_tint() -> Hsla {
-    rgb(pal().info_tint).into()
+    rgb(ON_SURFACE_VARIANT).into()
 }
+/// Modal backdrop scrim.
 pub fn overlay() -> Hsla {
-    rgba(pal().overlay).into()
+    rgba(0x00000080).into()
 }
 
-// Gizmo axis colours (shared with the wx editor / SceneView overlays).
+// Monochromatic technical luminance steps for X / Y / Z axis indicators.
 pub fn axis_x() -> Hsla {
-    rgb(0xe8604f).into()
+    rgb(OUTLINE).into()
 }
 pub fn axis_y() -> Hsla {
-    rgb(0x74c157).into()
+    rgb(ON_SURFACE_VARIANT).into()
 }
 pub fn axis_z() -> Hsla {
-    rgb(0x5596ec).into()
+    rgb(ON_SURFACE).into()
 }
 
+// --------------------------------------------------------------- Typography
+
+/// Geometric display / headline / panel title typeface (`Jost`).
+pub fn font_title() -> SharedString {
+    "Jost".into()
+}
+
+/// Readable UI body and label typeface (`Instrument Sans`).
 pub fn font_sans() -> SharedString {
-    if cfg!(target_os = "macos") {
-        ".SystemUIFont".into()
-    } else {
-        "Inter".into()
-    }
+    "Instrument Sans".into()
 }
 
+/// Strictly tabular technical monospace typeface (`Source Code Pro`).
 pub fn font_mono() -> SharedString {
-    if cfg!(target_os = "macos") {
-        "Menlo".into()
-    } else {
-        "JetBrains Mono".into()
-    }
+    "Source Code Pro".into()
 }
 
-// Metrics
+// Metrics (precision-machined corner radii & compact technical type scale)
 pub const RADIUS_SM: f32 = 4.0;
 pub const RADIUS: f32 = 6.0;
-pub const RADIUS_LG: f32 = 10.0;
-pub const CONTROL_H: f32 = 24.0;
-pub const TEXT_XS: f32 = 10.5;
-pub const TEXT_SM: f32 = 11.5;
-pub const TEXT_MD: f32 = 12.5;
+pub const RADIUS_MD: f32 = 8.0;
+#[allow(dead_code)]
+pub const RADIUS_LG: f32 = 12.0;
+pub const CONTROL_H: f32 = 26.0;
+pub const TEXT_XS: f32 = 11.0;
+pub const TEXT_SM: f32 = 12.0;
+pub const TEXT_MD: f32 = 13.0;
 
 /// Returns a platform-native shortcut label (macOS glyphs vs Ctrl/Shift on Linux/Windows).
 #[inline]
@@ -708,21 +326,21 @@ pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-/// Square dark brand mark featuring Mercury's serif chemical symbol ("Hg").
+/// High-contrast alabaster Mercury brand mark (`Hg`) with crisp 4px corners.
 pub fn mercury_logo_badge(size: f32) -> Div {
-    let radius = (size * 0.22).clamp(4.0, 9.0);
-    let glyph_size = (size * 0.78).max(13.0);
+    let radius = if size <= 24.0 { RADIUS_SM } else { RADIUS };
+    let glyph_size = (size * 0.76).max(12.0);
     div()
         .flex_none()
         .size(px(size))
         .rounded(px(radius))
-        .bg(rgb(0x101113))
+        .bg(primary())
         .border_1()
-        .border_color(border_strong())
+        .border_color(primary())
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(icons::MERCURY_LOGO, glyph_size, rgb(0xffffff).into()))
+        .child(icon(icons::MERCURY_LOGO, glyph_size, on_primary()))
 }
 
 /// `gpui-component` `Icon` backed by one of our embedded Lucide SVGs.
@@ -736,29 +354,15 @@ fn tooltip_builder(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyV
 
 // ------------------------------------------------------------ Theme install
 
-/// Applies the currently selected Mercury palette globally to `gpui-component`
+/// Installs the unified Mercury design language globally into `gpui-component`
 /// and refreshes every open GPUI window.
 pub fn apply_editor_theme(cx: &mut App) {
-    apply_theme(current_theme(), cx);
-}
-
-/// Switches the active editor theme preset, updates `gpui-component`'s global
-/// theme colors, and immediately repaints all open windows.
-pub fn apply_theme(preset: ThemePreset, cx: &mut App) {
-    ACTIVE_THEME.store(preset as u8, Ordering::Relaxed);
-    let p = preset.palette();
-    let mode = if p.is_dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
-
-    Theme::change(mode, None, cx);
+    Theme::change(ThemeMode::Dark, None, cx);
     let theme = Theme::global_mut(cx);
-    theme.mode = mode;
-    theme.radius = px(RADIUS);
-    theme.radius_lg = px(RADIUS_LG);
-    theme.shadow = true;
+    theme.mode = ThemeMode::Dark;
+    theme.radius = px(RADIUS_SM);
+    theme.radius_lg = px(RADIUS_MD);
+    theme.shadow = false;
     theme.font_family = font_sans();
     theme.mono_font_family = font_mono();
     theme.font_size = px(13.0);
@@ -767,44 +371,47 @@ pub fn apply_theme(preset: ThemePreset, cx: &mut App) {
     let c = &mut theme.colors;
     c.background = bg_panel();
     c.foreground = text_primary();
-    c.border = border_subtle();
+    c.border = border();
     c.input = border();
     c.ring = accent();
-    c.accent = bg_hover();
+    c.accent = bg_elevated();
     c.accent_foreground = text_primary();
     c.muted = bg_input();
     c.muted_foreground = text_muted();
     c.secondary = bg_elevated();
-    c.secondary_foreground = text_secondary();
-    c.secondary_hover = bg_hover();
-    c.secondary_active = bg_active();
-    c.primary = accent();
-    c.primary_foreground = accent_fg();
-    c.primary_hover = accent_hover();
-    c.primary_active = accent();
-    c.danger = stop();
+    c.secondary_foreground = text_primary();
+    c.secondary_hover = bg_selected();
+    c.secondary_active = bg_selected();
+    c.primary = primary();
+    c.primary_foreground = on_primary();
+    c.primary_hover = accent();
+    c.primary_active = primary();
+    c.danger = err_bg();
     c.danger_hover = stop_hover();
-    c.danger_active = stop();
-    c.danger_foreground = rgb(0xffffff).into();
-    c.success = success();
+    c.danger_active = err_bg();
+    c.danger_foreground = err_fg();
+    c.success = primary();
+    c.success_foreground = on_primary();
     c.warning = warn_tint();
-    c.info = info_tint();
-    c.link = accent_text();
-    c.link_hover = accent_hover();
-    c.link_active = accent();
-    c.popover = bg_elevated();
+    c.warning_foreground = rgb(0x372f2b).into();
+    c.info = text_secondary();
+    c.info_foreground = on_primary();
+    c.link = text_primary();
+    c.link_hover = accent();
+    c.link_active = primary();
+    c.popover = bg_chrome();
     c.popover_foreground = text_primary();
     c.group_box = bg_chrome();
     c.group_box_foreground = text_primary();
-    c.sidebar = bg_chrome();
+    c.sidebar = bg_panel();
     c.sidebar_foreground = text_secondary();
-    c.sidebar_border = border_subtle();
+    c.sidebar_border = border();
     c.sidebar_accent = bg_selected();
     c.sidebar_accent_foreground = text_primary();
-    c.sidebar_primary = accent();
-    c.sidebar_primary_foreground = accent_fg();
+    c.sidebar_primary = primary();
+    c.sidebar_primary_foreground = on_primary();
     c.title_bar = bg_chrome();
-    c.title_bar_border = border_subtle();
+    c.title_bar_border = border();
     c.window_border = border();
     c.tab_bar = bg_chrome();
     c.tab_bar_segmented = bg_input();
@@ -812,42 +419,41 @@ pub fn apply_theme(preset: ThemePreset, cx: &mut App) {
     c.tab_foreground = text_muted();
     c.tab_active = bg_panel();
     c.tab_active_foreground = text_primary();
-    c.tiles = bg_canvas();
+    c.tiles = bg_surface();
     c.list = bg_panel();
     c.list_even = bg_panel();
     c.list_head = bg_chrome();
-    c.list_hover = bg_hover();
+    c.list_hover = bg_elevated();
     c.list_active = bg_selected();
     c.list_active_border = accent();
     c.table = bg_panel();
     c.table_even = bg_chrome();
     c.table_head = bg_chrome();
     c.table_head_foreground = text_secondary();
-    c.table_hover = bg_hover();
+    c.table_hover = bg_elevated();
     c.table_active = bg_selected();
     c.table_active_border = accent();
     c.table_row_border = border_subtle();
-    c.progress_bar = accent();
-    c.slider_bar = accent();
-    c.slider_thumb = text_primary();
-    c.switch = border_strong();
-    c.switch_thumb = rgb(0xffffff).into();
+    c.progress_bar = primary();
+    c.slider_bar = primary();
+    c.slider_thumb = accent();
+    c.switch = border();
+    c.switch_thumb = text_primary();
     c.scrollbar = gpui::transparent_black();
-    c.scrollbar_thumb = rgba(p.scrollbar_thumb).into();
-    c.scrollbar_thumb_hover = rgba(p.scrollbar_thumb_hover).into();
-    c.selection = bg_selected();
+    c.scrollbar_thumb = rgba(0xc6c6cb33).into();
+    c.scrollbar_thumb_hover = rgba(0xffffff55).into();
+    c.selection = rgba(0xffffff29).into();
     c.caret = accent();
     c.drag_border = accent();
-    c.drop_target = rgba(p.drop_target).into();
-    c.window_border = border();
-    c.overlay = rgba(p.overlay).into();
+    c.drop_target = rgba(0xffffff1a).into();
+    c.overlay = overlay();
 
     cx.refresh_windows();
 }
 
 // --------------------------------------------------------------- Primitives
 
-/// Square ghost icon button (toolbar / panel header actions).
+/// Crisp 1px-bordered square icon button (toolbar / panel header actions).
 pub fn icon_btn(
     id: impl Into<gpui::ElementId>,
     icon_path: &'static str,
@@ -857,14 +463,17 @@ pub fn icon_btn(
         .id(id)
         .flex_none()
         .size(px(CONTROL_H))
-        .rounded(px(RADIUS_SM + 1.0))
+        .rounded(px(RADIUS_SM))
+        .bg(bg_panel())
+        .border_1()
+        .border_color(border())
         .flex()
         .items_center()
         .justify_center()
         .group("icon-btn")
         .cursor_pointer()
-        .hover(|s| s.bg(bg_hover()))
-        .active(|s| s.bg(bg_active()))
+        .hover(|s| s.bg(bg_elevated()).border_color(border_strong()))
+        .active(|s| s.bg(bg_selected()))
         .tooltip(tooltip_builder(tooltip.into()))
         .child(
             svg()
@@ -875,7 +484,7 @@ pub fn icon_btn(
         )
 }
 
-/// Icon button that tints when `active`.
+/// Square icon toggle button: steps up to elevated graphite with bright border when active.
 pub fn icon_toggle(
     id: impl Into<gpui::ElementId>,
     icon_path: &'static str,
@@ -883,27 +492,36 @@ pub fn icon_toggle(
     active: bool,
 ) -> Stateful<Div> {
     let fg = if active {
-        accent_text()
+        text_primary()
     } else {
-        text_secondary()
+        text_muted()
     };
     div()
         .id(id)
         .flex_none()
         .size(px(CONTROL_H))
-        .rounded(px(RADIUS_SM + 1.0))
+        .rounded(px(RADIUS_SM))
+        .bg(if active { bg_elevated() } else { bg_panel() })
+        .border_1()
+        .border_color(if active { border_strong() } else { border() })
         .flex()
         .items_center()
         .justify_center()
-        .when(active, |s| s.bg(accent_bg()))
         .cursor_pointer()
-        .hover(move |s| if active { s } else { s.bg(bg_hover()) })
-        .active(|s| s.bg(bg_active()))
+        .hover(move |s| {
+            if active {
+                s.bg(bg_selected()).border_color(accent())
+            } else {
+                s.bg(bg_elevated()).border_color(border_strong())
+            }
+        })
+        .active(|s| s.bg(bg_selected()))
         .tooltip(tooltip_builder(tooltip.into()))
         .child(svg().path(icon_path).size(px(14.0)).text_color(fg))
 }
 
-/// Ghost button with optional leading icon and a label.
+/// Bordered button with optional leading icon and label.
+/// Active state uses the high-contrast alabaster primary fill (`#C6C6CB` / `#2E3034`).
 pub fn ghost_btn(
     id: impl Into<gpui::ElementId>,
     icon_path: Option<&'static str>,
@@ -911,7 +529,7 @@ pub fn ghost_btn(
     active: bool,
 ) -> Stateful<Div> {
     let fg = if active {
-        accent_text()
+        on_primary()
     } else {
         text_secondary()
     };
@@ -919,12 +537,14 @@ pub fn ghost_btn(
         .id(id)
         .flex_none()
         .h(px(CONTROL_H))
-        .px(px(8.0))
+        .px(px(9.0))
         .gap(px(6.0))
-        .rounded(px(RADIUS_SM + 1.0))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(if active { primary() } else { border() })
+        .bg(if active { primary() } else { bg_elevated() })
         .flex()
         .items_center()
-        .when(active, |s| s.bg(accent_bg()))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
@@ -932,12 +552,20 @@ pub fn ghost_btn(
         .cursor_pointer()
         .hover(move |s| {
             if active {
-                s
+                s.bg(accent()).border_color(accent())
             } else {
-                s.bg(bg_hover()).text_color(text_primary())
+                s.bg(bg_selected())
+                    .border_color(border_strong())
+                    .text_color(text_primary())
             }
         })
-        .active(|s| s.bg(bg_active()))
+        .active(move |s| {
+            if active {
+                s.bg(primary())
+            } else {
+                s.bg(bg_selected())
+            }
+        })
         .when_some(icon_path, move |s, p| {
             s.child(
                 svg()
@@ -945,14 +573,14 @@ pub fn ghost_btn(
                     .size(px(13.0))
                     .text_color(fg)
                     .group_hover("ghost-btn", move |s| {
-                        s.text_color(if active { fg } else { text_primary() })
+                        s.text_color(if active { on_primary() } else { text_primary() })
                     }),
             )
         })
         .child(label.into())
 }
 
-/// Filled accent button (Open / Launch).
+/// High-contrast alabaster primary button (`#C6C6CB` fill, `#2E3034` ink, `#FFFFFF` hover).
 pub fn primary_btn(
     id: impl Into<gpui::ElementId>,
     icon_path: Option<&'static str>,
@@ -964,76 +592,82 @@ pub fn primary_btn(
         .h(px(28.0))
         .px(px(12.0))
         .gap(px(6.0))
-        .rounded(px(RADIUS))
+        .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
-        .bg(accent())
+        .bg(primary())
+        .border_1()
+        .border_color(primary())
         .text_size(px(TEXT_SM + 0.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(accent_fg())
+        .text_color(on_primary())
         .cursor_pointer()
-        .hover(|s| s.bg(accent_hover()))
+        .hover(|s| s.bg(accent()).border_color(accent()))
         .when_some(icon_path, |s, p| {
-            s.child(svg().path(p).size(px(13.0)).text_color(accent_fg()))
+            s.child(svg().path(p).size(px(13.0)).text_color(on_primary()))
         })
         .child(label.into())
 }
 
-/// Main toolbar Play / Stop pill. `busy` dims it while building.
+/// Main toolbar Play / Stop CTA. Play uses the alabaster primary fill;
+/// Stop uses the semantic error container. `busy` dims while building.
 pub fn play_btn(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     is_playing: bool,
     busy: bool,
 ) -> Stateful<Div> {
-    let (bg, hover) = if is_playing {
-        (stop(), stop_hover())
+    let (bg, border_col, hover_bg, fg) = if is_playing {
+        (err_bg(), err_tint(), stop_hover(), err_fg())
     } else {
-        (play(), play_hover())
+        (primary(), primary(), accent(), on_primary())
     };
     div()
         .id(id)
         .flex_none()
         .h(px(CONTROL_H))
-        .pl(px(9.0))
-        .pr(px(11.0))
+        .pl(px(10.0))
+        .pr(px(12.0))
         .gap(px(6.0))
-        .rounded(px(RADIUS))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(border_col)
         .flex()
         .items_center()
         .bg(bg)
-        .when(busy, |s| s.opacity(0.7))
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xffffff))
+        .when(busy, |s| s.opacity(0.65))
+        .text_size(px(TEXT_SM + 0.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .hover(move |s| s.bg(hover_bg).border_color(hover_bg))
         .child(
             svg()
                 .path(if is_playing { icons::STOP } else { icons::PLAY })
-                .size(px(11.0))
-                .text_color(rgb(0xffffff)),
+                .size(px(11.5))
+                .text_color(fg),
         )
         .child(label.into())
 }
 
-/// Container for a group of [`segment`]s.
+/// Recessed container for a group of [`segment`] controls.
 pub fn segmented() -> Div {
     div()
         .flex_none()
         .h(px(CONTROL_H + 2.0))
         .p(px(2.0))
         .gap(px(2.0))
-        .rounded(px(RADIUS + 1.0))
+        .rounded(px(RADIUS_SM))
         .bg(bg_input())
         .border_1()
-        .border_color(border_subtle())
+        .border_color(border())
         .flex()
         .items_center()
 }
 
-/// One option inside a [`segmented`] control. Pass `label = ""` for icon-only.
+/// One option inside a [`segmented`] control. Active segment receives the
+/// crisp alabaster focus frame (`#353435` fill + `1px` `#FFFFFF` outline).
 pub fn segment(
     id: impl Into<gpui::ElementId>,
     icon_path: Option<&'static str>,
@@ -1054,11 +688,17 @@ pub fn segment(
         .min_w(px(CONTROL_H - 2.0))
         .px(px(if label.is_empty() { 0.0 } else { 8.0 }))
         .gap(px(5.0))
-        .rounded(px(RADIUS_SM + 1.0))
+        .rounded(px(RADIUS_SM - 1.0))
+        .border_1()
+        .border_color(if selected {
+            accent()
+        } else {
+            gpui::transparent_black()
+        })
         .flex()
         .items_center()
         .justify_center()
-        .when(selected, |s| s.bg(bg_elevated()).shadow_sm())
+        .when(selected, |s| s.bg(bg_selected()))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
@@ -1067,7 +707,7 @@ pub fn segment(
             if selected {
                 s
             } else {
-                s.text_color(text_secondary())
+                s.bg(bg_elevated()).text_color(text_primary())
             }
         })
         .when(!tooltip.is_empty(), |s| s.tooltip(tooltip_builder(tooltip)))
@@ -1077,55 +717,75 @@ pub fn segment(
         .when(!label.is_empty(), |s| s.child(label))
 }
 
-/// Compact iOS-style switch.
+/// Compact monochromatic pill switch.
 pub fn switch(id: impl Into<gpui::ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .w(px(28.0))
+        .w(px(30.0))
         .h(px(16.0))
         .p(px(2.0))
         .rounded_full()
+        .border_1()
+        .border_color(if on { primary() } else { border() })
         .flex()
         .items_center()
         .when(on, |s| s.justify_end())
-        .bg(if on { accent() } else { border_strong() })
+        .bg(if on { primary() } else { bg_input() })
         .cursor_pointer()
         .hover(move |s| {
-            s.bg(if on {
-                accent_hover()
+            if on {
+                s.bg(accent()).border_color(accent())
             } else {
-                rgb(pal().switch_off_hover).into()
-            })
+                s.border_color(border_strong())
+            }
         })
         .child(
             div()
-                .size(px(12.0))
+                .size(px(10.0))
                 .rounded_full()
-                .bg(rgb(0xffffff))
-                .shadow_sm(),
+                .bg(if on { on_primary() } else { text_muted() }),
         )
 }
 
-/// Small pill label (counts, file types, versions).
+/// Small technical mono pill (counts, file types, versions, material slots).
 pub fn badge(label: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
-        .h(px(18.0))
+        .h(px(20.0))
         .px(px(6.0))
         .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
-        .bg(bg_hover())
+        .bg(bg_elevated())
+        .border_1()
+        .border_color(border())
         .font_family(font_mono())
         .text_size(px(TEXT_XS))
-        .text_color(text_muted())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(text_secondary())
         .child(label.into())
 }
 
-/// Accent-tinted pill.
+/// Highlighted monochromatic pill badge.
 pub fn accent_badge(label: impl Into<SharedString>) -> Div {
-    badge(label).bg(accent_bg()).text_color(accent_text())
+    badge(label)
+        .bg(bg_selected())
+        .border_color(border_strong())
+        .text_color(text_primary())
+}
+
+/// Elevated tonal card (`#201F20` fill, `1px` `#45474A` hairline, `8px` corners).
+#[allow(dead_code)]
+pub fn card() -> Div {
+    div()
+        .w_full()
+        .rounded(px(RADIUS_MD))
+        .bg(bg_chrome())
+        .border_1()
+        .border_color(border())
+        .flex()
+        .flex_col()
 }
 
 /// 1px vertical separator for toolbars.
@@ -1138,41 +798,43 @@ pub fn vdivider() -> Div {
         .bg(border())
 }
 
-/// Dock tab / panel header title: icon + label.
+/// Dock tab / panel header title: icon + geometric Jost label.
 pub fn panel_title(icon_path: &'static str, label: &'static str) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(6.0))
-        .font_family(font_sans())
-        .text_size(px(TEXT_SM + 0.5))
-        .font_weight(FontWeight::MEDIUM)
-        .child(icon(icon_path, 13.0, text_muted()))
+        .font_family(font_title())
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(icon(icon_path, 13.5, text_muted()))
         .child(label)
 }
 
-/// Muted mono meta text for dock header suffixes.
+/// Muted mono meta text for dock header suffixes and file extensions.
 pub fn meta_text(text: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .font_family(font_mono())
         .text_size(px(TEXT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(text_muted())
         .child(text.into())
 }
 
-/// Slim in-panel toolbar row (no fill, hairline bottom border).
+/// Slim in-panel toolbar row with crisp hairline bottom border.
 pub fn panel_toolbar() -> Div {
     div()
         .w_full()
         .flex_none()
-        .h(px(34.0))
+        .h(px(36.0))
         .px(px(8.0))
-        .gap(px(4.0))
+        .gap(px(6.0))
         .flex()
         .items_center()
+        .bg(bg_panel())
         .border_b_1()
-        .border_color(border_subtle())
+        .border_color(border())
 }
 
 /// Centered empty-state message with an icon.
@@ -1187,9 +849,11 @@ pub fn empty_state(icon_path: &'static str, title: &'static str, hint: &'static 
         .p(px(24.0))
         .child(
             div()
-                .size(px(36.0))
-                .rounded(px(RADIUS_LG))
-                .bg(bg_hover())
+                .size(px(38.0))
+                .rounded(px(RADIUS_MD))
+                .bg(bg_chrome())
+                .border_1()
+                .border_color(border())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1197,9 +861,10 @@ pub fn empty_state(icon_path: &'static str, title: &'static str, hint: &'static 
         )
         .child(
             div()
-                .text_size(px(TEXT_MD))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text_secondary())
+                .font_family(font_title())
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_primary())
                 .child(title),
         )
         .child(
@@ -1232,21 +897,13 @@ mod tests {
     }
 
     #[test]
-    fn palette_layers_get_lighter() {
+    fn tonal_layers_step_monotonically() {
         let l = |c: Hsla| c.l;
-        for preset in ThemePreset::ALL {
-            let p = preset.palette();
-            if p.is_dark {
-                let c_canvas: Hsla = rgb(p.bg_canvas).into();
-                let c_chrome: Hsla = rgb(p.bg_chrome).into();
-                let c_panel: Hsla = rgb(p.bg_panel).into();
-                let c_elev: Hsla = rgb(p.bg_elevated).into();
-                assert!(l(c_canvas) < l(c_chrome), "{preset:?} canvas < chrome");
-                assert!(l(c_chrome) < l(c_panel), "{preset:?} chrome < panel");
-                assert!(l(c_panel) < l(c_elev), "{preset:?} panel < elevated");
-            }
-            assert_eq!(ThemePreset::from_id(preset.id()), *preset);
-        }
-        assert_eq!(ThemePreset::from_id("unknown"), ThemePreset::MercuryDark);
+        assert!(l(bg_canvas()) < l(bg_surface()));
+        assert!(l(bg_surface()) < l(bg_panel()));
+        assert!(l(bg_panel()) < l(bg_chrome()));
+        assert!(l(bg_chrome()) < l(bg_elevated()));
+        assert!(l(bg_elevated()) < l(bg_selected()));
+        assert!(l(bg_selected()) < l(text_primary()));
     }
 }

@@ -731,14 +731,14 @@ impl Render for SceneViewportPanel {
                 div()
                     .w_full()
                     .flex_none()
-                    .h(px(36.0))
+                    .h(px(38.0))
                     .px(px(8.0))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .bg(theme::bg_panel())
+                    .bg(theme::bg_chrome())
                     .border_b_1()
-                    .border_color(theme::border_subtle())
+                    .border_color(theme::border())
                     .child(
                         div()
                             .flex()
@@ -807,6 +807,8 @@ impl Render for SceneViewportPanel {
                                 segmented()
                                     .child(
                                         segment("view-3d", None, "3D", "Perspective view", !is_2d)
+                                            .font_family(theme::font_mono())
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if is_2d {
                                                     this.store
@@ -822,6 +824,8 @@ impl Render for SceneViewportPanel {
                                             "Orthographic 2D view",
                                             is_2d,
                                         )
+                                        .font_family(theme::font_mono())
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 if !is_2d {
@@ -837,7 +841,7 @@ impl Render for SceneViewportPanel {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(2.0))
+                            .gap(px(4.0))
                             .child(
                                 icon_btn("tool-frame", icons::FOCUS, "Frame selection  F")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -902,6 +906,24 @@ impl Render for SceneViewportPanel {
                             },
                         )
                         .size_full(),
+                    )
+                    // Top-left monochromatic viewport telemetry pill
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(12.0))
+                            .left(px(12.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(theme::RADIUS_SM))
+                            .bg(gpui::rgba(0x1c1b1ce6))
+                            .border_1()
+                            .border_color(theme::border())
+                            .font_family(theme::font_mono())
+                            .text_size(px(theme::TEXT_XS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text_primary())
+                            .child(if is_2d { "ORTHO · 2D" } else { "PERSP · FOV 60°" }),
                     ),
             )
     }

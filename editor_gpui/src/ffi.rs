@@ -804,8 +804,6 @@ pub struct EditorStateSnapshot {
     pub pending_import_path: String,
     #[serde(default = "default_console_scale")]
     pub console_text_scale: i32,
-    #[serde(default)]
-    pub theme: String,
     pub can_undo: bool,
     pub can_redo: bool,
     pub is_playing: bool,
@@ -1548,8 +1546,6 @@ pub struct PreferencesData {
     pub external_editor: String,
     #[serde(default = "default_console_scale")]
     pub console_text_scale: i32,
-    #[serde(default)]
-    pub theme: String,
     #[serde(default = "default_true")]
     pub open_script_after_create: bool,
     #[serde(default)]
@@ -3800,11 +3796,6 @@ impl MercuryEngine {
 
     pub fn save_preferences(&mut self, prefs: &PreferencesData) -> Result<(), String> {
         let json_str = serde_json::to_string(prefs).unwrap_or_default();
-        self.save_preferences_raw(&json_str)
-    }
-
-    pub fn set_theme(&mut self, theme_id: &str) -> Result<(), String> {
-        let json_str = serde_json::json!({ "theme": theme_id }).to_string();
         self.save_preferences_raw(&json_str)
     }
 

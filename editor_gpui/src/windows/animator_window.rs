@@ -20,7 +20,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render, ScrollDelta,
     ScrollWheelEvent, StatefulInteractiveElement, Styled, Window, WindowBounds, WindowOptions,
-    canvas, div, fill, point, prelude::FluentBuilder as _, px, rgb, rgba, size,
+    canvas, div, fill, point, prelude::FluentBuilder as _, px, rgba, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -1495,7 +1495,9 @@ impl Render for AnimatorView {
                                     .h(px(18.0))
                                     .px(px(6.0))
                                     .rounded(px(theme::RADIUS_SM))
-                                    .bg(rgba(0xe2b05a28))
+                                    .bg(theme::warn_bg())
+                                    .border_1()
+                                    .border_color(theme::border())
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
@@ -2470,7 +2472,6 @@ impl AnimatorView {
         let connecting_from = self.connecting_from;
         let hovered_target = self.hovered_target_state;
         let cursor_graph = self.last_mouse_graph;
-        let is_dark = theme::current_theme().palette().is_dark;
 
         // Precompute edge slots & midpoints for condition badges
         let edge_slots = compute_edge_slots(&anim.transitions);
@@ -2612,16 +2613,8 @@ impl AnimatorView {
                         // Dual-level crisp grid
                         let step_screen = GRID_SPACING * zoom;
                         let draw_minor = step_screen >= 8.0;
-                        let minor_col = if is_dark {
-                            rgba(0xffffff09)
-                        } else {
-                            rgba(0x0000000a)
-                        };
-                        let major_col = if is_dark {
-                            rgba(0xffffff14)
-                        } else {
-                            rgba(0x00000016)
-                        };
+                        let minor_col = rgba(0xffffff09);
+                        let major_col = rgba(0xffffff16);
 
                         let g_left = -pan.0 / zoom;
                         let g_top = -pan.1 / zoom;
@@ -2728,7 +2721,7 @@ impl AnimatorView {
                                     window,
                                     &pts,
                                     stroke_w + 4.0,
-                                    rgba(0x4d8ff535).into(),
+                                    rgba(0xc6c6cb38).into(),
                                 );
                             }
                             paint_polyline(window, &pts, stroke_w, base_col);
@@ -2812,7 +2805,7 @@ impl AnimatorView {
                     .font_family(theme::font_mono())
                     .text_size(px(9.5))
                     .text_color(if is_sel {
-                        rgb(0xffffff).into()
+                        theme::on_primary()
                     } else {
                         theme::text_secondary()
                     })
@@ -3214,7 +3207,9 @@ impl AnimatorView {
                                                         .flex_none()
                                                         .px(px(4.0))
                                                         .rounded(px(3.0))
-                                                        .bg(rgba(0xe2b05a2e))
+                                                        .bg(theme::warn_bg())
+                                                        .border_1()
+                                                        .border_color(theme::border())
                                                         .font_family(theme::font_mono())
                                                         .text_size(px(8.5))
                                                         .text_color(theme::warn_tint())
@@ -3294,9 +3289,10 @@ impl AnimatorView {
                         .top(px(12.0))
                         .px(px(10.0))
                         .py(px(6.0))
-                        .rounded(px(theme::RADIUS))
-                        .bg(theme::accent())
-                        .shadow_md()
+                        .rounded(px(theme::RADIUS_SM))
+                        .bg(theme::primary())
+                        .border_1()
+                        .border_color(theme::accent())
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -3304,7 +3300,7 @@ impl AnimatorView {
                             div()
                                 .text_size(px(theme::TEXT_SM))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(0xffffff))
+                                .text_color(theme::on_primary())
                                 .child(format!(
                                     "Transition from \"{src_name}\" → click a target state (Esc / right-click cancels)"
                                 )),
@@ -3315,9 +3311,10 @@ impl AnimatorView {
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(theme::RADIUS_SM))
-                                .bg(rgba(0xffffff26))
+                                .bg(rgba(0x0000001f))
                                 .text_size(px(theme::TEXT_XS))
-                                .text_color(rgb(0xffffff))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::on_primary())
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.connecting_from = None;
@@ -3337,13 +3334,10 @@ impl AnimatorView {
                     .px(px(8.0))
                     .py(px(4.0))
                     .rounded(px(theme::RADIUS_SM))
-                    .bg(if is_dark {
-                        rgba(0x1a1c20cc)
-                    } else {
-                        rgba(0xffffffcc)
-                    })
+                    .bg(rgba(0x201f20e6))
                     .border_1()
-                    .border_color(theme::border_subtle())
+                    .border_color(theme::border())
+                    .font_family(theme::font_mono())
                     .text_size(px(10.0))
                     .text_color(theme::text_muted())
                     .child("Drag node · Right-click menu · Drag empty/Alt/Middle pan · Scroll zoom · F fit · Del delete"),
@@ -3354,14 +3348,10 @@ impl AnimatorView {
                     .absolute()
                     .right(px(10.0))
                     .bottom(px(10.0))
-                    .h(px(26.0))
+                    .h(px(28.0))
                     .px(px(4.0))
-                    .rounded(px(theme::RADIUS))
-                    .bg(if is_dark {
-                        rgba(0x1a1c20e6)
-                    } else {
-                        rgba(0xffffffe6)
-                    })
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(rgba(0x201f20f0))
                     .border_1()
                     .border_color(theme::border())
                     .flex()
@@ -4786,9 +4776,9 @@ impl AnimatorView {
                     div()
                         .p(px(8.0))
                         .rounded(px(theme::RADIUS_SM))
-                        .bg(rgba(0xe2b05a1a))
+                        .bg(theme::warn_bg())
                         .border_1()
-                        .border_color(theme::warn_tint())
+                        .border_color(theme::border())
                         .flex()
                         .flex_col()
                         .gap(px(4.0))

@@ -11,7 +11,7 @@ use crate::ffi::{self, AssetInspector, PropertyInfo};
 use crate::store::EditorStore;
 use crate::theme::{
     self, badge, ghost_btn, icon, icon_btn, icon_toggle, icons, menu_icon, meta_text, panel_title,
-    switch,
+    primary_btn, switch,
 };
 use crate::windows::animator_window::open_or_focus_animator;
 use crate::windows::input_actions_window::open_or_focus_input_actions;
@@ -163,10 +163,10 @@ fn prop_row(label: impl Into<SharedString>, value: impl IntoElement) -> gpui::Di
 fn field() -> gpui::Div {
     div()
         .h(px(theme::CONTROL_H))
-        .rounded(px(theme::RADIUS_SM + 1.0))
+        .rounded(px(theme::RADIUS_SM))
         .bg(theme::bg_input())
         .border_1()
-        .border_color(theme::border_subtle())
+        .border_color(theme::border())
         .flex()
         .items_center()
 }
@@ -176,9 +176,22 @@ fn section() -> gpui::Div {
         .w_full()
         .flex()
         .flex_col()
-        .pb(px(6.0))
+        .pb(px(8.0))
         .border_b_1()
-        .border_color(theme::border_subtle())
+        .border_color(theme::border())
+}
+
+fn meta_card() -> gpui::Div {
+    div()
+        .mx(px(12.0))
+        .mb(px(10.0))
+        .pb(px(8.0))
+        .rounded(px(theme::RADIUS_MD))
+        .bg(theme::bg_chrome())
+        .border_1()
+        .border_color(theme::border())
+        .flex()
+        .flex_col()
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -220,33 +233,38 @@ fn channels_label(ch: i32) -> &'static str {
 }
 
 fn asset_kind_glyph(kind: &str) -> (&'static str, Hsla) {
-    match kind {
-        "folder" => (icons::FOLDER, theme::accent_text()),
-        "image" => (icons::IMAGE, theme::info_tint()),
-        "model" | "prefab" => (icons::BOX, theme::accent_text()),
-        "material" | "asset" => (icons::COMPONENT, theme::accent_text()),
-        "map" => (icons::MAP, theme::success()),
-        "audio" => (icons::PLAY, theme::success()),
-        "ui" => (icons::LAYOUT_TEMPLATE, theme::accent_text()),
-        "input" => (icons::GAMEPAD, theme::warn_tint()),
-        "animator" => (icons::WORKFLOW, theme::accent_text()),
-        "script" => (icons::FILE_CODE, theme::warn_tint()),
-        _ => (icons::FILE, theme::text_secondary()),
-    }
+    let glyph = match kind {
+        "folder" => icons::FOLDER,
+        "image" => icons::IMAGE,
+        "model" | "prefab" => icons::BOX,
+        "material" | "asset" => icons::COMPONENT,
+        "map" => icons::MAP,
+        "audio" => icons::PLAY,
+        "ui" => icons::LAYOUT_TEMPLATE,
+        "input" => icons::GAMEPAD,
+        "animator" => icons::WORKFLOW,
+        "script" => icons::FILE_CODE,
+        _ => icons::FILE,
+    };
+    (glyph, theme::text_primary())
 }
 
 fn meta_section_header(glyph: &'static str, title: &'static str) -> gpui::Div {
     div()
         .w_full()
-        .h(px(30.0))
+        .h(px(34.0))
         .px(px(12.0))
+        .mb(px(4.0))
+        .border_b_1()
+        .border_color(theme::border())
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(icon(glyph, 12.5, theme::text_muted()))
+        .child(icon(glyph, 13.0, theme::text_muted()))
         .child(
             div()
-                .text_size(px(theme::TEXT_SM))
+                .font_family(theme::font_title())
+                .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_primary())
                 .child(title),
@@ -254,17 +272,35 @@ fn meta_section_header(glyph: &'static str, title: &'static str) -> gpui::Div {
 }
 
 fn meta_kv_row(label: impl Into<SharedString>, value: impl Into<SharedString>, mono: bool) -> gpui::Div {
-    prop_row(
-        label,
-        div()
-            .w_full()
-            .min_w_0()
-            .truncate()
-            .when(mono, |s| s.font_family(theme::font_mono()))
-            .text_size(px(theme::TEXT_SM))
-            .text_color(theme::text_primary())
-            .child(value.into()),
-    )
+    div()
+        .w_full()
+        .min_h(px(24.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(theme::TEXT_SM))
+                .text_color(theme::text_muted())
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .when(mono, |s| {
+                    s.font_family(theme::font_mono())
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .text_size(px(theme::TEXT_SM))
+                .text_color(theme::text_primary())
+                .child(value.into()),
+        )
 }
 
 fn parse_hex_color(input: &str) -> Option<[f32; 4]> {
@@ -1438,7 +1474,7 @@ impl InspectorPanel {
                         div()
                             .flex_none()
                             .size(px(32.0))
-                            .rounded(px(theme::RADIUS + 1.0))
+                            .rounded(px(theme::RADIUS_SM))
                             .bg(theme::bg_elevated())
                             .border_1()
                             .border_color(theme::border())
@@ -1457,8 +1493,9 @@ impl InspectorPanel {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_family(theme::font_title())
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme::text_primary())
                                     .child(asset.name.clone()),
                             )
@@ -1520,10 +1557,10 @@ impl InspectorPanel {
                                         .id("asset-preview-box")
                                         .w_full()
                                         .h(px(210.0))
-                                        .rounded(px(theme::RADIUS + 2.0))
+                                        .rounded(px(theme::RADIUS_MD))
                                         .overflow_hidden()
                                         .relative()
-                                        .bg(rgba(0x1c1f26ff))
+                                        .bg(theme::bg_canvas())
                                         .border_1()
                                         .border_color(theme::border())
                                         .when(is_3d_preview, |s| {
@@ -1627,10 +1664,12 @@ impl InspectorPanel {
                                                     .absolute()
                                                     .left(px(8.0))
                                                     .bottom(px(8.0))
-                                                    .px(px(7.0))
-                                                    .py(px(2.0))
+                                                    .px(px(8.0))
+                                                    .py(px(3.0))
                                                     .rounded(px(theme::RADIUS_SM))
-                                                    .bg(rgba(0x0b0d12b8))
+                                                    .bg(rgba(0x201f20e6))
+                                                    .border_1()
+                                                    .border_color(theme::border())
                                                     .text_size(px(theme::TEXT_XS))
                                                     .text_color(theme::text_secondary())
                                                     .child(if is_dragging_orbit {
@@ -1649,16 +1688,15 @@ impl InspectorPanel {
                                             s.child(
                                                 div()
                                                     .absolute()
-                                                    .right(px(6.0))
-                                                    .top(px(6.0))
-                                                    .rounded(px(theme::RADIUS_SM))
-                                                    .bg(rgba(0x0b0d12b8))
+                                                    .right(px(8.0))
+                                                    .top(px(8.0))
                                                     .child(
                                                         icon_btn(
                                                             "asset-preview-reset",
                                                             icons::ROTATE_CCW,
                                                             "Reset 3D preview camera",
                                                         )
+                                                        .bg(rgba(0x201f20e6))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.preview_yaw = 35.0;
                                                             this.preview_pitch = 22.0;
@@ -1676,13 +1714,16 @@ impl InspectorPanel {
                                                     .absolute()
                                                     .right(px(8.0))
                                                     .bottom(px(8.0))
-                                                    .px(px(7.0))
-                                                    .py(px(2.0))
+                                                    .px(px(8.0))
+                                                    .py(px(3.0))
                                                     .rounded(px(theme::RADIUS_SM))
-                                                    .bg(rgba(0x0b0d12b8))
+                                                    .bg(rgba(0x201f20e6))
+                                                    .border_1()
+                                                    .border_color(theme::border())
                                                     .font_family(theme::font_mono())
                                                     .text_size(px(theme::TEXT_XS))
-                                                    .text_color(theme::text_secondary())
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme::text_primary())
                                                     .child(lbl),
                                             )
                                         }),
@@ -1691,21 +1732,23 @@ impl InspectorPanel {
                     })
                     // Quick action buttons
                     .child(
-                        section()
+                        div()
+                            .w_full()
                             .px(px(12.0))
-                            .py(px(8.0))
-                            .gap(px(6.0))
+                            .py(px(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
                             .when(is_folder, |s| {
                                 let rel = rel_for_primary.clone();
                                 s.child(
-                                    ghost_btn(
+                                    primary_btn(
                                         "asset-open-dir",
                                         Some(icons::FOLDER_OPEN),
                                         "Open Folder",
-                                        true,
                                     )
                                     .w_full()
-                                    .justify_center()
+                                    .h(px(32.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store
                                             .update(cx, |s, cx| s.open_project_dir(rel.clone(), cx));
@@ -1715,9 +1758,9 @@ impl InspectorPanel {
                             .when(is_map, |s| {
                                 let rp = res_for_primary.clone();
                                 s.child(
-                                    ghost_btn("asset-open-map", Some(icons::MAP), "Open Map", true)
+                                    primary_btn("asset-open-map", Some(icons::MAP), "Open Map")
                                         .w_full()
-                                        .justify_center()
+                                        .h(px(32.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.store.update(cx, |s, cx| {
                                                 s.open_map_res(&rp, cx);
@@ -1728,14 +1771,13 @@ impl InspectorPanel {
                             .when(is_model, |s| {
                                 let rp = res_for_primary.clone();
                                 s.child(
-                                    ghost_btn(
+                                    primary_btn(
                                         "asset-import-model",
                                         Some(icons::BOX),
                                         "Import into Scene",
-                                        true,
                                     )
                                     .w_full()
-                                    .justify_center()
+                                    .h(px(32.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |s, cx| s.import_model(&rp, cx));
                                     })),
@@ -1744,14 +1786,13 @@ impl InspectorPanel {
                             .when(is_uxml, |s| {
                                 let rp = res_for_primary.clone();
                                 s.child(
-                                    ghost_btn(
+                                    primary_btn(
                                         "asset-open-uxml",
                                         Some(icons::LAYOUT_TEMPLATE),
                                         "Open in UI Builder",
-                                        true,
                                     )
                                     .w_full()
-                                    .justify_center()
+                                    .h(px(32.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |s, cx| s.open_in_ui_builder(&rp, cx));
                                         open_or_focus_ui_builder(this.store.clone(), cx);
@@ -1761,14 +1802,13 @@ impl InspectorPanel {
                             .when(is_minput, |s| {
                                 let rp = res_for_primary.clone();
                                 s.child(
-                                    ghost_btn(
+                                    primary_btn(
                                         "asset-open-minput",
                                         Some(icons::GAMEPAD),
                                         "Open in Input Actions",
-                                        true,
                                     )
                                     .w_full()
-                                    .justify_center()
+                                    .h(px(32.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store
                                             .update(cx, |s, cx| s.open_in_input_actions(&rp, cx));
@@ -1779,14 +1819,13 @@ impl InspectorPanel {
                             .when(is_manim, |s| {
                                 let rp = res_for_primary.clone();
                                 s.child(
-                                    ghost_btn(
+                                    primary_btn(
                                         "asset-open-manim",
                                         Some(icons::WORKFLOW),
                                         "Open in Animator",
-                                        true,
                                     )
                                     .w_full()
-                                    .justify_center()
+                                    .h(px(32.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |s, cx| s.open_in_animator(&rp, cx));
                                         open_or_focus_animator(this.store.clone(), cx);
@@ -1886,7 +1925,7 @@ impl InspectorPanel {
                         let aspect = asset.image_width as f64 / asset.image_height as f64;
                         let raw_rgba = w.saturating_mul(h).saturating_mul(4);
                         el.child(
-                            section()
+                            meta_card()
                                 .child(meta_section_header(icons::IMAGE, "Image"))
                                 .child(meta_kv_row(
                                     "Dimensions",
@@ -1929,7 +1968,7 @@ impl InspectorPanel {
                         let mat_names = asset.model_material_names.clone();
                         let anim_names = asset.model_animation_names.clone();
                         el.child(
-                            section()
+                            meta_card()
                                 .child(meta_section_header(icons::BOX, "3D Model"))
                                 .child(meta_kv_row(
                                     "Triangles",
@@ -1986,15 +2025,17 @@ impl InspectorPanel {
                                 .when(!mat_names.is_empty(), |s| {
                                     s.child(
                                         div()
-                                            .px(px(12.0))
-                                            .pt(px(6.0))
-                                            .pb(px(2.0))
+                                            .mx(px(12.0))
+                                            .mt(px(8.0))
+                                            .pt(px(8.0))
+                                            .border_t_1()
+                                            .border_color(theme::border())
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(theme::TEXT_XS))
+                                                    .text_size(px(theme::TEXT_SM))
                                                     .text_color(theme::text_muted())
                                                     .child("Material Slots"),
                                             )
@@ -2003,22 +2044,28 @@ impl InspectorPanel {
                                                     .flex()
                                                     .flex_wrap()
                                                     .gap(px(4.0))
-                                                    .children(mat_names.into_iter().map(badge)),
+                                                    .children(mat_names.into_iter().map(|n| {
+                                                        badge(n)
+                                                            .bg(theme::bg_input())
+                                                            .text_color(theme::text_primary())
+                                                    })),
                                             ),
                                     )
                                 })
                                 .when(!anim_names.is_empty(), |s| {
                                     s.child(
                                         div()
-                                            .px(px(12.0))
-                                            .pt(px(6.0))
-                                            .pb(px(2.0))
+                                            .mx(px(12.0))
+                                            .mt(px(8.0))
+                                            .pt(px(8.0))
+                                            .border_t_1()
+                                            .border_color(theme::border())
                                             .flex()
                                             .flex_col()
-                                            .gap(px(4.0))
+                                            .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(theme::TEXT_XS))
+                                                    .text_size(px(theme::TEXT_SM))
                                                     .text_color(theme::text_muted())
                                                     .child("Animation Clips"),
                                             )
@@ -2027,7 +2074,11 @@ impl InspectorPanel {
                                                     .flex()
                                                     .flex_wrap()
                                                     .gap(px(4.0))
-                                                    .children(anim_names.into_iter().map(badge)),
+                                                    .children(anim_names.into_iter().map(|n| {
+                                                        badge(n)
+                                                            .bg(theme::bg_input())
+                                                            .text_color(theme::text_primary())
+                                                    })),
                                             ),
                                     )
                                 }),
@@ -2036,7 +2087,7 @@ impl InspectorPanel {
                     // Folder metadata section
                     .when(is_folder, |el| {
                         el.child(
-                            section()
+                            meta_card()
                                 .child(meta_section_header(icons::FOLDER, "Folder"))
                                 .child(meta_kv_row(
                                     "Items",
@@ -2058,7 +2109,7 @@ impl InspectorPanel {
                     // Audio metadata section
                     .when(asset.is_audio, |el| {
                         el.child(
-                            section()
+                            meta_card()
                                 .child(meta_section_header(icons::PLAY, "Audio"))
                                 .child(meta_kv_row(
                                     "Duration",
@@ -2077,7 +2128,7 @@ impl InspectorPanel {
                     // Editable `.masset` properties section
                     .when(!asset.properties.is_empty(), |el| {
                         el.child(
-                            section()
+                            meta_card()
                                 .child(meta_section_header(icons::SLIDERS, "Properties"))
                                 .children(
                                     asset
@@ -2090,7 +2141,7 @@ impl InspectorPanel {
                     })
                     // Universal File Info metadata section
                     .child(
-                        section()
+                        meta_card()
                             .child(meta_section_header(icons::INFO, "File Info"))
                             .child(meta_kv_row("Type", asset.asset_type, false))
                             .child(meta_kv_row(
@@ -2498,18 +2549,25 @@ impl Render for InspectorPanel {
                     .id("inspector-scroll")
                     .flex_1()
                     .overflow_y_scroll()
+                    .pt(px(10.0))
                     .flex()
                     .flex_col()
                     .when(node.has_transform, |el| {
                         el.child(
-                            section()
+                            meta_card()
+                                .when(tf_collapsed, |s| s.pb(px(0.0)))
                                 .child(
                                     div()
                                         .id("sec-tf")
                                         .w_full()
-                                        .h(px(32.0))
+                                        .h(px(34.0))
                                         .pl(px(10.0))
                                         .pr(px(8.0))
+                                        .when(!tf_collapsed, |s| {
+                                            s.mb(px(4.0))
+                                                .border_b_1()
+                                                .border_color(theme::border())
+                                        })
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
@@ -2534,7 +2592,8 @@ impl Render for InspectorPanel {
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .text_size(px(theme::TEXT_MD))
+                                                .font_family(theme::font_title())
+                                                .text_size(px(13.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme::text_primary())
                                                 .child("Transform"),
@@ -2577,13 +2636,19 @@ impl Render for InspectorPanel {
                                     None
                                 };
 
-                                section()
+                                meta_card()
+                                    .when(is_collapsed, |s| s.pb(px(0.0)))
                                     .child(
                                         div()
                                             .w_full()
-                                            .h(px(32.0))
+                                            .h(px(34.0))
                                             .pl(px(10.0))
                                             .pr(px(6.0))
+                                            .when(!is_collapsed, |s| {
+                                                s.mb(px(4.0))
+                                                    .border_b_1()
+                                                    .border_color(theme::border())
+                                            })
                                             .flex()
                                             .items_center()
                                             .gap(px(5.0))
@@ -2624,7 +2689,8 @@ impl Render for InspectorPanel {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(px(theme::TEXT_MD))
+                                                            .font_family(theme::font_title())
+                                                            .text_size(px(13.5))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(theme::text_primary())
                                                             .child(comp_type),

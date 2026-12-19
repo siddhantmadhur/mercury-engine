@@ -242,15 +242,15 @@ impl Render for AppMenuButton {
             .child(
                 div()
                     .id("mercury-app-menu-btn")
-                    .h(px(24.0))
+                    .h(px(theme::CONTROL_H))
                     .px(px(4.0))
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .rounded(px(theme::RADIUS_SM))
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .when(is_open, |s| s.bg(theme::bg_active()))
-                    .when(!is_open, |s| s.hover(|h| h.bg(theme::bg_hover())))
+                    .when(is_open, |s| s.bg(theme::bg_elevated()))
+                    .when(!is_open, |s| s.hover(|h| h.bg(theme::bg_elevated())))
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         // Stop TitleBar's drag handler from capturing menu button clicks.
                         window.prevent_default();
@@ -259,7 +259,7 @@ impl Render for AppMenuButton {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle(window, cx);
                     }))
-                    .child(theme::mercury_logo_badge(18.0))
+                    .child(theme::mercury_logo_badge(22.0))
                     .child(icon(icons::CHEVRON_DOWN, 11.0, theme::text_muted())),
             )
             .when(is_open, |el| {

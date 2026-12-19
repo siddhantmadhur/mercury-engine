@@ -327,13 +327,13 @@ impl Render for HierarchyPanel {
                         let indent = (node.depth as f32) * 14.0 + 4.0;
                         let name_color = if !node.active {
                             theme::text_disabled()
-                        } else if is_selected {
+                        } else if is_selected || node.depth <= 1 {
                             theme::text_primary()
                         } else {
                             theme::text_secondary()
                         };
                         let glyph_color = if is_selected {
-                            theme::accent_text()
+                            theme::text_primary()
                         } else {
                             theme::text_muted()
                         };
@@ -348,15 +348,22 @@ impl Render for HierarchyPanel {
                                     .id(("hier-row", uid))
                                     .w_full()
                                     .flex_none()
-                                    .h(px(24.0))
+                                    .h(px(26.0))
                                     .pl(px(indent))
                                     .pr(px(8.0))
                                     .rounded(px(theme::RADIUS_SM))
+                                    .border_1()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .when(is_selected, |s| s.bg(theme::bg_selected()))
-                                    .when(!is_selected, |s| s.hover(|s| s.bg(theme::bg_hover())))
+                                    .when(is_selected, |s| {
+                                        s.bg(theme::bg_selected())
+                                            .border_color(theme::accent())
+                                    })
+                                    .when(!is_selected, |s| {
+                                        s.border_color(gpui::transparent_black())
+                                            .hover(|s| s.bg(theme::bg_elevated()))
+                                    })
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |s, cx| s.select_uid(uid, cx));
@@ -450,10 +457,11 @@ impl Render for HierarchyPanel {
                                                 .flex_none()
                                                 .font_family(theme::font_mono())
                                                 .text_size(px(theme::TEXT_XS))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(if is_selected {
-                                                    theme::text_secondary()
+                                                    theme::text_primary()
                                                 } else {
-                                                    theme::text_disabled()
+                                                    theme::text_muted()
                                                 })
                                                 .child(format!("{}", node.component_count)),
                                         )
