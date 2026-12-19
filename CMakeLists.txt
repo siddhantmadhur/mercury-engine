@@ -145,6 +145,13 @@ endif ()
 # --------------------------------------------------------------------------
 
 add_subdirectory(third_party)
+
+# Header-only FlatBuffers runtime + generated cross-language binary schemas.
+add_library(mercury_fbs_headers INTERFACE)
+target_include_directories(mercury_fbs_headers SYSTEM INTERFACE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/flatbuffers/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/generated/fbs")
+
 include(cmake/MercuryWeb.cmake)
 include(cmake/MercuryGame.cmake)
 
@@ -210,6 +217,7 @@ endif ()
 
 target_link_libraries(mercury PUBLIC
         mercury_entt
+        mercury_fbs_headers
         mercury_glm
         mercury_jolt
         mercury_meshoptimizer
@@ -944,6 +952,11 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm/glm/"
         DESTINATION sdk/include/glm COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/"
         DESTINATION sdk/include/stb COMPONENT sdk)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/flatbuffers/include/flatbuffers/"
+        DESTINATION sdk/include/flatbuffers COMPONENT sdk)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/generated/fbs/"
+        DESTINATION sdk/include COMPONENT sdk
+        FILES_MATCHING PATTERN "*.h")
 # BGFX / BIMG / BX headers.
 install(DIRECTORY "${MERCURY_BGFX_DIR}/include/"
         DESTINATION sdk/include COMPONENT sdk)
@@ -1087,6 +1100,8 @@ set(MERCURY_DEV_SDK_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/flatbuffers/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/generated/fbs"
         "${MERCURY_GENERATED_DIR}"
         "${MERCURY_GENERATED_DIR}/mercury")
 if (NOT EMSCRIPTEN)

@@ -1,0 +1,46 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked .mmap / .mprefab binary schema.
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+table CookedComponent {
+  type_name: string;
+  type_hash: uint64 = 0;
+  properties: [PropertyEntry];
+}
+
+// Flattened pre-order scene node (parents always appear before children;
+// root has parent_idx == -1).
+table CookedNode {
+  parent_idx: int32 = -1;
+  uid: uint64 = 0;
+  name: string;
+  tag: string;
+  layer: int32 = 0;
+  active: bool = true;
+  components: [CookedComponent];
+  prefab: ResourceRef;
+  from_prefab: bool = false;
+}
+
+table CookedExtResource {
+  id: string;
+  type_name: string;
+  resource: ResourceRef;
+}
+
+table CookedMap {
+  format_version: uint32 = 2;
+  editor_version: string;
+  is_prefab: bool = false;
+  nodes: [CookedNode];
+  ext_resources: [CookedExtResource];
+}
+
+root_type CookedMap;
+file_identifier "MMAP";

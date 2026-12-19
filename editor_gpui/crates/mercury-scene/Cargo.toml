@@ -1,0 +1,26 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[package]
+name = "mercury-scene"
+version = "1.0.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+anyhow.workspace = true
+flatbuffers.workspace = true
+glam.workspace = true
+mercury-fbs.workspace = true
+mercury-mtext.workspace = true
+mercury-runtime-ipc.workspace = true
+mercury-schema.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

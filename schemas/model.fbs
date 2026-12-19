@@ -1,0 +1,166 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Cooked 3D Model (.mmodel) binary schema.
+// Covers every field of Mercury::Model (nodes, bind_globals, bounds,
+// skeleton/bones with inverse-bind matrices, animation clips, materials,
+// surface layers, texture slots, mesh clusters, and aligned vertex/index blobs).
+
+include "common.fbs";
+
+namespace Mercury.Fbs;
+
+enum ModelTextureUse : ubyte {
+  Color = 0,
+  Data = 1,
+  Height = 2,
+}
+
+enum TextureWrapMode : ubyte {
+  Repeat = 0,
+  ClampToEdge = 1,
+  MirroredRepeat = 2,
+}
+
+// Vertex layouts supported inside vertex_blob.
+// ModelVertex96 matches Mercury::ModelVertex (96 bytes):
+//   position(3f), normal(3f), uv(2f), color(4f), joints(4u32),
+//   weights(4f), tangent(4f).
+enum VertexFormat : ubyte {
+  ModelVertex96 = 0,
+}
+
+enum IndexFormat : ubyte {
+  Uint32 = 0,
+  Uint16 = 1,
+}
+
+struct CookedMeshCluster {
+  first_index: uint32;
+  index_count: uint32;
+  bounds_min: Vec3;
+  bounds_max: Vec3;
+}
+
+struct CookedSurfaceLayers {
+  clear_coat: float;
+  clear_coat_roughness: float;
+  anisotropy: float;
+  anisotropy_rotation: float;
+  sheen: Vec3;
+  translucency: float;
+}
+
+struct CookedModelBone {
+  node: int32;
+  offset: Mat4;
+}
+
+table CookedTextureSlot {
+  reference: ResourceRef;
+  use_kind: ModelTextureUse = Color;
+  bump_scale: float = 1.0;
+  // Index into CookedModel.embedded_images, or -1 if external.
+  embedded_image_idx: int32 = -1;
+}
+
+table CookedEmbeddedImage {
+  width: uint32 = 0;
+  height: uint32 = 0;
+  srgb: bool = true;
+  source: string;
+  pixels: [ubyte];
+}
+
+table CookedModelMaterial {
+  name: string;
+  color: Color;
+  metallic: float = 0.0;
+  smoothness: float = 0.5;
+  emission: Vec3;
+  normal_scale: float = 1.0;
+  ao_strength: float = 1.0;
+  transparent: bool = false;
+  alpha_masked: bool = false;
+  double_sided: bool = false;
+  transmission: float = 0.0;
+  ior: float = 1.5;
+  transmission_color: Vec3;
+  thickness: float = 0.0;
+  reflectance: float = 0.5;
+  layers: CookedSurfaceLayers;
+  wrap_s: TextureWrapMode = Repeat;
+  wrap_t: TextureWrapMode = Repeat;
+  unlit: bool = false;
+  additive: bool = false;
+  albedo_tex: CookedTextureSlot;
+  emission_tex: CookedTextureSlot;
+  normal_tex: CookedTextureSlot;
+  opacity_tex: CookedTextureSlot;
+  orm_tex: CookedTextureSlot;
+}
+
+table CookedModelMesh {
+  name: string;
+  node: int32 = -1;
+  material: int32 = 0;
+  vertex_format: VertexFormat = ModelVertex96;
+  vertex_stride: uint32 = 96;
+  vertex_offset: uint64 = 0;
+  vertex_count: uint32 = 0;
+  index_format: IndexFormat = Uint32;
+  index_offset: uint64 = 0;
+  index_count: uint32 = 0;
+  bounds_min: Vec3;
+  bounds_max: Vec3;
+  skinned: bool = false;
+  clusters: [CookedMeshCluster];
+  bones: [CookedModelBone];
+}
+
+table CookedModelNode {
+  name: string;
+  parent: int32 = -1;
+  children: [int32];
+  meshes: [int32];
+  position: Vec3;
+  rotation: Quat;
+  scale: Vec3;
+}
+
+table CookedAnimationChannel {
+  node: int32 = -1;
+  position_times: [float];
+  positions: [Vec3];
+  rotation_times: [float];
+  rotations: [Quat];
+  scale_times: [float];
+  scales: [Vec3];
+}
+
+table CookedAnimationClip {
+  name: string;
+  duration: float = 0.0;
+  channels: [CookedAnimationChannel];
+}
+
+table CookedModel {
+  format_version: uint32 = 1;
+  source: ResourceRef;
+  root_on_object: bool = false;
+  bounds_min: Vec3;
+  bounds_max: Vec3;
+  nodes: [CookedModelNode];
+  bind_globals: [Mat4];
+  materials: [CookedModelMaterial];
+  meshes: [CookedModelMesh];
+  clips: [CookedAnimationClip];
+  embedded_images: [CookedEmbeddedImage];
+  // 16-byte aligned raw vertex & index byte blobs indexed by CookedModelMesh.
+  vertex_blob: [ubyte] (force_align: 16);
+  index_blob: [ubyte] (force_align: 16);
+}
+
+root_type CookedModel;
+file_identifier "MMDL";
