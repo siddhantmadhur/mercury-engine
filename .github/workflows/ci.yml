@@ -57,7 +57,9 @@ jobs:
               - 'cli/**'
               - 'mercury/**'
               - 'editor/**'
-              - 'editor_gpui/**'
+              - 'runtime_host/**'
+              - 'tools/**'
+              - 'schemas/**'
               - 'examples/**'
               - 'tests/**'
               - 'scripts/**'
@@ -286,7 +288,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-linux-${{ hashFiles('editor_gpui/Cargo.lock') }}
+          key: cargo-linux-${{ hashFiles('editor/Cargo.lock') }}
           restore-keys: |
             cargo-linux-
 
@@ -360,7 +362,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-linux-${{ hashFiles('editor_gpui/Cargo.lock') }}
+          key: cargo-linux-${{ hashFiles('editor/Cargo.lock') }}
 
   ci-ok:
     name: ci-ok

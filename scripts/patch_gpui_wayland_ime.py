@@ -6,7 +6,7 @@
 zwp_text_input_v3 IME is only enabled while an actual text input handler is
 focused (preventing press-and-hold accent popups on WASD in the 3D viewport).
 
-Leaves editor_gpui/Cargo.toml and editor_gpui/Cargo.lock completely untouched
+Leaves editor/Cargo.toml and editor/Cargo.lock completely untouched
 by staging a small virtual workspace under the CMake build directory.
 """
 
@@ -320,7 +320,7 @@ def patch_wayland_client(client_rs: Path) -> None:
 
 
 def write_workspace_lockfile(src_lock: Path, dst_lock: Path) -> None:
-    """Copy editor_gpui/Cargo.lock while converting the gpui entry from a
+    """Copy editor/Cargo.lock while converting the gpui entry from a
     crates.io registry package to a local path patch entry so Cargo can build
     with --locked and --offline without modifying the tracked Cargo.lock."""
     raw = src_lock.read_text(encoding="utf-8")
@@ -352,14 +352,15 @@ def ensure_symlink(target: Path, link: Path) -> None:
 
 
 def prepare_workspace(editor_dir: Path, out_dir: Path) -> None:
-    """Create a Cargo workspace under out_dir mirroring editor_gpui's workspace
+    """Create a Cargo workspace under out_dir mirroring editor's workspace
     members via symlinks (Cargo requires workspace members to live under the
     workspace root) and adding `[patch.crates-io]` for the local patched gpui."""
-    legacy_member = out_dir / "editor_gpui"
-    if legacy_member.is_symlink():
-        legacy_member.unlink()
-    elif legacy_member.is_dir():
-        shutil.rmtree(legacy_member)
+    for legacy_name in ("editor_gpui", "editor"):
+        legacy_member = out_dir / legacy_name
+        if legacy_member.is_symlink():
+            legacy_member.unlink()
+        elif legacy_member.is_dir():
+            shutil.rmtree(legacy_member)
 
     crates_src = editor_dir / "crates"
     crates_dst = out_dir / "crates"
@@ -390,7 +391,7 @@ def prepare_workspace(editor_dir: Path, out_dir: Path) -> None:
         content = f'{root_toml}\n\n[patch.crates-io]\ngpui = {{ path = "gpui" }}\n'
     else:
         # Fallback for legacy single-package layout.
-        member_dir = out_dir / "editor_gpui"
+        member_dir = out_dir / "editor"
         member_dir.mkdir(parents=True, exist_ok=True)
         ensure_symlink(editor_dir / "src", member_dir / "src")
         ensure_symlink(editor_dir / "assets", member_dir / "assets")
@@ -401,7 +402,7 @@ def prepare_workspace(editor_dir: Path, out_dir: Path) -> None:
         if not dst_member_toml.exists() or dst_member_toml.read_text(encoding="utf-8") != member_toml:
             dst_member_toml.write_text(member_toml, encoding="utf-8")
         content = """[workspace]
-members = ["editor_gpui"]
+members = ["editor"]
 resolver = "2"
 
 [patch.crates-io]
@@ -420,7 +421,7 @@ strip = "none"
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cargo", default="cargo", help="Path to cargo executable")
-    parser.add_argument("--editor-dir", required=True, help="Path to editor_gpui directory")
+    parser.add_argument("--editor-dir", required=True, help="Path to editor directory")
     parser.add_argument("--out-dir", required=True, help="Output directory inside build/")
     args = parser.parse_args()
 

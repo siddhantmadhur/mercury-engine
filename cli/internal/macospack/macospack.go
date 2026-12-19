@@ -367,6 +367,7 @@ type packager struct {
 
 	exePath    string
 	playerPath string
+	extraBins  []string
 	iconFile   string
 
 	bundledBySource map[string]string
@@ -763,7 +764,7 @@ func (p *packager) buildTargets() error {
 	}
 	targets := []string{"mercury_player"}
 	if p.opts.Target == "editor" {
-		targets = []string{"mercury_editor", "mercury_player"}
+		targets = []string{"mercury_editor", "mercury_player", "mercury_runtime_host", "mercury_model_cook", "mercury-cook"}
 	}
 	p.log("Building %s (Release)", strings.Join(targets, " "))
 	if err := p.runCmdStream(cmake, "-S", p.repoRoot, "-B", p.buildDir, "-G", "Ninja",
@@ -877,6 +878,15 @@ func (p *packager) createSkeleton(realExe, realPlayer string) error {
 		}
 		if err := copyFile(realPlayer, p.playerPath, 0o755); err != nil {
 			return fmt.Errorf("cannot copy %s: %w", realPlayer, err)
+		}
+		for _, helper := range []string{"mercury_runtime_host", "mercury_model_cook", "mercury-cook"} {
+			if srcHelper, ok := resolveRegularFile(filepath.Join(p.buildBin, helper)); ok {
+				dstHelper := filepath.Join(p.macosDir, helper)
+				if err := copyFile(srcHelper, dstHelper, 0o755); err != nil {
+					return fmt.Errorf("cannot copy %s: %w", srcHelper, err)
+				}
+				p.extraBins = append(p.extraBins, dstHelper)
+			}
 		}
 	}
 	return nil
@@ -1565,6 +1575,7 @@ func (p *packager) bundleDependencies() error {
 	if p.playerPath != "" {
 		binaries = append(binaries, p.playerPath)
 	}
+	binaries = append(binaries, p.extraBins...)
 	found := 0
 	for _, binary := range binaries {
 		deps, err := p.otoolDependencies(binary)
@@ -1776,6 +1787,11 @@ func (p *packager) signBundle(identity string) error {
 			return err
 		}
 	}
+	for _, extra := range p.extraBins {
+		if err := p.signFile(extra, identity); err != nil {
+			return err
+		}
+	}
 	if err := p.signFile(p.exePath, identity); err != nil {
 		return err
 	}
@@ -1815,6 +1831,7 @@ func (p *packager) verifyBundle() error {
 	if p.playerPath != "" {
 		binaries = append(binaries, p.playerPath)
 	}
+	binaries = append(binaries, p.extraBins...)
 	for _, bin := range binaries {
 		if minOS := p.minimumOS(bin); minOS != "" && VersionCmp(minOS, p.opts.MinMacOS) > 0 {
 			return fmt.Errorf("%s was built for macOS %s but the bundle advertises %s; raise --min-macos to %s or rebuild with -DCMAKE_OSX_DEPLOYMENT_TARGET=%s",

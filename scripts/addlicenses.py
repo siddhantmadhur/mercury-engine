@@ -59,6 +59,7 @@ EXCLUDE_DIRS = {
     ".ci-cache",
     ".ccache",
     "build",
+    "generated",
     "third_party",
     "docs",
     "bin",
