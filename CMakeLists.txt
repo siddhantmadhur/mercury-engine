@@ -414,6 +414,8 @@ if (NOT EMSCRIPTEN)
     target_link_libraries(mercury_model_info PRIVATE
             mercury nlohmann_json::nlohmann_json)
 
+    add_subdirectory(tools/model_cook)
+
     set(MERCURY_RUNTIME_HOST_SOURCES
             runtime_host/main.cc
             runtime_host/shm_ring.cc)
