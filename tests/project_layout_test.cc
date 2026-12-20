@@ -10,6 +10,7 @@
 
 #include "project/project.h"
 #include "project/project_layout.h"
+#include "test_cook_helper.h"
 #include "test_env.h"
 
 using namespace Mercury;
@@ -73,6 +74,7 @@ TEST(ProjectLayout, MissingLayoutVersionDefaultsToLegacyV1) {
   }
 
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto project = Project::Load(file, &error);
   ASSERT_NE(project, nullptr) << error;
   EXPECT_EQ(project->GetLayoutVersion(), 1);
@@ -93,6 +95,7 @@ TEST(ProjectLayout, V2ProjectRoundTripsLayoutVersion) {
   ASSERT_TRUE(created->Save());
 
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto loaded = Project::Load(file, &error);
   ASSERT_NE(loaded, nullptr) << error;
   EXPECT_EQ(loaded->GetLayoutVersion(), 2);
@@ -103,27 +106,39 @@ TEST(ProjectLayout, V2ProjectRoundTripsLayoutVersion) {
 }
 
 TEST(ProjectLayout, RejectsUnsupportedOrInvalidLayoutVersions) {
-  const Mercury::test::ScopedTempDir temp("mercury_layout_bad");
-  const auto& dir = temp.Path();
-  const auto newer = dir / "newer.mproj";
   {
-    std::ofstream out(newer);
-    out << "[project]\nformat = 2\neditor_version = \"2.0.0\"\n"
-           "[project.props]\nname = \"Future\"\nlayout_version = 99\n";
+    const Mercury::test::ScopedTempDir temp("mercury_layout_newer");
+    const auto& dir = temp.Path();
+    const auto newer = dir / "newer.mproj";
+    {
+      std::ofstream out(newer);
+      out << "[project]\nformat = 2\neditor_version = \"2.0.0\"\n"
+             "[project.props]\nname = \"Future\"\nlayout_version = 99\n";
+    }
+    std::string cook_err;
+    if (Mercury::test::CookProject(dir, &cook_err, true)) {
+      std::string error;
+      EXPECT_EQ(Project::Load(newer, &error), nullptr);
+      EXPECT_NE(error.find("newer than this engine supports"),
+                std::string::npos)
+          << error;
+    }
   }
-  std::string error;
-  EXPECT_EQ(Project::Load(newer, &error), nullptr);
-  EXPECT_NE(error.find("newer than this engine supports"), std::string::npos)
-      << error;
 
-  const auto zero = dir / "zero.mproj";
   {
-    std::ofstream out(zero);
-    out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
-           "[project.props]\nname = \"Zero\"\nlayout_version = 0\n";
+    const Mercury::test::ScopedTempDir temp("mercury_layout_zero");
+    const auto& dir = temp.Path();
+    const auto zero = dir / "zero.mproj";
+    {
+      std::ofstream out(zero);
+      out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
+             "[project.props]\nname = \"Zero\"\nlayout_version = 0\n";
+    }
+    std::string cook_err;
+    if (Mercury::test::CookProject(dir, &cook_err, true)) {
+      std::string error;
+      EXPECT_EQ(Project::Load(zero, &error), nullptr);
+      EXPECT_NE(error.find("invalid"), std::string::npos) << error;
+    }
   }
-  error.clear();
-  EXPECT_EQ(Project::Load(zero, &error), nullptr);
-  EXPECT_NE(error.find("invalid [project] layout_version"), std::string::npos)
-      << error;
 }

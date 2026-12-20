@@ -22,14 +22,9 @@
 #include "debugger/debugger.h"
 #include "os/filesystem.h"
 #include "project/cooked_asset.h"
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb/stb_image.h"
 #define NANOSVG_IMPLEMENTATION
 #include "nanosvg/src/nanosvg.h"
 #define NANOSVGRAST_IMPLEMENTATION
-#include <algorithm>
-#include <cctype>
-#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -50,7 +45,7 @@ bool IsSvg(const std::string& path) {
 
 // Rasterizes an SVG so its longer side has at least kSvgSize pixels (icons
 // are small; this keeps them sharp when scaled up).
-stbi_uc* RasterizeSvg(std::vector<uint8_t> text, int* width, int* height,
+uint8_t* RasterizeSvg(std::vector<uint8_t> text, int* width, int* height,
                       int* channels) {
   constexpr float kSvgSize = 128.0f;
   text.push_back(0);
@@ -88,9 +83,8 @@ stbi_uc* RasterizeSvg(std::vector<uint8_t> text, int* width, int* height,
   const float scale = static_cast<float>(scale_d);
   const int w = static_cast<int>(std::clamp(wf, 1.0, kMaxSvgSide));
   const int h = static_cast<int>(std::clamp(hf, 1.0, kMaxSvgSide));
-  // stbi_image_free() is free(), so allocate with malloc.
   auto* pixels =
-      static_cast<stbi_uc*>(std::malloc(static_cast<size_t>(w) * h * 4));
+      static_cast<uint8_t*>(std::malloc(static_cast<size_t>(w) * h * 4));
   if (!pixels) {
     nsvgDelete(image);
     return nullptr;
@@ -112,33 +106,57 @@ stbi_uc* RasterizeSvg(std::vector<uint8_t> text, int* width, int* height,
 
 }  // namespace
 
-stbi_uc* LoadImageFile(const std::string& path, int* width, int* height,
-                       int* channels, int desired_channels) {
-  auto data = os::ReadBytes(path);
-  if (!data || data->empty() || data->size() > INT32_MAX) return nullptr;
+uint8_t* LoadImageFile(const std::string& path, int* width, int* height,
+                       int* channels, int /*desired_channels*/) {
   if (IsSvg(path)) {
-    // Always RGBA; callers here ask for 4 channels.
+    auto data = os::ReadBytes(path);
+    if (!data || data->empty() || data->size() > INT32_MAX) return nullptr;
     return RasterizeSvg(std::move(*data), width, height, channels);
   }
-  return stbi_load_from_memory(data->data(), static_cast<int>(data->size()),
-                               width, height, channels, desired_channels);
+  auto tex = Texture2D::LoadCookedKtx2File(path);
+  if (!tex || !tex->GetData() || tex->GetWidth() <= 0 ||
+      tex->GetHeight() <= 0) {
+    return nullptr;
+  }
+  const size_t nbytes =
+      static_cast<size_t>(tex->GetWidth()) * tex->GetHeight() * 4;
+  auto* pixels = static_cast<uint8_t*>(std::malloc(nbytes));
+  if (!pixels) return nullptr;
+  std::memcpy(pixels, tex->GetData(), nbytes);
+  if (width) *width = tex->GetWidth();
+  if (height) *height = tex->GetHeight();
+  if (channels) *channels = 4;
+  return pixels;
 }
 
 Texture2D::Texture2D() {
   x = 1;
   y = 1;
   channels = 4;
-  raw_data = (stbi_uc*)malloc(4);
-  if (raw_data) memset(raw_data, 255, 4);
+  raw_data = static_cast<uint8_t*>(std::malloc(4));
+  if (raw_data) std::memset(raw_data, 255, 4);
 }
 
 Texture2D::Texture2D(const std::string& file_path, int depth) {
   this->path_ = file_path;
-  raw_data = LoadImageFile(file_path, &x, &y, &channels, depth);
-  if (raw_data) {
+  if (IsSvg(file_path)) {
+    raw_data = LoadImageFile(file_path, &x, &y, &channels, depth);
+  } else if (auto cooked = LoadCookedKtx2File(file_path)) {
+    x = cooked->x;
+    y = cooked->y;
+    channels = cooked->channels;
+    cooked_format_ = cooked->cooked_format_;
+    srgb_ = cooked->srgb_;
+    mip_levels_ = std::move(cooked->mip_levels_);
+    cooked_mip_data_ = std::move(cooked->cooked_mip_data_);
+    raw_data = cooked->raw_data;
+    cooked->raw_data = nullptr;
+    dirty_ = true;
+  }
+  if (IsValid()) {
     PDebug::log("Loaded image: {} [{}x{} - {}]", file_path, x, y, channels);
   } else {
-    PDebug::error("Could not load image: {}", file_path);
+    PDebug::error("Could not load cooked texture: {}", file_path);
   }
 }
 
@@ -150,7 +168,7 @@ void Texture2D::SetAtlasUV(glm::vec4 atlas_uv) {
 
 Texture2D::~Texture2D() {
   if (raw_data) {
-    stbi_image_free(raw_data);
+    std::free(raw_data);
     raw_data = nullptr;
   }
 }
@@ -439,7 +457,7 @@ std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2(
 
   auto tex = std::make_shared<Texture2D>();
   if (tex->raw_data) {
-    stbi_image_free(tex->raw_data);
+    std::free(tex->raw_data);
     tex->raw_data = nullptr;
   }
   tex->x = static_cast<int>(pixel_width);
@@ -458,7 +476,7 @@ std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2(
   // reading GetData() continue to work seamlessly.
   if (fmt.format == CookedTextureFormat::kRGBA8 && !tex->mip_levels_.empty()) {
     const Ktx2MipLevel& mip0 = tex->mip_levels_[0];
-    tex->raw_data = static_cast<stbi_uc*>(std::malloc(mip0.size));
+    tex->raw_data = static_cast<uint8_t*>(std::malloc(mip0.size));
     if (tex->raw_data) {
       std::memcpy(tex->raw_data, tex->cooked_mip_data_.data() + mip0.offset,
                   mip0.size);

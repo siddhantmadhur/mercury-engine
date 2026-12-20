@@ -5,8 +5,8 @@
 #include "application/bgfx_application.h"
 
 #include <GLFW/glfw3.h>
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb/stb_image_write.h>
+#include <bimg/bimg.h>
+#include <bx/readerwriter.h>
 
 #include <algorithm>
 #include <cstdarg>
@@ -1551,17 +1551,22 @@ void BgfxApplication::ReadCaptureSettings() {
 
 void BgfxApplication::WriteCapture(const std::vector<uint8_t>& pixels,
                                    uint32_t width, uint32_t height) {
-  std::string png;
-  auto write_chunk = [](void* ctx, void* data, int size) {
-    if (size <= 0) return;
-    auto* out = static_cast<std::string*>(ctx);
-    out->append(static_cast<const char*>(data), static_cast<size_t>(size));
+  struct StringWriter final : public bx::WriterI {
+    std::string out;
+    int32_t write(const void* data, int32_t size, bx::Error*) override {
+      if (size > 0) {
+        out.append(static_cast<const char*>(data), static_cast<size_t>(size));
+      }
+      return size;
+    }
   };
-  const bool encoded =
-      stbi_write_png_to_func(write_chunk, &png, static_cast<int>(width),
-                             static_cast<int>(height), 4, pixels.data(),
-                             static_cast<int>(width) * 4) != 0;
-  if (encoded && os::WriteFileAtomic(capture_path_, png)) {
+  StringWriter writer;
+  bx::Error err;
+  const int32_t written = bimg::imageWritePng(
+      &writer, width, height, width * 4, pixels.data(),
+      bimg::TextureFormat::RGBA8, /*_yflip=*/false, &err);
+  const bool encoded = err.isOk() && written > 0 && !writer.out.empty();
+  if (encoded && os::WriteFileAtomic(capture_path_, writer.out)) {
     PDebug::info("Saved capture to {}", capture_path_);
   } else {
     PDebug::error("Could not write capture to {}", capture_path_);

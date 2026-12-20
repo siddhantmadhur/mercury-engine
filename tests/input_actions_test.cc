@@ -7,11 +7,12 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <random>
+#include <string>
+#include <vector>
 
 #include "GLFW/glfw3.h"
-#include "input/input_actions_codegen.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -46,16 +47,34 @@ InputActionsDesc SampleActions() {
 
 }  // namespace
 
-TEST(InputActions, SerializeThenParseGivesTheSameActions) {
-  const InputActionsDesc desc = SampleActions();
-  InputActionsDesc parsed;
+TEST(InputActions, AssetLoadsCookedActionsFromSerializedSource) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_input_actions_test_" + std::to_string(std::random_device{}()));
   std::string error;
-  ASSERT_TRUE(ParseInputActions(SerializeInputActions(desc), &parsed, &error))
-      << error;
-  EXPECT_EQ(parsed, desc);
+  const auto path = Mercury::test::WriteAndCookAsset(
+      dir, "input/actions.minput", SerializeInputActions(SampleActions()),
+      &error);
+  ASSERT_FALSE(path.empty()) << error;
+
+  InputActionAsset asset;
+  ASSERT_TRUE(asset.Load(path, &error)) << error;
+  ASSERT_NE(asset.Find("Player/Move"), nullptr);
+  EXPECT_EQ(asset.Find("Player/Move")->GetType(), InputAction::Type::kValue);
+  EXPECT_NE(asset.Find("Jump"), nullptr);
+  EXPECT_EQ(asset.GetMap("Player").size(), 2u);
+  ASSERT_NE(asset.Find("UI/Submit"), nullptr);
+  EXPECT_EQ(asset.Find("UI/Submit")->GetType(),
+            InputAction::Type::kPassThrough);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
-TEST(InputActions, ParsesFilesWithoutMapSections) {
+TEST(InputActions, AssetLoadsCookedActionsWithoutMapSections) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_input_actions_nomap_" + std::to_string(std::random_device{}()));
   constexpr const char* kSource = R"([minput]
 format = 2
 editor_version = "1.0.0"
@@ -73,24 +92,19 @@ type = "passthrough"
 [action.props]
 bindings = "<Mouse>/delta"
 )";
-  InputActionsDesc desc;
-  ASSERT_TRUE(ParseInputActions(kSource, &desc));
-  EXPECT_EQ(desc.maps, (std::vector<std::string>{"Player", ""}));
-  ASSERT_EQ(desc.actions.size(), 2u);
-  EXPECT_EQ(desc.actions[1].FullName(), "Look");
-  EXPECT_EQ(desc.actions[1].type, InputAction::Type::kPassThrough);
-  EXPECT_TRUE(desc.actions[1].vector2);
-  EXPECT_EQ(desc.actions[1].bindings,
-            std::vector<std::string>{"<Mouse>/delta"});
-}
+  std::string error;
+  const auto path = Mercury::test::WriteAndCookAsset(
+      dir, "input/actions.minput", kSource, &error);
+  ASSERT_FALSE(path.empty()) << error;
 
-TEST(InputActions, AssetLoadsFromSerializedActions) {
   InputActionAsset asset;
-  ASSERT_TRUE(asset.LoadFromString(SerializeInputActions(SampleActions())));
-  ASSERT_NE(asset.Find("Player/Move"), nullptr);
-  EXPECT_EQ(asset.Find("Player/Move")->GetType(), InputAction::Type::kValue);
-  EXPECT_NE(asset.Find("Jump"), nullptr);
-  EXPECT_EQ(asset.GetMap("Player").size(), 2u);
+  ASSERT_TRUE(asset.Load(path, &error)) << error;
+  ASSERT_NE(asset.Find("Player/Jump"), nullptr);
+  ASSERT_NE(asset.Find("Look"), nullptr);
+  EXPECT_EQ(asset.Find("Look")->GetType(), InputAction::Type::kPassThrough);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(InputActions, ControlNamesAndKeysAreInverse) {
@@ -117,84 +131,4 @@ TEST(InputActions, KnownControlPathsAreReadable) {
     has_space |= path == "<Keyboard>/space";
   }
   EXPECT_TRUE(has_space);
-}
-
-TEST(InputActionsCodegen, MakesIdentifiers) {
-  EXPECT_EQ(InputActionIdentifier("move left"), "MoveLeft");
-  EXPECT_EQ(InputActionIdentifier("fire-2"), "Fire2");
-  EXPECT_EQ(InputActionIdentifier("2d look"), "_2dLook");
-  EXPECT_EQ(InputActionIdentifier(""), "Default");
-}
-
-TEST(InputActionsCodegen, GeneratesOneClassPerMap) {
-  const auto generated = GenerateInputActionsCpp(SampleActions(), "GameInput",
-                                                 "res://input/actions.minput");
-  EXPECT_TRUE(generated.errors.empty());
-  const std::string& s = generated.source;
-  EXPECT_NE(s.find("struct GameInput"), std::string::npos);
-  EXPECT_NE(s.find("struct PlayerActions"), std::string::npos);
-  EXPECT_NE(s.find("Mercury::InputAction* Jump;"), std::string::npos);
-  EXPECT_NE(
-      s.find(
-          "static constexpr std::string_view kPlayerJump = \"Player/Jump\";"),
-      std::string::npos);
-  EXPECT_NE(
-      s.find("static constexpr std::string_view kUISubmit = \"UI/Submit\";"),
-      std::string::npos);
-  EXPECT_NE(s.find("void Enable(Mercury::InputActionAsset& asset) const"),
-            std::string::npos);
-  EXPECT_NE(s.find("asset.EnableMap(\"Player\")"), std::string::npos);
-}
-
-TEST(InputActionsCodegen, SanitizesControlCharactersInSourcePath) {
-  const auto generated = GenerateInputActionsCpp(SampleActions(), "GameInput",
-                                                 "res://bad\npath\r\t.minput");
-  EXPECT_TRUE(generated.errors.empty());
-  const std::string& s = generated.source;
-  EXPECT_EQ(s.find('\r'), std::string::npos);
-  EXPECT_NE(s.find("// Generated by Mercury from res://bad path  .minput."),
-            std::string::npos);
-}
-
-TEST(InputActionsCodegen, ReportsNameCollisions) {
-  InputActionsDesc desc;
-  desc.maps = {"Player", "player!"};
-  InputActionDesc a;
-  a.map = "Player";
-  a.name = "Fire 1";
-  InputActionDesc b = a;
-  b.name = "fire-1";
-  desc.actions = {a, b};
-  const auto header = GenerateInputActionsCpp(desc, "GameInput", "x");
-  EXPECT_EQ(header.errors.size(), 2u);
-}
-
-// The generated file checked in with roll_a_ball must be what the editor would
-// write today, or the next save in the Input Actions window rewrites it (and a
-// hand edit is silently lost).
-TEST(InputActionsCodegen, RollABallHeaderIsUpToDate) {
-  const std::filesystem::path root =
-      std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/roll_a_ball";
-  auto read = [](const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    return buffer.str();
-  };
-  const std::string minput = read(root / "Content/Input/actions.minput");
-  ASSERT_FALSE(minput.empty());
-  InputActionsDesc desc;
-  std::string error;
-  ASSERT_TRUE(ParseInputActions(minput, &desc, &error)) << error;
-  const std::string class_name =
-      desc.class_name.empty() ? "GameInput" : desc.class_name;
-  const auto generated = GenerateInputActionsCpp(
-      desc, class_name, "res://Content/Input/actions.minput");
-  EXPECT_TRUE(generated.errors.empty());
-  EXPECT_EQ(generated.source, read(root / "Source/Generated/game_input.h"));
-  // And the .minput survives a save/parse round trip.
-  InputActionsDesc again;
-  ASSERT_TRUE(ParseInputActions(SerializeInputActions(desc), &again, &error))
-      << error;
-  EXPECT_EQ(SerializeInputActions(again), SerializeInputActions(desc));
 }

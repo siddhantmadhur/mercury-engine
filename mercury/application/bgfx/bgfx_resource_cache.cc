@@ -5,7 +5,7 @@
 #include "application/bgfx/bgfx_resource_cache.h"
 
 #include <bx/math.h>
-#include <stb/stb_image.h>
+#include "properties/texture2d.h"
 
 #include <algorithm>
 #include <bit>
@@ -580,25 +580,34 @@ constexpr float kPanoramaTurn = -0.25f;
 }  // namespace
 
 GISky BgfxResourceCache::LoadBakeSky(const std::string& path, float rotation) {
-  const auto bytes = os::ReadBytes(path);
-  if (!bytes || bytes->empty()) return {};
-  const int size = static_cast<int>(bytes->size());
-  // Turning a direction by an angle moves it back along the panorama.
+  auto tex = Texture2D::LoadCookedKtx2File(path);
+  if (!tex || tex->GetWidth() <= 0 || tex->GetHeight() <= 0) return {};
+  const int w = tex->GetWidth();
+  const int h = tex->GetHeight();
   const float turn = kPanoramaTurn - rotation / glm::two_pi<float>();
-  int w = 0, h = 0, comp = 0;
-  if (stbi_is_hdr_from_memory(bytes->data(), size)) {
-    float* hdr = stbi_loadf_from_memory(bytes->data(), size, &w, &h, &comp, 3);
-    if (!hdr) return {};
-    GISky sky = ShrinkPanorama(hdr, 3, w, h, turn, true);
-    stbi_image_free(hdr);
-    return sky;
+  const auto mip0 = tex->GetMipData(0);
+  if (tex->GetCookedFormat() == CookedTextureFormat::kRGBA16F &&
+      mip0.size() >= size_t(w) * h * 8) {
+    const auto* halfs = reinterpret_cast<const uint16_t*>(mip0.data());
+    std::vector<float> rgb(size_t(w) * h * 3);
+    for (size_t i = 0; i < size_t(w) * h; ++i) {
+      rgb[i * 3 + 0] = bx::halfToFloat(halfs[i * 4 + 0]);
+      rgb[i * 3 + 1] = bx::halfToFloat(halfs[i * 4 + 1]);
+      rgb[i * 3 + 2] = bx::halfToFloat(halfs[i * 4 + 2]);
+    }
+    return ShrinkPanorama(rgb.data(), 3, w, h, turn, true);
   }
-  stbi_uc* ldr = stbi_load_from_memory(bytes->data(), size, &w, &h, &comp, 3);
-  if (!ldr) return {};
-  std::vector<float> rgb(size_t(w) * h * 3);
-  for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = ldr[i] / 255.0f;
-  stbi_image_free(ldr);
-  return ShrinkPanorama(rgb.data(), 3, w, h, turn, false);
+  if (tex->GetData()) {
+    const uint8_t* rgba = tex->GetData();
+    std::vector<float> rgb(size_t(w) * h * 3);
+    for (size_t i = 0; i < size_t(w) * h; ++i) {
+      rgb[i * 3 + 0] = rgba[i * 4 + 0] / 255.0f;
+      rgb[i * 3 + 1] = rgba[i * 4 + 1] / 255.0f;
+      rgb[i * 3 + 2] = rgba[i * 4 + 2] / 255.0f;
+    }
+    return ShrinkPanorama(rgb.data(), 3, w, h, turn, false);
+  }
+  return {};
 }
 
 GISky BgfxResourceCache::ProceduralBakeSky(const ProceduralSkyParams& params,
@@ -908,33 +917,21 @@ bool BgfxResourceCache::BuildIblFromEquirectFile(const std::string& path,
                                                  bgfx::ViewId base_view,
                                                  IblEnvironment& out) {
   if (path.empty()) return false;
-  const auto bytes = os::ReadBytes(path);
-  if (!bytes || bytes->empty()) {
-    PDebug::warn("BgfxResourceCache: could not read skybox {}", path);
+  auto tex = Texture2D::LoadCookedKtx2File(path);
+  if (!tex || tex->GetWidth() <= 0 || tex->GetHeight() <= 0) {
+    PDebug::warn("BgfxResourceCache: could not load cooked skybox {}", path);
     return false;
   }
-
-  int w = 0;
-  int h = 0;
-  int comp = 0;
+  const int w = tex->GetWidth();
+  const int h = tex->GetHeight();
+  const auto mip0 = tex->GetMipData(0);
   std::vector<uint16_t> halfs;
-  if (stbi_is_hdr_from_memory(bytes->data(), static_cast<int>(bytes->size()))) {
-    float* hdr = stbi_loadf_from_memory(
-        bytes->data(), static_cast<int>(bytes->size()), &w, &h, &comp, 4);
-    if (!hdr) return false;
-    const size_t n = size_t(w) * h;
-    halfs.resize(n * 4);
-    for (size_t i = 0; i < n; ++i) {
-      halfs[i * 4 + 0] = ToHalfClamped(hdr[i * 4 + 0]);
-      halfs[i * 4 + 1] = ToHalfClamped(hdr[i * 4 + 1]);
-      halfs[i * 4 + 2] = ToHalfClamped(hdr[i * 4 + 2]);
-      halfs[i * 4 + 3] = bx::halfFromFloat(1.0f);
-    }
-    stbi_image_free(hdr);
-  } else {
-    stbi_uc* ldr = stbi_load_from_memory(
-        bytes->data(), static_cast<int>(bytes->size()), &w, &h, &comp, 4);
-    if (!ldr) return false;
+  if (tex->GetCookedFormat() == CookedTextureFormat::kRGBA16F &&
+      mip0.size() >= size_t(w) * h * 8) {
+    halfs.resize(size_t(w) * h * 4);
+    std::memcpy(halfs.data(), mip0.data(), halfs.size() * sizeof(uint16_t));
+  } else if (tex->GetData()) {
+    const uint8_t* ldr = tex->GetData();
     const size_t n = size_t(w) * h;
     halfs.resize(n * 4);
     auto srgb_to_lin = [](uint8_t c) {
@@ -948,7 +945,8 @@ bool BgfxResourceCache::BuildIblFromEquirectFile(const std::string& path,
       halfs[i * 4 + 2] = bx::halfFromFloat(srgb_to_lin(ldr[i * 4 + 2]));
       halfs[i * 4 + 3] = bx::halfFromFloat(1.0f);
     }
-    stbi_image_free(ldr);
+  } else {
+    return false;
   }
 
   return BuildIblFromEquirectRgba16f(

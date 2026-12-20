@@ -122,102 +122,11 @@ std::shared_ptr<Project> Project::Load(const fs::path& mproj_file,
     return nullptr;
   }
 
-  auto project = std::shared_ptr<Project>(new Project());
-  mtext::ParseError parse_error;
-  if (!mtext::LoadFile(file, project->document_, &parse_error)) {
-    if (error) *error = file.string() + ":" + parse_error.ToString();
-    return nullptr;
+  if (error) {
+    *error = file.string() +
+             ": cooked project (.mproj.mbin) not found; run mercury-cook";
   }
-  if (!project->document_.Find("project")) {
-    if (error) *error = file.string() + ": missing [project] section";
-    return nullptr;
-  }
-  for (auto& section : project->document_.sections) {
-    const mtext::KeySpec* spec = SectionKeySpec(section.tag);
-    if (!spec) continue;
-    for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
-      PDebug::warn("{}: {}", file.string(), issue.Message());
-    }
-    mtext::AcceptMisplacedKeys(section, *spec);
-  }
-  project->file_ = file;
-  project->root_ = file.parent_path();
-  {
-    std::error_code root_ec;
-    fs::path real_root = fs::weakly_canonical(project->root_, root_ec);
-    project->canonical_root_ = root_ec ? project->root_ : std::move(real_root);
-  }
-  if (auto section = project->document_.Find("project")) {
-    if (const mtext::Variant* lv = section->properties.Get("layout_version")) {
-      const auto* parsed = lv->Get<int64_t>();
-      if (!parsed || *parsed < kLegacyProjectLayoutVersion) {
-        if (error) {
-          *error = file.string() + ": invalid [project] layout_version";
-        }
-        return nullptr;
-      }
-      if (*parsed > kLatestProjectLayoutVersion) {
-        if (error) {
-          *error = file.string() + ": project layout_version " +
-                   std::to_string(*parsed) +
-                   " is newer than this engine supports (" +
-                   std::to_string(kLatestProjectLayoutVersion) +
-                   "); please upgrade Mercury Editor";
-        }
-        return nullptr;
-      }
-    }
-  }
-  if (auto build = project->document_.Find("build")) {
-    for (const char* key : {"target", "systems_target"}) {
-      const std::string value = build->properties.GetString(key);
-      if (!value.empty() && !IsValidTargetName(value)) {
-        if (error) {
-          *error = file.string() + ": invalid [build] " + key + " \"" + value +
-                   "\" (allowed: letters, digits, '_', '.', '+', '-'; cannot "
-                   "start with '-')";
-        }
-        return nullptr;
-      }
-    }
-    auto validate_list = [&](const char* key,
-                             bool (*validator)(std::string_view),
-                             const char* hint) -> bool {
-      const mtext::Variant* value = build->properties.Get(key);
-      if (!value) return true;
-      const auto* arr = value->Get<mtext::Array>();
-      if (!arr) {
-        if (error) {
-          *error = file.string() + ": [build] " + key +
-                   " must be an array of strings";
-        }
-        return false;
-      }
-      for (const auto& item : *arr) {
-        const auto str = item.ToString();
-        if (!str || !validator(*str)) {
-          if (error) {
-            *error = file.string() + ": invalid [build] " + key + " entry \"" +
-                     str.value_or("") + "\" (" + hint + ")";
-          }
-          return false;
-        }
-      }
-      return true;
-    };
-    if (!validate_list("defines", &IsValidBuildDefine,
-                       "expected NAME or NAME=VALUE without whitespace or "
-                       "shell/CMake metacharacters") ||
-        !validate_list("include_dirs", &IsValidBuildIncludeDir,
-                       "expected a project-relative path without '..' or "
-                       "CMake metacharacters") ||
-        !validate_list("libraries", &IsValidBuildLibrary,
-                       "expected a library or CMake target name without "
-                       "leading '-' or CMake metacharacters")) {
-      return nullptr;
-    }
-  }
-  return project;
+  return nullptr;
 }
 
 std::shared_ptr<Project> Project::LoadCooked(std::span<const uint8_t> data,

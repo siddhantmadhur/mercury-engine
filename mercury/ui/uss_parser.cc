@@ -20,7 +20,6 @@
 #include <vector>
 
 #include "ui/style_sheet.h"
-#include "uss/uss.h"
 
 namespace Mercury::UI {
 
@@ -41,112 +40,6 @@ std::string Lower(std::string_view s) {
   std::transform(out.begin(), out.end(), out.begin(),
                  [](unsigned char c) { return std::tolower(c); });
   return out;
-}
-
-// Shorthand names ExpandDeclaration knows. A known shorthand with a value
-// that fails to expand is a value error, not an unknown property.
-bool IsShorthand(std::string_view property) {
-  static const char* kShorthands[] = {
-      "margin",        "padding", "border-width", "border-color",
-      "border-radius", "flex",    "transition",   "-unity-text-outline"};
-  return std::find(std::begin(kShorthands), std::end(kShorthands), property) !=
-         std::end(kShorthands);
-}
-
-// Token kinds match StyleToken::Type order (mercury/uss/uss.h).
-StyleToken ToStyleToken(const Mercury::uss::UssToken& raw) {
-  StyleToken token;
-  switch (raw.kind) {
-    case Mercury::uss::kKindNumber:
-      token.type = StyleToken::Type::kNumber;
-      break;
-    case Mercury::uss::kKindDimension:
-      token.type = StyleToken::Type::kDimension;
-      break;
-    case Mercury::uss::kKindPercentage:
-      token.type = StyleToken::Type::kPercentage;
-      break;
-    case Mercury::uss::kKindHash:
-      token.type = StyleToken::Type::kHash;
-      break;
-    case Mercury::uss::kKindString:
-      token.type = StyleToken::Type::kString;
-      break;
-    case Mercury::uss::kKindFunction:
-      token.type = StyleToken::Type::kFunction;
-      break;
-    case Mercury::uss::kKindComma:
-      token.type = StyleToken::Type::kComma;
-      break;
-    default:
-      token.type = StyleToken::Type::kIdent;
-      break;
-  }
-  token.text = raw.text;
-  token.number = raw.number;
-  token.unit = raw.unit;
-  return token;
-}
-
-// Function arguments arrive flattened in DFS preorder with a depth per
-// token: a token's arguments follow it with depth + 1 until a token of the
-// same or lower depth ends them.
-TokenList ConvertTokens(const std::vector<Mercury::uss::UssToken>& flat) {
-  std::vector<TokenList> stack;
-  for (const auto& raw : flat) {
-    while (stack.size() > static_cast<size_t>(raw.depth) + 1) {
-      TokenList args = std::move(stack.back());
-      stack.pop_back();
-      if (!stack.empty() && !stack.back().empty()) {
-        stack.back().back().args = std::move(args);
-      }
-    }
-    while (stack.size() <= static_cast<size_t>(raw.depth)) {
-      stack.emplace_back();
-    }
-    stack.back().push_back(ToStyleToken(raw));
-  }
-  while (stack.size() > 1) {
-    TokenList args = std::move(stack.back());
-    stack.pop_back();
-    if (!stack.empty() && !stack.back().empty()) {
-      stack.back().back().args = std::move(args);
-    }
-  }
-  return stack.empty() ? TokenList{} : std::move(stack.front());
-}
-
-ComplexSelector MapSelector(const Mercury::uss::UssSelector& raw) {
-  ComplexSelector selector;
-  selector.text = raw.text;
-  selector.parts.reserve(raw.parts.size());
-  for (const auto& raw_part : raw.parts) {
-    SimpleSelector part;
-    part.type = raw_part.type_name;
-    part.name = raw_part.name;
-    part.classes = raw_part.classes;
-    part.pseudo = raw_part.pseudo;
-    part.not_pseudo = raw_part.not_pseudo;
-    selector.parts.push_back(std::move(part));
-  }
-  selector.combinators.reserve(raw.combinators.size());
-  for (const auto combinator : raw.combinators) {
-    selector.combinators.push_back(
-        combinator == Mercury::uss::kCombinatorChild
-            ? ComplexSelector::Combinator::kChild
-            : ComplexSelector::Combinator::kDescendant);
-  }
-  // Unity's specificity: names count most, then classes and pseudo-classes,
-  // then types.
-  int ids = 0, classes = 0, types = 0;
-  for (const auto& part : selector.parts) {
-    if (!part.name.empty()) ids++;
-    classes += static_cast<int>(part.classes.size()) +
-               std::popcount(part.pseudo) + std::popcount(part.not_pseudo);
-    if (!part.type.empty() && part.type != "*") types++;
-  }
-  selector.specificity = ids * 10000 + classes * 100 + types;
-  return selector;
 }
 
 // Splits a token list at top-level commas.
@@ -496,10 +389,6 @@ std::string TokensToStringImpl(const TokenList& tokens, int depth) {
 
 }  // namespace
 
-TokenList TokenizeStyleValue(std::string_view text) {
-  return ConvertTokens(Mercury::uss::TokenizeValue(text));
-}
-
 std::string TokensToString(const TokenList& tokens) {
   return TokensToStringImpl(tokens, 0);
 }
@@ -531,9 +420,39 @@ std::optional<Color> ParseColor(std::string_view text) {
     return Color(channels[0], channels[1], channels[2], channels[3]);
   }
   const std::string name = Lower(text);
-  if (name.starts_with("rgb")) {
-    auto tokens = TokenizeStyleValue(name);
-    if (tokens.size() == 1) return ToColor(tokens[0]);
+  if ((name.starts_with("rgb(") || name.starts_with("rgba(")) &&
+      name.back() == ')') {
+    const size_t open = name.find('(');
+    std::string inner = name.substr(open + 1, name.size() - open - 2);
+    for (char& ch : inner) {
+      if (ch == ',' || ch == '/') ch = ' ';
+    }
+    const char* p = inner.c_str();
+    std::vector<float> nums;
+    std::vector<bool> pcts;
+    while (*p) {
+      while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+      if (!*p) break;
+      char* end = nullptr;
+      float v = std::strtof(p, &end);
+      if (end == p) return std::nullopt;
+      bool pct = (*end == '%');
+      if (pct) ++end;
+      nums.push_back(v);
+      pcts.push_back(pct);
+      p = end;
+    }
+    if (nums.size() == 3 || nums.size() == 4) {
+      auto ch = [&](size_t i) {
+        return std::clamp(pcts[i] ? nums[i] / 100.0f : nums[i] / 255.0f, 0.0f,
+                          1.0f);
+      };
+      float a = 1.0f;
+      if (nums.size() == 4) {
+        a = std::clamp(pcts[3] ? nums[3] / 100.0f : nums[3], 0.0f, 1.0f);
+      }
+      return Color(ch(0), ch(1), ch(2), a);
+    }
     return std::nullopt;
   }
   if (name == "transparent" || name == "clear") return Color::Clear();
@@ -598,17 +517,6 @@ std::string ResolveRelativePath(std::string_view base, std::string_view path) {
   return prefix + (absolute_dir ? "/" : "") + joined;
 }
 
-std::optional<ComplexSelector> ParseSelector(std::string_view text,
-                                             std::string* error) {
-  const Mercury::uss::UssSelectorResult result =
-      Mercury::uss::ParseSelectorText(text);
-  if (!result.ok) {
-    if (error) *error = result.error;
-    return std::nullopt;
-  }
-  return MapSelector(result.selector);
-}
-
 std::string StyleRule::SelectorText() const {
   std::string out;
   for (const auto& s : selectors) out += (out.empty() ? "" : ", ") + s.text;
@@ -622,139 +530,10 @@ const StyleDeclaration* StyleRule::Find(std::string_view property) const {
   return nullptr;
 }
 
-void StyleRule::SetDeclaration(std::string_view property,
-                               std::string_view value) {
-  for (auto& d : declarations) {
-    if (d.property == property) {
-      d.value = std::string(value);
-      d.tokens = TokenizeStyleValue(value);
-      return;
-    }
-  }
-  declarations.push_back({std::string(property), std::string(value),
-                          TokenizeStyleValue(value), 0});
-}
-
 void StyleRule::RemoveDeclaration(std::string_view property) {
   std::erase_if(declarations, [&](const StyleDeclaration& d) {
     return d.property == property;
   });
-}
-
-std::vector<StyleDeclaration> ParseInlineStyle(std::string_view text) {
-  const std::vector<Mercury::uss::UssDeclaration> parsed =
-      Mercury::uss::ParseDeclarations(text);
-  std::vector<StyleDeclaration> out;
-  out.reserve(parsed.size());
-  for (const auto& raw : parsed) {
-    out.push_back({raw.name, raw.value, ConvertTokens(raw.tokens), 0});
-    // Property names are lowercased; custom property names are
-    // case-sensitive.
-    if (!out.back().property.starts_with("--")) {
-      out.back().property = Lower(out.back().property);
-    }
-  }
-  return out;
-}
-
-std::shared_ptr<StyleSheet> StyleSheet::Parse(
-    std::string_view text, std::string path,
-    std::vector<StyleParseError>* errors) {
-  auto sheet = std::make_shared<StyleSheet>();
-  sheet->path = std::move(path);
-  const Mercury::uss::UssSheet data = Mercury::uss::ParseSheet(text);
-
-  // Errors raised here (bad imports, unknown properties) are merged with
-  // the parser's own by line, so the list stays in source order.
-  std::vector<StyleParseError> local_errors;
-  for (const auto& import : data.imports) {
-    const TokenList tokens = TokenizeStyleValue(import.text);
-    if (tokens.empty()) continue;
-    if (auto resolved = ToPath(tokens[0], sheet->path)) {
-      sheet->imports.push_back(std::move(*resolved));
-    } else {
-      local_errors.push_back({static_cast<int>(import.line),
-                              "@import needs url(\"...\") or a string"});
-    }
-  }
-  for (const auto& raw : data.rules) {
-    StyleRule rule;
-    rule.line = static_cast<int>(raw.line);
-    rule.selectors.reserve(raw.selectors.size());
-    for (const auto& selector : raw.selectors) {
-      rule.selectors.push_back(MapSelector(selector));
-    }
-    for (const auto& raw_declaration : raw.declarations) {
-      StyleDeclaration declaration;
-      declaration.property = raw_declaration.name;
-      declaration.value = raw_declaration.value;
-      declaration.tokens = ConvertTokens(raw_declaration.tokens);
-      declaration.line = static_cast<int>(raw_declaration.line);
-      // Custom property names are case-sensitive; the rest are lowercased.
-      if (!declaration.property.starts_with("--")) {
-        declaration.property = Lower(declaration.property);
-      }
-      // Unknown properties are dropped and recorded; parsing continues. A
-      // known shorthand whose value does not expand is kept, like the old
-      // parser did, but reported as a value error.
-      const bool custom = declaration.property.starts_with("--");
-      const bool shorthand = IsShorthand(declaration.property);
-      if (custom || FindStyleProperty(declaration.property) ||
-          (shorthand &&
-           !ExpandDeclaration(declaration.property, declaration.tokens)
-                .empty())) {
-        rule.declarations.push_back(std::move(declaration));
-      } else if (shorthand) {
-        const std::string property = declaration.property;
-        const int line = declaration.line;
-        rule.declarations.push_back(std::move(declaration));
-        local_errors.push_back(
-            {line, "invalid value for \"" + property + "\""});
-      } else {
-        local_errors.push_back(
-            {declaration.line,
-             "unknown property \"" + declaration.property + "\""});
-      }
-    }
-    if (!rule.selectors.empty()) sheet->rules.push_back(std::move(rule));
-  }
-  if (errors) {
-    size_t parser_at = 0;
-    size_t local_at = 0;
-    while (parser_at < data.errors.size() || local_at < local_errors.size()) {
-      const bool parser_first =
-          local_at >= local_errors.size() ||
-          (parser_at < data.errors.size() &&
-           static_cast<int>(data.errors[parser_at].line) <=
-               local_errors[local_at].line);
-      if (parser_first) {
-        errors->push_back({static_cast<int>(data.errors[parser_at].line),
-                           data.errors[parser_at].message});
-        parser_at++;
-      } else {
-        errors->push_back(std::move(local_errors[local_at++]));
-      }
-    }
-  }
-  return sheet;
-}
-
-std::string StyleSheet::Write() const {
-  std::string out;
-  for (const auto& import : imports) {
-    out += std::format("@import url(\"{}\");\n", import);
-  }
-  if (!imports.empty()) out += "\n";
-  for (size_t r = 0; r < rules.size(); r++) {
-    const auto& rule = rules[r];
-    out += rule.SelectorText() + " {\n";
-    for (const auto& d : rule.declarations) {
-      out += "    " + d.property + ": " + d.value + ";\n";
-    }
-    out += "}\n";
-    if (r + 1 < rules.size()) out += "\n";
-  }
-  return out;
 }
 
 StyleRule* StyleSheet::FindRule(std::string_view selector) {
@@ -762,21 +541,6 @@ StyleRule* StyleSheet::FindRule(std::string_view selector) {
     if (rule.SelectorText() == Trim(selector)) return &rule;
   }
   return nullptr;
-}
-
-StyleRule& StyleSheet::AddRule(std::string_view selector) {
-  StyleRule rule;
-  size_t start = 0;
-  while (start <= selector.size()) {
-    size_t comma = selector.find(',', start);
-    if (comma == std::string_view::npos) comma = selector.size();
-    if (auto parsed = ParseSelector(selector.substr(start, comma - start))) {
-      rule.selectors.push_back(std::move(*parsed));
-    }
-    start = comma + 1;
-  }
-  rules.push_back(std::move(rule));
-  return rules.back();
 }
 
 std::vector<ExpandedDeclaration> ExpandDeclaration(std::string_view property,
@@ -816,13 +580,13 @@ std::vector<ExpandedDeclaration> ExpandDeclaration(std::string_view property,
         out.push_back({p, tokens});
       }
     } else if (tokens.size() == 1 && tokens[0].IsIdent("none")) {
-      out.push_back({P::kFlexGrow, TokenizeStyleValue("0")});
-      out.push_back({P::kFlexShrink, TokenizeStyleValue("0")});
-      out.push_back({P::kFlexBasis, TokenizeStyleValue("auto")});
+      out.push_back({P::kFlexGrow, {{StyleToken::Type::kNumber, "0", 0.0f}}});
+      out.push_back({P::kFlexShrink, {{StyleToken::Type::kNumber, "0", 0.0f}}});
+      out.push_back({P::kFlexBasis, {{StyleToken::Type::kIdent, "auto"}}});
     } else if (tokens.size() == 1 && tokens[0].IsIdent("auto")) {
-      out.push_back({P::kFlexGrow, TokenizeStyleValue("1")});
-      out.push_back({P::kFlexShrink, TokenizeStyleValue("1")});
-      out.push_back({P::kFlexBasis, TokenizeStyleValue("auto")});
+      out.push_back({P::kFlexGrow, {{StyleToken::Type::kNumber, "1", 1.0f}}});
+      out.push_back({P::kFlexShrink, {{StyleToken::Type::kNumber, "1", 1.0f}}});
+      out.push_back({P::kFlexBasis, {{StyleToken::Type::kIdent, "auto"}}});
     } else if (!tokens.empty()) {
       // grow [shrink] [basis]; a lone length is the basis.
       size_t i = 0;
@@ -833,13 +597,15 @@ std::vector<ExpandedDeclaration> ExpandDeclaration(std::string_view property,
           out.push_back({P::kFlexShrink, {tokens[i]}});
           i++;
         } else {
-          out.push_back({P::kFlexShrink, TokenizeStyleValue("1")});
+          out.push_back(
+              {P::kFlexShrink, {{StyleToken::Type::kNumber, "1", 1.0f}}});
         }
       }
       if (i < tokens.size()) {
         out.push_back({P::kFlexBasis, {tokens[i]}});
       } else {
-        out.push_back({P::kFlexBasis, TokenizeStyleValue("0px")});
+        out.push_back(
+            {P::kFlexBasis, {{StyleToken::Type::kDimension, "0", 0.0f, "px"}}});
       }
     }
   } else if (property == "transition") {
@@ -861,14 +627,16 @@ std::vector<ExpandedDeclaration> ExpandDeclaration(std::string_view property,
           name = t.text;
         }
       }
-      auto append = [](TokenList& list, const std::string& text) {
+      auto append_tok = [](TokenList& list, StyleToken tok) {
         if (!list.empty()) list.push_back({StyleToken::Type::kComma, ","});
-        for (auto& t : TokenizeStyleValue(text)) list.push_back(t);
+        list.push_back(std::move(tok));
       };
-      append(props, name);
-      append(durations, std::format("{}s", duration.value_or(0.0f)));
-      append(easings, easing);
-      append(delays, std::format("{}s", delay.value_or(0.0f)));
+      append_tok(props, {StyleToken::Type::kIdent, name});
+      append_tok(durations,
+                 {StyleToken::Type::kDimension, "", duration.value_or(0.0f), "s"});
+      append_tok(easings, {StyleToken::Type::kIdent, easing});
+      append_tok(delays,
+                 {StyleToken::Type::kDimension, "", delay.value_or(0.0f), "s"});
     }
     out.push_back({P::kTransitionProperty, props});
     out.push_back({P::kTransitionDuration, durations});

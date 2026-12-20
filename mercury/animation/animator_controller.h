@@ -140,9 +140,6 @@ class AnimatorController {
   static std::shared_ptr<AnimatorController> Load(
       const std::string& file, std::string* error = nullptr,
       std::vector<std::string>* warnings = nullptr);
-  static std::shared_ptr<AnimatorController> FromString(
-      std::string_view text, std::string* error = nullptr,
-      std::vector<std::string>* warnings = nullptr);
   // Zero-copy load from a cooked FlatBuffers CookedAnimatorController ("MANM").
   static std::shared_ptr<AnimatorController> LoadCooked(
       std::span<const uint8_t> data, std::string* error = nullptr);

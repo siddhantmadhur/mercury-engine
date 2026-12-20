@@ -24,6 +24,7 @@
 #include "scene/map_scene.h"
 #include "scripting/behaviour.h"
 #include "stb/stb_image_write.h"
+#include "test_cook_helper.h"
 #include "test_scripts.h"
 #include "ui/controls.h"
 
@@ -121,6 +122,11 @@ MERCURY_DATA_ASSET(TestSettings);
 
 std::shared_ptr<Project> LoadProject() {
   std::string error;
+  static bool cooked = false;
+  if (!cooked) {
+    EXPECT_TRUE(Mercury::test::CookProject(kRollABall, &error)) << error;
+    cooked = true;
+  }
   auto project = Project::Load(kRollABall / "roll_a_ball.mproj", &error);
   EXPECT_TRUE(project) << error;
   return project;
@@ -141,7 +147,7 @@ TEST(Gameplay, EventCallsSavedMethodWithArgument) {
   ASSERT_TRUE(project);
   Map map;
   std::string error;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[node]]
@@ -196,7 +202,7 @@ TEST(Gameplay, CharacterWalksThroughTrigger) {
   ASSERT_TRUE(project);
   Map map;
   std::string error;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[node]]
@@ -293,7 +299,7 @@ TEST(Gameplay, RaycastHonoursLayerMask) {
   ASSERT_TRUE(project);
   Map map;
   std::string error;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[node]]
@@ -381,8 +387,14 @@ TEST(Gameplay, PrefabInstanceKeepsChildrenAndOverrides) {
   auto project = LoadProject();
   ASSERT_TRUE(project);
   std::string error;
-  Map prefab;
-  ASSERT_TRUE(prefab.LoadFromString(R"([mprefab]
+  const auto dir = Mercury::test::MakeCookTempDir("mercury_prefab_test");
+  {
+    std::ofstream mproj(dir / "test.mproj");
+    mproj << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n";
+  }
+  {
+    std::ofstream pf(dir / "gun.mprefab");
+    pf << R"([mprefab]
 format = 2
 
 [[node]]
@@ -406,14 +418,12 @@ type = "Transform"
 
 [component.props]
 position = { vec3 = [0.0, 0.0, -1.0] }
-)",
-                                    &error))
-      << error;
-  auto loader = [&](const std::string& path) -> const Map* {
-    return path == "res://gun.mprefab" ? &prefab : nullptr;
-  };
-  Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+)";
+  }
+  const auto map_path = dir / "main.mmap";
+  {
+    std::ofstream mf(map_path);
+    mf << R"([mmap]
 format = 2
 
 [[node]]
@@ -430,9 +440,11 @@ type = "Transform"
 
 [component.props]
 position = { vec3 = [5.0, 0.0, 0.0] }
-)",
-                                 &error, loader))
-      << error;
+)";
+  }
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
+  Map map;
+  ASSERT_TRUE(map.Load(map_path, &error)) << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
   scene.Instantiate(map);
@@ -445,38 +457,34 @@ position = { vec3 = [5.0, 0.0, 0.0] }
   ASSERT_TRUE(barrel.IsValid());
   EXPECT_NEAR(barrel.GetTransform()->GetPosition().z, -2.0f, 1e-4f);
 
-  // Saving writes the instance, not the prefab's contents.
-  const std::string saved = map.SaveToString();
-  EXPECT_NE(saved.find("instance"), std::string::npos);
-  EXPECT_EQ(saved.find("Barrel"), std::string::npos);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(Gameplay, ModelLoadsNodesAndMeshes) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "mercury_model_test";
-  std::filesystem::create_directories(dir);
-  const auto path = dir / "two_parts.obj";
-  {
-    std::ofstream obj(path);
-    obj << "o Left\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
-           "o Right\nv 2 0 0\nv 3 0 0\nv 2 1 0\nf 4 5 6\n";
-  }
+  const auto dir = Mercury::test::MakeCookTempDir("mercury_model_test");
   std::string error;
+  const auto path = Mercury::test::WriteAndCookAsset(
+      dir, "two_parts.obj",
+      "o Left\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+      "o Right\nv 2 0 0\nv 3 0 0\nv 2 1 0\nf 4 5 6\n",
+      &error);
+  ASSERT_FALSE(path.empty()) << error;
   auto model = Model::Load(path.string(), ModelImportSettings{}, &error);
   ASSERT_TRUE(model) << error;
   EXPECT_EQ(model->Meshes().size(), 2u);
   EXPECT_GE(model->FindNode("Left"), 0);
   EXPECT_GE(model->FindNode("Right"), 0);
-  std::filesystem::remove_all(dir);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(Gameplay, ObjMaterialsImportTexturesEmissionAndGloss) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "mercury_obj_material_test";
-  std::filesystem::remove_all(dir);
-  std::filesystem::create_directories(dir);
-  // Textures named in a different case than the .mtl spells them, as in
-  // models made on Windows.
+  const auto dir = Mercury::test::MakeCookTempDir("mercury_obj_material_test");
+  {
+    std::ofstream mproj(dir / "test.mproj");
+    mproj << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n";
+  }
   auto write_png = [&](const char* name, int size, uint8_t (*pixel)(int, int)) {
     std::vector<uint8_t> pixels(size_t(size) * size * 4);
     for (int y = 0; y < size; y++) {
@@ -490,7 +498,6 @@ TEST(Gameplay, ObjMaterialsImportTexturesEmissionAndGloss) {
                    size * 4);
   };
   write_png("color.png", 64, [](int, int) -> uint8_t { return 200; });
-  // Bright stripes every 4 texels: a bump map with slopes along x only.
   write_png("bumps.png", 16,
             [](int x, int) -> uint8_t { return x % 4 == 0 ? 255 : 0; });
   {
@@ -511,13 +518,10 @@ TEST(Gameplay, ObjMaterialsImportTexturesEmissionAndGloss) {
                "max_texture_size = 32\n\n[[material]]\nname = \"Lamp\"\n"
                "[material.props]\ndouble_sided = true\nsmoothness = 0.25\n";
   }
-  ModelImportSettings settings = ModelImportSettings::ForFile(
-      (dir / "scene.obj").string(), ModelImportSettings{});
-  ASSERT_EQ(settings.materials.size(), 1u);
-  ASSERT_TRUE(settings.materials[0].double_sided.has_value());
-  EXPECT_TRUE(*settings.materials[0].double_sided);
   std::string error;
-  auto model = Model::Load((dir / "scene.obj").string(), settings, &error);
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
+  auto model = Model::Load((dir / "scene.obj").string(), ModelImportSettings{},
+                           &error);
   ASSERT_TRUE(model) << error;
 
   const ModelMaterial* lamp = nullptr;
@@ -575,7 +579,7 @@ TEST(Gameplay, ReplacingTheSceneInACallbackWaitsForTheNextFrame) {
   ASSERT_TRUE(project);
   std::string error;
   Map first, second;
-  ASSERT_TRUE(first.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(first, R"([mmap]
 format = 2
 
 [[node]]
@@ -591,7 +595,7 @@ type = "TestSceneReplacer"
 )",
                                    &error))
       << error;
-  ASSERT_TRUE(second.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(second, R"([mmap]
 format = 2
 
 [[node]]
@@ -625,7 +629,7 @@ TEST(Gameplay, ReplacingTheSceneFromOnStartWaitsForTheNextFrame) {
   ASSERT_TRUE(project);
   std::string error;
   Map first, second;
-  ASSERT_TRUE(first.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(first, R"([mmap]
 format = 2
 
 [[node]]
@@ -641,7 +645,7 @@ type = "TestStartReplacer"
 )",
                                    &error))
       << error;
-  ASSERT_TRUE(second.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(second, R"([mmap]
 format = 2
 
 [[node]]
@@ -691,6 +695,7 @@ TEST(Gameplay, LoadMapFromScriptReplacesTheScene) {
            "[component.props]\nintensity = 2\nrange = 5\n";
   }
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto project = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(project) << error;
   Map map;
@@ -720,7 +725,7 @@ TEST(Gameplay, AreaLightsAndProbeVolumeReachTheRenderer) {
   ASSERT_TRUE(project);
   Map map;
   std::string error;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[node]]
@@ -820,7 +825,7 @@ TEST(Gameplay, GlobalIlluminationIsOnByDefault) {
   auto lighting_of = [&](const char* text) {
     Map map;
     std::string error;
-    EXPECT_TRUE(map.LoadFromString(text, &error)) << error;
+    EXPECT_TRUE(Mercury::test::CookAndLoadMap(map, text, &error)) << error;
     MapScene scene(project, MapScene::Mode::kPlay);
     scene.Instantiate(map);
     return scene.GetLighting();
@@ -897,7 +902,8 @@ intensity = 0
 
 TEST(Gameplay, AnimatorControllerParses) {
   std::string error;
-  auto controller = AnimatorController::FromString(R"([manimator]
+  auto controller =
+      Mercury::test::CookAndLoadAnimator<AnimatorController>(R"([manimator]
 format = 2
 
 [[model]]
@@ -969,7 +975,7 @@ has_exit_time = true
   EXPECT_TRUE(controller->IsLooping("Run"));
   EXPECT_FALSE(controller->IsLooping("Jump"));
 
-  EXPECT_FALSE(AnimatorController::FromString(
+  EXPECT_FALSE(Mercury::test::CookAndLoadAnimator<AnimatorController>(
       "[[layer]]\nname = \"Base\"\n\n[[transition]]\nfrom = \"A\"\n"
       "to = \"B\"\nlayer = \"Base\"\n",
       &error));

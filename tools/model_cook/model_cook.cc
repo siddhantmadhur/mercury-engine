@@ -268,22 +268,35 @@ void ApplyMimportSidecar(const std::string& model_path, CookOptions& opts) {
     if (trimmed.empty()) continue;
 
     if (trimmed.front() == '[' && trimmed.back() == ']') {
-      flush_mat();
       std::string header = Trim(trimmed.substr(1, trimmed.size() - 2));
-      if (header == "mimport" || header.rfind("mimport ", 0) == 0) {
+      bool is_array_table = false;
+      if (header.size() >= 2 && header.front() == '[' && header.back() == ']') {
+        is_array_table = true;
+        header = Trim(header.substr(1, header.size() - 2));
+      }
+      if (header == "mimport.props") {
         section = SectionKind::kMimport;
-      } else if (header.rfind("material", 0) == 0) {
-        section = SectionKind::kMaterial;
-        current_mat = MaterialOverride{};
-        auto name_pos = header.find("name");
-        if (name_pos != std::string::npos) {
-          auto eq = header.find('=', name_pos);
-          if (eq != std::string::npos) {
-            current_mat.name = Unquote(header.substr(eq + 1));
-          }
-        }
+      } else if (header == "material.props") {
+        // Keep accumulating properties into the active [[material]] entry.
       } else {
-        section = SectionKind::kNone;
+        flush_mat();
+        if (header == "mimport" || header.rfind("mimport ", 0) == 0) {
+          section = SectionKind::kMimport;
+        } else if (header == "material" || header.rfind("material ", 0) == 0) {
+          section = SectionKind::kMaterial;
+          current_mat = MaterialOverride{};
+          if (!is_array_table) {
+            auto name_pos = header.find("name");
+            if (name_pos != std::string::npos) {
+              auto eq = header.find('=', name_pos);
+              if (eq != std::string::npos) {
+                current_mat.name = Unquote(header.substr(eq + 1));
+              }
+            }
+          }
+        } else {
+          section = SectionKind::kNone;
+        }
       }
       continue;
     }

@@ -460,14 +460,8 @@ void AudioSystem::ApplyParameterMappings(std::string_view parameter_name) {
 
 // ----------------------------------------------------------- Mixer asset ---
 
-bool AudioSystem::LoadMixerFromString(std::string_view text,
-                                      std::string* error) {
-  mtext::Document doc;
-  mtext::ParseError perr;
-  if (!mtext::Parse(text, doc, &perr)) {
-    if (error) *error = perr.ToString();
-    return false;
-  }
+bool AudioSystem::LoadMixerFromDocument(const mtext::Document& doc,
+                                        std::string* /*error*/) {
   for (const auto& section : doc.sections) {
     if (section.tag == "bus") {
       const std::string name = mtext::GetStringKey(section, "name");
@@ -571,14 +565,11 @@ bool AudioSystem::LoadMixerFromString(std::string_view text,
 
 bool AudioSystem::LoadMixer(std::string_view res_path, std::string* error) {
   if (res_path.empty()) return false;
-  const std::string file =
-      resolver_ ? resolver_(res_path) : std::string(res_path);
-  auto text = os::ReadText(file);
-  if (!text) {
-    if (error) *error = "could not read audio mixer " + std::string(res_path);
-    return false;
+  if (error) {
+    *error = "text .maudio parsing removed from runtime: " +
+             std::string(res_path);
   }
-  return LoadMixerFromString(*text, error);
+  return false;
 }
 
 // ---------------------------------------------------------------- Update ---

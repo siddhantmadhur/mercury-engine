@@ -4,12 +4,13 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <random>
 
 #include "properties/texture2d.h"
-#include "stb/stb_image.h"
 
 using namespace Mercury;
 
@@ -38,12 +39,12 @@ TEST(ImageLoad, SvgSizeIsBounded) {
                         size + "\" height=\"" + size +
                         "\"><rect width=\"10\" height=\"10\"/></svg>");
     int w = 0, h = 0, channels = 0;
-    stbi_uc* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
+    uint8_t* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
     if (pixels) {  // a refusal is fine too; a huge allocation is not
       EXPECT_LE(w, 8192) << size;
       EXPECT_LE(h, 8192) << size;
       EXPECT_GT(w, 0);
-      stbi_image_free(pixels);
+      std::free(pixels);
     }
     std::filesystem::remove_all(file.parent_path());
   }
@@ -55,11 +56,11 @@ TEST(ImageLoad, SmallSvgStillScalesUp) {
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
       "<rect width=\"16\" height=\"16\" fill=\"red\"/></svg>");
   int w = 0, h = 0, channels = 0;
-  stbi_uc* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
+  uint8_t* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
   ASSERT_NE(pixels, nullptr);
   EXPECT_EQ(w, 128);
   EXPECT_EQ(h, 128);
-  stbi_image_free(pixels);
+  std::free(pixels);
   std::filesystem::remove_all(file.parent_path());
 }
 
@@ -71,7 +72,7 @@ TEST(ImageLoad, TinySvgIntrinsicSizeRejectedSafely) {
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1e-38\" "
       "height=\"1e-38\"><rect width=\"1\" height=\"1\" fill=\"#fff\"/></svg>");
   int w = 0, h = 0, channels = 0;
-  stbi_uc* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
+  uint8_t* pixels = LoadImageFile(file.string(), &w, &h, &channels, 4);
   EXPECT_EQ(pixels, nullptr);
   std::filesystem::remove_all(file.parent_path());
 }

@@ -3776,6 +3776,7 @@ dependencies = [
  "core-foundation 0.10.0",
  "core-video",
  "libc",
+ "mercury-cook",
  "rmp-serde",
  "serde",
  "serde_json",

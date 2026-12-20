@@ -13,6 +13,7 @@
 #include "project/map.h"
 #include "project/project.h"
 #include "scene/map_scene.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -21,15 +22,24 @@ namespace {
 const std::filesystem::path kPong =
     std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/pong";
 
+std::shared_ptr<Project> LoadPong(std::string* error) {
+  static bool cooked = false;
+  if (!cooked) {
+    if (!Mercury::test::CookProject(kPong, error)) return nullptr;
+    cooked = true;
+  }
+  return Project::Load(kPong / "pong.mproj", error);
+}
+
 }  // namespace
 
 TEST(Hierarchy, ChildFollowsParentTranslation) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -87,11 +97,11 @@ parent = "Player"
 
 TEST(Hierarchy, SubchildRecursion) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -159,11 +169,11 @@ parent = "Parent/Child"
 
 TEST(Hierarchy, ChildOrbitsOnParentRotation) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -218,11 +228,11 @@ parent = "Player"
 
 TEST(Hierarchy, LocalTransformIndependence) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -271,11 +281,11 @@ parent = "Body"
 
 TEST(Hierarchy, GameObjectGetParentAndChildren) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[node]]
@@ -327,11 +337,11 @@ parent = "Car"
 // hierarchy loop; it must be refused and leave everything as it was.
 TEST(Hierarchy, RefusesParentingThatWouldLoop) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[node]]
@@ -389,7 +399,7 @@ TEST(Hierarchy, AddForceModes) {
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -447,7 +457,7 @@ TEST(Hierarchy, PhysicsMovementCascadesToChildren) {
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -519,11 +529,11 @@ parent = "Ball"
 
 TEST(Hierarchy, InterpolatedHierarchy) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -584,11 +594,11 @@ parent = "Parent"
 // than flipping ~180° backwards during fractional-tick render frames.
 TEST(Hierarchy, InterpolatedChildDoesNotFlipAcrossParentEulerWrap) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -703,11 +713,11 @@ parent = "Player/Visual"
 // rebuilding the scene every frame: the result must match a rebuild.
 TEST(Hierarchy, SyncNodeTransformMatchesRebuild) {
   std::string error;
-  auto project = Project::Load(kPong / "pong.mproj", &error);
+  auto project = LoadPong(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]

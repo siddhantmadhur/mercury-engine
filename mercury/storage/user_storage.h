@@ -212,12 +212,6 @@ class UserStorage {
                                 std::string_view json_text);
   static StorageResult<std::string> LoadJson(std::string_view key);
 
-  [[deprecated("Use UserStorage::SaveData/LoadData or SaveJson/LoadJson")]]
-  static StorageStatus SaveMText(std::string_view key,
-                                 const mtext::Document& document);
-  [[deprecated("Use UserStorage::SaveData/LoadData or SaveJson/LoadJson")]]
-  static StorageResult<mtext::Document> LoadMText(std::string_view key);
-
   // --- Asynchronous API ---------------------------------------------------
 
   static void ReadBytesAsync(
@@ -248,15 +242,6 @@ class UserStorage {
   static void LoadJsonAsync(
       std::string_view key,
       std::function<void(StorageResult<std::string>)> callback);
-
-  [[deprecated("Use UserStorage::SaveDataAsync/LoadDataAsync or SaveJsonAsync/LoadJsonAsync")]]
-  static void SaveMTextAsync(std::string_view key,
-                             const mtext::Document& document,
-                             std::function<void(StorageStatus)> callback);
-  [[deprecated("Use UserStorage::SaveDataAsync/LoadDataAsync or SaveJsonAsync/LoadJsonAsync")]]
-  static void LoadMTextAsync(
-      std::string_view key,
-      std::function<void(StorageResult<mtext::Document>)> callback);
 };
 
 }  // namespace Mercury

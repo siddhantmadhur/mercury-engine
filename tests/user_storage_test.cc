@@ -197,37 +197,47 @@ TEST(UserStorageTest, LocalBackendCrudMTextAndSymlinkSafety) {
   ASSERT_TRUE(read_text.ok);
   EXPECT_EQ(read_text.value, "Bob");
 
-  // MText serialization round-trip
+  // Structured FlatBuffers ("MSAV") document + key-value round-trip
   mtext::Document doc;
   auto& section = doc.Add("save");
   section.properties.Set("level", 4);
   section.properties.Set("player", "Bob");
-  ASSERT_TRUE(UserStorage::SaveMText("slots/slot1.mtext", doc));
+  ASSERT_TRUE(UserStorage::SaveDataDocument("slots/slot1.msav", doc));
 
-  auto loaded = UserStorage::LoadMText("user://slots/slot1.mtext");
+  auto loaded = UserStorage::LoadDataDocument("user://slots/slot1.msav");
   ASSERT_TRUE(loaded.ok) << loaded.error;
   const auto* loaded_sec = loaded.value.Find("save");
   ASSERT_NE(loaded_sec, nullptr);
   EXPECT_EQ(loaded_sec->properties.GetInt("level"), 4);
   EXPECT_EQ(loaded_sec->properties.GetString("player"), "Bob");
 
+  UserStorage::ValueMap flat;
+  flat.Set("score", int64_t{42});
+  flat.Set("name", "Alice");
+  ASSERT_TRUE(UserStorage::SaveData("slots/flat.msav", flat));
+  auto loaded_flat = UserStorage::LoadData("user://slots/flat.msav");
+  ASSERT_TRUE(loaded_flat.ok) << loaded_flat.error;
+  EXPECT_EQ(loaded_flat.value.GetInt("score"), 42);
+  EXPECT_EQ(loaded_flat.value.GetString("name"), "Alice");
+  ASSERT_TRUE(UserStorage::Remove("slots/flat.msav"));
+
   // Listing with and without prefix
   auto all_files = UserStorage::ListFiles();
   ASSERT_TRUE(all_files.ok);
   ASSERT_EQ(all_files.value.size(), 2u);
   EXPECT_EQ(all_files.value[0], "profiles/p1/name.txt");
-  EXPECT_EQ(all_files.value[1], "slots/slot1.mtext");
+  EXPECT_EQ(all_files.value[1], "slots/slot1.msav");
 
   auto slot_files = UserStorage::ListFiles("user://slots/");
   ASSERT_TRUE(slot_files.ok);
   ASSERT_EQ(slot_files.value.size(), 1u);
-  EXPECT_EQ(slot_files.value[0], "slots/slot1.mtext");
+  EXPECT_EQ(slot_files.value[0], "slots/slot1.msav");
 
   // Remove
-  ASSERT_TRUE(UserStorage::Remove("slots/slot1.mtext"));
-  EXPECT_FALSE(UserStorage::Exists("slots/slot1.mtext"));
+  ASSERT_TRUE(UserStorage::Remove("slots/slot1.msav"));
+  EXPECT_FALSE(UserStorage::Exists("slots/slot1.msav"));
   // Removing a missing file is idempotent
-  EXPECT_TRUE(UserStorage::Remove("slots/does_not_exist.mtext"));
+  EXPECT_TRUE(UserStorage::Remove("slots/does_not_exist.msav"));
 
 #if !defined(_WIN32)
   // Symlink inside user folder must be refused

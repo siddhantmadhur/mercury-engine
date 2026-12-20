@@ -33,6 +33,7 @@
 #include "properties/model.h"
 #include "properties/render_mesh.h"
 #include "properties/transform.h"
+#include "test_cook_helper.h"
 #include "scene/map_scene.h"
 #include "scene/scene.h"
 #include "ui/ui_texture.h"
@@ -1059,6 +1060,8 @@ TEST(RendererSmokeTest, MeshRendererSetModelRebuildsProxyAcrossSwaps) {
 
   Map map;
   std::string load_error;
+  ASSERT_TRUE(Mercury::test::CookProject(proj_dir, &load_error, true))
+      << load_error;
   ASSERT_TRUE(map.Load(main_map_path, &load_error)) << load_error;
   auto scene = std::make_unique<MapScene>(project, MapScene::Mode::kPlay);
   MapScene* scene_ptr = scene.get();

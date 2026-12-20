@@ -14,7 +14,6 @@
 #include "physics_engine/physics_engine.h"
 #include "pobject/manager.h"
 #include "properties/mesh.h"
-#include "properties/vfs_io_system.h"
 #include "scene/map_scene.h"
 #include "scripting/behaviour.h"
 #include "scripting/event.h"
@@ -445,17 +444,6 @@ TEST(MemorySafetyTest, DefaultMeshHasZeroInitializedAABB) {
   EXPECT_EQ(box.min, glm::vec3(0.0f));
   EXPECT_EQ(box.max, glm::vec3(0.0f));
   EXPECT_FLOAT_EQ(mesh.GetHeight(), 0.0f);
-}
-
-TEST(MemorySafetyTest, VfsIOStreamRejectsNullBufferAndZeroSize) {
-  Mercury::VfsIOStream stream({1, 2, 3, 4});
-  EXPECT_EQ(stream.Read(nullptr, 1, 4), 0u);
-  uint8_t buf[4] = {};
-  EXPECT_EQ(stream.Read(buf, 0, 4), 0u);
-  EXPECT_EQ(stream.Read(buf, 1, 0), 0u);
-  EXPECT_EQ(stream.Read(buf, 1, 2), 2u);
-  EXPECT_EQ(buf[0], 1);
-  EXPECT_EQ(buf[1], 2);
 }
 
 TEST(MemorySafetyTest, ReflectorGuardsNullPointers) {

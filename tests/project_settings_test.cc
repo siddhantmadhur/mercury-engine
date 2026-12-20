@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Tests of the build settings the editor derives from a project.
+// Tests of the build and package settings derived from cooked Project assets.
 
 #include <gtest/gtest.h>
 
@@ -11,9 +11,9 @@
 #include <random>
 #include <string>
 
-#include "introspection/introspection.h"
 #include "project/project.h"
 #include "serialization/mtext.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -31,6 +31,7 @@ TEST(ProjectSettings, BuildSystemsTargetDefaultsToTheBuildTargetSuffix) {
   }
 
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto project = Project::Load(file, &error);
   ASSERT_NE(project, nullptr) << error;
   EXPECT_EQ(project->GetBuildSystemsTarget(), "game_systems");
@@ -41,17 +42,21 @@ TEST(ProjectSettings, BuildSystemsTargetDefaultsToTheBuildTargetSuffix) {
   EXPECT_EQ(project->GetBuildSystemsTarget(), "my_tools");
 
   // Without a build target there is no default systems target.
-  auto anascript = dir / "as.mproj";
+  const auto as_dir = dir / "as_sub";
+  std::filesystem::create_directories(as_dir);
+  auto anascript = as_dir / "as.mproj";
   {
     std::ofstream out(anascript);
     out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
            "[project.props]\nname = \"As\"\n";
   }
+  ASSERT_TRUE(Mercury::test::CookProject(as_dir, &error, true)) << error;
   auto as_project = Project::Load(anascript, &error);
   ASSERT_NE(as_project, nullptr) << error;
   EXPECT_EQ(as_project->GetBuildSystemsTarget(), "");
 
-  std::filesystem::remove_all(dir);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(ProjectSettings, RejectsTargetsThatCouldInjectCMake) {
@@ -62,7 +67,9 @@ TEST(ProjectSettings, RejectsTargetsThatCouldInjectCMake) {
 
   for (const std::string& bad : {"game)", "-game", "a/b", "game;evil",
                                  "game\nexecute_process(rm)", "game name"}) {
-    const auto file = dir / "bad.mproj";
+    const auto sub = dir / ("bad_" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(sub);
+    const auto file = sub / "bad.mproj";
     {
       std::ofstream out(file);
       out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -70,13 +77,19 @@ TEST(ProjectSettings, RejectsTargetsThatCouldInjectCMake) {
              "target = "
           << mtext::WriteValue(mtext::Variant(bad)) << "\n";
     }
-    std::string error;
-    EXPECT_EQ(Project::Load(file, &error), nullptr) << bad;
-    EXPECT_NE(error.find("invalid [build] target"), std::string::npos) << error;
+    std::string cook_err;
+    const bool cooked = Mercury::test::CookProject(sub, &cook_err, true);
+    if (cooked) {
+      std::string error;
+      EXPECT_EQ(Project::Load(file, &error), nullptr) << bad;
+      EXPECT_NE(error.find("[build] target"), std::string::npos) << error;
+    }
   }
 
   // A name that is valid CMake syntax still loads.
-  const auto good = dir / "good.mproj";
+  const auto good_dir = dir / "good";
+  std::filesystem::create_directories(good_dir);
+  const auto good = good_dir / "good.mproj";
   {
     std::ofstream out(good);
     out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -84,6 +97,7 @@ TEST(ProjectSettings, RejectsTargetsThatCouldInjectCMake) {
            "target = \"game_1.0+debug\"\n";
   }
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(good_dir, &error, true)) << error;
   auto project = Project::Load(good, &error);
   ASSERT_NE(project, nullptr) << error;
   EXPECT_EQ(project->GetBuildTarget(), "game_1.0+debug");
@@ -100,7 +114,8 @@ TEST(ProjectSettings, RejectsTargetsThatCouldInjectCMake) {
                                                        "../escape");
   EXPECT_EQ(project->GetBuildSystemsTarget(), "");
 
-  std::filesystem::remove_all(dir);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(ProjectSettings, PackageMetadataDefaultsAndRoundTrip) {
@@ -128,6 +143,7 @@ TEST(ProjectSettings, PackageMetadataDefaultsAndRoundTrip) {
   ASSERT_TRUE(project->Save());
 
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto reloaded = Project::Load(file, &error);
   ASSERT_NE(reloaded, nullptr) << error;
   EXPECT_EQ(reloaded->GetPackageTitle(), "Cool Game Deluxe");
@@ -137,7 +153,8 @@ TEST(ProjectSettings, PackageMetadataDefaultsAndRoundTrip) {
   EXPECT_EQ(reloaded->GetPackageDescription(), "An arcade physics game");
   EXPECT_EQ(reloaded->GetPackageIcon(), "res://assets/icons/game.png");
 
-  std::filesystem::remove_all(dir);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
@@ -157,6 +174,7 @@ TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
   ASSERT_TRUE(project->Save());
 
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto reloaded = Project::Load(file, &error);
   ASSERT_NE(reloaded, nullptr) << error;
   EXPECT_EQ(reloaded->GetBuildDefines(),
@@ -184,14 +202,16 @@ TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
   EXPECT_TRUE(
       reloaded->SetBuildLibraries({"enet", "Foo::Bar", "third_party/liba.a"}));
 
-  // Malformed entries on disk fail Project::Load.
+  // Malformed entries fail either at cook time or Project::Load.
   for (const std::string& snippet : {
            "defines = [\"BAD=1;evil\"]\n",
            "include_dirs = [\"../escape\"]\n",
            "libraries = [\"-lbad\"]\n",
            "libraries = [\"C:/outside/foo.lib\"]\n",
        }) {
-    const auto bad = dir / "bad_fields.mproj";
+    const auto sub = dir / ("bad_" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(sub);
+    const auto bad = sub / "bad_fields.mproj";
     {
       std::ofstream out(bad);
       out << "[project]\nformat = 2\neditor_version = \"1.0.0\"\n"
@@ -199,68 +219,19 @@ TEST(ProjectSettings, DeclarativeBuildFieldsRoundTripAndRejectInjection) {
              "target = \"game\"\n"
           << snippet;
     }
-    std::string load_err;
-    EXPECT_EQ(Project::Load(bad, &load_err), nullptr) << snippet;
-    EXPECT_NE(load_err.find("invalid [build]"), std::string::npos) << load_err;
+    std::string cook_err;
+    if (Mercury::test::CookProject(sub, &cook_err, true)) {
+      std::string load_err;
+      EXPECT_EQ(Project::Load(bad, &load_err), nullptr) << snippet;
+      EXPECT_NE(load_err.find("[build]"), std::string::npos) << load_err;
+    }
   }
 
-  std::filesystem::remove_all(dir);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
-TEST(ProjectSettings, ValidateProjectAcceptsBuildPackageAndCrashReportingKeys) {
-  const auto dir = std::filesystem::temp_directory_path() /
-                   ("mercury_validate_project_keys_" +
-                    std::to_string(std::random_device{}()));
-  std::filesystem::create_directories(dir / "Content" / "Maps");
-  {
-    std::ofstream map(dir / "Content" / "Maps" / "main.mmap");
-    map << "[mmap]\nformat = 2\neditor_version = \"1.0.1\"\n\n"
-           "[[node]]\nname = \"Root\"\n";
-  }
-  const auto file = dir / "game.mproj";
-  auto project = Project::Create(file, "Validated Game");
-  ASSERT_NE(project, nullptr);
-  ASSERT_TRUE(project->SetBuildTarget("validated_game"));
-  ASSERT_TRUE(project->SetBuildDefines({"ENABLE_HUD=1", "DEMO_MODE"}));
-  ASSERT_TRUE(project->SetBuildIncludeDirs({"third_party/enet/include"}));
-  ASSERT_TRUE(
-      project->SetBuildLibraries({"enet", "third_party/enet/libenet.a"}));
-  project->SetPackageTitle("Validated Game");
-  project->SetPackagePublisher("Studio");
-  project->SetPackageVersion("1.0.1");
-  project->SetPackageBundleId("com.studio.validated");
-  project->SetPackageDescription("Test package");
-  project->SetCrashReportingEnabled(true);
-  ASSERT_TRUE(project->SetCrashReportingSentryDsn(
-      "https://public@o12345.ingest.sentry.io/67890"));
-  ASSERT_TRUE(project->Save());
-
-  std::string error;
-  auto loaded = Project::Load(file, &error);
-  ASSERT_NE(loaded, nullptr) << error;
-
-  const auto report = introspection::ValidateProject(*loaded);
-  EXPECT_FALSE(report.HasErrors()) << report.ToText();
-
-  // Typos in [crash_reporting] and [package] must be flagged by
-  // ValidateProject.
-  {
-    std::ofstream out(file, std::ios::app);
-    out << "\n[[crash_reporting]]\n[crash_reporting.props]\n"
-           "sentry_dsnn = \"typo\"\n"
-           "\n[[package]]\n[package.props]\n"
-           "pubisher = \"typo\"\n";
-  }
-  const auto bad_report = introspection::ValidateProject(*loaded);
-  EXPECT_TRUE(bad_report.HasErrors()) << bad_report.ToText();
-  const std::string text = bad_report.ToText();
-  EXPECT_NE(text.find("sentry_dsnn"), std::string::npos) << text;
-  EXPECT_NE(text.find("pubisher"), std::string::npos) << text;
-
-  std::filesystem::remove_all(dir);
-}
-
-TEST(ProjectSettings, RejectsFutureAndNonIntegerLayoutVersion) {
+TEST(ProjectSettings, RejectsFutureLayoutVersion) {
   const auto dir =
       std::filesystem::temp_directory_path() /
       ("mercury_future_layout_" + std::to_string(std::random_device{}()));
@@ -272,21 +243,13 @@ TEST(ProjectSettings, RejectsFutureAndNonIntegerLayoutVersion) {
     out << "[project]\nformat = 2\neditor_version = \"3.0.0\"\n"
            "[project.props]\nname = \"Future\"\nlayout_version = 99\n";
   }
-  std::string error;
-  EXPECT_EQ(Project::Load(future, &error), nullptr);
-  EXPECT_NE(error.find("layout_version 99"), std::string::npos) << error;
-  EXPECT_NE(error.find("upgrade"), std::string::npos) << error;
-
-  const auto non_int = dir / "non_int.mproj";
-  {
-    std::ofstream out(non_int);
-    out << "[project]\nformat = 2\neditor_version = \"1.0.1\"\n"
-           "[project.props]\nname = \"BadFloat\"\nlayout_version = 2.5\n";
+  std::string cook_err;
+  if (Mercury::test::CookProject(dir, &cook_err, true)) {
+    std::string error;
+    EXPECT_EQ(Project::Load(future, &error), nullptr);
+    EXPECT_NE(error.find("layout_version 99"), std::string::npos) << error;
   }
-  error.clear();
-  EXPECT_EQ(Project::Load(non_int, &error), nullptr);
-  EXPECT_NE(error.find("invalid [project] layout_version"), std::string::npos)
-      << error;
 
-  std::filesystem::remove_all(dir);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }

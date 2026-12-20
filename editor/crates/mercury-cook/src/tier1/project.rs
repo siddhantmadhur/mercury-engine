@@ -247,7 +247,7 @@ pub fn cook_project(source: &str, source_path: &Path) -> Result<Vec<u8>> {
     let format_version = proj_sec.attributes.get_int("format", 2).max(1) as u32;
     let editor_version = proj_sec.attributes.get_string("editor_version", "");
     let engine_version = proj_sec.properties.get_string("engine_version", "");
-    let layout_version = proj_sec.properties.get_int("layout_version", 2) as i32;
+    let layout_version = proj_sec.properties.get_int("layout_version", 1) as i32;
     let name = proj_sec.properties.get_string("name", "Untitled");
     let version = proj_sec.properties.get_string("version", "dev");
     let main_map_str = read_res_string(&proj_sec.properties, "main_map");

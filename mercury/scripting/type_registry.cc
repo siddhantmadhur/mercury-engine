@@ -9,6 +9,8 @@
 #include <format>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 #include "debugger/debugger.h"
 #include "scene/map_scene.h"
 
@@ -16,14 +18,127 @@ namespace Mercury {
 
 namespace {
 
-// A snapshot is the component's properties written as a one-section mtext
-// document. That keeps the byte form readable and lets a snapshot be edited
-// with the same tools as a map.
+nlohmann::json EncodeVariant(const mtext::Variant& v) {
+  switch (v.GetType()) {
+    case mtext::Variant::Type::kNil:
+      return {{"t", "nil"}};
+    case mtext::Variant::Type::kBool:
+      return {{"t", "b"}, {"v", *v.Get<bool>()}};
+    case mtext::Variant::Type::kInt:
+      return {{"t", "i"}, {"v", *v.Get<int64_t>()}};
+    case mtext::Variant::Type::kFloat:
+      return {{"t", "f"}, {"v", *v.Get<double>()}};
+    case mtext::Variant::Type::kString:
+      return {{"t", "s"}, {"v", *v.Get<std::string>()}};
+    case mtext::Variant::Type::kVector2: {
+      const auto vec = *v.Get<glm::vec2>();
+      return {{"t", "v2"}, {"v", {vec.x, vec.y}}};
+    }
+    case mtext::Variant::Type::kVector3: {
+      const auto vec = *v.Get<glm::vec3>();
+      return {{"t", "v3"}, {"v", {vec.x, vec.y, vec.z}}};
+    }
+    case mtext::Variant::Type::kColor: {
+      const auto c = v.Get<mtext::Color>()->rgba;
+      return {{"t", "c"}, {"v", {c.r, c.g, c.b, c.a}}};
+    }
+    case mtext::Variant::Type::kNodePath:
+      return {{"t", "np"}, {"v", v.Get<mtext::NodePath>()->path}};
+    case mtext::Variant::Type::kExtResource:
+      return {{"t", "ext"}, {"v", v.Get<mtext::ExtResource>()->id}};
+    case mtext::Variant::Type::kResource:
+      return {{"t", "res"}, {"v", v.Get<mtext::Resource>()->path}};
+    case mtext::Variant::Type::kArray: {
+      nlohmann::json arr = nlohmann::json::array();
+      for (const auto& item : *v.Get<mtext::Array>()) {
+        arr.push_back(EncodeVariant(item));
+      }
+      return {{"t", "a"}, {"v", std::move(arr)}};
+    }
+  }
+  return {{"t", "nil"}};
+}
+
+bool DecodeVariant(const nlohmann::json& j, mtext::Variant& out, int depth = 0) {
+  if (depth > 64 || !j.is_object() || !j.contains("t") || !j["t"].is_string()) {
+    return false;
+  }
+  const std::string t = j["t"].get<std::string>();
+  if (t == "nil") {
+    out = mtext::Variant{};
+    return true;
+  }
+  if (!j.contains("v")) return false;
+  const auto& v = j["v"];
+  if (t == "b" && v.is_boolean()) {
+    out = mtext::Variant(v.get<bool>());
+    return true;
+  }
+  if (t == "i" && v.is_number_integer()) {
+    out = mtext::Variant(v.get<int64_t>());
+    return true;
+  }
+  if (t == "f" && v.is_number()) {
+    out = mtext::Variant(v.get<double>());
+    return true;
+  }
+  if (t == "s" && v.is_string()) {
+    out = mtext::Variant(v.get<std::string>());
+    return true;
+  }
+  if (t == "v2" && v.is_array() && v.size() == 2 && v[0].is_number() &&
+      v[1].is_number()) {
+    out = mtext::Variant(glm::vec2(v[0].get<float>(), v[1].get<float>()));
+    return true;
+  }
+  if (t == "v3" && v.is_array() && v.size() == 3 && v[0].is_number() &&
+      v[1].is_number() && v[2].is_number()) {
+    out = mtext::Variant(
+        glm::vec3(v[0].get<float>(), v[1].get<float>(), v[2].get<float>()));
+    return true;
+  }
+  if (t == "c" && v.is_array() && v.size() == 4 && v[0].is_number() &&
+      v[1].is_number() && v[2].is_number() && v[3].is_number()) {
+    out = mtext::Variant(mtext::Color{glm::vec4(
+        v[0].get<float>(), v[1].get<float>(), v[2].get<float>(),
+        v[3].get<float>())});
+    return true;
+  }
+  if (t == "np" && v.is_string()) {
+    out = mtext::Variant(mtext::NodePath{v.get<std::string>()});
+    return true;
+  }
+  if (t == "ext" && v.is_string()) {
+    out = mtext::Variant(mtext::ExtResource{v.get<std::string>()});
+    return true;
+  }
+  if (t == "res" && v.is_string()) {
+    out = mtext::Variant(mtext::Resource{v.get<std::string>()});
+    return true;
+  }
+  if (t == "a" && v.is_array()) {
+    mtext::Array arr;
+    arr.reserve(v.size());
+    for (const auto& elem : v) {
+      mtext::Variant item;
+      if (!DecodeVariant(elem, item, depth + 1)) return false;
+      arr.push_back(std::move(item));
+    }
+    out = mtext::Variant(std::move(arr));
+    return true;
+  }
+  return false;
+}
+
+// A snapshot is the component's properties encoded as typed JSON so every
+// mtext::Variant type round-trips cleanly without a TOML parser.
 bool EncodeProperties(const mtext::PropertyList& properties,
                       std::vector<uint8_t>& out) {
-  mtext::Document document;
-  document.Add("component").properties = properties;
-  const std::string text = mtext::Write(document);
+  nlohmann::json entries = nlohmann::json::array();
+  for (const auto& prop : properties) {
+    entries.push_back({{"k", prop.key}, {"v", EncodeVariant(prop.value)}});
+  }
+  const std::string text = entries.dump();
   out.assign(text.begin(), text.end());
   return true;
 }
@@ -31,14 +146,20 @@ bool EncodeProperties(const mtext::PropertyList& properties,
 bool DecodeProperties(std::span<const uint8_t> bytes,
                       mtext::PropertyList& out) {
   if (bytes.empty()) return false;
-  const std::string text(reinterpret_cast<const char*>(bytes.data()),
-                         bytes.size());
-  mtext::Document document;
-  mtext::ParseError error;
-  if (!mtext::Parse(text, document, &error)) return false;
-  const mtext::Section* section = document.Find("component");
-  if (!section) return false;
-  out = section->properties;
+  auto parsed = nlohmann::json::parse(bytes.begin(), bytes.end(), nullptr,
+                                      /*allow_exceptions=*/false);
+  if (parsed.is_discarded() || !parsed.is_array()) return false;
+  mtext::PropertyList decoded;
+  for (const auto& entry : parsed) {
+    if (!entry.is_object() || !entry.contains("k") || !entry["k"].is_string() ||
+        !entry.contains("v")) {
+      return false;
+    }
+    mtext::Variant value;
+    if (!DecodeVariant(entry["v"], value)) return false;
+    decoded.Set(entry["k"].get<std::string>(), std::move(value));
+  }
+  out = std::move(decoded);
   return true;
 }
 
@@ -296,98 +417,6 @@ bool TypeRegistry::SaveSchema(const std::filesystem::path& path) const {
     }
   }
   return mtext::SaveFile(path, document);
-}
-
-bool TypeRegistry::LoadSchema(const std::filesystem::path& path,
-                              std::string* error) {
-  mtext::Document document;
-  mtext::ParseError parse_error;
-  if (!mtext::LoadFile(path, document, &parse_error)) {
-    if (error) *error = path.string() + ":" + parse_error.ToString();
-    return false;
-  }
-  ClearSchemaScripts();
-  // First pass: [[script]] declares the component. Its fields are not read
-  // here: every field is a [[field]] entry below, in file order, and table
-  // keys are sorted so [script.props] could not keep declaration order.
-  for (const auto& section : document.sections) {
-    if (section.tag != "script") continue;
-    auto name = section.attributes.GetString("name");
-    // A script compiled into this process wins over the schema.
-    if (auto existing = FindComponent(name); existing && existing->attach) {
-      continue;
-    }
-    ComponentInfo info;
-    info.name = name;
-    info.category = "Scripts";
-    info.is_script = true;
-    RegisterComponent(std::move(info));
-  }
-  // Second pass: [[field]] entries, in file order, carry the name, the
-  // default value and the details of one field each.
-  for (const auto& section : document.sections) {
-    if (section.tag != "field") continue;
-    auto script = section.attributes.GetString("script");
-    auto it = std::find_if(components_.begin(), components_.end(),
-                           [&](auto& c) { return c.name == script; });
-    if (it == components_.end() || it->attach) continue;
-    FieldInfo field;
-    field.name = section.attributes.GetString("name");
-    if (auto value = section.properties.Get("default")) {
-      field.default_value = *value;
-    }
-    field.type = FieldTypeOf(field.default_value);
-    if (auto values = section.properties.Get("enum")) {
-      field.type = FieldType::kEnum;
-      if (auto array = values->Get<mtext::Array>()) {
-        for (const auto& v : *array) {
-          if (auto s = v.ToString()) field.enum_values.push_back(*s);
-        }
-      }
-    }
-    field.asset_type = section.properties.GetString("asset_type");
-    field.tooltip = section.properties.GetString("tooltip");
-    if (section.properties.GetBool("event", false))
-      field.type = FieldType::kEvent;
-    if (auto element = section.properties.Get("element")) {
-      field.type = FieldType::kList;
-      const std::string name = element->ToString().value_or("");
-      for (FieldType t :
-           {FieldType::kBool, FieldType::kInt, FieldType::kFloat,
-            FieldType::kString, FieldType::kVector2, FieldType::kVector3,
-            FieldType::kColor, FieldType::kNodeRef, FieldType::kAsset}) {
-        if (name == FieldTypeName(t)) field.element_type = t;
-      }
-    }
-    it->fields.push_back(std::move(field));
-  }
-  for (const auto& section : document.sections) {
-    if (section.tag == "method") {
-      auto script = section.attributes.GetString("script");
-      auto it = std::find_if(components_.begin(), components_.end(),
-                             [&](auto& c) { return c.name == script; });
-      if (it == components_.end() || it->attach) continue;
-      it->methods.push_back({section.attributes.GetString("name"),
-                             section.attributes.GetString("arg")});
-    } else if (section.tag == "asset") {
-      auto name = section.attributes.GetString("name");
-      if (auto existing = FindAssetType(name); existing && !existing->from_game)
-        continue;
-      AssetTypeInfo info;
-      info.name = name;
-      info.description = section.attributes.GetString("description");
-      info.from_game = true;
-      for (const auto& property : section.properties) {
-        FieldInfo field;
-        field.name = property.key;
-        field.type = FieldTypeOf(property.value);
-        field.default_value = property.value;
-        info.fields.push_back(std::move(field));
-      }
-      RegisterAssetType(std::move(info));
-    }
-  }
-  return true;
 }
 
 void LogReflectionWarnings(const Reflector& reflector,

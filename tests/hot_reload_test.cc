@@ -31,6 +31,7 @@
 #include "scene/map_scene.h"
 #include "scripting/behaviour.h"
 #include "scripting/type_registry.h"
+#include "test_cook_helper.h"
 #include "ui/controls.h"
 #include "ui/query.h"
 #include "ui/ui_document.h"
@@ -86,6 +87,7 @@ std::shared_ptr<Project> MakeTestProject(const fs::path& root,
   const fs::path mproj = root / "test.mproj";
   EXPECT_TRUE(os::WriteFileAtomic(mproj, mproj_text));
   std::string err;
+  EXPECT_TRUE(Mercury::test::CookProject(root, &err, true)) << err;
   auto proj = Project::Load(mproj, &err);
   EXPECT_NE(proj, nullptr) << err;
   return proj;
@@ -258,14 +260,21 @@ TEST(HotReloadAssetTest, MaterialReloadsAndMalformedRollsBack) {
       "metallic = 0.9\n"
       "roughness = 0.1\n";
   WriteTextFile(tmp.Path() / "mat.masset", mat_v2);
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   ASSERT_EQ(scene.HotReload().PollAndFlush(true), 1u);
   EXPECT_FLOAT_EQ(mesh->materials[0].color.r, 0.0f);
   EXPECT_FLOAT_EQ(mesh->materials[0].color.g, 1.0f);
   EXPECT_FLOAT_EQ(mesh->materials[0].metallic, 0.9f);
   EXPECT_GT(mesh->revision, rev_before);
 
-  // Corrupt .masset on disk -> graceful failure, previous good material kept!
+  // Corrupt cooked .masset.mbin on disk -> graceful failure, previous good
+  // material kept!
   WriteTextFile(tmp.Path() / "mat.masset", "<<<not valid toml!!!");
+  WriteTextFile(
+      tmp.Path() / ".mercury/cooked/desktop/mat.masset.mbin",
+      "not-a-valid-flatbuffer");
   ASSERT_EQ(scene.HotReload().PollAndFlush(true), 1u);
   EXPECT_FLOAT_EQ(mesh->materials[0].color.g, 1.0f);
   EXPECT_FLOAT_EQ(mesh->materials[0].metallic, 0.9f);
@@ -303,14 +312,19 @@ TEST(HotReloadAssetTest, TextureReloadsAndCorruptPreservesPrevious) {
 
   scene.HotReload().Enable(false);
   ASSERT_TRUE(WriteSolidPng(tmp.Path() / "tex.png", 2, 2, 0, 200, 50));
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   ASSERT_EQ(scene.HotReload().PollAndFlush(true), 1u);
   ASSERT_NE(mesh->materials[0].texture, nullptr);
   EXPECT_EQ(mesh->materials[0].texture->pixels[0], 0);
   EXPECT_EQ(mesh->materials[0].texture->pixels[1], 200);
   EXPECT_GT(mesh->revision, rev_before);
 
-  // Corrupt PNG bytes -> previous good texture stays bound!
+  // Corrupt cooked KTX2 bytes -> previous good texture stays bound!
   WriteTextFile(tmp.Path() / "tex.png", "not-a-png");
+  WriteTextFile(tmp.Path() / ".mercury/cooked/desktop/tex.png.ktx2",
+                "not-a-ktx2");
   ASSERT_EQ(scene.HotReload().PollAndFlush(true), 1u);
   EXPECT_EQ(mesh->materials[0].texture->pixels[1], 200);
 }
@@ -342,12 +356,16 @@ TEST(HotReloadAssetTest, UxmlAndUssReloadWithParseRollback) {
 
   // Valid USS update bumps UI version.
   WriteTextFile(tmp.Path() / "hud.uss", ".lbl { color: #00ff00; }\n");
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   ASSERT_EQ(scene.HotReload().PollAndFlush(true), 1u);
   EXPECT_GT(scene.GetUI().resources().version(), ui_ver_before);
 
-  // Malformed USS fails cleanly without bumping version.
+  // Corrupt cooked USS fails cleanly without bumping version.
   const uint64_t ui_ver_after_good = scene.GetUI().resources().version();
-  WriteTextFile(tmp.Path() / "hud.uss", ".lbl { bogus-property: 42px; }\n");
+  WriteTextFile(tmp.Path() / ".mercury/cooked/desktop/hud.uss.mbin",
+                "corrupt-uss-flatbuffer");
   auto bad_uss = scene.HotReload().ReloadAsset("res://hud.uss");
   EXPECT_FALSE(bad_uss.success);
   EXPECT_EQ(scene.GetUI().resources().version(), ui_ver_after_good);
@@ -357,6 +375,8 @@ TEST(HotReloadAssetTest, UxmlAndUssReloadWithParseRollback) {
                 "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\">"
                 "<ui:Label name=\"title\" text=\"Updated\" />"
                 "</ui:UXML>\n");
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   auto ok_uxml = scene.HotReload().ReloadAsset("res://hud.uxml");
   EXPECT_TRUE(ok_uxml.success) << ok_uxml.message;
   ASSERT_NE(doc->root, nullptr);
@@ -364,9 +384,10 @@ TEST(HotReloadAssetTest, UxmlAndUssReloadWithParseRollback) {
   ASSERT_NE(updated_label, nullptr);
   EXPECT_EQ(updated_label->text(), "Updated");
 
-  // Malformed UXML preserves live root!
+  // Corrupt cooked UXML preserves live root!
   UI::VisualElement* good_root = doc->root;
-  WriteTextFile(tmp.Path() / "hud.uxml", "<ui:UXML><broken");
+  WriteTextFile(tmp.Path() / ".mercury/cooked/desktop/hud.uxml.mbin",
+                "corrupt-uxml-flatbuffer");
   auto bad_uxml = scene.HotReload().ReloadAsset("res://hud.uxml");
   EXPECT_FALSE(bad_uxml.success);
   EXPECT_EQ(doc->root, good_root);
@@ -434,13 +455,17 @@ TEST(HotReloadAssetTest, InputActionsPrefabAndModelReload) {
                 "type = \"button\"\n"
                 "[action.props]\n"
                 "bindings = [\"<Keyboard>/f\"]\n");
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   auto ia_ok = scene.HotReload().ReloadAsset("res://input.minput");
   EXPECT_TRUE(ia_ok.success) << ia_ok.message;
   EXPECT_NE(scene.GetInputActions()->Find("Player/Fire"), nullptr);
   EXPECT_EQ(scene.GetInputActions()->Find("Player/Jump"), nullptr);
 
-  // Corrupt input actions -> keeps Fire!
-  WriteTextFile(tmp.Path() / "input.minput", "bad [[[ toml");
+  // Corrupt cooked input actions -> keeps Fire!
+  WriteTextFile(tmp.Path() / ".mercury/cooked/desktop/input.minput.mbin",
+                "corrupt-minput-flatbuffer");
   auto ia_bad = scene.HotReload().ReloadAsset("res://input.minput");
   EXPECT_FALSE(ia_bad.success);
   EXPECT_NE(scene.GetInputActions()->Find("Player/Fire"), nullptr);
@@ -456,6 +481,8 @@ TEST(HotReloadAssetTest, InputActionsPrefabAndModelReload) {
                 "type = \"Transform\"\n"
                 "[component.props]\n"
                 "scale = { vec3 = [3.0, 3.0, 3.0] }\n");
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   auto pf_ok = scene.HotReload().ReloadAsset("res://crate.mprefab");
   EXPECT_TRUE(pf_ok.success) << pf_ok.message;
   GameObject spawned =
@@ -470,6 +497,8 @@ TEST(HotReloadAssetTest, InputActionsPrefabAndModelReload) {
                 "v 2 0 0\n"
                 "v 0 2 0\n"
                 "f 1 2 3\n");
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.Path(), &cook_err, true))
+      << cook_err;
   auto m_ok = scene.HotReload().ReloadAsset("res://tri.obj");
   EXPECT_TRUE(m_ok.success) << m_ok.message;
   EXPECT_GT(render_mesh->structure_revision, struct_rev_before);

@@ -92,7 +92,15 @@ foreach (FORBIDDEN_PATH
         "${SDK_DIR}/include/mercury/mcp"
         "${SDK_DIR}/include/mcp"
         "${SDK_DIR}/include/editor"
-        "${SDK_DIR}/include/GLFW")
+        "${SDK_DIR}/include/GLFW"
+        "${SDK_DIR}/include/assimp"
+        "${SDK_DIR}/include/stb"
+        "${SDK_DIR}/include/toml++"
+        "${SDK_DIR}/include/tinyxml2.h"
+        "${SDK_DIR}/lib/libassimp.a"
+        "${SDK_DIR}/lib/assimp.lib"
+        "${SDK_DIR}/lib/libtinyxml2.a"
+        "${SDK_DIR}/lib/tinyxml2.lib")
     if (EXISTS "${FORBIDDEN_PATH}")
         message(FATAL_ERROR "forbidden/internal path leaked into SDK: ${FORBIDDEN_PATH}")
     endif ()

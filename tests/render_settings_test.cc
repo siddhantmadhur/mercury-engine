@@ -18,6 +18,7 @@
 #include "properties/render_mesh.h"
 #include "properties/transform.h"
 #include "scene/map_scene.h"
+#include "test_cook_helper.h"
 #include "test_env.h"
 
 using namespace Mercury;
@@ -37,6 +38,7 @@ RenderSettings SettingsFor(const std::string& render) {
         << (render.empty() ? "" : "\n[[render]]\n[render.props]\n" + render);
   }
   std::string error;
+  EXPECT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto project = Project::Load(dir / "test.mproj", &error);
   EXPECT_TRUE(project) << error;
   RenderSettings settings;
@@ -104,6 +106,7 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   std::ofstream(dir / "test.mproj")
       << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n";
   std::string error;
+  EXPECT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto project = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(project) << error;
   project->SetRenderAntiAliasing("fxaa");
@@ -112,6 +115,7 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   project->SetRenderScale(0.5f);
   project->SetRenderFsrSharpness(0.4f);
   ASSERT_TRUE(project->Save());
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
 
   auto reloaded = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(reloaded) << error;
@@ -134,6 +138,7 @@ TEST(RenderSettings, ProjectAccessorsRoundTrip) {
   reloaded->SetRenderGiEnabled(false);
   reloaded->SetRenderProceduralSky(true);
   ASSERT_TRUE(reloaded->Save());
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
 
   auto reloaded2 = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(reloaded2) << error;
@@ -152,6 +157,7 @@ TEST(RenderSettings, SettingAntiAliasingDropsLegacyFxaaKey) {
       << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n\n"
          "[[render]]\n[render.props]\nfxaa = false\n";
   std::string error;
+  EXPECT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto project = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(project) << error;
   EXPECT_EQ(project->GetRenderAntiAliasing(), "none");
@@ -162,6 +168,7 @@ TEST(RenderSettings, SettingAntiAliasingDropsLegacyFxaaKey) {
   const std::string text((std::istreambuf_iterator<char>(in)),
                          std::istreambuf_iterator<char>());
   EXPECT_EQ(text.find("fxaa"), std::string::npos) << text;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
   auto reloaded = Project::Load(dir / "test.mproj", &error);
   ASSERT_TRUE(reloaded) << error;
   EXPECT_EQ(reloaded->GetRenderAntiAliasing(), "taa");
@@ -297,6 +304,7 @@ TEST(RenderSettings, ParsesRenderPipelineAndWebSupport) {
   EXPECT_TRUE(proj->IsWebExportSupported());
 
   std::string err;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &err, true)) << err;
   auto reloaded = Project::Load(dir / "game.mproj", &err);
   ASSERT_NE(reloaded, nullptr) << err;
   EXPECT_EQ(reloaded->GetRenderPipeline(), "forward_plus");

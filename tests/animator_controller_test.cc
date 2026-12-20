@@ -2,34 +2,40 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Regression tests for the strict .manim loader: a key written in the wrong
-// table is still read (so the file means what its author meant), and the
-// loader reports the misplacement instead of silently dropping it.
+// Runtime tests for loading cooked AnimatorController (.manim.mbin) assets.
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <filesystem>
+#include <random>
 #include <string>
-#include <vector>
 
 #include "animation/animator_controller.h"
-#include "serialization/mtext.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
-namespace {
-
-const char* const kMisplacedType = R"([manimator]
+TEST(AnimatorController, LoadsCookedParametersLayersStatesAndTransitions) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_anim_ctrl_test_" + std::to_string(std::random_device{}()));
+  constexpr const char* kSource = R"([manimator]
 format = 2
 
 [[parameter]]
 name = "attack"
-[parameter.props]
 type = "trigger"
-default = 0.0
+
+[[parameter]]
+name = "speed"
+type = "float"
+default = 0.25
 
 [[layer]]
 name = "Base"
+[layer.props]
+weight = 0.8
 
 [[state]]
 layer = "Base"
@@ -38,136 +44,55 @@ default = true
 [state.props]
 clip = "Armature|Idle"
 
+[[state]]
+layer = "Base"
+name = "Run"
+[state.props]
+clip = "Armature|Run"
+
 [[transition]]
 layer = "Base"
 from = "Idle"
-to = "Idle"
+to = "Run"
 [transition.props]
-conditions = [["attack", "if", 0.0]]
+duration = 0.25
+conditions = [["speed", "greater", 0.5]]
 )";
-
-}  // namespace
-
-TEST(AnimatorController, MisplacedParameterTypeStillMakesATrigger) {
   std::string error;
-  std::vector<std::string> warnings;
-  auto controller =
-      AnimatorController::FromString(kMisplacedType, &error, &warnings);
+  const auto path = Mercury::test::WriteAndCookAsset(
+      dir, "anim/player.manim", kSource, &error);
+  ASSERT_FALSE(path.empty()) << error;
+
+  auto controller = AnimatorController::Load(path, &error);
   ASSERT_NE(controller, nullptr) << error;
-  ASSERT_EQ(controller->Parameters().size(), 1u);
+  ASSERT_EQ(controller->Parameters().size(), 2u);
   EXPECT_EQ(controller->Parameters()[0].name, "attack");
   EXPECT_EQ(controller->Parameters()[0].type,
             AnimatorParameter::Type::kTrigger);
-  // The misplacement is loud, not silent.
-  bool reported = false;
-  for (const std::string& warning : warnings) {
-    if (warning.find("type") != std::string::npos &&
-        warning.find("[parameter.props]") != std::string::npos) {
-      reported = true;
-    }
-  }
-  EXPECT_TRUE(reported) << warnings.size() << " warnings";
-}
+  EXPECT_EQ(controller->Parameters()[1].name, "speed");
+  EXPECT_EQ(controller->Parameters()[1].type, AnimatorParameter::Type::kFloat);
+  EXPECT_FLOAT_EQ(controller->Parameters()[1].default_value, 0.25f);
 
-TEST(AnimatorController, MisplacedStateDefaultAndClipAreFound) {
-  std::string error;
-  std::vector<std::string> warnings;
-  auto controller = AnimatorController::FromString(R"([manimator]
-format = 2
-
-[[layer]]
-name = "Base"
-
-[[state]]
-layer = "Base"
-name = "Move"
-[state.props]
-default = true
-clip = "Armature|Run"
-)",
-                                                   &error, &warnings);
-  ASSERT_NE(controller, nullptr) << error;
   ASSERT_EQ(controller->Layers().size(), 1u);
-  EXPECT_EQ(controller->Layers()[0].default_state, 0);
-  EXPECT_EQ(controller->Layers()[0].states[0].clip, "Armature|Run");
-  bool default_reported = false;
-  for (const std::string& warning : warnings) {
-    if (warning.find("\"default\"") != std::string::npos &&
-        warning.find("section line") != std::string::npos) {
-      default_reported = true;
-    }
-  }
-  EXPECT_TRUE(default_reported);
+  const auto& layer = controller->Layers()[0];
+  EXPECT_EQ(layer.name, "Base");
+  EXPECT_FLOAT_EQ(layer.weight, 0.8f);
+  EXPECT_EQ(layer.default_state, 0);
+  ASSERT_EQ(layer.states.size(), 2u);
+  EXPECT_EQ(layer.states[0].clip, "Armature|Idle");
+  EXPECT_EQ(layer.states[1].clip, "Armature|Run");
+  ASSERT_EQ(layer.transitions.size(), 1u);
+  EXPECT_FLOAT_EQ(layer.transitions[0].duration, 0.25f);
+  EXPECT_TRUE(std::isfinite(layer.transitions[0].duration));
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
-TEST(AnimatorController, UnknownKeysAreReportedWithALine) {
+TEST(AnimatorController, MissingCookedFileReturnsNullWithError) {
   std::string error;
-  std::vector<std::string> warnings;
-  auto controller = AnimatorController::FromString(R"([manimator]
-format = 2
-
-[[parameter]]
-name = "Speed"
-speeed = 1.0
-)",
-                                                   &error, &warnings);
-  ASSERT_NE(controller, nullptr) << error;
-  ASSERT_EQ(warnings.size(), 1u);
-  EXPECT_NE(warnings[0].find("unknown key \"speeed\""), std::string::npos);
-  // The section's line, so the author can jump to the table.
-  EXPECT_NE(warnings[0].find("line 4"), std::string::npos) << warnings[0];
-}
-
-// Regression for #512 & #572: non-finite values are sanitized and malformed
-// transition condition operators / lengths emit clear warnings.
-TEST(AnimatorController, SanitizesNonFiniteValuesAndWarnsOnBadConditions) {
-  std::string error;
-  std::vector<std::string> warnings;
-  auto controller = AnimatorController::FromString(R"([manimator]
-format = 2
-
-[[parameter]]
-name = "Speed"
-type = "float"
-default = 0.0
-
-[[layer]]
-name = "Base"
-[layer.props]
-weight = 1e40
-
-[[state]]
-layer = "Base"
-name = "Idle"
-default = true
-speed = 1e40
-[state.props]
-clip = "Idle"
-
-[[transition]]
-layer = "Base"
-from = "Idle"
-to = "Idle"
-[transition.props]
-duration = 1e40
-conditions = [["Speed", ">", 0.5], ["Speed"], ["Speed", "greater"]]
-)",
-                                                   &error, &warnings);
-  ASSERT_NE(controller, nullptr) << error;
-  ASSERT_EQ(controller->Layers().size(), 1u);
-  EXPECT_TRUE(std::isfinite(controller->Layers()[0].weight));
-  EXPECT_TRUE(std::isfinite(controller->Layers()[0].states[0].speed));
-  EXPECT_TRUE(std::isfinite(controller->Layers()[0].transitions[0].duration));
-  bool saw_unknown_op = false;
-  bool saw_short = false;
-  bool saw_missing_threshold = false;
-  for (const auto& w : warnings) {
-    if (w.find("unknown operator") != std::string::npos) saw_unknown_op = true;
-    if (w.find("fewer than 2") != std::string::npos) saw_short = true;
-    if (w.find("missing a threshold") != std::string::npos)
-      saw_missing_threshold = true;
-  }
-  EXPECT_TRUE(saw_unknown_op);
-  EXPECT_TRUE(saw_short);
-  EXPECT_TRUE(saw_missing_threshold);
+  auto controller =
+      AnimatorController::Load("/nonexistent/path/missing.manim", &error);
+  EXPECT_EQ(controller, nullptr);
+  EXPECT_FALSE(error.empty());
 }

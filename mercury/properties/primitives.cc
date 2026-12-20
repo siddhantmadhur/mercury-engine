@@ -9,10 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "assimp/Importer.hpp"
-#include "assimp/postprocess.h"
-#include "assimp/scene.h"
-#include "properties/vfs_io_system.h"
+#include "properties/model.h"
 
 namespace Mercury::Primitives {
 
@@ -212,43 +209,36 @@ Mesh Quad(glm::vec4 color) {
 
 std::optional<Mesh> LoadModel(const std::string& path, glm::vec4 color,
                               std::string* error) {
-  Assimp::Importer importer;
-  UseVfs(importer);
-  const aiScene* scene = importer.ReadFile(
-      path, aiProcess_Triangulate | aiProcess_GenSmoothNormals |
-                aiProcess_PreTransformVertices | aiProcess_FlipUVs |
-                aiProcess_JoinIdenticalVertices);
-  if (!scene || !scene->mRootNode) {
-    if (error) *error = importer.GetErrorString();
-    return std::nullopt;
-  }
+  auto model = Model::Load(path, ModelImportSettings{}, error);
+  if (!model) return std::nullopt;
 
   Builder builder(color);
-  // PreTransformVertices has already baked the node transforms in.
-  for (unsigned m = 0; m < scene->mNumMeshes; m++) {
-    const aiMesh* mesh = scene->mMeshes[m];
+  const auto& nodes = model->Nodes();
+  std::vector<glm::mat4> locals(nodes.size(), glm::mat4(1.0f));
+  for (size_t i = 0; i < nodes.size(); ++i) locals[i] = nodes[i].LocalMatrix();
+  std::vector<glm::mat4> globals;
+  model->ComputeGlobals(locals, globals);
+
+  for (const auto& mesh : model->Meshes()) {
+    if (!mesh.geometry) continue;
+    const glm::mat4 world =
+        (mesh.node >= 0 && static_cast<size_t>(mesh.node) < globals.size())
+            ? globals[mesh.node]
+            : glm::mat4(1.0f);
+    const glm::mat3 normal_mat = glm::transpose(glm::inverse(glm::mat3(world)));
     const UINT first = static_cast<UINT>(-1);
     UINT base = first;
-    for (unsigned i = 0; i < mesh->mNumVertices; i++) {
-      const aiVector3D& p = mesh->mVertices[i];
-      glm::vec3 normal(0.0f, 1.0f, 0.0f);
-      if (mesh->HasNormals()) {
-        normal = {mesh->mNormals[i].x, mesh->mNormals[i].y,
-                  mesh->mNormals[i].z};
-      }
-      glm::vec2 uv(0.0f);
-      if (mesh->HasTextureCoords(0)) {
-        uv = {mesh->mTextureCoords[0][i].x, mesh->mTextureCoords[0][i].y};
-      }
-      const UINT index = builder.Add({p.x, p.y, p.z}, normal, uv);
-      if (base == first) base = index;
+    for (const auto& v : mesh.geometry->vertices) {
+      const glm::vec3 p = glm::vec3(world * glm::vec4(v.position, 1.0f));
+      const glm::vec3 n = glm::normalize(normal_mat * v.normal);
+      const UINT idx = builder.Add(p, n, v.uv);
+      if (base == first) base = idx;
     }
     if (base == first) continue;
-    for (unsigned f = 0; f < mesh->mNumFaces; f++) {
-      const aiFace& face = mesh->mFaces[f];
-      if (face.mNumIndices != 3) continue;  // points and lines
-      builder.Triangle(base + face.mIndices[0], base + face.mIndices[1],
-                       base + face.mIndices[2]);
+    const auto& indices = mesh.geometry->indices;
+    for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+      builder.Triangle(base + indices[i], base + indices[i + 1],
+                       base + indices[i + 2]);
     }
   }
   return builder.Build();

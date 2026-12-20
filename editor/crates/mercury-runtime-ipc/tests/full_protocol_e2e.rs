@@ -885,10 +885,15 @@ fn full_phase6_protocol_end_to_end() {
     std::fs::create_dir_all(tmp_proj_dir.join("audio")).expect("failed to create temp audio dir");
     std::fs::write(
         tmp_proj_dir.join("audio_test.mproj"),
-        "[project]\nname = \"AudioTest\"\nformat = 2\n",
+        "[project]\nformat = 2\n\n[project.props]\nname = \"AudioTest\"\n",
     )
     .expect("failed to write temp mproj");
     write_minimal_wav(&tmp_proj_dir.join("audio/tone.wav"));
+    mercury_cook::cook_project_dir(&mercury_cook::CookOptions::new(
+        &tmp_proj_dir,
+        mercury_cook::TargetProfile::Desktop,
+    ))
+    .expect("failed to cook temp audio project");
 
     sup.set_project_root(tmp_proj_dir.to_str().unwrap(), None)
         .expect("SetProjectRoot on temp audio project failed");

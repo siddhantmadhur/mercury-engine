@@ -31,16 +31,7 @@ add_library(mercury_entt INTERFACE)
 target_include_directories(mercury_entt SYSTEM INTERFACE
         "${CMAKE_CURRENT_SOURCE_DIR}/entt/src")
 
-# TOML parsing for Mercury's text formats (.mproj/.mmap/.masset/...). Kept out
-# of the public include surface: engine code includes <toml++/toml.hpp> from
-# implementation files only. TOML_EXCEPTIONS=0 makes toml::parse return a
-# parse_result instead of throwing, which maps onto mtext::ParseError.
-add_library(mercury_tomlplusplus INTERFACE)
-target_include_directories(mercury_tomlplusplus INTERFACE
-        "${CMAKE_CURRENT_SOURCE_DIR}/tomlplusplus/include")
-target_compile_definitions(mercury_tomlplusplus INTERFACE TOML_EXCEPTIONS=0)
-
-# JSON support for tooling (the introspection API and MCP infrastructure).
+# JSON support for tooling (the introspection API and hot-reload state).
 # nlohmann/json is header-only and is linked only PRIVATE into the engine
 # target — no public engine header includes it. Its own CMake
 # project provides the nlohmann_json::nlohmann_json target; keep that same
@@ -109,10 +100,6 @@ else ()
         target_link_libraries(mercury_miniaudio PUBLIC ${CMAKE_DL_LIBS} m)
     endif ()
 endif ()
-
-set(tinyxml2_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-add_subdirectory(tinyxml2 EXCLUDE_FROM_ALL)
-add_library(mercury_tinyxml2 ALIAS tinyxml2)
 
 # --------------------------------------------------------------------------
 # Sentry Native (error & crash reporting for Editor and Player; skipped on Web)

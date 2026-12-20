@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "audio/audio_system.h"
+#include "serialization/mtext.h"
 #include "test_paths.h"
 
 using namespace Mercury;
@@ -170,32 +171,34 @@ TEST(AudioSystemTest, MixerSnapshotsAndRuntimeParametersInterpolateSmoothly) {
   AudioSystem audio;
   ASSERT_TRUE(audio.Initialize({}, /*no_device=*/true));
 
+  mtext::Document doc;
+  auto& hdr = doc.Add("maudio");
+  hdr.attributes.Set("format", 2);
+
+  auto& bus = doc.Add("bus");
+  bus.attributes.Set("name", "CombatMusic");
+  bus.attributes.Set("parent", "Music");
+  bus.properties.Set("volume", 0.2);
+
+  auto& snap = doc.Add("snapshot");
+  snap.attributes.Set("name", "Underwater");
+  snap.attributes.Set("bus", "SFX");
+  snap.properties.Set("volume", 0.4);
+  snap.properties.Set("lowpass_hz", 600.0);
+
+  auto& param = doc.Add("parameter");
+  param.attributes.Set("name", "CombatIntensity");
+  param.attributes.Set("bus", "CombatMusic");
+  param.attributes.Set("target", "volume");
+  param.properties.Set(
+      "curve",
+      mtext::Array{
+          mtext::Variant(mtext::Array{mtext::Variant(0.0), mtext::Variant(0.1)}),
+          mtext::Variant(
+              mtext::Array{mtext::Variant(1.0), mtext::Variant(0.9)})});
+
   std::string error;
-  ASSERT_TRUE(audio.LoadMixerFromString(R"([maudio]
-format = 2
-
-[[bus]]
-name = "CombatMusic"
-parent = "Music"
-[bus.props]
-volume = 0.2
-
-[[snapshot]]
-name = "Underwater"
-bus = "SFX"
-[snapshot.props]
-volume = 0.4
-lowpass_hz = 600.0
-
-[[parameter]]
-name = "CombatIntensity"
-bus = "CombatMusic"
-target = "volume"
-[parameter.props]
-curve = [[0.0, 0.1], [1.0, 0.9]]
-)",
-                                        &error))
-      << error;
+  ASSERT_TRUE(audio.LoadMixerFromDocument(doc, &error)) << error;
 
   // RTPC parameter mapping
   audio.SetParameter("CombatIntensity", 0.5f);

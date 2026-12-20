@@ -57,8 +57,6 @@ struct StyleToken {
 
 using TokenList = std::vector<StyleToken>;
 
-// Tokenizes a declaration's value text.
-TokenList TokenizeStyleValue(std::string_view text);
 std::string TokensToString(const TokenList& tokens);
 
 enum PseudoState : uint32_t {
@@ -93,9 +91,6 @@ struct ComplexSelector {
   bool MatchesIgnoringState(const VisualElement& element) const;
 };
 
-std::optional<ComplexSelector> ParseSelector(std::string_view text,
-                                             std::string* error = nullptr);
-
 struct StyleDeclaration {
   std::string property;  // as written, e.g. "margin" or "--accent"
   std::string value;     // as written
@@ -121,7 +116,6 @@ struct StyleRule {
 
   std::string SelectorText() const;
   const StyleDeclaration* Find(std::string_view property) const;
-  void SetDeclaration(std::string_view property, std::string_view value);
   void RemoveDeclaration(std::string_view property);
 };
 
@@ -137,20 +131,13 @@ class StyleSheet {
   std::vector<std::string> imports;  // @import targets, resolved
   std::vector<StyleRule> rules;
 
-  static std::shared_ptr<StyleSheet> Parse(
-      std::string_view text, std::string path = "",
-      std::vector<StyleParseError>* errors = nullptr);
-
   // Zero-copy load from a cooked FlatBuffers CookedStyleSheet ("MUSS") binary.
   // Populates typed_declarations directly with zero CSS parsing at runtime.
   static std::shared_ptr<StyleSheet> LoadCooked(
       std::span<const uint8_t> data, std::string* error = nullptr);
 
-  std::string Write() const;
-
   // The first rule whose selector text is exactly `selector`.
   StyleRule* FindRule(std::string_view selector);
-  StyleRule& AddRule(std::string_view selector);
 };
 
 // A property set by one declaration, after shorthand expansion.
@@ -190,9 +177,6 @@ std::optional<Color> ParseColor(std::string_view text);
 // Joins a relative path onto the directory of `base` ("res://ui/hud.uss" +
 // "../img/a.png" = "res://img/a.png"). Absolute and res:// paths pass through.
 std::string ResolveRelativePath(std::string_view base, std::string_view path);
-
-// Parses a style="a: b; c: d" attribute into declarations.
-std::vector<StyleDeclaration> ParseInlineStyle(std::string_view text);
 
 }  // namespace Mercury::UI
 
