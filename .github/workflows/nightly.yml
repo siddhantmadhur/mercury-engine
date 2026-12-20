@@ -258,6 +258,7 @@ jobs:
       tag: ${{ needs.check.outputs.tag }}
       ref: ${{ needs.check.outputs.commit_sha }}
       artifact_name: macos-dist
+    secrets: inherit
 
   publish:
     name: publish

@@ -41,7 +41,7 @@ const (
 	// CurrentPrivacyPolicyVersion matches PRIVACY.md. Increment whenever
 	// PRIVACY.md materially changes what telemetry is collected so users are
 	// prompted once to review and re-agree before telemetry resumes.
-	CurrentPrivacyPolicyVersion = 3
+	CurrentPrivacyPolicyVersion = 4
 
 	// PrivacyPolicyURL is the public link to Mercury's Privacy Policy.
 	PrivacyPolicyURL = "https://github.com/siddhantmadhur/mercury-engine/blob/main/PRIVACY.md"

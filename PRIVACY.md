@@ -1,6 +1,6 @@
 # Privacy & Telemetry Policy
 
-**Policy Version:** 3  
+**Policy Version:** 4  
 **Effective Date:** December 2026
 
 Mercury Engine respects your privacy. Crash reporting, release health, performance tracing, product usage analytics, and optional AI agent feedback in **Mercury Editor** and the **`mercury` CLI** are **strictly opt-in** — nothing is sent over the network unless you explicitly enable one or more categories and agree to the current version of this policy.
@@ -53,7 +53,7 @@ Only categories you explicitly toggle **on** in **File > Preferences > Privacy &
 
 | Data | Description | Why it's needed |
 | --- | --- | --- |
-| **Crash reports & stack traces** | Native crash signals (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL`), unhandled C++ exceptions (`std::terminate`), and call-stack addresses. | Identifies the exact code path that crashed. |
+| **Crash reports & stack traces** | Rust panics and errors in `mercury_editor`, native C++/GPU crash signals (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGILL`) and unhandled C++ exceptions (`std::terminate`) in `mercury_runtime_host`, supervisor-detected worker crash exit codes + scrubbed stderr tails, and call-stack traces. | Identifies the exact code path that crashed in either the editor UI or the out-of-process runtime renderer. |
 | **Recent breadcrumbs** | Short internal editor status messages recorded right before a crash. | Provides context leading up to a crash. |
 | **Open project & map names** | Short project name and active map `res://` path (or bare filename if outside `res://`; full local paths are never sent). | Helps identify whether crashes happen in the launcher vs. an open map. |
 | **App & system tags** | Editor version / release tag, environment (`development` or `production`), operating system, and CPU architecture (`arm64` / `x86_64`). | Separates bugs by version and platform. |
@@ -71,9 +71,11 @@ Sent as Sentry Transactions & Spans for discrete lifecycle/user-initiated operat
 
 | Operation (`op`) | What is measured | Safe metadata attached |
 | --- | --- | --- |
-| **Editor startup (`app.startup`)** | Startup duration (`StartHosted`, initial frame show). | `initial_view` (`editor` or `launcher`). |
+| **Editor startup (`app.startup`)** | Startup duration (backend init, initial window show). | `initial_view` (`editor` or `launcher`). |
+| **Runtime host startup (`runtime_host.start`)** | Spawning and handshaking with the out-of-process `mercury_runtime_host` IPC worker. | `outcome` (`ok` / `error`). |
 | **Project open (`project.open`)** | Project load, scaffolding, script schema load, and main map open. | `has_cpp_scripts`, `layout_version`, `vcs_backend`. |
 | **Map load & save (`map.load`, `map.save`)** | Duration of loading or saving `.mmap` files. | `node_count`, `view_2d` (no map contents or paths). |
+| **Asset cooking (`asset.cook`)** | Background project asset cooking and per-map pre-cooking duration. | `scope` (`project` / `map`), `cooked_count`, `skipped_count`, `outcome` (no file paths or asset names). |
 | **Model import (`asset.import`)** | Duration of importing 3D models into the scene. | `part_count` (no filenames or mesh contents). |
 | **Play & script build (`play.session`)** | CMake configure, CMake build, schema dump, and game launch latency. | `mode` (`play` / `build_only`), `native_cpp`, `outcome`. |
 | **Release build & pack (`build.release`)** | Release compile and `.mpack` archive packing duration. | `target` (`macos`/`linux`/`web`), `compression`, `pack_all_files`, `create_archive`, `native_cpp`, `outcome`. |
@@ -99,6 +101,8 @@ Sent as anonymous Sentry Metrics (counters with low-cardinality, non-PII attribu
 | `mercury.editor.play.invoked` | Play / Build invocations and outcomes. | `mode`, `native_cpp`, `outcome` (`ok`/`failed`/`cancelled`). |
 | `mercury.editor.release.built` | Release builds and outcomes. | `target`, `compression`, `pack_all_files`, `outcome`. |
 | `mercury.editor.rpc.tool` | Local gRPC tool invocations. | `tool` (registered tool name), `ok`. |
+| `mercury.editor.assets.cooked` | Background asset cook runs and outcomes. | `scope` (`project` / `map`), `outcome` (`ok` / `error`). |
+| `mercury.editor.runtime_host.crashed` | Out-of-process `mercury_runtime_host` crashes & auto-respawns. | `reason` (normalized category, no paths). |
 
 ---
 
@@ -188,7 +192,7 @@ Regardless of which toggles you enable, Mercury does **not** automatically colle
   - Editor preferences: `~/.config/mercury/editor.cfg` (`telemetry_crash_reports`, `telemetry_session_health`, `telemetry_performance_traces`, `telemetry_product_usage`, `privacy_policy_version`, plus legacy mirrors `error_reporting_enabled` and `error_reporting_prompted`).
   - CLI preferences: `~/.config/mercury/telemetry.json` (`policy_version`, `crash_reports`, `session_health`, `performance_traces`, `product_usage`, `agent_feedback`, `enabled`, `prompted`).
   - Local agent feedback log (created only when you opt in to Agent Feedback and a report is sent): `~/.config/mercury/feedback.jsonl` (mode `0600`).
-  - Sentry local cache (created only when at least one category is opted in / enabled): `~/.config/mercury/sentry/editor/` for the editor and isolated per-game/per-DSN directories under `~/.config/mercury/sentry/player/<game>-<hash>/` for games.
+  - Sentry local cache (created only when at least one category is opted in / enabled): `~/.config/mercury/sentry/editor/` for the editor, `~/.config/mercury/sentry/runtime_host/` for the editor's C++ runtime host worker, and isolated per-game/per-DSN directories under `~/.config/mercury/sentry/player/<game>-<hash>/` for games.
 - **Third-party processor (Sentry):** When you opt in, reports, traces, and metrics sent to Mercury are processed by **Sentry** (Functional Software, Inc., hosted in the US ingest region at `us.sentry.io`). **"Prevent storing of IP addresses" (`scrubIPAddresses`) is enabled** on all Mercury Sentry projects (`mercury`, `mercury-editor`, and `mercury-games`). See [Sentry's Privacy Policy](https://sentry.io/privacy/) for details on how Sentry handles data.
 
 ---
@@ -230,6 +234,7 @@ If you have questions about this policy, or want to ask about crash reports or t
 
 ## 8. Policy Version History
 
+- **Version 4 (December 2026):** Updated Mercury Editor telemetry for the pure-Rust editor and out-of-process `mercury_runtime_host` architecture: added dual crash reporting for `mercury_runtime_host` (native C++ crash reporting gated by Editor crash consent plus editor supervisor fallback), added `asset.cook` and `runtime_host.start` performance traces, and added `mercury.editor.assets.cooked` and `mercury.editor.runtime_host.crashed` usage metrics.
 - **Version 3 (December 2026):** Added separate opt-in **Agent Feedback** (`agent_feedback`) in the `mercury` CLI and `mercury mcp` so AI agents can submit structured Mercury bug and missing-capability reports to Sentry's User Feedback inbox, with local logging to `~/.config/mercury/feedback.jsonl` and honest disclosure that free-text reports authored by an AI agent cannot be guaranteed free of project details by automated scrubbing alone.
 - **Version 2 (December 2026):** Added four granular opt-in telemetry categories (Crash & error reports, Session & release health, Performance traces, and Product usage analytics) in Mercury Editor and Mercury CLI, added Sentry performance traces for discrete workflows and anonymous Sentry product usage metrics, and added saved `privacy_policy_version` tracking so users are prompted once to re-agree whenever this policy is updated.
 - **Version 1:** Initial opt-in crash reporting and basic release-health telemetry policy.

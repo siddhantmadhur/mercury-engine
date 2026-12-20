@@ -264,7 +264,7 @@ func Send(ctx context.Context, report Report, opts Options) (Result, error) {
 	payload := buildPayload(eventID, now, cleaned, source, client, info, editorVer, release, env)
 
 	dsnStr := telemetry.ResolveDSN(opts.DSN)
-	envelopeURL, err := envelopeURLFromDSN(dsnStr)
+	parsedDSN, envelopeURL, err := parseEnvelopeDSN(dsnStr)
 	if err != nil {
 		return Result{Sent: false, Reason: "invalid_dsn"}, err
 	}
@@ -325,7 +325,7 @@ func Send(ctx context.Context, report Report, opts Options) (Result, error) {
 		}, nil
 	}
 
-	envelopeBytes, err := encodeEnvelope(eventID, now, dsnStr, payload)
+	envelopeBytes, err := encodeEnvelope(eventID, now, dsnStr, info.Version, payload)
 	if err != nil {
 		return Result{Sent: false, Reason: "encode_failed"}, err
 	}
@@ -346,6 +346,7 @@ func Send(ctx context.Context, report Report, opts Options) (Result, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-sentry-envelope")
 	req.Header.Set("User-Agent", "mercury-cli/"+info.Version)
+	req.Header.Set("X-Sentry-Auth", buildSentryAuthHeader(parsedDSN, info.Version))
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -543,22 +544,31 @@ func composeMessage(r Report) string {
 	return truncateRunes(b.String(), MaxMessageRunes)
 }
 
-func encodeEnvelope(eventID string, sentAt time.Time, dsnStr string, payload Payload) ([]byte, error) {
+func encodeEnvelope(eventID string, sentAt time.Time, dsnStr, cliVersion string, payload Payload) ([]byte, error) {
 	itemBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
+	}
+	sdkVer := strings.TrimSpace(cliVersion)
+	if sdkVer == "" {
+		sdkVer = "dev"
 	}
 	envHeader, err := json.Marshal(map[string]any{
 		"event_id": eventID,
 		"sent_at":  sentAt.UTC().Format(time.RFC3339Nano),
 		"dsn":      dsnStr,
+		"sdk": map[string]string{
+			"name":    "mercury.cli.feedback",
+			"version": sdkVer,
+		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	itemHeader, err := json.Marshal(map[string]any{
-		"type":   "feedback",
-		"length": len(itemBytes),
+		"type":         "feedback",
+		"content_type": "application/json",
+		"length":       len(itemBytes),
 	})
 	if err != nil {
 		return nil, err
@@ -574,26 +584,38 @@ func encodeEnvelope(eventID string, sentAt time.Time, dsnStr string, payload Pay
 	return buf.Bytes(), nil
 }
 
-func envelopeURLFromDSN(dsnStr string) (string, error) {
+func buildSentryAuthHeader(dsn *sentry.Dsn, cliVersion string) string {
+	ver := strings.TrimSpace(cliVersion)
+	if ver == "" {
+		ver = "dev"
+	}
+	auth := fmt.Sprintf("Sentry sentry_version=7, sentry_client=mercury-cli/%s, sentry_key=%s", ver, dsn.GetPublicKey())
+	if secret := dsn.GetSecretKey(); secret != "" {
+		auth = fmt.Sprintf("%s, sentry_secret=%s", auth, secret)
+	}
+	return auth
+}
+
+func parseEnvelopeDSN(dsnStr string) (*sentry.Dsn, string, error) {
 	if strings.TrimSpace(dsnStr) == "" {
-		return "", fmt.Errorf("empty Sentry DSN")
+		return nil, "", fmt.Errorf("empty Sentry DSN")
 	}
 	dsn, err := sentry.NewDsn(dsnStr)
 	if err != nil {
-		return "", fmt.Errorf("invalid Sentry DSN: %w", err)
+		return nil, "", fmt.Errorf("invalid Sentry DSN: %w", err)
 	}
 	apiURL := dsn.GetAPIURL()
 	if apiURL == nil {
-		return "", fmt.Errorf("invalid Sentry DSN API URL")
+		return nil, "", fmt.Errorf("invalid Sentry DSN API URL")
 	}
 	raw := apiURL.String()
 	if strings.HasSuffix(raw, "/envelope/") {
-		return raw, nil
+		return dsn, raw, nil
 	}
 	if strings.HasSuffix(raw, "/store/") {
-		return strings.TrimSuffix(raw, "/store/") + "/envelope/", nil
+		return dsn, strings.TrimSuffix(raw, "/store/") + "/envelope/", nil
 	}
-	return strings.TrimRight(raw, "/") + "/envelope/", nil
+	return dsn, strings.TrimRight(raw, "/") + "/envelope/", nil
 }
 
 func scrubText(s, projectRoot, token, home string) string {

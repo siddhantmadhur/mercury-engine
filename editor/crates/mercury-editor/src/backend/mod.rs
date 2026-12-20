@@ -32,6 +32,6 @@ pub use telemetry::{
     CURRENT_PRIVACY_POLICY_VERSION, CrashReportInfo, CrashReportKind, CrashReportStore,
     DEFAULT_FLUSH_TIMEOUT_MS, DEFAULT_TRACES_SAMPLE_RATE, EDITOR_DEFAULT_DSN, GAMES_DEFAULT_DSN,
     NoopTelemetryBackend, PRIVACY_POLICY_URL, RecordingTelemetryBackend, ResolvedTelemetryConfig,
-    SHUTDOWN_TIMEOUT_MS, SpanStatus, TelemetryBackend, TelemetryConfig, TelemetryManager,
-    TelemetryPreferences, TelemetrySpanHandle,
+    SHUTDOWN_TIMEOUT_MS, SentryTelemetryBackend, SpanStatus, TelemetryBackend, TelemetryConfig,
+    TelemetryManager, TelemetryPreferences, TelemetrySpanHandle, is_valid_dsn,
 };

@@ -672,6 +672,7 @@ pub mod methods {
     pub const BAKE_LIGHT_PROBES: &str = "BakeLightProbes";
     pub const PREVIEW_AUDIO_CLIP: &str = "PreviewAudioClip";
     pub const STOP_AUDIO_PREVIEW: &str = "StopAudioPreview";
+    pub const SET_TELEMETRY: &str = "SetTelemetry";
 }
 
 /// IPC event names (Phase 0 + Phase 6).
@@ -708,6 +709,19 @@ pub struct HandshakeResult {
     pub engine_version: String,
     pub worker_pid: u32,
     pub transport: TransportKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTelemetryParams {
+    pub crash_reports: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTelemetryResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub crash_reports: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

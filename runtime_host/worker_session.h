@@ -134,6 +134,8 @@ class WorkerSession {
                               std::string& out_error);
   bool HandleStopAudioPreview(uint64_t req_id, const nlohmann::json& params,
                               std::string& out_error);
+  bool HandleSetTelemetry(uint64_t req_id, const nlohmann::json& params,
+                          std::string& out_error);
 
   SendFn send_fn_;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
@@ -141,6 +143,8 @@ class WorkerSession {
 #endif
   std::string active_transport_ = "shm";
   bool skip_frame_checksum_ = false;
+  std::string crash_project_name_;
+  std::string crash_map_path_;
   std::unordered_map<std::string, SurfaceState> surfaces_;
 
   HostRenderer renderer_;

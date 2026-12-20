@@ -28,7 +28,8 @@ use crate::windows::animator_window::toggle_animator;
 use crate::windows::camera_preview_window::toggle_camera_preview;
 use crate::windows::dialogs_window::{
     open_about_window, open_build_window, open_crash_reports_window, open_migration_window,
-    open_preferences_window, open_project_trust_window, open_updates_window,
+    open_preferences_window, open_privacy_consent_window, open_project_trust_window,
+    open_updates_window,
 };
 use crate::windows::editor_window::{
     close_project_to_launcher, close_project_to_launcher_tab, open_editor_window,
@@ -614,30 +615,38 @@ fn main() {
             {
                 let st = store.clone();
                 cx.on_action(move |_: &ToggleUiBuilderWindow, cx| {
+                    st.read(cx).record_tool_opened("ui_builder");
+                    st.read(cx).record_panel_opened("ui_builder", "popout");
                     toggle_ui_builder(st.clone(), cx);
                 });
             }
             {
                 let st = store.clone();
                 cx.on_action(move |_: &ToggleInputActionsWindow, cx| {
+                    st.read(cx).record_tool_opened("input_actions");
+                    st.read(cx).record_panel_opened("input_actions", "popout");
                     toggle_input_actions(st.clone(), cx);
                 });
             }
             {
                 let st = store.clone();
                 cx.on_action(move |_: &ToggleAnimatorWindow, cx| {
+                    st.read(cx).record_tool_opened("animator");
+                    st.read(cx).record_panel_opened("animator", "popout");
                     toggle_animator(st.clone(), cx);
                 });
             }
             {
                 let st = store.clone();
                 cx.on_action(move |_: &ToggleProfilerWindow, cx| {
+                    st.read(cx).record_panel_opened("flamegraph", "popout");
                     toggle_profiler(st.clone(), cx);
                 });
             }
             {
                 let st = store.clone();
                 cx.on_action(move |_: &ToggleCameraPreviewWindow, cx| {
+                    st.read(cx).record_panel_opened("camera_preview", "popout");
                     toggle_camera_preview(st.clone(), cx);
                 });
             }
@@ -674,10 +683,21 @@ fn main() {
             })
             .detach();
 
+            let show_privacy_prompt = {
+                let needs = store.read(cx).state.needs_privacy_consent;
+                needs
+                    && !store.update(cx, |s, _| {
+                        s.engine_mut().get_preferences().sentry_disabled_by_env
+                    })
+            };
+
             if store.read(cx).state.has_project {
-                open_editor_window(store, cx);
+                open_editor_window(store.clone(), cx);
             } else {
-                open_launcher_window(store, cx);
+                open_launcher_window(store.clone(), cx);
+            }
+            if show_privacy_prompt {
+                open_privacy_consent_window(store, cx);
             }
             cx.activate(true);
         });

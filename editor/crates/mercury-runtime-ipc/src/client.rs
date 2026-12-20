@@ -13,7 +13,8 @@ use crate::protocol::{
     PreviewAudioClipParams, PreviewAudioClipResult, RaycastHit, RaycastParams, RaycastResult,
     ReloadCookedAssetResult, RenderAssetPreviewParams, RenderFrameParams, RenderFrameResult,
     ResizeSurfaceParams, SceneDelta, SetCameraParams, SetCameraResult, SetProjectRootParams,
-    SetProjectRootResult, SetSelectedUidParams, SetSelectedUidResult, StopAudioPreviewParams,
+    SetProjectRootResult, SetSelectedUidParams, SetSelectedUidResult, SetTelemetryParams,
+    SetTelemetryResult, StopAudioPreviewParams,
     StopAudioPreviewResult, SurfaceKind, UiPreviewKeyParams, UiPreviewKeyResult,
     UiPreviewPointerParams, UiPreviewPointerResult, methods, msgpack_bytes,
 };
@@ -108,6 +109,7 @@ pub struct WorkerSessionState {
     pub surfaces: HashMap<SurfaceKind, ResizeSurfaceParams>,
     pub cooked_ui: Option<LoadCookedUiParams>,
     pub reloaded_assets: BTreeMap<String, Vec<u8>>,
+    pub telemetry_crash_reports: Option<bool>,
 }
 
 impl WorkerSessionState {
@@ -170,6 +172,10 @@ impl WorkerSessionState {
     /// Replay the entire captured session state onto a freshly spawned and
     /// handshaken [`WorkerSession`].
     pub fn resync_session(&self, session: &mut WorkerSession) -> io::Result<()> {
+        if let Some(enabled) = self.telemetry_crash_reports {
+            let _ = session.set_telemetry(enabled);
+        }
+
         if let Some(proj) = &self.project_root {
             session.set_project_root(&proj.project_root, proj.cooked_profile.as_deref())?;
         }
@@ -218,6 +224,14 @@ impl WorkerSessionState {
 // ============================================================================
 
 impl WorkerSession {
+    /// Dynamically toggle opt-in Sentry crash reporting inside `mercury_runtime_host`.
+    pub fn set_telemetry(&mut self, crash_reports: bool) -> io::Result<SetTelemetryResult> {
+        self.request(
+            methods::SET_TELEMETRY,
+            &SetTelemetryParams { crash_reports },
+        )
+    }
+
     /// Configure the active Mercury project root and optional cooked profile.
     pub fn set_project_root(
         &mut self,
@@ -487,6 +501,14 @@ impl WorkerSession {
 // ============================================================================
 
 impl RuntimeSupervisor {
+    /// Dynamically toggle opt-in Sentry crash reporting inside `mercury_runtime_host`
+    /// and snapshot it for crash resync.
+    pub fn set_telemetry(&mut self, crash_reports: bool) -> io::Result<SetTelemetryResult> {
+        let res = self.with_recovery(|s| s.set_telemetry(crash_reports))?;
+        self.state.telemetry_crash_reports = Some(crash_reports);
+        Ok(res)
+    }
+
     /// Configure the active Mercury project root and snapshot it for crash resync.
     pub fn set_project_root(
         &mut self,

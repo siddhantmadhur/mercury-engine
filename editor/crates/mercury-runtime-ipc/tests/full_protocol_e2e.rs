@@ -1175,3 +1175,58 @@ fn sigkill_crash_auto_resyncs_full_project_scene_camera_surfaces_and_ui() {
     );
     sup.shutdown();
 }
+
+#[test]
+fn set_telemetry_toggles_runtime_host_and_respects_disable_env() {
+    let Some(worker_bin) = discover_runtime_host_binary() else {
+        eprintln!("skipping SetTelemetry E2E test: mercury_runtime_host binary not built");
+        return;
+    };
+
+    // When MERCURY_DISABLE_SENTRY=1, SetTelemetry(true) keeps crash reporting off.
+    let mut cfg = SupervisorConfig::new(&worker_bin).with_env("MERCURY_DISABLE_SENTRY", "1");
+    cfg.preferred_transport = TransportKind::Shm;
+    let mut sup = RuntimeSupervisor::spawn(cfg).expect("spawn runtime_host");
+    let res_on = sup
+        .set_telemetry(true)
+        .expect("SetTelemetry(true) IPC failed");
+    assert!(res_on.ok);
+    assert!(
+        !res_on.crash_reports,
+        "MERCURY_DISABLE_SENTRY=1 must block runtime_host Sentry opt-in"
+    );
+    let res_off = sup
+        .set_telemetry(false)
+        .expect("SetTelemetry(false) IPC failed");
+    assert!(res_off.ok);
+    assert!(!res_off.crash_reports);
+    sup.shutdown();
+
+    // Without opt-out env vars (pointing at a dummy loopback DSN so no external
+    // network traffic occurs), SetTelemetry dynamically enables and disables
+    // crash reporting inside mercury_runtime_host.
+    let mut cfg_opt_in = SupervisorConfig::new(&worker_bin)
+        .with_env("MERCURY_DISABLE_SENTRY", "0")
+        .with_env("DO_NOT_TRACK", "0")
+        .with_env("MERCURY_RUNTIME_HOST_CRASH_REPORTS", "0")
+        .with_env("MERCURY_SENTRY_DSN", "http://publickey@127.0.0.1:1/42");
+    cfg_opt_in.preferred_transport = TransportKind::Shm;
+    let mut sup2 = RuntimeSupervisor::spawn(cfg_opt_in).expect("spawn runtime_host opt-in");
+    let enabled = sup2
+        .set_telemetry(true)
+        .expect("SetTelemetry(true) opt-in failed");
+    assert!(enabled.ok);
+    assert!(
+        enabled.crash_reports,
+        "SetTelemetry(true) should dynamically activate runtime_host crash reporting"
+    );
+    let disabled = sup2
+        .set_telemetry(false)
+        .expect("SetTelemetry(false) revoke failed");
+    assert!(disabled.ok);
+    assert!(
+        !disabled.crash_reports,
+        "SetTelemetry(false) should dynamically shut down runtime_host crash reporting"
+    );
+    sup2.shutdown();
+}

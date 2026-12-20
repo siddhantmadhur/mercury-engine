@@ -52,11 +52,12 @@ func TestEnvelopeFormatScrubbingPrefixStripAndLocalLog(t *testing.T) {
 	cfgDir := t.TempDir()
 	optInFeedback(t, cfgDir)
 
-	var gotPath, gotContentType string
+	var gotPath, gotContentType, gotAuth string
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotContentType = r.Header.Get("Content-Type")
+		gotAuth = r.Header.Get("X-Sentry-Auth")
 		gotBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -92,6 +93,9 @@ func TestEnvelopeFormatScrubbingPrefixStripAndLocalLog(t *testing.T) {
 	if gotContentType != "application/x-sentry-envelope" {
 		t.Fatalf("Content-Type = %q", gotContentType)
 	}
+	if !strings.Contains(gotAuth, "Sentry sentry_version=7") || !strings.Contains(gotAuth, "sentry_key=publickey") {
+		t.Fatalf("unexpected X-Sentry-Auth header: %q", gotAuth)
+	}
 
 	// Verify 3-line Sentry envelope structure and exact item byte length.
 	lines := strings.Split(strings.TrimSuffix(string(gotBody), "\n"), "\n")
@@ -102,17 +106,18 @@ func TestEnvelopeFormatScrubbingPrefixStripAndLocalLog(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &envHdr); err != nil {
 		t.Fatalf("invalid envelope header: %v", err)
 	}
-	if envHdr["event_id"] != res.EventID || envHdr["dsn"] != dsn || envHdr["sent_at"] == "" {
+	if envHdr["event_id"] != res.EventID || envHdr["dsn"] != dsn || envHdr["sent_at"] == "" || envHdr["sdk"] == nil {
 		t.Fatalf("unexpected envelope header: %+v", envHdr)
 	}
 	var itemHdr struct {
-		Type   string `json:"type"`
-		Length int    `json:"length"`
+		Type        string `json:"type"`
+		ContentType string `json:"content_type"`
+		Length      int    `json:"length"`
 	}
 	if err := json.Unmarshal([]byte(lines[1]), &itemHdr); err != nil {
 		t.Fatalf("invalid item header: %v", err)
 	}
-	if itemHdr.Type != "feedback" || itemHdr.Length != len(lines[2]) {
+	if itemHdr.Type != "feedback" || itemHdr.ContentType != "application/json" || itemHdr.Length != len(lines[2]) {
 		t.Fatalf("item header mismatch: %+v vs payload len %d", itemHdr, len(lines[2]))
 	}
 

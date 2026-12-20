@@ -560,7 +560,7 @@ impl Render for PreferencesView {
                             .border_color(theme::border())
                             .text_size(px(theme::TEXT_SM))
                             .text_color(theme::warn_tint())
-                            .child("Telemetry is disabled by environment variable (MERCURY_DISABLE_TELEMETRY)."),
+                            .child("Telemetry is disabled by environment variable (MERCURY_DISABLE_SENTRY, DO_NOT_TRACK, or empty MERCURY_SENTRY_DSN)."),
                     )
                 })
                 .child(toggle_row(
@@ -2363,5 +2363,288 @@ pub fn open_migration_window(store: Entity<EditorStore>, cx: &mut App) {
         cx.new(|cx| Root::new(view, window, cx))
     }) {
         store.update(cx, |s, _| s.migration_window = Some(handle));
+    }
+}
+
+// ============================================================================
+// 8. First-Startup / Policy-Update Privacy & Telemetry Consent Window
+// ============================================================================
+
+struct PrivacyConsentView {
+    store: Entity<EditorStore>,
+    data: PreferencesData,
+    is_update: bool,
+    submitted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PrivacyConsentView {
+    fn new(
+        store: Entity<EditorStore>,
+        submitted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut data = store.update(cx, |s, _| s.engine_mut().get_preferences());
+        let is_update = data.privacy_policy_version > 0
+            || data.telemetry_crash_reports
+            || data.telemetry_session_health
+            || data.telemetry_performance_traces
+            || data.telemetry_product_usage;
+        if !is_update {
+            data.telemetry_crash_reports = false;
+            data.telemetry_session_health = false;
+            data.telemetry_performance_traces = false;
+            data.telemetry_product_usage = false;
+        }
+        Self {
+            store,
+            data,
+            is_update,
+            submitted,
+        }
+    }
+
+    fn save_and_close(
+        &mut self,
+        override_all: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(val) = override_all {
+            self.data.telemetry_crash_reports = val;
+            self.data.telemetry_session_health = val;
+            self.data.telemetry_performance_traces = val;
+            self.data.telemetry_product_usage = val;
+        }
+        self.data.accept_privacy_policy = true;
+        self.submitted
+            .store(true, std::sync::atomic::Ordering::Release);
+        let payload = self.data.clone();
+        self.store.update(cx, |s, cx| {
+            let _ = s.engine_mut().save_preferences(&payload);
+            s.privacy_window = None;
+            s.force_refresh(cx);
+        });
+        window.remove_window();
+    }
+}
+
+impl Render for PrivacyConsentView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ver = self.data.current_privacy_policy_version;
+        let heading = if self.is_update {
+            format!("Privacy Policy Updated (v{ver})")
+        } else {
+            format!("Help Improve Mercury Engine (Privacy Policy v{ver})")
+        };
+        let subtitle = if self.is_update {
+            "Telemetry is paused until you review and confirm your preferences for the updated policy. Previously enabled categories are pre-filled below."
+        } else {
+            "All telemetry in Mercury Editor is strictly opt-in and off by default. Nothing is sent unless you enable one or more categories below. You can change these anytime in Preferences > Privacy & Telemetry."
+        };
+        let policy_url = self.data.privacy_policy_url.clone();
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::bg_panel())
+            .text_color(theme::text_primary())
+            .font_family(theme::font_sans())
+            .child(
+                TitleBar::new().bg(theme::bg_chrome()).child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon(icons::INFO, 14.0, theme::accent_text()))
+                        .child(
+                            div()
+                                .text_size(px(theme::TEXT_MD))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Privacy & Telemetry"),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_MD + 2.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(heading),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_SM))
+                            .text_color(theme::text_secondary())
+                            .child(subtitle),
+                    )
+                    .child(toggle_row(
+                        "consent-crash",
+                        "Crash & Error Reports",
+                        "Rust panics in Mercury Editor, native C++/GPU crashes in mercury_runtime_host, and recent breadcrumbs (home paths are scrubbed).",
+                        self.data.telemetry_crash_reports,
+                        cx.listener(|this, _, _, cx| {
+                            this.data.telemetry_crash_reports = !this.data.telemetry_crash_reports;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_row(
+                        "consent-session",
+                        "Session & Release Health",
+                        "Anonymous healthy vs. crashed session status with OS/architecture metadata.",
+                        self.data.telemetry_session_health,
+                        cx.listener(|this, _, _, cx| {
+                            this.data.telemetry_session_health =
+                                !this.data.telemetry_session_health;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_row(
+                        "consent-traces",
+                        "Performance Traces",
+                        "Timing spans for startup, project/map load & save, asset cooking, builds, Play, and RPC tool calls (never per-frame render ticks).",
+                        self.data.telemetry_performance_traces,
+                        cx.listener(|this, _, _, cx| {
+                            this.data.telemetry_performance_traces =
+                                !this.data.telemetry_performance_traces;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_row(
+                        "consent-usage",
+                        "Product Usage Analytics",
+                        "Anonymous feature counts (panels, tools, build targets, presets — never project files, source code, or paths).",
+                        self.data.telemetry_product_usage,
+                        cx.listener(|this, _, _, cx| {
+                            this.data.telemetry_product_usage = !this.data.telemetry_product_usage;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(theme::TEXT_XS))
+                                    .text_color(theme::text_muted())
+                                    .child("Never collects source code, project assets, credentials, or screenshots."),
+                            )
+                            .child(
+                                ghost_btn("consent-policy-link", None, "Read Privacy Policy", false)
+                                    .h(px(26.0))
+                                    .px(px(10.0))
+                                    .on_click(move |_, _, cx| {
+                                        if !policy_url.is_empty() {
+                                            cx.open_url(&policy_url);
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .bg(theme::bg_chrome())
+                    .border_t_1()
+                    .border_color(theme::border_subtle())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        ghost_btn("consent-decline", None, "Keep All Disabled", false)
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .border_1()
+                            .border_color(theme::border())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_and_close(Some(false), window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                ghost_btn("consent-save", None, "Save Selection", false)
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .border_1()
+                                    .border_color(theme::border())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_and_close(None, window, cx);
+                                    })),
+                            )
+                            .child(
+                                primary_btn("consent-enable-all", Some(icons::CHECK), "Enable All")
+                                    .h(px(30.0))
+                                    .px(px(14.0))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_and_close(Some(true), window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
+
+pub fn open_privacy_consent_window(store: Entity<EditorStore>, cx: &mut App) {
+    if let Some(existing) = store.read(cx).privacy_window {
+        if existing
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let bounds = Bounds::centered(None, size(px(620.0), px(520.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Privacy & Telemetry".into()),
+            ..TitleBar::title_bar_options()
+        }),
+        app_id: Some(crate::APP_ID.into()),
+        window_decorations: crate::platform_window_decorations(),
+        window_min_size: Some(size(px(540.0), px(460.0))),
+        ..Default::default()
+    };
+    let submitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(handle) = cx.open_window(options, |window, cx| {
+        let st_close = store.clone();
+        let sub_close = submitted.clone();
+        window.on_window_should_close(cx, move |_window, cx| {
+            if !sub_close.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                st_close.update(cx, |s, cx| {
+                    let mut prefs = s.engine_mut().get_preferences();
+                    prefs.telemetry_crash_reports = false;
+                    prefs.telemetry_session_health = false;
+                    prefs.telemetry_performance_traces = false;
+                    prefs.telemetry_product_usage = false;
+                    prefs.accept_privacy_policy = true;
+                    let _ = s.engine_mut().save_preferences(&prefs);
+                    s.privacy_window = None;
+                    s.force_refresh(cx);
+                });
+            }
+            true
+        });
+        let view = cx.new(|cx| PrivacyConsentView::new(store.clone(), submitted, cx));
+        cx.new(|cx| Root::new(view, window, cx))
+    }) {
+        store.update(cx, |s, _| s.privacy_window = Some(handle));
     }
 }

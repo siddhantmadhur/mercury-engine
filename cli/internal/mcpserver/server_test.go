@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -595,7 +596,7 @@ func TestSubmitFeedbackMCPVisibilityNoEditorAndMidSessionRevoke(t *testing.T) {
 	}
 
 	// 3. Withdraw consent mid-session on disk -> next call on same session is refused without hitting server.
-	if err := os.WriteFile(telemetry.ConsentPath(onCfgDir), []byte(`{"prompted":true,"enabled":false,"policy_version":3,"agent_feedback":false}`), 0o600); err != nil {
+	if err := os.WriteFile(telemetry.ConsentPath(onCfgDir), []byte(fmt.Sprintf(`{"prompted":true,"enabled":false,"policy_version":%d,"agent_feedback":false}`, telemetry.CurrentPrivacyPolicyVersion)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	revokedRes, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
