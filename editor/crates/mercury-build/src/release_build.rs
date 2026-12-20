@@ -899,14 +899,9 @@ pub fn pack_game_and_engine(
     let mut game_bytes: u64 = 0;
 
     if options.cook_assets {
-        let cook_opts = CookOptions {
-            project_dir: project_root.to_path_buf(),
-            profile: options.target.cook_profile(),
-            cache_dir: None,
-            model_cook_bin: None,
-            force_recook: false,
-            quiet: true,
-        };
+        let mut cook_opts = CookOptions::new(project_root, options.target.cook_profile());
+        cook_opts.model_cook_bin = PlaySession::model_cook_path();
+        cook_opts.quiet = true;
         let report = match cook_project_dir(&cook_opts) {
             Ok(r) => r,
             Err(err) => {

@@ -65,7 +65,8 @@ struct ImageData {
   uint64_t id = 0;              // unique per image, for GPU caches
   std::string source;           // file it came from, for messages
 
-  static std::shared_ptr<ImageData> Load(const std::string& path);
+  static std::shared_ptr<ImageData> Load(
+      const std::string& path, const std::filesystem::path& project_root = {});
   static std::shared_ptr<ImageData> FromMemory(const uint8_t* data, size_t size,
                                                std::string source);
   static std::shared_ptr<ImageData> FromPixels(int width, int height,
@@ -259,9 +260,13 @@ class Model {
                                      std::atomic<bool>* cancel = nullptr);
 
   // Zero-copy load from a cooked FlatBuffers CookedModel ("MMDL") binary
-  // without invoking Assimp.
-  static std::shared_ptr<Model> LoadCooked(std::span<const uint8_t> data,
-                                           std::string* error = nullptr);
+  // without invoking Assimp. When `project_root` / `model_path` are provided,
+  // external (non-embedded) texture references (including `res://...` and
+  // model-relative paths) are resolved and loaded from cooked KTX2 assets.
+  static std::shared_ptr<Model> LoadCooked(
+      std::span<const uint8_t> data, std::string* error = nullptr,
+      const std::filesystem::path& project_root = {},
+      const std::filesystem::path& model_path = {});
 
   // Constructs a Model directly from in-memory geometry, skeleton and
   // materials (e.g. native ROM/format loaders) without file import.

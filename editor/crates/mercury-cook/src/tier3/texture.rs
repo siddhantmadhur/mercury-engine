@@ -22,6 +22,8 @@ pub const KTX2_IDENTIFIER: [u8; 12] = [
 pub const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 /// `VK_FORMAT_R8G8B8A8_SRGB`
 pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
+/// `VK_FORMAT_R16G16B16A16_SFLOAT` (HDR equirectangular skyboxes / float textures)
+pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
 
 /// KTX2 supercompression scheme: None (raw mip payloads).
 pub const KTX2_SUPERCOMPRESSION_NONE: u32 = 0;
@@ -351,12 +353,193 @@ pub fn encode_image_to_ktx2(
     })
 }
 
+/// IEEE-754 binary32 -> binary16 conversion (clamped to finite half range `[-65504, 65504]`).
+fn f32_to_f16(v: f32) -> u16 {
+    let clamped = if v.is_finite() {
+        v.clamp(-65504.0, 65504.0)
+    } else if v.is_nan() {
+        0.0
+    } else if v.is_sign_negative() {
+        -65504.0
+    } else {
+        65504.0
+    };
+    let bits = clamped.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x007F_FFFF;
+
+    if exp == 0 {
+        return sign;
+    }
+    let half_exp = exp - 127 + 15;
+    if half_exp <= 0 {
+        if half_exp < -10 {
+            return sign;
+        }
+        let m = (mant | 0x0080_0000) >> (1 - half_exp);
+        let rounded = (m + 0x0000_1000) >> 13;
+        return sign | (rounded as u16);
+    }
+    if half_exp >= 31 {
+        return sign | 0x7BFF; // max finite half (65504)
+    }
+    let rounded_mant = mant + 0x0000_1000;
+    if (rounded_mant & 0x0080_0000) != 0 {
+        let next_exp = half_exp + 1;
+        if next_exp >= 31 {
+            return sign | 0x7BFF;
+        }
+        return sign | ((next_exp as u16) << 10);
+    }
+    sign | ((half_exp as u16) << 10) | ((rounded_mant >> 13) as u16)
+}
+
+fn build_rgba16f_dfd_92() -> Vec<u8> {
+    let mut dfd = Vec::with_capacity(92);
+    dfd.extend_from_slice(&92u32.to_le_bytes()); // dfdTotalSize
+    dfd.extend_from_slice(&0u32.to_le_bytes()); // vendorId | descriptorType
+    dfd.extend_from_slice(&(2u32 | (88u32 << 16)).to_le_bytes()); // version=2, blockSize=88
+    // colorModel=RGBSDA(1) | colorPrimaries=BT709(1) | transferFunction=LINEAR(1)
+    dfd.extend_from_slice(&(1u32 | (1u32 << 8) | (1u32 << 16)).to_le_bytes());
+    dfd.extend_from_slice(&0u32.to_le_bytes()); // texelBlockDimension = 1x1x1x1
+    dfd.extend_from_slice(&8u32.to_le_bytes()); // bytesPlane0 = 8 (4 * f16)
+    dfd.extend_from_slice(&0u32.to_le_bytes()); // bytesPlane4..7 = 0
+
+    // 4 float16 signed samples: R(0), G(1), B(2), A(15) with float(0x80)|signed(0x40)
+    let channels: [(u16, u8); 4] = [(0, 0xC0), (16, 0xC1), (32, 0xC2), (48, 0xCF)];
+    let lower = (-1.0f32).to_bits();
+    let upper = 1.0f32.to_bits();
+    for (bit_offset, channel_type) in channels {
+        let s0: u32 = u32::from(bit_offset) | (15u32 << 16) | (u32::from(channel_type) << 24);
+        dfd.extend_from_slice(&s0.to_le_bytes());
+        dfd.extend_from_slice(&0u32.to_le_bytes());
+        dfd.extend_from_slice(&lower.to_le_bytes());
+        dfd.extend_from_slice(&upper.to_le_bytes());
+    }
+    debug_assert_eq!(dfd.len(), 92);
+    dfd
+}
+
+fn encode_hdr_to_ktx2(
+    raw_bytes: &[u8],
+    opts: TextureImportOptions,
+    source_path: &Path,
+) -> Result<CookedTextureOutput> {
+    let decoder = image::codecs::hdr::HdrDecoder::new(std::io::Cursor::new(raw_bytes)).map_err(
+        |e| CookError::TextureDecode {
+            path: source_path.to_path_buf(),
+            message: format!("HDR decode failed: {e}"),
+        },
+    )?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| CookError::TextureDecode {
+        path: source_path.to_path_buf(),
+        message: format!("HDR image load failed: {e}"),
+    })?;
+
+    let (orig_w, orig_h) = img.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        return Err(CookError::TextureDecode {
+            path: source_path.to_path_buf(),
+            message: "HDR texture has zero width or height".to_owned(),
+        });
+    }
+    // Cap equirectangular HDR textures to max_size (default 4096 if unconfigured to stay well
+    // within KTX2 256 MiB decoded budget: 4096x2048x8 = 64 MiB).
+    let max_dim = opts.max_size.clamp(1, 4096);
+    if orig_w > max_dim || orig_h > max_dim {
+        img = img.resize(max_dim, max_dim, FilterType::Triangle);
+    }
+
+    let rgb32f = img.into_rgb32f();
+    let width = rgb32f.width();
+    let height = rgb32f.height();
+    let mut mip0 = Vec::with_capacity((width as usize) * (height as usize) * 8);
+    let one_f16 = f32_to_f16(1.0).to_le_bytes();
+    for px in rgb32f.pixels() {
+        mip0.extend_from_slice(&f32_to_f16(px[0]).to_le_bytes());
+        mip0.extend_from_slice(&f32_to_f16(px[1]).to_le_bytes());
+        mip0.extend_from_slice(&f32_to_f16(px[2]).to_le_bytes());
+        mip0.extend_from_slice(&one_f16);
+    }
+
+    let uncompressed_len = mip0.len() as u64;
+    let supercompression = if opts.zstd_supercompression {
+        KTX2_SUPERCOMPRESSION_ZSTD
+    } else {
+        KTX2_SUPERCOMPRESSION_NONE
+    };
+    let payload = if opts.zstd_supercompression {
+        zstd::bulk::compress(&mip0, 3).map_err(|e| CookError::TextureDecode {
+            path: source_path.to_path_buf(),
+            message: format!("zstd compression failed: {e}"),
+        })?
+    } else {
+        mip0
+    };
+
+    let dfd = build_rgba16f_dfd_92();
+    let header_size = 80usize;
+    let level_index_size = 24usize;
+    let dfd_offset = header_size + level_index_size;
+    let dfd_len = dfd.len();
+    let data_offset = align4(dfd_offset + dfd_len);
+
+    let mut out = Vec::with_capacity(data_offset + payload.len());
+    out.extend_from_slice(&KTX2_IDENTIFIER);
+    out.extend_from_slice(&VK_FORMAT_R16G16B16A16_SFLOAT.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes()); // typeSize = 2 bytes per f16 channel
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes()); // levelCount = 1
+    out.extend_from_slice(&supercompression.to_le_bytes());
+    out.extend_from_slice(&(dfd_offset as u32).to_le_bytes());
+    out.extend_from_slice(&(dfd_len as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    debug_assert_eq!(out.len(), 80);
+
+    out.extend_from_slice(&(data_offset as u64).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(&uncompressed_len.to_le_bytes());
+    out.extend_from_slice(&dfd);
+    while out.len() < data_offset {
+        out.push(0);
+    }
+    out.extend_from_slice(&payload);
+
+    Ok(CookedTextureOutput {
+        bytes: out,
+        metadata: TextureMetadata {
+            width,
+            height,
+            mip_levels: 1,
+            vk_format: VK_FORMAT_R16G16B16A16_SFLOAT,
+            supercompression,
+        },
+    })
+}
+
 /// Decodes raw image bytes and cooks them into a KTX2 container.
 pub fn cook_texture_bytes(
     raw_bytes: &[u8],
     opts: TextureImportOptions,
     source_path: &Path,
 ) -> Result<CookedTextureOutput> {
+    let is_hdr = source_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("hdr"))
+        || raw_bytes.starts_with(b"#?RADIANCE")
+        || raw_bytes.starts_with(b"#?RGBE");
+    if is_hdr {
+        return encode_hdr_to_ktx2(raw_bytes, opts, source_path);
+    }
     let img = image::load_from_memory(raw_bytes).map_err(|e| CookError::TextureDecode {
         path: source_path.to_path_buf(),
         message: e.to_string(),

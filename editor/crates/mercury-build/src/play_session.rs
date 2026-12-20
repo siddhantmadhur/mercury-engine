@@ -13,18 +13,18 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use mercury_cook::{CookOptions, TargetProfile, cook_project_dir, watch_project_dir};
+use mercury_cook::{CookOptions, CookReport, TargetProfile, cook_project_dir, watch_project_dir};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 use crate::cmake_build::{self, ManagedProcess};
 use crate::fs_util::{
-    ensure_project_build_dir, ensure_project_cache_dir, ensure_project_cache_subdir,
-    executable_dir, is_on_path, write_file_atomic,
+    bundle_resources_dir, ensure_project_build_dir, ensure_project_cache_dir,
+    ensure_project_cache_subdir, executable_dir, is_on_path, write_file_atomic,
 };
 use crate::project::{ProjectFile, is_res_path};
 use crate::scaffold::{ensure_project_cmake_lists, refresh_project_compile_commands};
@@ -129,9 +129,16 @@ impl PlayLogBuffer {
 
     pub fn add_process_output(&self, source: LogSource, line: String) -> u64 {
         let lower = line.to_ascii_lowercase();
-        let level = if lower.contains("error:") || lower.contains("fatal:") {
+        let level = if lower.contains("error:")
+            || lower.contains("fatal:")
+            || lower.starts_with("[error]")
+            || lower.contains(" [error]")
+        {
             LogLevel::Error
-        } else if lower.contains("warning:") {
+        } else if lower.contains("warning:")
+            || lower.starts_with("[warn]")
+            || lower.contains(" [warn]")
+        {
             LogLevel::Warning
         } else {
             LogLevel::Info
@@ -680,6 +687,8 @@ pub struct PlaySession {
     configuring: bool,
     holds_build_lock: bool,
     schema_deadline: Option<Instant>,
+    cook_rx: Option<mpsc::Receiver<Result<CookReport, String>>>,
+    cook_cancel: Option<Arc<AtomicBool>>,
     watcher_stop: Option<Arc<AtomicBool>>,
     watcher_handle: Option<JoinHandle<()>>,
     pending_reloads: Arc<Mutex<Vec<String>>>,
@@ -721,6 +730,8 @@ impl PlaySession {
             configuring: false,
             holds_build_lock: false,
             schema_deadline: None,
+            cook_rx: None,
+            cook_cancel: None,
             watcher_stop: None,
             watcher_handle: None,
             pending_reloads: Arc::new(Mutex::new(Vec::new())),
@@ -767,14 +778,13 @@ impl PlaySession {
         Some(cache.join("scripts.mschema"))
     }
 
-    /// Locates the `mercury_player` executable next to the editor or in the dev build tree.
-    pub fn player_path() -> Option<PathBuf> {
+    fn find_engine_tool(env_var: &str, stem: &str) -> Option<PathBuf> {
         #[cfg(windows)]
-        const FILE: &str = "mercury_player.exe";
+        let file = format!("{stem}.exe");
         #[cfg(not(windows))]
-        const FILE: &str = "mercury_player";
+        let file = stem.to_string();
 
-        if let Ok(override_path) = std::env::var("MERCURY_PLAYER_PATH")
+        if let Ok(override_path) = std::env::var(env_var)
             && !override_path.is_empty()
         {
             let p = PathBuf::from(override_path);
@@ -782,9 +792,37 @@ impl PlaySession {
                 return Some(p);
             }
         }
+        let mut candidates = Vec::new();
         let dir = executable_dir();
-        let candidates = [dir.join(FILE), cmake_build::build_dir().join("bin").join(FILE)];
+        if !dir.as_os_str().is_empty() {
+            candidates.push(dir.join(&file));
+        }
+        if let Some(resources) = bundle_resources_dir() {
+            candidates.push(resources.join("bin").join(&file));
+            candidates.push(resources.join("sdk").join("bin").join(&file));
+        }
+        let build_dir = cmake_build::build_dir();
+        if !build_dir.as_os_str().is_empty() {
+            candidates.push(build_dir.join("bin").join(&file));
+            if let Some(parent) = build_dir.parent() {
+                for preset in ["release", "debug", "relwithdebinfo"] {
+                    candidates.push(parent.join(preset).join("bin").join(&file));
+                }
+            }
+        }
         candidates.into_iter().find(|c| c.is_file())
+    }
+
+    /// Locates the `mercury_player` executable next to the editor, in the app bundle,
+    /// or in the dev build tree.
+    pub fn player_path() -> Option<PathBuf> {
+        Self::find_engine_tool("MERCURY_PLAYER_PATH", "mercury_player")
+    }
+
+    /// Locates the `mercury_model_cook` executable next to the editor, in the app bundle,
+    /// or in the dev build tree.
+    pub fn model_cook_path() -> Option<PathBuf> {
+        Self::find_engine_tool("MERCURY_MODEL_COOK_BIN", "mercury_model_cook")
     }
 
     /// Sends one line to the running game's stdin (`MERCURY_INPUT_STDIN=1`).
@@ -866,39 +904,16 @@ impl PlaySession {
             );
         }
 
-        // Incremental asset cook into .mercury/cooked/desktop/ before build/launch.
-        if cook_before {
-            self.state = PlayState::Cooking;
-            let cook_opts = CookOptions::new(&self.project_root, TargetProfile::Desktop);
-            match cook_project_dir(&cook_opts) {
-                Ok(report) => {
-                    if report.cooked > 0 {
-                        self.console.info(
-                            LogSource::Build,
-                            format!(
-                                "Cooked {} asset(s) ({} cached) in {:.1} ms",
-                                report.cooked, report.skipped, report.elapsed_ms
-                            ),
-                        );
-                    }
-                }
-                Err(err) => {
-                    self.console.warn(
-                        LogSource::Build,
-                        format!("Incremental cook warning: {err}"),
-                    );
-                }
-            }
-        }
-
+        // Validate native/player prerequisites up front (all fast filesystem checks)
+        // so untrusted or misconfigured projects fail immediately without cooking.
         if self.native {
-            let Some(sdk_cmake) = cmake_build::sdk_cmake_dir() else {
+            if cmake_build::sdk_cmake_dir().is_none() {
                 self.finish(
                     "This project names a C++ build target, but the editor's SDK has no CMake package. A development checkout must be configured (and built) once; a packaged editor should include Contents/Resources/sdk.",
                     true,
                 );
                 return;
-            };
+            }
             match ensure_project_cmake_lists(project) {
                 Ok(dir) => self.cmake_dir = dir,
                 Err(err) => {
@@ -922,6 +937,64 @@ impl PlaySession {
                 return;
             }
             self.holds_build_lock = true;
+        } else if Self::player_path().is_none() {
+            self.finish(
+                "mercury_player was not found next to the editor. Install the complete editor release, or build the mercury_player target in the engine checkout.",
+                true,
+            );
+            return;
+        }
+
+        // Incremental asset cook into .mercury/cooked/desktop/ on a background thread
+        // so pressing Play/Build NEVER blocks the editor UI thread.
+        if cook_before {
+            self.state = PlayState::Cooking;
+            let mut cook_opts = CookOptions::new(&self.project_root, TargetProfile::Desktop);
+            cook_opts.model_cook_bin = Self::model_cook_path();
+            cook_opts.quiet = true;
+            cook_opts.continue_on_error = true;
+
+            let (tx, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_worker = Arc::clone(&cancel);
+            self.cook_rx = Some(rx);
+            self.cook_cancel = Some(cancel);
+
+            let spawned = thread::Builder::new()
+                .name("mercury-play-cook".into())
+                .spawn(move || {
+                    if cancel_worker.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let res = cook_project_dir(&cook_opts).map_err(|e| e.to_string());
+                    if !cancel_worker.load(Ordering::Acquire) {
+                        let _ = tx.send(res);
+                    }
+                });
+            if let Err(err) = spawned {
+                self.cook_rx = None;
+                self.cook_cancel = None;
+                self.console.warn(
+                    LogSource::Build,
+                    format!("Could not spawn asset cook thread ({err}); continuing without cook"),
+                );
+                self.continue_after_cook();
+            }
+            return;
+        }
+
+        self.continue_after_cook();
+    }
+
+    fn continue_after_cook(&mut self) {
+        if self.native {
+            let Some(sdk_cmake) = cmake_build::sdk_cmake_dir() else {
+                self.finish(
+                    "This project names a C++ build target, but the editor's SDK has no CMake package. A development checkout must be configured (and built) once; a packaged editor should include Contents/Resources/sdk.",
+                    true,
+                );
+                return;
+            };
             if cmake_build::needs_configure(&self.cmake_dir, &self.build_dir, Some(&sdk_cmake)) {
                 self.console.info(
                     LogSource::Build,
@@ -930,13 +1003,13 @@ impl PlaySession {
             }
             self.start_build(true);
         } else {
-            let Some(_player) = Self::player_path() else {
+            if Self::player_path().is_none() {
                 self.finish(
                     "mercury_player was not found next to the editor. Install the complete editor release, or build the mercury_player target in the engine checkout.",
                     true,
                 );
                 return;
-            };
+            }
             self.built_this_session = true;
             self.start_schema_dump();
         }
@@ -1100,15 +1173,12 @@ impl PlaySession {
         let pending = Arc::clone(&self.pending_reloads);
         let console = self.console.clone();
 
+        let model_cook_bin = Self::model_cook_path();
         let handle = thread::spawn(move || {
-            let opts = CookOptions {
-                project_dir: root,
-                profile: TargetProfile::Desktop,
-                cache_dir: None,
-                model_cook_bin: None,
-                force_recook: false,
-                quiet: true,
-            };
+            let mut opts = CookOptions::new(root, TargetProfile::Desktop);
+            opts.model_cook_bin = model_cook_bin;
+            opts.quiet = true;
+            opts.continue_on_error = true;
             let mut is_first = true;
             let _ = watch_project_dir(&opts, Duration::from_millis(250), stop_bg, |res| {
                 if is_first {
@@ -1195,9 +1265,13 @@ impl PlaySession {
         }
     }
 
-    /// Stops any active build or running game process and stops the hot-reload watcher.
+    /// Stops any active cook, build, or running game process and stops the hot-reload watcher.
     pub fn stop(&mut self) {
         self.stop_hot_reload_watcher();
+        if let Some(cancel) = self.cook_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        let was_cooking = self.cook_rx.take().is_some() || self.state == PlayState::Cooking;
         let was_running = self.state == PlayState::Running;
         if let Some(mut proc) = self.process.take() {
             proc.kill();
@@ -1214,6 +1288,10 @@ impl PlaySession {
             );
             return;
         }
+        if was_cooking {
+            self.finish("Build cancelled", false);
+            return;
+        }
         if self.holds_build_lock {
             cmake_build::release_project_build(&self.project_root);
             self.holds_build_lock = false;
@@ -1224,6 +1302,54 @@ impl PlaySession {
     /// Advances the session state machine and forwards child output into the log buffer.
     pub fn update(&mut self) {
         self.flush_pending_hot_reloads();
+        if self.state == PlayState::Cooking {
+            let poll = self.cook_rx.as_ref().map(|rx| rx.try_recv());
+            match poll {
+                Some(Ok(res)) => {
+                    self.cook_rx = None;
+                    self.cook_cancel = None;
+                    match res {
+                        Ok(report) => {
+                            if report.cooked > 0 {
+                                self.console.info(
+                                    LogSource::Build,
+                                    format!(
+                                        "Cooked {} asset(s) ({} cached) in {:.1} ms",
+                                        report.cooked, report.skipped, report.elapsed_ms
+                                    ),
+                                );
+                            }
+                            for (asset, err) in &report.failed_assets {
+                                self.console.warn(
+                                    LogSource::Build,
+                                    format!("Incremental cook warning ({asset}): {err}"),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            self.console.warn(
+                                LogSource::Build,
+                                format!("Incremental cook warning: {err}"),
+                            );
+                        }
+                    }
+                    self.continue_after_cook();
+                }
+                Some(Err(mpsc::TryRecvError::Empty)) => {
+                    return;
+                }
+                Some(Err(mpsc::TryRecvError::Disconnected)) | None => {
+                    self.cook_rx = None;
+                    self.cook_cancel = None;
+                    self.console.warn(
+                        LogSource::Build,
+                        "Asset cook worker exited early; continuing build",
+                    );
+                    self.continue_after_cook();
+                }
+            }
+            return;
+        }
         let Some(proc) = self.process.as_mut() else {
             return;
         };
@@ -1248,6 +1374,7 @@ impl PlaySession {
             self.console.add_process_output(self.source, line);
         }
         let code = proc.exit_code().unwrap_or(-1);
+        let exit_desc = proc.exit_description();
         self.process = None;
 
         match self.state {
@@ -1276,7 +1403,10 @@ impl PlaySession {
             PlayState::DumpingSchema => {
                 if code != 0 {
                     self.last_build_succeeded = false;
-                    self.finish("The game could not write its script list", true);
+                    self.finish(
+                        &format!("The game could not write its script list ({exit_desc})"),
+                        true,
+                    );
                     return;
                 }
                 self.schema_updated = true;
@@ -1312,6 +1442,10 @@ impl PlaySession {
 
     fn finish(&mut self, message: &str, is_error: bool) {
         self.stop_hot_reload_watcher();
+        if let Some(cancel) = self.cook_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.cook_rx = None;
         if self.holds_build_lock {
             cmake_build::release_project_build(&self.project_root);
             self.holds_build_lock = false;

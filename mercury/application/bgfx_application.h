@@ -45,6 +45,19 @@ class BgfxApplication : public Application {
   void SetEditorFastMode(bool enabled) override;
   void* AcquireSceneSurfaceMacOS(int& width, int& height,
                                  uint64_t* frame_id) override;
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  std::shared_ptr<gfx::MetalViewportSurface> SceneSurfaceMacOS() const {
+    return scene_surface_;
+  }
+  // Resizes the macOS MetalViewportSurface and binds its external RGBA8
+  // MTLTextures directly as bgfx ping-pong framebuffers (no staging readback).
+  bool ResizeSceneSurfaceMacOS(uint32_t width, uint32_t height);
+  // Zero-copy GPU-only render into the macOS MetalViewportSurface IOSurface
+  // ring via bgfx Metal + rgba_to_nv12 Metal compute (zero bgfx::readTexture).
+  bool RenderSceneToMacosSurfaceNow(int& out_slot, uint64_t& out_frame_id,
+                                    uint64_t& out_generation,
+                                    std::string* why);
+#endif
   bool LastRenderSkipped() const override { return last_render_skipped_; }
   void SetSceneViewportSize(int width, int height) override;
   bool CopyScenePixels(int& width, int& height, std::vector<uint8_t>& rgba_out,

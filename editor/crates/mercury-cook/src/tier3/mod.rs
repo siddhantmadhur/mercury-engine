@@ -13,5 +13,6 @@ pub use model::{CookedModelOutput, cook_model, resolve_model_cook_bin};
 pub use texture::{
     CookedTextureOutput, KTX2_IDENTIFIER, KTX2_SUPERCOMPRESSION_NONE, KTX2_SUPERCOMPRESSION_ZSTD,
     Ktx2Info, Ktx2LevelIndex, TextureImportOptions, VK_FORMAT_R8G8B8A8_SRGB,
-    VK_FORMAT_R8G8B8A8_UNORM, cook_texture, cook_texture_bytes, parse_ktx2,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT, cook_texture, cook_texture_bytes,
+    parse_ktx2,
 };

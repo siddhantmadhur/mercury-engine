@@ -260,6 +260,18 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
     return 0;
   }
 
+  // Script and game-asset schemas come strictly from types compiled into this
+  // executable (MERCURY_SCRIPT / MERCURY_ASSET_TYPE). Dumping them does not
+  // need a cooked `.mproj.mbin` on disk, so Play / Build Scripts can always
+  // generate `.mercury/scripts.mschema` even before or independently of cook.
+  if (!schema_path.empty()) {
+    if (!TypeRegistry::Instance().SaveSchema(schema_path)) {
+      PDebug::error("Could not write schema to {}", schema_path);
+      return 1;
+    }
+    return 0;
+  }
+
   if (!project_given && !MountShippedPacks(project_path)) return 1;
   if (project_path.empty()) {
     PDebug::error("No project given");
@@ -272,14 +284,6 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   if (!project) {
     PDebug::error("Could not open project: {}", error);
     return 1;
-  }
-
-  if (!schema_path.empty()) {
-    if (!TypeRegistry::Instance().SaveSchema(schema_path)) {
-      PDebug::error("Could not write schema to {}", schema_path);
-      return 1;
-    }
-    return 0;
   }
 
   if (validate) {

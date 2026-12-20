@@ -123,7 +123,7 @@ impl SceneViewportPanel {
         })
         .detach();
 
-        Self {
+        let mut panel = Self {
             store,
             focus_handle: cx.focus_handle(),
             #[cfg(target_os = "macos")]
@@ -148,7 +148,9 @@ impl SceneViewportPanel {
             ctrl_down: false,
             nav_mask: 0,
             last_nav_time: Instant::now(),
-        }
+        };
+        panel.sync_frame(cx);
+        panel
     }
 
     fn sync_frame(&mut self, cx: &mut Context<Self>) -> bool {
@@ -395,10 +397,10 @@ impl SceneViewportPanel {
             _ => {}
         }
 
-        // Apply mouse camera navigation immediately in C++ so the next frame
-        // renders the latest camera pose; let the frame tick's sync_frame drive
-        // cx.notify() so GPUI overlays stay locked in phase with the 3D frame
-        // instead of flooding 1000Hz redundant path tessellations.
+        // Apply mouse camera navigation immediately (non-blocking mailbox push
+        // to the background IPC worker + instant local SceneView update) and
+        // mark GPUI dirty so overlays repaint at full display refresh rate
+        // (120Hz ProMotion) without waiting for an idle timer tick.
         if (self.right_down || self.middle_down || (self.left_down && self.alt_down))
             && (dx.abs() > 0.0 || dy.abs() > 0.0)
         {
@@ -410,6 +412,7 @@ impl SceneViewportPanel {
                 s.viewport_navigate(dx, dy, left, right, middle, 0, shift, 0.0);
             });
             self.cached_overlay_key.0 = u64::MAX;
+            cx.notify();
         } else if self.left_down && !self.right_down && !self.middle_down {
             let ctrl = self.ctrl_down;
             self.store.update(cx, |s, cx| {
@@ -442,6 +445,7 @@ impl SceneViewportPanel {
                 s.viewport_wheel(steps, x, y);
             });
             self.cached_overlay_key.0 = u64::MAX;
+            cx.notify();
         }
     }
 
@@ -673,6 +677,10 @@ impl Render for SceneViewportPanel {
         for old in self.retired_images.drain(..) {
             let _ = window.drop_image(old);
         }
+
+        // Catch first-layout non-zero canvas bounds or an already-presented
+        // worker frame without waiting for an unrelated store notification.
+        let _ = self.sync_frame(cx);
 
         let (tool_str, is_global, is_2d, overlay_key) = {
             let s = &self.store.read(cx).state;

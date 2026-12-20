@@ -35,6 +35,7 @@ struct SurfaceState {
   ShmRing shm_ring;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   std::shared_ptr<Mercury::gfx::MetalViewportSurface> metal_surface;
+  bool uses_gpu_metal_surface = false;
 #endif
 };
 
@@ -84,7 +85,8 @@ class WorkerSession {
   bool RenderAndPublishSurface(const std::string& surface_name,
                                nlohmann::json& out_frame_meta,
                                std::string& out_render_error,
-                               bool& out_send_ok, std::string& out_send_error);
+                               bool& out_send_ok, std::string& out_send_error,
+                               bool skip_checksum = false);
 
   bool HandleHandshake(uint64_t req_id, const nlohmann::json& params,
                        std::string& out_error);
@@ -138,6 +140,7 @@ class WorkerSession {
   MachPortSender* mach_sender_ = nullptr;
 #endif
   std::string active_transport_ = "shm";
+  bool skip_frame_checksum_ = false;
   std::unordered_map<std::string, SurfaceState> surfaces_;
 
   HostRenderer renderer_;

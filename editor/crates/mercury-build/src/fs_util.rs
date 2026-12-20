@@ -678,43 +678,116 @@ pub fn make_engine_sdk_paths(
     development_sdk_paths(engine_dir, build_dir)
 }
 
+fn is_dev_build_dir(cand: &Path) -> bool {
+    cand.join("dev-sdk").join("MercuryConfig.cmake").is_file()
+        || cand.join("CMakeCache.txt").is_file()
+}
+
+fn dev_build_dir_freshness(cand: &Path) -> std::time::SystemTime {
+    for rel in [
+        "lib/libmercury.a",
+        "lib/mercury.lib",
+        "dev-sdk/MercuryConfig.cmake",
+        "CMakeCache.txt",
+    ] {
+        if let Ok(m) = fs::metadata(cand.join(rel))
+            && let Ok(t) = m.modified()
+        {
+            return t;
+        }
+    }
+    std::time::UNIX_EPOCH
+}
+
+/// Resolves the development CMake build directory from the running executable location
+/// before falling back to the freshest `build/*` preset under `engine_dir`.
+pub fn detect_dev_build_dir_from(exe_dir: &Path, engine_dir: &Path) -> Option<PathBuf> {
+    // 1. Prefer the build directory that owns the running executable
+    //    (e.g. `build/release/bin/mercury_editor` -> `build/release`, or
+    //    `build/release/cargo-target/release/mercury_editor` -> `build/release`).
+    if !exe_dir.as_os_str().is_empty() {
+        let mut cur = Some(exe_dir);
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                if is_dev_build_dir(dir) {
+                    return Some(dir.to_path_buf());
+                }
+                cur = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+
+    // 2. Fallback: pick the most recently built dev build dir under `engine_dir`
+    //    (preferring `build/release` over stale `build/debug` on ties).
+    if engine_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
+    for name in ["build/release", "build/debug", "build"] {
+        let cand = engine_dir.join(name);
+        if !is_dev_build_dir(&cand) {
+            continue;
+        }
+        let stamp = dev_build_dir_freshness(&cand);
+        if best.as_ref().is_none_or(|(_, best_stamp)| stamp > *best_stamp) {
+            best = Some((cand, stamp));
+        }
+    }
+    best.map(|(dir, _)| dir)
+}
+
 /// Detects the Mercury engine repository root and build directory when running in development.
 fn detect_dev_engine_and_build_dirs() -> (PathBuf, PathBuf) {
     let env_engine = std::env::var_os("MERCURY_ENGINE_DIR").map(PathBuf::from);
     let env_build = std::env::var_os("MERCURY_BUILD_DIR").map(PathBuf::from);
+    let exe_dir = executable_dir();
 
     let engine_dir = env_engine
         .or_else(|| option_env!("MERCURY_ENGINE_DIR").map(PathBuf::from))
         .or_else(|| {
-            // Walk up from CARGO_MANIFEST_DIR or executable_dir looking for CMakeLists.txt + mercury/
-            let start = Path::new(env!("CARGO_MANIFEST_DIR"));
-            let mut cur = Some(start);
-            while let Some(dir) = cur {
-                if dir.join("CMakeLists.txt").is_file() && dir.join("mercury").is_dir() {
-                    return Some(dir.to_path_buf());
+            // Walk up from executable_dir or CARGO_MANIFEST_DIR looking for CMakeLists.txt + mercury/
+            for start in [exe_dir.as_path(), Path::new(env!("CARGO_MANIFEST_DIR"))] {
+                if start.as_os_str().is_empty() {
+                    continue;
                 }
-                cur = dir.parent();
+                let mut cur = Some(start);
+                while let Some(dir) = cur {
+                    if dir.join("CMakeLists.txt").is_file() && dir.join("mercury").is_dir() {
+                        return Some(dir.to_path_buf());
+                    }
+                    cur = dir.parent();
+                }
             }
             None
         })
         .unwrap_or_default();
 
     let build_dir = env_build
-        .or_else(|| option_env!("MERCURY_BUILD_DIR").map(PathBuf::from))
         .or_else(|| {
-            if engine_dir.as_os_str().is_empty() {
-                return None;
-            }
-            for name in ["build/debug", "build/release", "build"] {
-                let cand = engine_dir.join(name);
-                if cand.join("dev-sdk").join("MercuryConfig.cmake").is_file()
-                    || cand.join("CMakeCache.txt").is_file()
-                {
-                    return Some(cand);
+            // Prefer the build directory owning the running binary (e.g. build/release/bin/mercury_editor).
+            if !exe_dir.as_os_str().is_empty() {
+                let mut cur = Some(exe_dir.as_path());
+                for _ in 0..4 {
+                    if let Some(dir) = cur {
+                        if is_dev_build_dir(dir) {
+                            return Some(dir.to_path_buf());
+                        }
+                        cur = dir.parent();
+                    } else {
+                        break;
+                    }
                 }
             }
             None
         })
+        .or_else(|| {
+            option_env!("MERCURY_BUILD_DIR")
+                .map(PathBuf::from)
+                .filter(|p| is_dev_build_dir(p))
+        })
+        .or_else(|| detect_dev_build_dir_from(&exe_dir, &engine_dir))
         .unwrap_or_default();
 
     (engine_dir, build_dir)

@@ -865,13 +865,33 @@ void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
   }
 
   if (!sky_path.empty()) {
-    if (sky_path != skybox_path_ || procedural_sky_active_) {
+    const bool path_changed = sky_path != skybox_path_ || procedural_sky_active_;
+    const bool retry_due =
+        !sky_ibl_.valid &&
+        (sky_path != skybox_failed_path_ ||
+         scene_revision_ != skybox_failed_revision_ ||
+         frame_ >= skybox_retry_frame_);
+    if (path_changed || retry_due) {
       procedural_sky_active_ = false;
-      skybox_path_ = sky_path;
-      resources_->BuildIblFromEquirectFile(sky_path, *shaders_, Views::kIblBase,
-                                           sky_ibl_);
-      ibl_views_used_this_frame_ = true;
-      scene_revision_++;
+      if (resources_->BuildIblFromEquirectFile(sky_path, *shaders_,
+                                               Views::kIblBase, sky_ibl_)) {
+        skybox_path_ = sky_path;
+        skybox_failed_path_.clear();
+        skybox_retry_frame_ = 0;
+        ibl_views_used_this_frame_ = true;
+        scene_revision_++;
+      } else {
+        // Retire any stale skybox from a previous map and schedule a retry so a
+        // background-cooked .hdr.ktx2 loads as soon as cooking finishes.
+        if (path_changed && sky_ibl_.valid) {
+          resources_->RetireIbl(sky_ibl_);
+          scene_revision_++;
+        }
+        skybox_path_.clear();
+        skybox_failed_path_ = sky_path;
+        skybox_failed_revision_ = scene_revision_;
+        skybox_retry_frame_ = frame_ + 120;
+      }
     }
   } else if (wants_procedural_sky) {
     const bool sun_moved =

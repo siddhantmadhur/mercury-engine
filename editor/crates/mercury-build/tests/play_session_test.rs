@@ -9,7 +9,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
+
+static PLAYER_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 use mercury_build::{
     AssertionSpec, HotReloadScriptRequest, LiveOverridesAction, LogLevel, LogSource, PlayLogBuffer,
@@ -237,7 +240,8 @@ done
     fs::set_permissions(&mock_player, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Point PlaySession at our mock player via MERCURY_PLAYER_PATH.
-    // SAFETY: single-test env override restored before returning.
+    let _env_guard = PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: serialized by PLAYER_ENV_LOCK and restored before returning.
     unsafe {
         std::env::set_var("MERCURY_PLAYER_PATH", &mock_player);
     }
@@ -334,5 +338,268 @@ done
 
     unsafe {
         std::env::remove_var("MERCURY_PLAYER_PATH");
+    }
+}
+
+#[test]
+fn process_output_classifies_pdebug_error_and_warn_lines() {
+    let buf = PlayLogBuffer::default();
+    buf.add_process_output(
+        LogSource::Build,
+        "[ERROR] 2026-12-20 00:00:00 Could not open project".to_string(),
+    );
+    buf.add_process_output(
+        LogSource::Build,
+        "[WARN] 2026-12-20 00:00:00 Deprecated option".to_string(),
+    );
+    buf.add_process_output(
+        LogSource::Build,
+        "[INFO] 2026-12-20 00:00:00 Ready".to_string(),
+    );
+
+    let snap = buf.snapshot();
+    assert_eq!(snap.len(), 3);
+    assert_eq!(snap[0].level, LogLevel::Error);
+    assert_eq!(snap[1].level, LogLevel::Warning);
+    assert_eq!(snap[2].level, LogLevel::Info);
+}
+
+#[cfg(unix)]
+#[test]
+fn play_session_cook_continues_past_broken_asset_and_writes_parseable_schema() {
+    use mercury_schema::SchemaRegistry;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let mproj = create_project(tmp.path(), "PartialCook", false).unwrap();
+    let root = mproj.parent().unwrap();
+
+    // Plant a malformed map that sorts ahead of `<name>.mproj`; cooking must
+    // still continue (`continue_on_error = true`) so `.mproj.mbin` and
+    // `manifest.json` are written and schema dump succeeds.
+    fs::write(
+        root.join("Content/Maps/aaa_broken.mmap"),
+        "not valid toml = [[[\n",
+    )
+    .unwrap();
+
+    let project = ProjectFile::load(&mproj).unwrap();
+    let mock_player: PathBuf = tmp.path().join("mock_schema_player");
+    let script = r#"#!/usr/bin/env sh
+if [ "$2" = "--dump-schema" ]; then
+  cat > "$3" <<'EOF'
+[mschema]
+format = 2
+editor_version = "1.0.0"
+
+[[field]]
+name = "speed"
+script = "HeroController"
+[field.props]
+default = 7.5
+tooltip = "Run speed"
+
+[[script]]
+name = "HeroController"
+EOF
+  exit 0
+fi
+exit 0
+"#;
+    fs::write(&mock_player, script).unwrap();
+    fs::set_permissions(&mock_player, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _env_guard = PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        std::env::set_var("MERCURY_PLAYER_PATH", &mock_player);
+    }
+
+    let trust = ProjectTrust::with_config_dir(tmp.path().join("cfg"));
+    let mut session = PlaySession::new(PlayLogBuffer::default());
+    session.build(&project, &trust);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.is_busy() && std::time::Instant::now() < deadline {
+        session.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    unsafe {
+        std::env::remove_var("MERCURY_PLAYER_PATH");
+    }
+
+    assert!(!session.is_busy());
+    assert!(session.last_build_succeeded());
+    let cooked_mproj = root.join(".mercury/cooked/desktop/PartialCook.mproj.mbin");
+    assert!(
+        cooked_mproj.is_file(),
+        "expected .mproj.mbin to be cooked despite unrelated broken asset"
+    );
+    let schema_path = root.join(".mercury/scripts.mschema");
+    assert!(schema_path.is_file());
+
+    let mut reg = SchemaRegistry::new();
+    reg.merge_scripts_mschema(&schema_path)
+        .expect("scripts.mschema should parse cleanly");
+    let comp = reg
+        .find_component("HeroController")
+        .expect("HeroController script registered");
+    assert!(comp.is_script);
+    assert_eq!(comp.fields.len(), 1);
+    assert_eq!(comp.fields[0].name, "speed");
+}
+
+#[test]
+fn real_player_dump_schema_parses_cleanly_on_uncooked_project() {
+    use mercury_schema::SchemaRegistry;
+
+    let _env_guard = PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(player) = PlaySession::player_path() else {
+        // Skip only if no real mercury_player binary has been built yet.
+        return;
+    };
+    let tmp = TempDir::new().unwrap();
+    let mproj = create_project(tmp.path(), "UncookedRealPlayer", false).unwrap();
+    let root = mproj.parent().unwrap();
+    let schema_path = root.join(".mercury/scripts.mschema");
+    assert!(!root.join(".mercury/cooked").exists());
+
+    let mut lines = Vec::new();
+    mercury_build::cmake_build::dump_script_schema(
+        &player,
+        &mproj,
+        &schema_path,
+        root,
+        Duration::from_secs(15),
+        None,
+        |line| lines.push(line),
+    )
+    .unwrap_or_else(|e| panic!("real mercury_player --dump-schema failed: {e}\n{}", lines.join("\n")));
+
+    assert!(schema_path.is_file());
+    let text = fs::read_to_string(&schema_path).unwrap();
+    assert!(text.contains("[mschema]"), "{text}");
+
+    let mut reg = SchemaRegistry::new();
+    reg.merge_scripts_mschema(&schema_path)
+        .expect("SchemaRegistry must parse real mercury_player --dump-schema output");
+}
+
+#[test]
+fn dev_build_dir_prefers_running_exe_preset_over_stale_debug_dir() {
+    let tmp = TempDir::new().unwrap();
+    let engine = tmp.path().join("engine");
+    let debug_dir = engine.join("build/debug");
+    let release_dir = engine.join("build/release");
+    fs::create_dir_all(debug_dir.join("dev-sdk")).unwrap();
+    fs::create_dir_all(debug_dir.join("lib")).unwrap();
+    fs::create_dir_all(release_dir.join("dev-sdk")).unwrap();
+    fs::create_dir_all(release_dir.join("lib")).unwrap();
+    fs::create_dir_all(release_dir.join("bin")).unwrap();
+
+    fs::write(debug_dir.join("dev-sdk/MercuryConfig.cmake"), "# debug\n").unwrap();
+    fs::write(debug_dir.join("lib/libmercury.a"), b"old").unwrap();
+    // Sleep briefly so release/lib/libmercury.a has a strictly newer mtime.
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(release_dir.join("dev-sdk/MercuryConfig.cmake"), "# release\n").unwrap();
+    fs::write(release_dir.join("lib/libmercury.a"), b"new").unwrap();
+
+    // 1. Running from build/release/bin MUST select build/release (never stale build/debug).
+    let detected = mercury_build::fs_util::detect_dev_build_dir_from(
+        &release_dir.join("bin"),
+        &engine,
+    );
+    assert_eq!(detected.as_deref(), Some(release_dir.as_path()));
+
+    // 2. Running outside build/ (e.g. cargo test in editor/target/debug/deps) selects the
+    //    most recently built preset (build/release), not stale build/debug.
+    let outside = engine.join("editor/target/debug/deps");
+    fs::create_dir_all(&outside).unwrap();
+    let detected_fallback =
+        mercury_build::fs_util::detect_dev_build_dir_from(&outside, &engine);
+    assert_eq!(detected_fallback.as_deref(), Some(release_dir.as_path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn play_session_cooks_asynchronously_without_blocking_and_cancels_cleanly() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _env_guard = PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDir::new().unwrap();
+    let mproj = create_project(tmp.path(), "AsyncPlayCook", false).unwrap();
+    let root = mproj.parent().unwrap();
+    let project = ProjectFile::load(&mproj).unwrap();
+
+    // Plant multiple material assets so cooking runs real work on the background thread.
+    let assets_dir = root.join("Content/Assets");
+    fs::create_dir_all(&assets_dir).unwrap();
+    for i in 0..16 {
+        fs::write(
+            assets_dir.join(format!("mat_{i}.masset")),
+            "[masset]\nformat = 2\ntype = \"Material\"\n[masset.props]\ncolor = { color = [0.5, 0.6, 0.7, 1.0] }\n",
+        )
+        .unwrap();
+    }
+
+    let mock_player = tmp.path().join("mock_async_player.sh");
+    let script = r#"#!/bin/sh
+if [ "$2" = "--dump-schema" ]; then
+  printf '[mschema]\nformat = 1\n' > "$3"
+  exit 0
+fi
+exit 0
+"#;
+    fs::write(&mock_player, script).unwrap();
+    fs::set_permissions(&mock_player, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let prev = std::env::var_os("MERCURY_PLAYER_PATH");
+    // SAFETY: serialized by PLAYER_ENV_LOCK and restored below.
+    unsafe {
+        std::env::set_var("MERCURY_PLAYER_PATH", &mock_player);
+    }
+
+    let trust = ProjectTrust::with_config_dir(tmp.path().join("cfg"));
+    let mut session = PlaySession::new(PlayLogBuffer::default());
+
+    // 1. build() must return immediately in PlayState::Cooking without blocking caller.
+    let t0 = std::time::Instant::now();
+    session.build(&project, &trust);
+    let call_elapsed = t0.elapsed();
+    assert_eq!(
+        session.state(),
+        PlayState::Cooking,
+        "build() must transition to async PlayState::Cooking immediately"
+    );
+    assert!(
+        call_elapsed < Duration::from_millis(200),
+        "build() must not block caller while cooking (took {call_elapsed:?})"
+    );
+
+    // 2. Cancelling while in PlayState::Cooking transitions cleanly to Idle.
+    session.stop();
+    assert_eq!(session.state(), PlayState::Idle);
+    assert!(!session.is_busy());
+
+    // 3. Running build() again and polling update() completes cooking + schema dump.
+    session.build(&project, &trust);
+    assert_eq!(session.state(), PlayState::Cooking);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while session.is_busy() && std::time::Instant::now() < deadline {
+        session.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!session.is_busy());
+    assert!(session.last_build_succeeded());
+    assert!(root.join(".mercury/cooked/desktop/manifest.json").is_file());
+    assert!(root.join(".mercury/scripts.mschema").is_file());
+
+    // SAFETY: serialized by PLAYER_ENV_LOCK.
+    unsafe {
+        if let Some(v) = prev {
+            std::env::set_var("MERCURY_PLAYER_PATH", v);
+        } else {
+            std::env::remove_var("MERCURY_PLAYER_PATH");
+        }
     }
 }

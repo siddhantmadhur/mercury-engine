@@ -92,6 +92,7 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
       pipeline_helpers::PackLinearClearColor(input.camera.background),
       reverse_z ? 0.0f : 1.0f, 0);
   bgfx::setViewTransform(fwd_view, &input.camera.view[0][0], &base_proj[0][0]);
+  const uint32_t fwd_start_draws = out.draw_calls;
 
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
@@ -182,6 +183,9 @@ PipelineOutput ForwardPlusPipeline::Execute(const PipelineFrameInput& input) {
     bind_clusters();
     input.scene.SubmitDraw(fwd_view, prog, dc, st);
     ++out.draw_calls;
+  }
+  if (out.draw_calls == fwd_start_draws) {
+    bgfx::touch(fwd_view);
   }
 
   if (input.is_main_view && input.invoke_hooks) {

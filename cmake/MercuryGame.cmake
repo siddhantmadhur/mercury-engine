@@ -148,3 +148,11 @@ function(mercury_add_game TARGET)
         endif ()
     endif ()
 endfunction()
+
+# Deprecated compatibility stub so existing projects whose CMakeLists.txt still
+# calls mercury_add_editor_system(...) continue configuring cleanly after C++
+# EditorExtension ABI v2 was retired.
+function(mercury_add_editor_system TARGET)
+    message(WARNING
+            "mercury_add_editor_system(${TARGET}) is deprecated (C++ EditorExtension ABI v2 was retired); skipping editor extension target.")
+endfunction()

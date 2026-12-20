@@ -107,13 +107,14 @@ uint8_t* RasterizeSvg(std::vector<uint8_t> text, int* width, int* height,
 }  // namespace
 
 uint8_t* LoadImageFile(const std::string& path, int* width, int* height,
-                       int* channels, int /*desired_channels*/) {
+                       int* channels, int /*desired_channels*/,
+                       const std::filesystem::path& project_root) {
   if (IsSvg(path)) {
     auto data = os::ReadBytes(path);
     if (!data || data->empty() || data->size() > INT32_MAX) return nullptr;
     return RasterizeSvg(std::move(*data), width, height, channels);
   }
-  auto tex = Texture2D::LoadCookedKtx2File(path);
+  auto tex = Texture2D::LoadCookedKtx2File(path, nullptr, project_root);
   if (!tex || !tex->GetData() || tex->GetWidth() <= 0 ||
       tex->GetHeight() <= 0) {
     return nullptr;
@@ -472,14 +473,21 @@ std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2(
   tex->cooked_mip_data_ = std::move(decoded);
   tex->dirty_ = true;
 
-  // Populate CPU-accessible mip 0 for uncompressed RGBA8 so legacy callers
+  // Populate CPU-accessible mip 0 for uncompressed RGBA8/BGRA8 so legacy callers
   // reading GetData() continue to work seamlessly.
-  if (fmt.format == CookedTextureFormat::kRGBA8 && !tex->mip_levels_.empty()) {
+  if ((fmt.format == CookedTextureFormat::kRGBA8 ||
+       fmt.format == CookedTextureFormat::kBGRA8) &&
+      !tex->mip_levels_.empty()) {
     const Ktx2MipLevel& mip0 = tex->mip_levels_[0];
     tex->raw_data = static_cast<uint8_t*>(std::malloc(mip0.size));
     if (tex->raw_data) {
       std::memcpy(tex->raw_data, tex->cooked_mip_data_.data() + mip0.offset,
                   mip0.size);
+      if (fmt.format == CookedTextureFormat::kBGRA8) {
+        for (size_t i = 0; i + 3 < mip0.size; i += 4) {
+          std::swap(tex->raw_data[i], tex->raw_data[i + 2]);
+        }
+      }
     }
   }
 
@@ -487,8 +495,9 @@ std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2(
 }
 
 std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2File(
-    const std::string& file_path, std::string* error) {
-  auto bytes = cooked::TryReadCookedKtx2Bytes(file_path);
+    const std::string& file_path, std::string* error,
+    const std::filesystem::path& project_root) {
+  auto bytes = cooked::TryReadCookedKtx2Bytes(file_path, project_root);
   if (!bytes) bytes = os::ReadBytes(file_path);
   if (!bytes) {
     if (error) *error = "could not open KTX2 texture: " + file_path;

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use mercury_fbs::{cooked_model_buffer_has_identifier, root_as_cooked_model};
+use mercury_fbs::{cooked_model_buffer_has_identifier, root_as_cooked_model_with_opts};
 
 use crate::error::{CookError, Result};
 use crate::manifest::to_res_path;
@@ -133,6 +133,7 @@ pub fn cook_model(
         .arg("--output")
         .arg(output_path)
         .arg("--optimize")
+        .arg("--external-textures")
         .arg("--source-ref")
         .arg(res_path)
         .arg("--allowed-root")
@@ -163,10 +164,16 @@ pub fn cook_model(
             message: "missing MMDL file identifier".to_owned(),
         });
     }
-    root_as_cooked_model(&bytes).map_err(|e| CookError::FlatBufferVerify {
-        kind: "model",
-        path: output_path.to_path_buf(),
-        message: e.to_string(),
+    let verify_opts = flatbuffers::VerifierOptions {
+        max_tables: 10_000_000,
+        ..Default::default()
+    };
+    root_as_cooked_model_with_opts(&verify_opts, &bytes).map_err(|e| {
+        CookError::FlatBufferVerify {
+            kind: "model",
+            path: output_path.to_path_buf(),
+            message: e.to_string(),
+        }
     })?;
 
     let dependencies = scan_obj_mtl_deps(source_path, project_root);

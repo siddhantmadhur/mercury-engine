@@ -45,9 +45,11 @@ std::shared_ptr<ImageData> ImageData::FromPixels(int width, int height,
   return image;
 }
 
-std::shared_ptr<ImageData> ImageData::Load(const std::string& path) {
+std::shared_ptr<ImageData> ImageData::Load(
+    const std::string& path, const std::filesystem::path& project_root) {
   int width = 0, height = 0, channels = 0;
-  uint8_t* data = LoadImageFile(path, &width, &height, &channels, 4);
+  uint8_t* data = LoadImageFile(path, &width, &height, &channels, 4,
+                                project_root);
   if (!data || width <= 0 || height <= 0) {
     if (data) std::free(data);
     return nullptr;
@@ -239,7 +241,7 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
   }
   if (auto cooked = cooked::TryReadCookedBytes(path, "MMDL",
                                                settings.allowed_root)) {
-    auto model = LoadCooked(*cooked, error);
+    auto model = LoadCooked(*cooked, error, settings.allowed_root, fs::path(path));
     if (model) {
       if (progress) progress->store(1.0f);
       return model;
@@ -253,7 +255,9 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
 }
 
 std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
-                                         std::string* error) {
+                                         std::string* error,
+                                         const fs::path& project_root,
+                                         const fs::path& model_path) {
   auto fail = [&](std::string msg) -> std::shared_ptr<Model> {
     if (error) *error = std::move(msg);
     return nullptr;
@@ -287,7 +291,9 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       !Mercury::Fbs::CookedModelBufferHasIdentifier(data.data())) {
     return fail("invalid cooked model buffer identifier");
   }
-  flatbuffers::Verifier verifier(data.data(), data.size());
+  flatbuffers::Verifier::Options verify_opts;
+  verify_opts.max_tables = 10000000;
+  flatbuffers::Verifier verifier(data.data(), data.size(), verify_opts);
   if (!Mercury::Fbs::VerifyCookedModelBuffer(verifier)) {
     return fail("corrupted cooked model FlatBuffers payload");
   }
@@ -373,6 +379,7 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
         return 0;
     }
   };
+  std::unordered_map<std::string, std::shared_ptr<ImageData>> external_cache;
   auto resolve_slot = [&](const Mercury::Fbs::CookedTextureSlot* slot,
                           bool& ok) -> std::shared_ptr<ImageData> {
     if (!slot) return nullptr;
@@ -388,9 +395,64 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       return embedded[static_cast<size_t>(idx)];
     }
     if (!reference.empty()) {
-      if (auto img = ImageData::Load(reference)) {
-        img->srgb = is_color;
-        return img;
+      const std::string cache_key =
+          (is_color ? "s:" : "l:") + reference;
+      if (auto it = external_cache.find(cache_key); it != external_cache.end()) {
+        return it->second;
+      }
+      auto try_load_ext = [&](const fs::path& candidate)
+          -> std::shared_ptr<ImageData> {
+        if (candidate.empty()) return nullptr;
+        if (!project_root.empty() &&
+            !os::IsPathContainedIn(candidate, project_root)) {
+          return nullptr;
+        }
+        if (auto img = ImageData::Load(candidate.string(), project_root)) {
+          img->srgb = is_color;
+          external_cache.emplace(cache_key, img);
+          return img;
+        }
+        return nullptr;
+      };
+
+      constexpr std::string_view kResPrefix = "res://";
+      if (reference.starts_with(kResPrefix)) {
+        const fs::path rel(reference.substr(kResPrefix.size()));
+        if (!project_root.empty()) {
+          if (auto img =
+                  try_load_ext((project_root / rel).lexically_normal())) {
+            return img;
+          }
+        } else if (!model_path.empty()) {
+          // When Model::Load is called without an explicit allowed_root (e.g.
+          // standalone assets or mounted .mpk archives), walk ancestors of
+          // model_path so `<root>/models/box/box.obj` resolves
+          // `res://models/box/textures/stone.png`.
+          fs::path dir = model_path.parent_path();
+          for (int depth = 0; depth < 16 && !dir.empty(); ++depth) {
+            if (auto img = try_load_ext((dir / rel).lexically_normal())) {
+              return img;
+            }
+            const fs::path parent = dir.parent_path();
+            if (parent == dir) break;
+            dir = parent;
+          }
+        }
+      } else {
+        const fs::path ref_path(reference);
+        if (!ref_path.is_absolute()) {
+          if (!model_path.empty()) {
+            const fs::path by_model =
+                (model_path.parent_path() / ref_path).lexically_normal();
+            if (auto img = try_load_ext(by_model)) return img;
+          }
+          if (!project_root.empty()) {
+            const fs::path by_root =
+                (project_root / ref_path).lexically_normal();
+            if (auto img = try_load_ext(by_root)) return img;
+          }
+        }
+        if (auto img = try_load_ext(ref_path)) return img;
       }
     }
     return nullptr;

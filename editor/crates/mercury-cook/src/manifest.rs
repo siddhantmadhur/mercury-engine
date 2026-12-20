@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CookError, Result};
 
 /// Current cooker pipeline version. Bumping this invalidates all cached cooked outputs.
-pub const COOKER_VERSION: u32 = 1;
+/// v2: external texture refs (`--external-textures`) for 3D models + RGBA16F `.hdr` KTX2 skyboxes.
+pub const COOKER_VERSION: u32 = 2;
 
 /// Manifest schema version.
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -91,7 +93,7 @@ impl AssetKind {
             "minput" => Some(Self::InputActions),
             "uxml" => Some(Self::Uxml),
             "uss" => Some(Self::Uss),
-            "png" | "jpg" | "jpeg" | "tga" | "bmp" | "webp" => Some(Self::Texture),
+            "png" | "jpg" | "jpeg" | "tga" | "bmp" | "webp" | "hdr" => Some(Self::Texture),
             "wav" | "ogg" | "mp3" | "flac" => Some(Self::Audio),
             "glb" | "gltf" | "fbx" | "obj" | "dae" => Some(Self::Model),
             "ttf" | "otf" => Some(Self::Font),
@@ -311,6 +313,8 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             source,
         })?;
     }
+    static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -319,7 +323,10 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("cooked");
-    let tmp_path = parent.join(format!(".{file_name}.{}.{stamp}.tmp", std::process::id()));
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{stamp}.{seq}.tmp",
+        std::process::id()
+    ));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp_path)?;

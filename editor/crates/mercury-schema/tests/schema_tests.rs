@@ -988,3 +988,86 @@ type = "button"
     assert!(text.contains("action has no name"), "{text}");
 }
 
+#[test]
+fn merge_scripts_mschema_parses_canonical_cpp_save_schema_output() {
+    // Matches the exact canonical section ordering emitted by C++
+    // `TypeRegistry::SaveSchema` via `mtext::Write` (`[[asset]]`, `[[field]]`,
+    // `[[method]]`, `[[script]]` sorted alphabetically by section tag).
+    let cpp_dumped = r#"[mschema]
+format = 2
+editor_version = "1.0.0"
+
+[[asset]]
+description = "Weapon stats"
+name = "WeaponData"
+[asset.props]
+damage = 25
+
+[[field]]
+name = "target"
+script = "CameraFollow"
+[field.props]
+default = { path = "" }
+
+[[field]]
+name = "player"
+script = "GameManager"
+[field.props]
+default = { path = "Player" }
+tooltip = "Node with the PlayerController"
+
+[[field]]
+name = "fallLimit"
+script = "GameManager"
+[field.props]
+default = -10.0
+tooltip = "Below this height the player is put back at the start"
+
+[[field]]
+name = "degreesPerSecond"
+script = "Rotator"
+[field.props]
+default = { vec3 = [15.0, 30.0, 45.0] }
+
+[[method]]
+arg = "int"
+name = "Collect"
+script = "GameManager"
+
+[[script]]
+name = "CameraFollow"
+
+[[script]]
+name = "GameManager"
+
+[[script]]
+name = "Rotator"
+"#;
+
+    let mut reg = SchemaRegistry::from_json_str(sample_engine_schema_json()).expect("base schema");
+    reg.merge_scripts_mschema_str(cpp_dumped)
+        .expect("C++ SaveSchema output must parse with zero errors");
+
+    let gm = reg.find_component("GameManager").expect("GameManager");
+    assert!(gm.is_script);
+    assert!(gm.from_schema);
+    assert_eq!(gm.fields.len(), 2);
+    assert_eq!(gm.fields[0].name, "player");
+    assert_eq!(gm.fields[0].field_type, FieldType::NodePath);
+    assert_eq!(gm.fields[1].name, "fallLimit");
+    assert_eq!(gm.fields[1].field_type, FieldType::Float);
+    assert_eq!(gm.methods.len(), 1);
+    assert_eq!(gm.methods[0].name, "Collect");
+    assert_eq!(gm.methods[0].signature, "void Collect(int)");
+
+    let rot = reg.find_component("Rotator").expect("Rotator");
+    assert_eq!(rot.fields.len(), 1);
+    assert_eq!(rot.fields[0].field_type, FieldType::Vector3);
+
+    let weapon = reg.find_asset_type("WeaponData").expect("WeaponData");
+    assert!(weapon.from_schema);
+    assert_eq!(weapon.description, "Weapon stats");
+    assert_eq!(weapon.fields.len(), 1);
+    assert_eq!(weapon.fields[0].name, "damage");
+}
+

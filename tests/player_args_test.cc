@@ -8,11 +8,14 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "player/player.h"
+#include "scripting/type_registry.h"
 
 using namespace Mercury;
 
@@ -177,4 +180,78 @@ TEST(PlayerArgs, ANonOptionAfterUnknownGameArgsIsNotAProject) {
   EXPECT_TRUE(args.project_given);
   EXPECT_EQ(std::filesystem::path(args.project_path).filename(), "proj.mproj");
   EXPECT_TRUE(args.unknown_option.empty());
+}
+
+// Regression: `--dump-schema` exports the compiled-in TypeRegistry and must
+// succeed even when the project has not been cooked (`.mproj.mbin` absent) or
+// when no project path is supplied.
+TEST(PlayerArgs, DumpSchemaSucceedsWithoutCookedProject) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "mercury_player_dump_schema_test";
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  const std::filesystem::path mproj = dir / "uncooked.mproj";
+  {
+    std::ofstream out(mproj);
+    out << "[project]\nformat = 2\n[project.props]\nname = \"Uncooked\"\n";
+  }
+
+  // Register a temporary script so SaveSchema emits real script/field sections.
+  ComponentInfo script;
+  script.name = "UncookedDumpTestScript";
+  script.is_script = true;
+  script.from_game = true;
+  FieldInfo speed;
+  speed.name = "speed";
+  speed.type = FieldType::kFloat;
+  speed.default_value = mtext::Variant(12.5);
+  speed.tooltip = "Movement speed";
+  script.fields.push_back(speed);
+  TypeRegistry::Instance().RegisterComponent(script);
+  struct Cleanup {
+    std::filesystem::path dir;
+    ~Cleanup() {
+      TypeRegistry::Instance().UnregisterComponent("UncookedDumpTestScript");
+      std::error_code cleanup_ec;
+      std::filesystem::remove_all(dir, cleanup_ec);
+    }
+  } cleanup{dir};
+
+  const std::filesystem::path schema_with_proj =
+      dir / ".mercury" / "scripts.mschema";
+  {
+    std::string program = "player";
+    std::string proj_arg = mproj.string();
+    std::string flag = "--dump-schema";
+    std::string out_arg = schema_with_proj.string();
+    char* argv[] = {program.data(), proj_arg.data(), flag.data(),
+                    out_arg.data()};
+    ASSERT_EQ(RunPlayer(4, argv, nullptr), 0);
+  }
+  ASSERT_TRUE(std::filesystem::is_regular_file(schema_with_proj));
+  {
+    std::ifstream in(schema_with_proj);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string text = ss.str();
+    EXPECT_NE(text.find("[mschema]"), std::string::npos);
+    EXPECT_NE(text.find("format = 2"), std::string::npos);
+    EXPECT_NE(text.find("name = \"UncookedDumpTestScript\""),
+              std::string::npos);
+    EXPECT_NE(text.find("script = \"UncookedDumpTestScript\""),
+              std::string::npos);
+    EXPECT_NE(text.find("default = 12.5"), std::string::npos);
+  }
+
+  // Also works with no project argument at all.
+  const std::filesystem::path schema_no_proj = dir / "no_proj.mschema";
+  {
+    std::string program = "player";
+    std::string flag = "--dump-schema";
+    std::string out_arg = schema_no_proj.string();
+    char* argv[] = {program.data(), flag.data(), out_arg.data()};
+    ASSERT_EQ(RunPlayer(3, argv, nullptr), 0);
+  }
+  ASSERT_TRUE(std::filesystem::is_regular_file(schema_no_proj));
 }

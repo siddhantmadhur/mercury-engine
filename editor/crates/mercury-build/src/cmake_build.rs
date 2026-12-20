@@ -257,7 +257,7 @@ pub fn needs_configure(
     if let Some(sdk) = sdk_cmake_dir
         && !sdk.as_os_str().is_empty()
     {
-        for name in ["MercuryConfig.cmake", "MercuryGame.cmake"] {
+        for name in ["MercuryConfig.cmake", "MercuryGame.cmake", "MercuryGameSdk.cmake"] {
             let file = sdk.join(name);
             if let Ok(file_time) = fs::metadata(&file).and_then(|m| m.modified())
                 && file_time > stamp_time
@@ -411,6 +411,7 @@ pub struct ManagedProcess {
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
     exit_code: Option<i32>,
+    exit_signal: Option<i32>,
 }
 
 impl ManagedProcess {
@@ -491,6 +492,7 @@ impl ManagedProcess {
             stdout_thread,
             stderr_thread,
             exit_code: None,
+            exit_signal: None,
         })
     }
 
@@ -520,6 +522,11 @@ impl ManagedProcess {
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 self.exit_code = Some(status.code().unwrap_or(-1));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    self.exit_signal = status.signal();
+                }
                 self.join_readers();
                 false
             }
@@ -536,6 +543,16 @@ impl ManagedProcess {
     pub fn exit_code(&mut self) -> Option<i32> {
         let _ = self.is_running();
         self.exit_code
+    }
+
+    /// Returns a human-readable termination description (`exit code N` or `signal N`).
+    pub fn exit_description(&mut self) -> String {
+        let code = self.exit_code().unwrap_or(-1);
+        if let Some(sig) = self.exit_signal {
+            format!("signal {sig}")
+        } else {
+            format!("exit code {code}")
+        }
     }
 
     /// Terminates the process and collects any final output.

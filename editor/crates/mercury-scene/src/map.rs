@@ -2895,6 +2895,10 @@ impl EditorScene {
         self.schema_revision += 1;
     }
 
+    pub fn bump_selection_revision(&mut self) {
+        self.selection_revision += 1;
+    }
+
     pub fn notify_hierarchy_changed(&mut self) {
         self.hierarchy_revision += 1;
     }

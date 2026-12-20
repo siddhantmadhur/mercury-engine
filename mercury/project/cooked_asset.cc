@@ -52,7 +52,13 @@ bool HasExtensionIgnoreCase(const std::filesystem::path& p,
 
 std::filesystem::path FindCookedProjectRoot(
     const std::filesystem::path& source_path) {
-  std::filesystem::path cur = source_path.parent_path();
+  std::filesystem::path start = source_path;
+  if (start.is_relative()) {
+    std::error_code ec;
+    const auto abs = std::filesystem::absolute(start, ec);
+    if (!ec) start = abs;
+  }
+  std::filesystem::path cur = start.parent_path();
   for (int depth = 0; depth < 16 && !cur.empty(); ++depth) {
     if (os::Exists(cur / ".mercury" / "cooked")) return cur;
     std::filesystem::path parent = cur.parent_path();
