@@ -227,3 +227,24 @@ TEST(AudioSystemTest, BackendRegistrySupportsNullAndCustomBackends) {
   EXPECT_NE(std::find(backends.begin(), backends.end(), "null"),
             backends.end());
 }
+
+TEST(AudioSystemTest, LoadsAndDecodesOggVorbisClips) {
+  const fs::path ogg =
+      fs::path(MERCURY_SOURCE_DIR) / "tests" / "fixtures" / "tone440.ogg";
+  ASSERT_TRUE(fs::exists(ogg)) << "Missing Ogg Vorbis fixture: " << ogg;
+
+  AudioSystem audio;
+  ASSERT_TRUE(audio.Initialize([&](std::string_view) { return ogg.string(); },
+                               /*no_device=*/true));
+  EXPECT_STREQ(audio.BackendName(), "miniaudio");
+
+  const float length = audio.GetClipLength("res://tone440.ogg");
+  EXPECT_GT(length, 0.35f);
+  EXPECT_LT(length, 0.65f);
+
+  const auto src = audio.CreateSource();
+  audio.SetClip(src, "res://tone440.ogg");
+  audio.Play(src);
+  const float rms = MeasureRms(audio, 4096);
+  EXPECT_GT(rms, 0.05f);
+}
