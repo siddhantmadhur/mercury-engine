@@ -566,8 +566,8 @@ bool AudioSystem::LoadMixerFromDocument(const mtext::Document& doc,
 bool AudioSystem::LoadMixer(std::string_view res_path, std::string* error) {
   if (res_path.empty()) return false;
   if (error) {
-    *error = "text .maudio parsing removed from runtime: " +
-             std::string(res_path);
+    *error =
+        "text .maudio parsing removed from runtime: " + std::string(res_path);
   }
   return false;
 }

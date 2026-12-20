@@ -86,8 +86,8 @@ bool WriteNv12TestFrame(Mercury::gfx::MetalViewportSurface& surface, int slot,
   const uint32_t h = surface.Height();
   const uint32_t s0 = static_cast<uint32_t>(
       (generation * 2654435761ULL) ^ (frame_seed * 11400714819323198485ULL));
-  const uint32_t s1 = static_cast<uint32_t>(
-      (generation >> 16) ^ (frame_seed >> 32) ^ 0x9E3779B9u);
+  const uint32_t s1 = static_cast<uint32_t>((generation >> 16) ^
+                                            (frame_seed >> 32) ^ 0x9E3779B9u);
 
   uint8_t* plane0 =
       static_cast<uint8_t*>(IOSurfaceGetBaseAddressOfPlane(iosurf, 0));
@@ -390,12 +390,9 @@ bool WorkerSession::HandleResizeSurface(uint64_t req_id, const json& params,
   state.stride = state.shm_ring.Stride();
 
   json alloc_data{
-      {"surface", surface_name},
-      {"generation", state.generation},
-      {"width", state.width},
-      {"height", state.height},
-      {"stride", state.stride},
-      {"slot_count", ShmRing::kSlotCount},
+      {"surface", surface_name},     {"generation", state.generation},
+      {"width", state.width},        {"height", state.height},
+      {"stride", state.stride},      {"slot_count", ShmRing::kSlotCount},
       {"pixel_format", "bgra8_shm"},
   };
   if (!state.shm_ring.Name().empty()) {
@@ -546,14 +543,10 @@ bool WorkerSession::RenderAndPublishSurface(const std::string& surface_name,
     }
 
     out_frame_meta = json{
-        {"frame_id", frame_id},
-        {"generation", state.generation},
-        {"slot", slot},
-        {"width", state.width},
-        {"height", state.height},
-        {"checksum", checksum},
-        {"backend", backend},
-        {"zero_copy", true},
+        {"frame_id", frame_id},   {"generation", state.generation},
+        {"slot", slot},           {"width", state.width},
+        {"height", state.height}, {"checksum", checksum},
+        {"backend", backend},     {"zero_copy", true},
     };
     return true;
   }
@@ -620,22 +613,17 @@ bool WorkerSession::RenderAndPublishSurface(const std::string& surface_name,
   }
 
   out_frame_meta = json{
-      {"frame_id", frame_id},
-      {"generation", state.generation},
-      {"slot", slot},
-      {"width", state.width},
-      {"height", state.height},
-      {"checksum", checksum},
-      {"backend", backend},
-      {"zero_copy", false},
+      {"frame_id", frame_id},   {"generation", state.generation},
+      {"slot", slot},           {"width", state.width},
+      {"height", state.height}, {"checksum", checksum},
+      {"backend", backend},     {"zero_copy", false},
   };
   return true;
 }
 
 bool WorkerSession::HandleSetProjectRoot(uint64_t req_id, const json& params,
                                          std::string& out_error) {
-  const std::string project_root =
-      params.value("project_root", std::string{});
+  const std::string project_root = params.value("project_root", std::string{});
   const std::string cooked_profile =
       params.value("cooked_profile", std::string{});
 
@@ -652,14 +640,14 @@ bool WorkerSession::HandleSetProjectRoot(uint64_t req_id, const json& params,
   audio_.SetProject(proj);
 
   return SendMsg(
-      MakeOkResponse(req_id,
-                     json{
-                         {"project_root",
-                          renderer_.Scene().ProjectRootPath().string()},
-                         {"project_name", proj_name},
-                         {"cooked_profile", renderer_.Scene().CookedProfile()},
-                         {"has_mproj", has_mproj},
-                     }),
+      MakeOkResponse(
+          req_id,
+          json{
+              {"project_root", renderer_.Scene().ProjectRootPath().string()},
+              {"project_name", proj_name},
+              {"cooked_profile", renderer_.Scene().CookedProfile()},
+              {"has_mproj", has_mproj},
+          }),
       out_error);
 }
 
@@ -905,15 +893,16 @@ bool WorkerSession::HandleCaptureViewport(uint64_t req_id, const json& params,
     return SendMsg(MakeErrorResponse(req_id, "PNG encoding failed"), out_error);
   }
 
-  return SendMsg(MakeOkResponse(req_id,
-                                json{
-                                    {"png_bytes", MakeBinary(std::move(png_bytes))},
-                                    {"width", width},
-                                    {"height", height},
-                                    {"format", "png"},
-                                    {"backend", backend},
-                                }),
-                 out_error);
+  return SendMsg(
+      MakeOkResponse(req_id,
+                     json{
+                         {"png_bytes", MakeBinary(std::move(png_bytes))},
+                         {"width", width},
+                         {"height", height},
+                         {"format", "png"},
+                         {"backend", backend},
+                     }),
+      out_error);
 }
 
 bool WorkerSession::HandleRenderAssetPreview(uint64_t req_id,
@@ -940,15 +929,16 @@ bool WorkerSession::HandleRenderAssetPreview(uint64_t req_id,
     return SendMsg(MakeErrorResponse(req_id, "PNG encoding failed"), out_error);
   }
 
-  return SendMsg(MakeOkResponse(req_id,
-                                json{
-                                    {"png_bytes", MakeBinary(std::move(png_bytes))},
-                                    {"width", width},
-                                    {"height", height},
-                                    {"format", "png"},
-                                    {"backend", backend},
-                                }),
-                 out_error);
+  return SendMsg(
+      MakeOkResponse(req_id,
+                     json{
+                         {"png_bytes", MakeBinary(std::move(png_bytes))},
+                         {"width", width},
+                         {"height", height},
+                         {"format", "png"},
+                         {"backend", backend},
+                     }),
+      out_error);
 }
 
 bool WorkerSession::HandleLoadCookedUi(uint64_t req_id, const json& params,
@@ -970,10 +960,10 @@ bool WorkerSession::HandleLoadCookedUi(uint64_t req_id, const json& params,
     for (size_t i = 0; i < params["uss_fbs"].size(); ++i) {
       std::vector<uint8_t> sheet_bytes;
       if (!ExtractBinary(params["uss_fbs"][i], sheet_bytes, &err)) {
-        return SendMsg(MakeErrorResponse(req_id, "invalid uss_fbs[" +
-                                                     std::to_string(i) +
-                                                     "]: " + err),
-                       out_error);
+        return SendMsg(
+            MakeErrorResponse(
+                req_id, "invalid uss_fbs[" + std::to_string(i) + "]: " + err),
+            out_error);
       }
       uss_list.push_back(std::move(sheet_bytes));
     }
@@ -1136,8 +1126,9 @@ bool WorkerSession::HandleRaycast(uint64_t req_id, const json& params,
   glm::vec3 origin(0.0f);
   glm::vec3 dir(0.0f);
   if (!params.contains("origin") || !ParseVec3(params["origin"], origin)) {
-    return SendMsg(MakeErrorResponse(req_id, "Raycast requires origin: [x,y,z]"),
-                   out_error);
+    return SendMsg(
+        MakeErrorResponse(req_id, "Raycast requires origin: [x,y,z]"),
+        out_error);
   }
   const char* dir_key = params.contains("dir") ? "dir" : "direction";
   if (!params.contains(dir_key) || !ParseVec3(params[dir_key], dir)) {
@@ -1152,7 +1143,8 @@ bool WorkerSession::HandleRaycast(uint64_t req_id, const json& params,
   const float max_distance = params.value("max_distance", 10000.0f);
   if (!std::isfinite(max_distance) || max_distance < 0.0f) {
     return SendMsg(
-        MakeErrorResponse(req_id, "max_distance must be a non-negative finite number"),
+        MakeErrorResponse(req_id,
+                          "max_distance must be a non-negative finite number"),
         out_error);
   }
 
@@ -1259,8 +1251,8 @@ bool WorkerSession::HandleBakeLightProbes(uint64_t req_id, const json& params,
           json{
               {"probes_count", summary.probes_count},
               {"brick_count", summary.brick_count},
-              {"cells",
-               json::array({summary.cells.x, summary.cells.y, summary.cells.z})},
+              {"cells", json::array({summary.cells.x, summary.cells.y,
+                                     summary.cells.z})},
               {"cooked_bytes", MakeBinary(std::move(summary.cooked_bytes))},
           }),
       out_error);

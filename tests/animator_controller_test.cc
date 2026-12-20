@@ -59,8 +59,8 @@ duration = 0.25
 conditions = [["speed", "greater", 0.5]]
 )";
   std::string error;
-  const auto path = Mercury::test::WriteAndCookAsset(
-      dir, "anim/player.manim", kSource, &error);
+  const auto path = Mercury::test::WriteAndCookAsset(dir, "anim/player.manim",
+                                                     kSource, &error);
   ASSERT_FALSE(path.empty()) << error;
 
   auto controller = AnimatorController::Load(path, &error);

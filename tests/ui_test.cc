@@ -30,7 +30,8 @@ std::shared_ptr<StyleSheet> CookStyleSheet(
     std::string_view uss, std::string_view rel_path = "ui/inline.uss") {
   const auto dir = Mercury::test::MakeCookTempDir("mercury_ui_uss");
   std::string error;
-  const auto path = Mercury::test::WriteAndCookAsset(dir, rel_path, uss, &error);
+  const auto path =
+      Mercury::test::WriteAndCookAsset(dir, rel_path, uss, &error);
   EXPECT_FALSE(path.empty()) << error;
   std::shared_ptr<StyleSheet> sheet;
   if (!path.empty()) {
@@ -137,8 +138,8 @@ TEST(Uss, RollABallScoreCooksAndLoads) {
   std::string error;
   ASSERT_TRUE(Mercury::test::CookProject(root, &error)) << error;
   UIResources res;
-  auto sheet = res.LoadStyleSheet(
-      (root / "Content/Interface/score.uss").string());
+  auto sheet =
+      res.LoadStyleSheet((root / "Content/Interface/score.uss").string());
   ASSERT_TRUE(sheet);
   EXPECT_GT(sheet->rules.size(), 0u);
 }

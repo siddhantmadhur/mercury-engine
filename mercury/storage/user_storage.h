@@ -201,7 +201,8 @@ class UserStorage {
                                         const mtext::Document& document);
   static StorageResult<mtext::Document> LoadDataDocument(std::string_view key);
 
-  // Direct FlatBuffers serialization/deserialization helpers for CookedSaveData.
+  // Direct FlatBuffers serialization/deserialization helpers for
+  // CookedSaveData.
   static std::vector<uint8_t> SerializeSaveData(
       const ValueMap& entries, const mtext::Document* sections = nullptr);
   static StorageResult<ValueMap> DeserializeSaveData(

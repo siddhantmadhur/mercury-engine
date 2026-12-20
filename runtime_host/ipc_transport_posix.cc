@@ -282,18 +282,17 @@ RecvStatus IpcClient::Recv(IpcFrame& out_frame, std::string& out_error) {
 
   uint8_t header[5] = {};
   int attached_fd = -1;
-  const RecvStatus hdr_status =
-      RecvExact(impl_->fd, header, sizeof(header), true, attached_fd, out_error);
+  const RecvStatus hdr_status = RecvExact(impl_->fd, header, sizeof(header),
+                                          true, attached_fd, out_error);
   if (hdr_status != RecvStatus::kOk) {
     if (attached_fd >= 0) close(attached_fd);
     return hdr_status;
   }
 
-  const uint32_t payload_len =
-      static_cast<uint32_t>(header[0]) |
-      (static_cast<uint32_t>(header[1]) << 8) |
-      (static_cast<uint32_t>(header[2]) << 16) |
-      (static_cast<uint32_t>(header[3]) << 24);
+  const uint32_t payload_len = static_cast<uint32_t>(header[0]) |
+                               (static_cast<uint32_t>(header[1]) << 8) |
+                               (static_cast<uint32_t>(header[2]) << 16) |
+                               (static_cast<uint32_t>(header[3]) << 24);
   const uint8_t flags = header[4];
 
   if (payload_len > kMaxIpcPayloadBytes) {
@@ -304,9 +303,8 @@ RecvStatus IpcClient::Recv(IpcFrame& out_frame, std::string& out_error) {
 
   std::vector<uint8_t> payload(payload_len);
   if (payload_len > 0) {
-    const RecvStatus body_status =
-        RecvExact(impl_->fd, payload.data(), payload_len, false, attached_fd,
-                  out_error);
+    const RecvStatus body_status = RecvExact(
+        impl_->fd, payload.data(), payload_len, false, attached_fd, out_error);
     if (body_status != RecvStatus::kOk) {
       if (attached_fd >= 0) close(attached_fd);
       return body_status;
@@ -374,8 +372,8 @@ bool MachPortSender::Connect(const std::string& mach_service_name,
 
   if (!mach_service_name.empty()) {
     mach_port_t looked_up = MACH_PORT_NULL;
-    const kern_return_t kr =
-        bootstrap_look_up(bootstrap_port, mach_service_name.c_str(), &looked_up);
+    const kern_return_t kr = bootstrap_look_up(
+        bootstrap_port, mach_service_name.c_str(), &looked_up);
     if (kr == KERN_SUCCESS && looked_up != MACH_PORT_NULL) {
       parent_port_ = looked_up;
       return true;
@@ -385,8 +383,7 @@ bool MachPortSender::Connect(const std::string& mach_service_name,
   // Fallback: inherited parent Mach port registered via mach_ports_register().
   mach_port_array_t ports = nullptr;
   mach_msg_type_number_t count = 0;
-  const kern_return_t kr =
-      mach_ports_lookup(mach_task_self(), &ports, &count);
+  const kern_return_t kr = mach_ports_lookup(mach_task_self(), &ports, &count);
   if (kr == KERN_SUCCESS && ports != nullptr) {
     if (count > 0 && ports[0] != MACH_PORT_NULL) {
       parent_port_ = ports[0];
@@ -401,8 +398,9 @@ bool MachPortSender::Connect(const std::string& mach_service_name,
   }
 
   if (parent_port_ == MACH_PORT_NULL) {
-    out_error = "no parent Mach port available (bootstrap_look_up and "
-                "mach_ports_lookup both returned MACH_PORT_NULL)";
+    out_error =
+        "no parent Mach port available (bootstrap_look_up and "
+        "mach_ports_lookup both returned MACH_PORT_NULL)";
     return false;
   }
   return true;

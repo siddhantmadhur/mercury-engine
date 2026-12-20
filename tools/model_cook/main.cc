@@ -22,17 +22,16 @@
 namespace {
 
 void PrintUsage(const char* argv0) {
-  std::fprintf(
-      stderr,
-      "Usage:\n"
-      "  %s --input <source_model_path> --output <cooked_model.mbin>\n"
-      "     [--optimize] [--inspect-json <optional_meta.json>]\n"
-      "     [--unity | --native] [--scale <float>] [--no-file-scale]\n"
-      "     [--max-texture-size <px>] [--source-ref <res://...>]\n"
-      "     [--allowed-root <dir>] [--cluster-triangles <n>]\n"
-      "     [--parallel-obj-min-bytes <bytes>] [--external-textures]\n"
-      "     [--no-mimport] [--verbose] [-h|--help]\n",
-      argv0);
+  std::fprintf(stderr,
+               "Usage:\n"
+               "  %s --input <source_model_path> --output <cooked_model.mbin>\n"
+               "     [--optimize] [--inspect-json <optional_meta.json>]\n"
+               "     [--unity | --native] [--scale <float>] [--no-file-scale]\n"
+               "     [--max-texture-size <px>] [--source-ref <res://...>]\n"
+               "     [--allowed-root <dir>] [--cluster-triangles <n>]\n"
+               "     [--parallel-obj-min-bytes <bytes>] [--external-textures]\n"
+               "     [--no-mimport] [--verbose] [-h|--help]\n",
+               argv0);
 }
 
 bool RequireValue(int& i, int argc, char** argv, std::string_view flag,
@@ -90,12 +89,12 @@ int main(int argc, char** argv) {
       options.allowed_root = val;
     } else if (arg == "--cluster-triangles") {
       if (!RequireValue(i, argc, argv, arg, val)) return 2;
-      options.cluster_triangles = static_cast<size_t>(std::strtoull(
-          val.c_str(), nullptr, 10));
+      options.cluster_triangles =
+          static_cast<size_t>(std::strtoull(val.c_str(), nullptr, 10));
     } else if (arg == "--parallel-obj-min-bytes") {
       if (!RequireValue(i, argc, argv, arg, val)) return 2;
-      options.parallel_obj_min_bytes = static_cast<size_t>(std::strtoull(
-          val.c_str(), nullptr, 10));
+      options.parallel_obj_min_bytes =
+          static_cast<size_t>(std::strtoull(val.c_str(), nullptr, 10));
     } else if (arg == "--external-textures") {
       options.embed_external_textures = false;
     } else if (arg == "--no-mimport") {
@@ -130,10 +129,10 @@ int main(int argc, char** argv) {
         "[model_cook] cooked %s -> %s (%zu bytes, %zu nodes, %zu meshes, "
         "%zu materials, %zu clips, %zu embedded images, %zu verts, %zu tris, "
         "%zu clusters) in %.1f ms\n",
-        options.input_path.c_str(), options.output_path.c_str(),
-        s.output_bytes, s.node_count, s.mesh_count, s.material_count,
-        s.clip_count, s.embedded_image_count, s.total_vertices,
-        s.total_indices / 3, s.total_clusters, s.cook_time_ms);
+        options.input_path.c_str(), options.output_path.c_str(), s.output_bytes,
+        s.node_count, s.mesh_count, s.material_count, s.clip_count,
+        s.embedded_image_count, s.total_vertices, s.total_indices / 3,
+        s.total_clusters, s.cook_time_ms);
   }
 
   return 0;

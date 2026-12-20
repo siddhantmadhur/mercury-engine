@@ -632,8 +632,8 @@ std::vector<ExpandedDeclaration> ExpandDeclaration(std::string_view property,
         list.push_back(std::move(tok));
       };
       append_tok(props, {StyleToken::Type::kIdent, name});
-      append_tok(durations,
-                 {StyleToken::Type::kDimension, "", duration.value_or(0.0f), "s"});
+      append_tok(durations, {StyleToken::Type::kDimension, "",
+                             duration.value_or(0.0f), "s"});
       append_tok(easings, {StyleToken::Type::kIdent, easing});
       append_tok(delays,
                  {StyleToken::Type::kDimension, "", delay.value_or(0.0f), "s"});

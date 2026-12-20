@@ -482,6 +482,17 @@ void BgfxApplication::RenderCameraToTarget(
     std::vector<std::pair<bgfx::ViewId, bgfx::ViewId>>* hook_insertions) {
   if (out_w == 0 || out_h == 0) return;
 
+  // Keep scene_renderer_'s uniform gating (volumetric fog, soft shadows, AO)
+  // synchronized with this pass's `editor_fast_mode` so offscreen full-quality
+  // captures don't dispatch volumetric fog while sampling analytical fog.
+  const bool prev_fast_mode = renderer.EditorFastMode();
+  struct RestoreFastMode {
+    gfx::BgfxSceneRenderer& r;
+    bool prev;
+    ~RestoreFastMode() { r.SetEditorFastMode(prev); }
+  } restore_fast_mode{renderer, prev_fast_mode};
+  renderer.SetEditorFastMode(editor_fast_mode);
+
   const bgfx::Caps* caps = bgfx::getCaps();
   const bool is_webgl = shaders_.IsWebGlBackend();
   const bool can_deferred =
@@ -614,9 +625,9 @@ void BgfxApplication::RenderCameraToTarget(
   // Post-processing (FSR 1, TAA/FXAA, Kawase Bloom, Uber Grading + Tonemap)
   const bgfx::ViewId post_base = view_cursor;
   if (IsMapLoading()) exposure_settling_ = kExposureSettlingFrames;
-  const float exposure_dt =
-      GetLastDeltaMs() > 0.0 ? static_cast<float>(GetLastDeltaMs() / 1000.0)
-                             : (1.0f / 60.0f);
+  const float exposure_dt = GetLastDeltaMs() > 0.0
+                                ? static_cast<float>(GetLastDeltaMs() / 1000.0)
+                                : (1.0f / 60.0f);
   pipelines.post.SetExposureTiming(
       exposure_dt, exposure_settling_ > 0 || capture_after_load_);
   if (is_main_view && exposure_settling_ > 0) --exposure_settling_;
@@ -1165,7 +1176,8 @@ bool BgfxApplication::ResizeSceneSurfaceMacOS(uint32_t width, uint32_t height) {
   const uint32_t h = std::clamp(height, 2u, 8192u);
   EnsureOffscreen(scene_target_, w, h, /*need_staging=*/false,
                   /*use_macos_surface=*/true);
-  if (!scene_target_.uses_imported_surface || !bgfx::isValid(scene_target_.fb)) {
+  if (!scene_target_.uses_imported_surface ||
+      !bgfx::isValid(scene_target_.fb)) {
     return false;
   }
   if (scene_texture_enabled_ && game_scene_) {
@@ -1290,9 +1302,8 @@ bool BgfxApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
   resources_.Tick(frame_counter_);
   scene_renderer_.SetWaitForGI(false);
   scene_renderer_.SyncScene(*game_scene_);
-  const std::vector<RenderCamera> cameras =
-      FrameCameras(static_cast<float>(target.width),
-                   static_cast<float>(target.height));
+  const std::vector<RenderCamera> cameras = FrameCameras(
+      static_cast<float>(target.width), static_cast<float>(target.height));
   const RenderCamera* main = nullptr;
   for (const RenderCamera& cam : cameras) {
     if (cam.target_texture.empty() && !cam.overlay) {
@@ -1685,9 +1696,9 @@ void BgfxApplication::WriteCapture(const std::vector<uint8_t>& pixels,
   };
   StringWriter writer;
   bx::Error err;
-  const int32_t written = bimg::imageWritePng(
-      &writer, width, height, width * 4, pixels.data(),
-      bimg::TextureFormat::RGBA8, /*_yflip=*/false, &err);
+  const int32_t written =
+      bimg::imageWritePng(&writer, width, height, width * 4, pixels.data(),
+                          bimg::TextureFormat::RGBA8, /*_yflip=*/false, &err);
   const bool encoded = err.isOk() && written > 0 && !writer.out.empty();
   if (encoded && os::WriteFileAtomic(capture_path_, writer.out)) {
     PDebug::info("Saved capture to {}", capture_path_);

@@ -65,7 +65,7 @@ parent = "."
 name = "Weapon"
 parent = "Player"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -137,7 +137,7 @@ parent = "Parent"
 name = "Grandchild"
 parent = "Parent/Child"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -199,7 +199,7 @@ parent = "."
 name = "Eye"
 parent = "Player"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -258,7 +258,7 @@ parent = "."
 name = "Arm"
 parent = "Body"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -303,7 +303,7 @@ parent = "Car"
 name = "WheelBack"
 parent = "Car"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -359,7 +359,7 @@ parent = "A"
 name = "C"
 parent = "A/B"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -429,7 +429,7 @@ name = "Root"
 name = "Ball"
 parent = "."
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -497,7 +497,7 @@ parent = "."
 name = "Antenna"
 parent = "Ball"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -559,7 +559,7 @@ parent = "."
 name = "Child"
 parent = "Parent"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -636,7 +636,7 @@ parent = "Player"
 name = "Hat"
 parent = "Player/Visual"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -743,7 +743,7 @@ parent = "."
 name = "Weapon"
 parent = "Player"
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kEdit);

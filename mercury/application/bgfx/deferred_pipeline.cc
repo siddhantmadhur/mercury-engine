@@ -157,13 +157,14 @@ void DeferredPipeline::EnsureDeferredTargets(uint32_t w, uint32_t h,
     for (bgfx::TextureHandle& tex : ssr_history_) tex = half_buffer();
   }
   if (need_volumetric && has_compute) {
+    const uint64_t cs_clamp_3d = cs_clamp | BGFX_SAMPLER_W_CLAMP;
     for (bgfx::TextureHandle& tex : froxel_inject_) {
       tex = bgfx::createTexture3D(160, 90, 64, false,
-                                  bgfx::TextureFormat::RGBA16F, cs_clamp);
+                                  bgfx::TextureFormat::RGBA16F, cs_clamp_3d);
     }
     has_froxel_history_ = false;
     froxel_accum_ = bgfx::createTexture3D(
-        160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp);
+        160, 90, 64, false, bgfx::TextureFormat::RGBA16F, cs_clamp_3d);
   }
   if (need_hiz && has_compute && w >= 16 && h >= 16) {
     uint32_t mw = hw;

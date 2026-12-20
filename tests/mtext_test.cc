@@ -115,8 +115,8 @@ TEST(MText, CookedMapLoadsSectionsInAnyOrder) {
       std::filesystem::temp_directory_path() /
       ("mercury_mtext_map_test_" + std::to_string(std::random_device{}()));
   std::string error;
-  const auto map_path = Mercury::test::WriteAndCookAsset(
-      dir, "maps/main.mmap", R"([mmap]
+  const auto map_path =
+      Mercury::test::WriteAndCookAsset(dir, "maps/main.mmap", R"([mmap]
 format = 2
 
 [[component]]
@@ -145,7 +145,7 @@ id = "1"
 path = "res://mat.png"
 type = "Texture"
 )",
-      &error);
+                                       &error);
   ASSERT_FALSE(map_path.empty()) << error;
 
   Map map;

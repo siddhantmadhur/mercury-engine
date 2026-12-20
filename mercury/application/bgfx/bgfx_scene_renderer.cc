@@ -865,12 +865,12 @@ void BgfxSceneRenderer::SyncLightsAndSky(GameScene& game) {
   }
 
   if (!sky_path.empty()) {
-    const bool path_changed = sky_path != skybox_path_ || procedural_sky_active_;
+    const bool path_changed =
+        sky_path != skybox_path_ || procedural_sky_active_;
     const bool retry_due =
-        !sky_ibl_.valid &&
-        (sky_path != skybox_failed_path_ ||
-         scene_revision_ != skybox_failed_revision_ ||
-         frame_ >= skybox_retry_frame_);
+        !sky_ibl_.valid && (sky_path != skybox_failed_path_ ||
+                            scene_revision_ != skybox_failed_revision_ ||
+                            frame_ >= skybox_retry_frame_);
     if (path_changed || retry_due) {
       procedural_sky_active_ = false;
       if (resources_->BuildIblFromEquirectFile(sky_path, *shaders_,

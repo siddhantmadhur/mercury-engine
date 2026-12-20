@@ -42,8 +42,7 @@ std::optional<std::vector<uint8_t>> ReadFileBytes(const fs::path& path) {
   if (size < 0) return std::nullopt;
   std::vector<uint8_t> data(static_cast<size_t>(size));
   in.seekg(0, std::ios::beg);
-  if (size > 0 &&
-      !in.read(reinterpret_cast<char*>(data.data()), size)) {
+  if (size > 0 && !in.read(reinterpret_cast<char*>(data.data()), size)) {
     return std::nullopt;
   }
   return data;

@@ -68,8 +68,7 @@ void Patch(const std::filesystem::path& file, std::streamoff offset,
 void RecomputeIndexTrailer(const std::filesystem::path& index_path) {
   auto bytes = ReadFileBytes(index_path);
   ASSERT_GE(bytes.size(), 32u);
-  const auto hash =
-      mpack::detail::Blake3Hash(bytes.data(), bytes.size() - 32);
+  const auto hash = mpack::detail::Blake3Hash(bytes.data(), bytes.size() - 32);
   Patch(index_path, static_cast<std::streamoff>(bytes.size() - 32), hash.data(),
         hash.size());
 }
@@ -833,8 +832,8 @@ TEST_F(MPackTest, PathStrippedHashOnlyLookupHasNoCleartextPaths) {
   const auto idx_bytes = ReadFileBytes(dir_ / "stripped.mindex");
   const auto mpk_bytes = ReadFileBytes(dir_ / "stripped.mpk");
   for (std::string_view needle :
-       {"secret_boss_arena", "secret_credits", "incompressible_secret",
-        "maps/", "assets/"}) {
+       {"secret_boss_arena", "secret_credits", "incompressible_secret", "maps/",
+        "assets/"}) {
     EXPECT_FALSE(ContainsBytes(idx_bytes, needle)) << needle;
     EXPECT_FALSE(ContainsBytes(mpk_bytes, needle)) << needle;
   }
@@ -883,7 +882,8 @@ TEST_F(MPackTest, ChaCha20EncryptionDecryptsAndRejectsWrongKey) {
   const std::string solid_shared(4096, 'S');
 
   mpack::Writer writer;
-  writer.AddBytes("assets/raw_secret.png", raw_secret);  // stored (uncompressed)
+  writer.AddBytes("assets/raw_secret.png",
+                  raw_secret);  // stored (uncompressed)
   writer.AddBytes("maps/level1.mmap", Bytes(solid_shared + "L1"));  // solid
   writer.AddBytes("maps/level2.mmap", Bytes(solid_shared + "L2"));  // solid
   writer.AddBytes("assets/empty.bin", {});
@@ -994,7 +994,8 @@ TEST_F(MPackTest, OneByteBitFlipInHeaderIndexOrPayloadFailsIntegrity) {
   EXPECT_EQ(mpack::Reader::Open(dir_ / "flip_idx_hdr.mpk", &error), nullptr);
 
   make_pack("flip_idx_trailer", false);
-  const auto idx_sz = std::filesystem::file_size(dir_ / "flip_idx_trailer.mindex");
+  const auto idx_sz =
+      std::filesystem::file_size(dir_ / "flip_idx_trailer.mindex");
   FlipByte(dir_ / "flip_idx_trailer.mindex",
            static_cast<std::streamoff>(idx_sz - 1));
   EXPECT_EQ(mpack::Reader::Open(dir_ / "flip_idx_trailer.mpk", &error),
@@ -1062,10 +1063,9 @@ TEST_F(MPackTest, ReadsLegacyV1Archive) {
   const std::string payload = "hello from v1";
   const uint32_t payload_crc = 0x5b61724au;  // CRC32("hello from v1")
   // Compute CRC32 dynamically using zlib to avoid magic-number mismatch.
-  const uLong actual_crc = crc32(
-      crc32(0L, Z_NULL, 0),
-      reinterpret_cast<const Bytef*>(payload.data()),
-      static_cast<uInt>(payload.size()));
+  const uLong actual_crc = crc32(crc32(0L, Z_NULL, 0),
+                                 reinterpret_cast<const Bytef*>(payload.data()),
+                                 static_cast<uInt>(payload.size()));
   (void)payload_crc;
 
   std::vector<uint8_t> archive;
@@ -1152,8 +1152,10 @@ TEST_F(MPackTest, MatchesRustMpackInteropVector) {
 
   const auto b3 = mpack::detail::Blake3Hash(
       reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
-  EXPECT_EQ(std::vector<uint8_t>(b3.begin(), b3.end()),
-            parse_hex("cf2a575e4f328cf6479b12841e89319ad58785b2053a53cb98b31b3aaadd2488"));
+  EXPECT_EQ(
+      std::vector<uint8_t>(b3.begin(), b3.end()),
+      parse_hex(
+          "cf2a575e4f328cf6479b12841e89319ad58785b2053a53cb98b31b3aaadd2488"));
 
   std::vector<uint8_t> ct(payload.begin(), payload.end());
   mpack::detail::ChaCha20ApplyKeystream(key, nonce, ct.data(), ct.size());
@@ -1171,8 +1173,10 @@ TEST_F(MPackTest, MatchesRustMpackInteropVector) {
 
   const auto mpk = ReadFileBytes(dir_ / "interop.mpk");
   ASSERT_EQ(mpk.size(), 32u + payload.size());
-  EXPECT_EQ(std::vector<uint8_t>(mpk.begin(), mpk.begin() + 32),
-            parse_hex("4d50414b020000000000010003000000a0a1a2a3a4a5a6a7a8a9aaab440875c0"));
+  EXPECT_EQ(
+      std::vector<uint8_t>(mpk.begin(), mpk.begin() + 32),
+      parse_hex(
+          "4d50414b020000000000010003000000a0a1a2a3a4a5a6a7a8a9aaab440875c0"));
   EXPECT_EQ(std::vector<uint8_t>(mpk.begin() + 32, mpk.end()),
             parse_hex("619a1551b1d79bf0a05227238b9f2cdb16"));
 

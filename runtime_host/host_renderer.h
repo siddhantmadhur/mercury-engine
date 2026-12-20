@@ -35,7 +35,8 @@ class HostRenderer {
   HostMapScene& Scene() { return *scene_ptr_; }
   const HostMapScene& Scene() const { return *scene_ptr_; }
 
-  // Renders main viewport (using Scene().MainCamera()) to RGBA8 top-down pixels.
+  // Renders main viewport (using Scene().MainCamera()) to RGBA8 top-down
+  // pixels.
   bool RenderMainViewport(uint32_t width, uint32_t height,
                           std::vector<uint8_t>& out_rgba,
                           std::string& out_backend, std::string& out_error);
@@ -84,12 +85,11 @@ class HostRenderer {
   // Converts top-down RGBA8 pixels into an IOSurface-backed NV12 slot and
   // optionally computes the exact active-plane FNV-1a checksum matching
   // surface_macos.rs.
-  static bool WriteRgbaToNv12Surface(Mercury::gfx::MetalViewportSurface& surface,
-                                     int slot, uint64_t frame_id,
-                                     const uint8_t* rgba, uint32_t src_w,
-                                     uint32_t src_h, uint64_t& out_checksum,
-                                     std::string& out_error,
-                                     bool compute_checksum = true);
+  static bool WriteRgbaToNv12Surface(
+      Mercury::gfx::MetalViewportSurface& surface, int slot, uint64_t frame_id,
+      const uint8_t* rgba, uint32_t src_w, uint32_t src_h,
+      uint64_t& out_checksum, std::string& out_error,
+      bool compute_checksum = true);
 #endif
 
   uint64_t ZeroCopyMacosFrames() const { return zero_copy_macos_frames_; }

@@ -401,8 +401,8 @@ std::shared_ptr<ImageData> ImageFromMemory(const uint8_t* bytes, size_t size,
     return nullptr;
   }
   int w = 0, h = 0, ch = 0;
-  stbi_uc* data = stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h,
-                                        &ch, 4);
+  stbi_uc* data =
+      stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, &ch, 4);
   if (!data || w <= 0 || h <= 0) {
     if (data) stbi_image_free(data);
     return nullptr;
@@ -548,8 +548,8 @@ std::shared_ptr<ImageData> HeightToNormalMap(const ImageData& height,
       out[3] = 255;
     }
   }
-  return ImageFromPixels(w, h, std::move(pixels),
-                         height.source + " (normals)", false, true);
+  return ImageFromPixels(w, h, std::move(pixels), height.source + " (normals)",
+                         false, true);
 }
 
 std::shared_ptr<ImageData> CompositeOpacityMask(
@@ -704,10 +704,9 @@ void OptimizeAndClusterMesh(MeshData& mesh, bool optimize,
       uint32_t* run = sorted.data() + first * 3;
       meshopt_optimizeVertexCache(run, run, count * 3, mesh.vertices.size());
       if (optimize) {
-        meshopt_optimizeOverdraw(run, run, count * 3,
-                                 &mesh.vertices[0].position.x,
-                                 mesh.vertices.size(), sizeof(ModelVertex),
-                                 1.05f);
+        meshopt_optimizeOverdraw(
+            run, run, count * 3, &mesh.vertices[0].position.x,
+            mesh.vertices.size(), sizeof(ModelVertex), 1.05f);
       }
       MeshCluster cluster;
       cluster.first_index = static_cast<uint32_t>(first * 3);
@@ -726,8 +725,7 @@ void OptimizeAndClusterMesh(MeshData& mesh, bool optimize,
     meshopt_optimizeVertexCache(mesh.indices.data(), mesh.indices.data(),
                                 mesh.indices.size(), mesh.vertices.size());
     meshopt_optimizeOverdraw(mesh.indices.data(), mesh.indices.data(),
-                             mesh.indices.size(),
-                             &mesh.vertices[0].position.x,
+                             mesh.indices.size(), &mesh.vertices[0].position.x,
                              mesh.vertices.size(), sizeof(ModelVertex), 1.05f);
   }
 
@@ -952,9 +950,9 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
     if (const aiTexture* embedded =
             scene->GetEmbeddedTexture(request.reference.c_str())) {
       if (embedded->mHeight == 0) {
-        image = ImageFromMemory(
-            reinterpret_cast<const uint8_t*>(embedded->pcData),
-            embedded->mWidth, path + ":" + request.reference);
+        image =
+            ImageFromMemory(reinterpret_cast<const uint8_t*>(embedded->pcData),
+                            embedded->mWidth, path + ":" + request.reference);
       } else {
         std::vector<uint8_t> pixels(size_t(embedded->mWidth) *
                                     size_t(embedded->mHeight) * 4);
@@ -1219,8 +1217,7 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
       material.emission_tex = {em_ref, TextureUse::kColor, 1.0f,
                                load_texture(em_ref, TextureUse::kColor, 1.0f),
                                false};
-      if (material.emission_tex.image &&
-          material.emission == glm::vec3(0.0f)) {
+      if (material.emission_tex.image && material.emission == glm::vec3(0.0f)) {
         material.emission = glm::vec3(1.0f);
       }
 
@@ -1237,9 +1234,9 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
         }
         float bump = 1.0f;
         source->Get(AI_MATKEY_OBJ_BUMPMULT_HEIGHT(0), bump);
-        material.normal_tex = {
-            height, TextureUse::kHeight, bump,
-            load_texture(height, TextureUse::kHeight, bump), false};
+        material.normal_tex = {height, TextureUse::kHeight, bump,
+                               load_texture(height, TextureUse::kHeight, bump),
+                               false};
       }
 
       std::string orm_ref =
@@ -1574,8 +1571,7 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
     return Mercury::Fbs::CreateResourceRefDirect(fbb, hash, norm.c_str());
   };
 
-  auto make_tex_slot =
-      [&](const TextureSlotData& slot)
+  auto make_tex_slot = [&](const TextureSlotData& slot)
       -> flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> {
     const int32_t emb_idx = register_image(slot);
     std::string ref = slot.reference;
@@ -1713,9 +1709,8 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
         fbb, clip.name.c_str(), clip.duration, &fb_channels));
   }
 
-  const std::string effective_source_ref =
-      NormalizeResourcePath(options.source_ref.empty() ? options.input_path
-                                                       : options.source_ref);
+  const std::string effective_source_ref = NormalizeResourcePath(
+      options.source_ref.empty() ? options.input_path : options.source_ref);
   const auto source_off = make_res_ref(effective_source_ref);
   const Mercury::Fbs::Vec3 fb_bounds_min = ToFbsVec3(model_bounds_min);
   const Mercury::Fbs::Vec3 fb_bounds_max = ToFbsVec3(model_bounds_max);
@@ -1743,10 +1738,9 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
 
   out->flatbuffer.assign(buf_ptr, buf_ptr + buf_size);
 
-  const double elapsed_ms =
-      std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now() - start_time)
-          .count();
+  const double elapsed_ms = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - start_time)
+                                .count();
 
   out->stats = CookStats{
       .node_count = nodes.size(),
@@ -1772,7 +1766,8 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
           {"children", n.children},
           {"meshes", n.meshes},
           {"position", {n.position.x, n.position.y, n.position.z}},
-          {"rotation", {n.rotation.x, n.rotation.y, n.rotation.z, n.rotation.w}},
+          {"rotation",
+           {n.rotation.x, n.rotation.y, n.rotation.z, n.rotation.w}},
           {"scale", {n.scale.x, n.scale.y, n.scale.z}},
       });
     }
@@ -1912,8 +1907,8 @@ bool CookModelToFile(const CookOptions& options, CookResult* out,
       std::ofstream jf(json_path, std::ios::binary | std::ios::trunc);
       if (!jf) {
         if (error) {
-          *error = "Failed to open inspect JSON file: " +
-                   options.inspect_json_path;
+          *error =
+              "Failed to open inspect JSON file: " + options.inspect_json_path;
         }
         return false;
       }
@@ -1922,8 +1917,8 @@ bool CookModelToFile(const CookOptions& options, CookResult* out,
       jf.put('\n');
       if (!jf.good()) {
         if (error) {
-          *error = "Failed to write inspect JSON file: " +
-                   options.inspect_json_path;
+          *error =
+              "Failed to write inspect JSON file: " + options.inspect_json_path;
         }
         return false;
       }

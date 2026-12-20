@@ -48,8 +48,8 @@ std::shared_ptr<ImageData> ImageData::FromPixels(int width, int height,
 std::shared_ptr<ImageData> ImageData::Load(
     const std::string& path, const std::filesystem::path& project_root) {
   int width = 0, height = 0, channels = 0;
-  uint8_t* data = LoadImageFile(path, &width, &height, &channels, 4,
-                                project_root);
+  uint8_t* data =
+      LoadImageFile(path, &width, &height, &channels, 4, project_root);
   if (!data || width <= 0 || height <= 0) {
     if (data) std::free(data);
     return nullptr;
@@ -239,9 +239,10 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
     if (error) *error = "cancelled";
     return nullptr;
   }
-  if (auto cooked = cooked::TryReadCookedBytes(path, "MMDL",
-                                               settings.allowed_root)) {
-    auto model = LoadCooked(*cooked, error, settings.allowed_root, fs::path(path));
+  if (auto cooked =
+          cooked::TryReadCookedBytes(path, "MMDL", settings.allowed_root)) {
+    auto model =
+        LoadCooked(*cooked, error, settings.allowed_root, fs::path(path));
     if (model) {
       if (progress) progress->store(1.0f);
       return model;
@@ -328,7 +329,8 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       std::vector<uint8_t> pixels(px->data(), px->data() + expected_bytes);
       auto img = ImageData::FromPixels(
           static_cast<int>(ei->width()), static_cast<int>(ei->height()),
-          std::move(pixels), ei->source() ? ei->source()->str() : std::string{});
+          std::move(pixels),
+          ei->source() ? ei->source()->str() : std::string{});
       img->srgb = ei->srgb();
       embedded.push_back(std::move(img));
     }
@@ -395,13 +397,13 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       return embedded[static_cast<size_t>(idx)];
     }
     if (!reference.empty()) {
-      const std::string cache_key =
-          (is_color ? "s:" : "l:") + reference;
-      if (auto it = external_cache.find(cache_key); it != external_cache.end()) {
+      const std::string cache_key = (is_color ? "s:" : "l:") + reference;
+      if (auto it = external_cache.find(cache_key);
+          it != external_cache.end()) {
         return it->second;
       }
-      auto try_load_ext = [&](const fs::path& candidate)
-          -> std::shared_ptr<ImageData> {
+      auto try_load_ext =
+          [&](const fs::path& candidate) -> std::shared_ptr<ImageData> {
         if (candidate.empty()) return nullptr;
         if (!project_root.empty() &&
             !os::IsPathContainedIn(candidate, project_root)) {
@@ -478,7 +480,8 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       mat.double_sided = cm->double_sided();
       mat.transmission = finite(cm->transmission(), 0.0f);
       mat.ior = finite(cm->ior(), 1.5f);
-      mat.transmission_color = to_vec3(cm->transmission_color(), glm::vec3(1.0f));
+      mat.transmission_color =
+          to_vec3(cm->transmission_color(), glm::vec3(1.0f));
       mat.thickness = finite(cm->thickness(), 0.0f);
       mat.reflectance = finite(cm->reflectance(), 0.5f);
       if (const auto* l = cm->layers()) {
@@ -487,9 +490,9 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
             finite(l->clear_coat_roughness(), 0.1f);
         mat.layers.anisotropy = finite(l->anisotropy());
         mat.layers.anisotropy_rotation = finite(l->anisotropy_rotation());
-        mat.layers.sheen = glm::vec3(finite(l->sheen().x()),
-                                     finite(l->sheen().y()),
-                                     finite(l->sheen().z()));
+        mat.layers.sheen =
+            glm::vec3(finite(l->sheen().x()), finite(l->sheen().y()),
+                      finite(l->sheen().z()));
         mat.layers.translucency = finite(l->translucency());
       }
       mat.wrap_s = convert_wrap(cm->wrap_s());
@@ -504,7 +507,8 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       (void)resolve_slot(cm->opacity_tex(), slot_ok);
       mat.orm_texture = resolve_slot(cm->orm_tex(), slot_ok);
       if (!slot_ok) {
-        return fail("cooked model texture slot references invalid embedded image");
+        return fail(
+            "cooked model texture slot references invalid embedded image");
       }
       model->materials_.push_back(std::move(mat));
     }
@@ -513,8 +517,7 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
   // 4. Meshes & aligned vertex/index blobs.
   const uint8_t* vblob =
       fbs->vertex_blob() ? fbs->vertex_blob()->data() : nullptr;
-  const size_t vblob_size =
-      fbs->vertex_blob() ? fbs->vertex_blob()->size() : 0;
+  const size_t vblob_size = fbs->vertex_blob() ? fbs->vertex_blob()->size() : 0;
   const uint8_t* iblob =
       fbs->index_blob() ? fbs->index_blob()->data() : nullptr;
   const size_t iblob_size = fbs->index_blob() ? fbs->index_blob()->size() : 0;
@@ -685,7 +688,8 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
             ac.scales.reserve(st->size());
             for (flatbuffers::uoffset_t k = 0; k < st->size(); ++k) {
               ac.scale_times.push_back(finite(st->Get(k)));
-              ac.scales.push_back(to_vec3(ch->scales()->Get(k), glm::vec3(1.0f)));
+              ac.scales.push_back(
+                  to_vec3(ch->scales()->Get(k), glm::vec3(1.0f)));
             }
           }
           clip.channels.push_back(std::move(ac));

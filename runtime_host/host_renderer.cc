@@ -83,8 +83,8 @@ void DrawLine2D(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, int x0,
   while (steps++ < max_steps) {
     if (x0 >= 0 && y0 >= 0 && x0 < static_cast<int>(w) &&
         y0 < static_cast<int>(h)) {
-      uint8_t* p =
-          rgba.data() + (static_cast<size_t>(y0) * w + static_cast<size_t>(x0)) * 4u;
+      uint8_t* p = rgba.data() +
+                   (static_cast<size_t>(y0) * w + static_cast<size_t>(x0)) * 4u;
       const uint32_t alpha = a;
       const uint32_t inv = 255u - alpha;
       p[0] = static_cast<uint8_t>((r * alpha + p[0] * inv) / 255u);
@@ -160,18 +160,18 @@ void RasterizeTriangle(std::vector<uint8_t>& rgba, std::vector<float>& zbuf,
   const float area = edge(p0, p1, p2.x, p2.y);
   if (std::abs(area) < 1e-4f) return;
 
-  const int min_x = std::clamp(
-      static_cast<int>(std::floor(std::min({p0.x, p1.x, p2.x}))), 0,
-      static_cast<int>(w) - 1);
-  const int max_x = std::clamp(
-      static_cast<int>(std::ceil(std::max({p0.x, p1.x, p2.x}))), 0,
-      static_cast<int>(w) - 1);
-  const int min_y = std::clamp(
-      static_cast<int>(std::floor(std::min({p0.y, p1.y, p2.y}))), 0,
-      static_cast<int>(h) - 1);
-  const int max_y = std::clamp(
-      static_cast<int>(std::ceil(std::max({p0.y, p1.y, p2.y}))), 0,
-      static_cast<int>(h) - 1);
+  const int min_x =
+      std::clamp(static_cast<int>(std::floor(std::min({p0.x, p1.x, p2.x}))), 0,
+                 static_cast<int>(w) - 1);
+  const int max_x =
+      std::clamp(static_cast<int>(std::ceil(std::max({p0.x, p1.x, p2.x}))), 0,
+                 static_cast<int>(w) - 1);
+  const int min_y =
+      std::clamp(static_cast<int>(std::floor(std::min({p0.y, p1.y, p2.y}))), 0,
+                 static_cast<int>(h) - 1);
+  const int max_y =
+      std::clamp(static_cast<int>(std::ceil(std::max({p0.y, p1.y, p2.y}))), 0,
+                 static_cast<int>(h) - 1);
 
   const float inv_area = 1.0f / area;
   for (int y = min_y; y <= max_y; ++y) {
@@ -217,13 +217,16 @@ void RasterizeMeshGeometry(std::vector<uint8_t>& rgba, std::vector<float>& zbuf,
   const glm::mat3 norm_mat = glm::transpose(glm::inverse(glm::mat3(world)));
   const auto& verts = geom.vertices;
   const auto& indices = geom.indices;
-  const size_t tri_step = indices.size() > 60000u ? (indices.size() / 60000u) * 3u : 3u;
+  const size_t tri_step =
+      indices.size() > 60000u ? (indices.size() / 60000u) * 3u : 3u;
 
-  for (size_t i = 0; i + 2 < indices.size(); i += std::max<size_t>(tri_step, 3u)) {
+  for (size_t i = 0; i + 2 < indices.size();
+       i += std::max<size_t>(tri_step, 3u)) {
     const uint32_t i0 = indices[i];
     const uint32_t i1 = indices[i + 1];
     const uint32_t i2 = indices[i + 2];
-    if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
+    if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size())
+      continue;
 
     const glm::vec4 c0 = mvp * glm::vec4(verts[i0].position, 1.0f);
     const glm::vec4 c1 = mvp * glm::vec4(verts[i1].position, 1.0f);
@@ -265,8 +268,7 @@ void RenderCheckerboardAndImage(const uint8_t* img_rgba, int img_w, int img_h,
     for (uint32_t x = 0; x < width; ++x) {
       const bool dark = (((x / 16u) + (y / 16u)) & 1u) != 0;
       const uint8_t c = dark ? 34 : 46;
-      uint8_t* p =
-          out_rgba.data() + (static_cast<size_t>(y) * width + x) * 4u;
+      uint8_t* p = out_rgba.data() + (static_cast<size_t>(y) * width + x) * 4u;
       p[0] = c;
       p[1] = c;
       p[2] = c + 4;
@@ -291,10 +293,9 @@ void RenderCheckerboardAndImage(const uint8_t* img_rgba, int img_w, int img_h,
       const int dst_x = off_x + x;
       if (dst_x < 0 || dst_x >= static_cast<int>(width)) continue;
       const int sx = std::clamp((x * img_w) / draw_w, 0, img_w - 1);
-      const uint8_t* s =
-          img_rgba + (static_cast<size_t>(sy) * img_w + sx) * 4u;
-      uint8_t* d = out_rgba.data() +
-                   (static_cast<size_t>(dst_y) * width + dst_x) * 4u;
+      const uint8_t* s = img_rgba + (static_cast<size_t>(sy) * img_w + sx) * 4u;
+      uint8_t* d =
+          out_rgba.data() + (static_cast<size_t>(dst_y) * width + dst_x) * 4u;
       const uint32_t a = s[3];
       const uint32_t inv = 255u - a;
       d[0] = static_cast<uint8_t>((s[0] * a + d[0] * inv) / 255u);
@@ -361,7 +362,8 @@ void HostRenderer::RenderSceneSoftware(const RenderCamera& cam,
 
   const glm::vec4 bg = cam.background;
   for (uint32_t y = 0; y < height; ++y) {
-    const float t = static_cast<float>(y) / static_cast<float>(std::max(1u, height));
+    const float t =
+        static_cast<float>(y) / static_cast<float>(std::max(1u, height));
     const float grad = 0.88f + 0.24f * (1.0f - t);
     const uint8_t br = ClampByte(bg.r * grad);
     const uint8_t bg_c = ClampByte(bg.g * grad);
@@ -444,7 +446,8 @@ bool HostRenderer::RenderMainViewport(uint32_t width, uint32_t height,
     int h = static_cast<int>(height);
     std::string why;
     if (bgfx_app_->RenderScenePixelsNow(&out_rgba, &w, &h, &why) &&
-        out_rgba.size() == static_cast<size_t>(w) * static_cast<size_t>(h) * 4u) {
+        out_rgba.size() ==
+            static_cast<size_t>(w) * static_cast<size_t>(h) * 4u) {
       ++cpu_readback_frames_;
       out_backend = "bgfx";
       return true;
@@ -480,10 +483,9 @@ bool HostRenderer::RenderCameraPreview(uint32_t width, uint32_t height,
 
   if (EnsureBgfxReady()) {
     std::string why;
-    if (bgfx_app_->RenderPreviewSceneNow(*scene_ptr_, cam,
-                                         static_cast<int>(width),
-                                         static_cast<int>(height), &out_rgba,
-                                         &why) &&
+    if (bgfx_app_->RenderPreviewSceneNow(
+            *scene_ptr_, cam, static_cast<int>(width), static_cast<int>(height),
+            &out_rgba, &why) &&
         out_rgba.size() == static_cast<size_t>(width) * height * 4u) {
       out_backend = "bgfx";
       return true;
@@ -521,13 +523,10 @@ bool HostRenderer::RenderUiBuilder(const HostUi& ui, uint32_t width,
   return true;
 }
 
-bool HostRenderer::RenderAssetPreview(const std::string& res_path,
-                                      float yaw_deg, float pitch_deg,
-                                      float zoom, uint32_t width,
-                                      uint32_t height,
-                                      std::vector<uint8_t>& out_rgba,
-                                      std::string& out_backend,
-                                      std::string& out_error) {
+bool HostRenderer::RenderAssetPreview(
+    const std::string& res_path, float yaw_deg, float pitch_deg, float zoom,
+    uint32_t width, uint32_t height, std::vector<uint8_t>& out_rgba,
+    std::string& out_backend, std::string& out_error) {
   if (res_path.empty()) {
     out_error = "res_path must not be empty";
     return false;
@@ -629,7 +628,8 @@ bool HostRenderer::RenderAssetPreview(const std::string& res_path,
     const auto& nodes = model->Nodes();
     for (size_t ni = 0; ni < nodes.size(); ++ni) {
       for (int mi : nodes[ni].meshes) {
-        if (mi < 0 || static_cast<size_t>(mi) >= model->Meshes().size()) continue;
+        if (mi < 0 || static_cast<size_t>(mi) >= model->Meshes().size())
+          continue;
         const auto& mm = model->Meshes()[static_cast<size_t>(mi)];
         RenderDraw draw;
         draw.geometry = mm.geometry;
@@ -703,7 +703,8 @@ bool HostRenderer::RenderAssetPreview(const std::string& res_path,
   out_rgba.assign(static_cast<size_t>(width) * height * 4u, 255);
   std::vector<float> zbuf(static_cast<size_t>(width) * height, 1.0f);
   for (uint32_t y = 0; y < height; ++y) {
-    const float t = static_cast<float>(y) / static_cast<float>(std::max(1u, height));
+    const float t =
+        static_cast<float>(y) / static_cast<float>(std::max(1u, height));
     const uint8_t bg_r = ClampByte(0.10f + 0.06f * (1.0f - t));
     const uint8_t bg_g = ClampByte(0.11f + 0.06f * (1.0f - t));
     const uint8_t bg_b = ClampByte(0.14f + 0.08f * (1.0f - t));
@@ -812,8 +813,8 @@ bool HostRenderer::ComputeNv12SurfaceChecksum(
     for (size_t plane = 0; plane < 2; ++plane) {
       const size_t pw = IOSurfaceGetWidthOfPlane(iosurf, plane);
       const size_t ph = IOSurfaceGetHeightOfPlane(iosurf, plane);
-      const size_t bpe =
-          std::max<size_t>(1u, IOSurfaceGetBytesPerElementOfPlane(iosurf, plane));
+      const size_t bpe = std::max<size_t>(
+          1u, IOSurfaceGetBytesPerElementOfPlane(iosurf, plane));
       const size_t bpr = IOSurfaceGetBytesPerRowOfPlane(iosurf, plane);
       const uint8_t* base = static_cast<const uint8_t*>(
           IOSurfaceGetBaseAddressOfPlane(iosurf, plane));

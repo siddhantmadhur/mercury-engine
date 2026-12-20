@@ -55,8 +55,7 @@ class BgfxApplication : public Application {
   // Zero-copy GPU-only render into the macOS MetalViewportSurface IOSurface
   // ring via bgfx Metal + rgba_to_nv12 Metal compute (zero bgfx::readTexture).
   bool RenderSceneToMacosSurfaceNow(int& out_slot, uint64_t& out_frame_id,
-                                    uint64_t& out_generation,
-                                    std::string* why);
+                                    uint64_t& out_generation, std::string* why);
 #endif
   bool LastRenderSkipped() const override { return last_render_skipped_; }
   void SetSceneViewportSize(int width, int height) override;

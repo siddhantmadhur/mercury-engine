@@ -35,9 +35,8 @@ std::string UnwrapUrl(std::string_view raw) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
       s.remove_suffix(1);
     }
-    if (s.size() >= 2 &&
-        ((s.front() == '"' && s.back() == '"') ||
-         (s.front() == '\'' && s.back() == '\''))) {
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') ||
+                          (s.front() == '\'' && s.back() == '\''))) {
       s = s.substr(1, s.size() - 2);
     }
   }

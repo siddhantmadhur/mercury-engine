@@ -171,7 +171,8 @@ std::shared_ptr<Project> Project::LoadCooked(std::span<const uint8_t> data,
   }
 
   auto& proj_sec = project->GetOrAddSection("project");
-  proj_sec.attributes.Set("format", static_cast<int64_t>(fbs->format_version()));
+  proj_sec.attributes.Set("format",
+                          static_cast<int64_t>(fbs->format_version()));
   if (fbs->editor_version() && !fbs->editor_version()->empty()) {
     proj_sec.attributes.Set("editor_version", fbs->editor_version()->str());
   }
@@ -281,10 +282,9 @@ std::shared_ptr<Project> Project::LoadCooked(std::span<const uint8_t> data,
   if (const auto* r = fbs->render()) {
     auto& sec = project->GetOrAddSection("render");
     sec.properties.Set(
-        "renderer",
-        r->pipeline() == Mercury::Fbs::RenderPipeline::ForwardPlus
-            ? std::string("forward_plus")
-            : std::string("deferred"));
+        "renderer", r->pipeline() == Mercury::Fbs::RenderPipeline::ForwardPlus
+                        ? std::string("forward_plus")
+                        : std::string("deferred"));
     switch (r->anti_aliasing()) {
       case Mercury::Fbs::AntiAliasingMode::None:
         sec.properties.Set("anti_aliasing", std::string("none"));
@@ -333,8 +333,8 @@ std::shared_ptr<Project> Project::LoadCooked(std::span<const uint8_t> data,
     sec.properties.Set("fog_height_falloff",
                        static_cast<double>(r->fog_height_falloff()));
     if (const auto* fc = r->fog_color()) {
-      sec.properties.Set(
-          "fog_color", mtext::Color{glm::vec4(fc->r(), fc->g(), fc->b(), fc->a())});
+      sec.properties.Set("fog_color", mtext::Color{glm::vec4(
+                                          fc->r(), fc->g(), fc->b(), fc->a())});
     }
     sec.properties.Set("fog_color_from_ibl", r->fog_color_from_ibl());
     sec.properties.Set("fog_in_scattering_start",
@@ -389,7 +389,8 @@ std::shared_ptr<Project> Project::LoadCooked(std::span<const uint8_t> data,
   if (const auto* layers = fbs->layers(); layers && !layers->empty()) {
     mtext::Array arr;
     arr.reserve(layers->size());
-    for (const auto* s : *layers) arr.emplace_back(s ? s->str() : std::string{});
+    for (const auto* s : *layers)
+      arr.emplace_back(s ? s->str() : std::string{});
     project->GetOrAddSection("layers").properties.Set("names", std::move(arr));
   }
 

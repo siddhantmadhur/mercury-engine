@@ -2767,8 +2767,8 @@ std::shared_ptr<ImageData> MapScene::GetImage(std::string_view res_path,
       it != images_.end() && it->second != nullptr) {
     return it->second;
   }
-  auto image =
-      ImageData::Load(project_->Resolve(res_path).string(), project_->GetRoot());
+  auto image = ImageData::Load(project_->Resolve(res_path).string(),
+                               project_->GetRoot());
   if (!image) {
     PDebug::warn("Could not load image {}", res_path);
     return nullptr;

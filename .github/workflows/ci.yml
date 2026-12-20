@@ -102,7 +102,7 @@ jobs:
 
       - name: Check C/C++ formatting
         run: |
-          git ls-files '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' ':!third_party/**' ':!build/**' \
+          git ls-files '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' ':!third_party/**' ':!build/**' ':!generated/**' \
             | xargs -r clang-format-21 -i --style=file:.clang-format
           git diff --ignore-submodules=all --exit-code
 

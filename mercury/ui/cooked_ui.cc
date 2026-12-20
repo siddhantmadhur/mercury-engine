@@ -230,8 +230,7 @@ bool ConvertTypedDeclaration(const Mercury::Fbs::CookedTypedDeclaration* decl,
     case SV::StyleTransformOriginValue: {
       const auto* v = decl->value_as_StyleTransformOriginValue();
       if (!v) return false;
-      out.value =
-          TransformOrigin{ConvertLength(v->x()), ConvertLength(v->y())};
+      out.value = TransformOrigin{ConvertLength(v->x()), ConvertLength(v->y())};
       return true;
     }
     case SV::StyleTextShadowValue: {
@@ -556,9 +555,9 @@ std::shared_ptr<VisualTreeAsset> VisualTreeAsset::LoadCooked(
           o.attributes.reserve(oattrs->size());
           for (const auto* a : *oattrs) {
             if (!a || !a->name()) continue;
-            o.attributes.push_back(
-                {a->name()->str(),
-                 a->value() ? a->value()->str() : std::string{}});
+            o.attributes.push_back({a->name()->str(), a->value()
+                                                          ? a->value()->str()
+                                                          : std::string{}});
           }
         }
         node.overrides.push_back(std::move(o));

@@ -136,6 +136,7 @@ class BgfxSceneRenderer {
   void Shutdown();
 
   void SetEditorFastMode(bool enabled) { editor_fast_mode_ = enabled; }
+  bool EditorFastMode() const { return editor_fast_mode_; }
   void SetRenderTextures(
       const std::unordered_map<std::string, bgfx::TextureHandle>& textures);
   void SetProbeBackground(const glm::vec4& srgb);

@@ -84,8 +84,8 @@ class WorkerSession {
   // Renders the named surface into its 3-slot ring and emits FrameReady.
   bool RenderAndPublishSurface(const std::string& surface_name,
                                nlohmann::json& out_frame_meta,
-                               std::string& out_render_error,
-                               bool& out_send_ok, std::string& out_send_error,
+                               std::string& out_render_error, bool& out_send_ok,
+                               std::string& out_send_error,
                                bool skip_checksum = false);
 
   bool HandleHandshake(uint64_t req_id, const nlohmann::json& params,

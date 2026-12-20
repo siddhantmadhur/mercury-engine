@@ -148,8 +148,7 @@ class HostMapScene : public MapScene {
   glm::mat4 GetViewProjection(const ViewportCameraState& state, float width,
                               float height) const;
   void ScreenRay(const ViewportCameraState& state, glm::vec2 pixel, float width,
-                 float height, glm::vec3& out_origin,
-                 glm::vec3& out_dir) const;
+                 float height, glm::vec3& out_origin, glm::vec3& out_dir) const;
 
   // Spatial queries.
   bool GetEntityWorldBounds(kEntityId entity, NodeWorldBounds& out) const;

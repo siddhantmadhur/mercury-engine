@@ -43,8 +43,8 @@ std::shared_ptr<AnimatorController> AnimatorController::Load(
     return controller;
   }
   if (error) {
-    *error = file +
-             ": cooked animator (.manim.mbin) not found; run mercury-cook";
+    *error =
+        file + ": cooked animator (.manim.mbin) not found; run mercury-cook";
   }
   return nullptr;
 }
@@ -197,7 +197,8 @@ std::shared_ptr<AnimatorController> AnimatorController::LoadCooked(
               } else if (c->parameter_idx() >= 0 &&
                          static_cast<size_t>(c->parameter_idx()) <
                              controller->parameters_.size()) {
-                cond.parameter = controller->parameters_[c->parameter_idx()].name;
+                cond.parameter =
+                    controller->parameters_[c->parameter_idx()].name;
               }
               switch (c->mode()) {
                 case Mercury::Fbs::AnimatorConditionMode::If:

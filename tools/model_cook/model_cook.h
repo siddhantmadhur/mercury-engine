@@ -17,7 +17,8 @@
 
 namespace Mercury::ModelCook {
 
-// Matches Mercury::ModelVertex (96 bytes) and Mercury::Fbs::VertexFormat::ModelVertex96.
+// Matches Mercury::ModelVertex (96 bytes) and
+// Mercury::Fbs::VertexFormat::ModelVertex96.
 struct ModelVertex {
   glm::vec3 position = glm::vec3(0.0f);
   glm::vec3 normal = glm::vec3(0.0f, 1.0f, 0.0f);
@@ -27,8 +28,9 @@ struct ModelVertex {
   glm::vec4 weights = glm::vec4(0.0f);
   glm::vec4 tangent = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
 };
-static_assert(sizeof(ModelVertex) == 96,
-              "ModelVertex must match Mercury::Fbs::VertexFormat::ModelVertex96");
+static_assert(
+    sizeof(ModelVertex) == 96,
+    "ModelVertex must match Mercury::Fbs::VertexFormat::ModelVertex96");
 
 // 64-bit FNV-1a hash matching Mercury::mpack::HashPath and schemas/common.fbs.
 uint64_t HashPathFnv1a(std::string_view normalized_path);
@@ -100,7 +102,8 @@ struct CookResult {
 bool CookModelToBuffer(const CookOptions& options, CookResult* out,
                        std::string* error);
 
-// Runs CookModelToBuffer and writes the .mbin output (and optional --inspect-json).
+// Runs CookModelToBuffer and writes the .mbin output (and optional
+// --inspect-json).
 bool CookModelToFile(const CookOptions& options, CookResult* out,
                      std::string* error);
 

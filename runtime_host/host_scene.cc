@@ -89,12 +89,9 @@ std::optional<RayBoxHit> IntersectRayBox(const glm::vec3& origin,
 }
 
 // Möller-Trumbore ray-triangle intersection (returns t >= 0 on hit).
-std::optional<float> IntersectRayTriangle(const glm::vec3& origin,
-                                          const glm::vec3& dir,
-                                          const glm::vec3& v0,
-                                          const glm::vec3& v1,
-                                          const glm::vec3& v2,
-                                          glm::vec3& out_normal) {
+std::optional<float> IntersectRayTriangle(
+    const glm::vec3& origin, const glm::vec3& dir, const glm::vec3& v0,
+    const glm::vec3& v1, const glm::vec3& v2, glm::vec3& out_normal) {
   constexpr float kEps = 1e-7f;
   const glm::vec3 e1 = v1 - v0;
   const glm::vec3 e2 = v2 - v0;
@@ -179,8 +176,8 @@ bool SerializeGIVolumeInMemory(const GIVolumeData& v,
   for (int c = 0; c < 4; ++c) {
     for (int byte = 0; byte < 2; ++byte) {
       for (size_t i = 0; i < count; ++i) {
-        *to++ = static_cast<uint8_t>((v.texels[i * 4u + c] >> (byte * 8)) &
-                                     0xFFu);
+        *to++ =
+            static_cast<uint8_t>((v.texels[i * 4u + c] >> (byte * 8)) & 0xFFu);
       }
     }
   }
@@ -635,7 +632,8 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
     return false;
   }
 
-  // 1. CookedAsset ("MAST") -> Material, PanelSettings, PostProcessProfile, etc.
+  // 1. CookedAsset ("MAST") -> Material, PanelSettings, PostProcessProfile,
+  // etc.
   if (cooked::HasFlatBufferIdentifier(data, "MAST")) {
     auto asset = Asset::LoadCooked(data, &out_error);
     if (!asset) {
@@ -658,7 +656,8 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
 
   // 2. CookedModel ("MMDL")
   if (cooked::HasFlatBufferIdentifier(data, "MMDL")) {
-    const fs::path proj_root = GetProject() ? GetProject()->GetRoot() : fs::path{};
+    const fs::path proj_root =
+        GetProject() ? GetProject()->GetRoot() : fs::path{};
     const fs::path model_file =
         GetProject() ? GetProject()->Resolve(res_path) : fs::path{};
     auto model = Model::LoadCooked(data, &out_error, proj_root, model_file);
@@ -696,7 +695,8 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
       }
       auto img = ImageData::FromPixels(w, h, std::move(rgba), res_path);
       img->srgb = tex->IsSrgb();
-      out_reloaded_count = static_cast<uint64_t>(ReloadImageAsset(res_path, img));
+      out_reloaded_count =
+          static_cast<uint64_t>(ReloadImageAsset(res_path, img));
     }
     return true;
   }
@@ -705,7 +705,8 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
   if (cooked::HasFlatBufferIdentifier(data, "MANM")) {
     auto ctrl = AnimatorController::LoadCooked(data, &out_error);
     if (!ctrl) {
-      if (out_error.empty()) out_error = "AnimatorController::LoadCooked failed";
+      if (out_error.empty())
+        out_error = "AnimatorController::LoadCooked failed";
       return false;
     }
     out_kind = "AnimatorController";
@@ -765,7 +766,8 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
       stbi_image_free(pixels);
       auto img = ImageData::FromPixels(w, h, std::move(rgba), res_path);
       out_kind = "Texture";
-      out_reloaded_count = static_cast<uint64_t>(ReloadImageAsset(res_path, img));
+      out_reloaded_count =
+          static_cast<uint64_t>(ReloadImageAsset(res_path, img));
       return true;
     }
   }
@@ -831,7 +833,8 @@ void HostMapScene::ApplyCameraParams(const nlohmann::json& params,
     cam.near_clip = std::max(params["near_clip"].get<float>(), 1e-4f);
   }
   if (params.contains("far_clip") && params["far_clip"].is_number()) {
-    cam.far_clip = std::max(params["far_clip"].get<float>(), cam.near_clip + 1.0f);
+    cam.far_clip =
+        std::max(params["far_clip"].get<float>(), cam.near_clip + 1.0f);
   }
   if (params.contains("view_matrix")) {
     glm::mat4 m(1.0f);
@@ -908,10 +911,12 @@ void HostMapScene::SyncDefaultCameraEntity() {
   camera->SetUseObjectRotation(true);
   camera->SetFOV(main_camera_.fov);
   camera->SetOrthographic(main_camera_.orthographic, main_camera_.ortho_size);
-  const float near_p = main_camera_.near_clip > 0.0f
-                           ? main_camera_.near_clip
-                           : std::clamp(main_camera_.distance * 0.002f, 0.01f, 1.0f);
-  const float far_p = std::max(main_camera_.far_clip, main_camera_.distance * 20.0f);
+  const float near_p =
+      main_camera_.near_clip > 0.0f
+          ? main_camera_.near_clip
+          : std::clamp(main_camera_.distance * 0.002f, 0.01f, 1.0f);
+  const float far_p =
+      std::max(main_camera_.far_clip, main_camera_.distance * 20.0f);
   camera->SetClipPlanes(near_p, far_p);
   transform->SetPosition(main_camera_.EyePosition());
   transform->SetRotate(
@@ -931,10 +936,9 @@ RenderCamera HostMapScene::BuildRenderCamera(const ViewportCameraState& state,
   cam.SetUseObjectRotation(true);
   cam.SetFOV(state.fov);
   cam.SetOrthographic(state.orthographic, state.ortho_size);
-  const float near_p =
-      state.near_clip > 0.0f
-          ? state.near_clip
-          : std::clamp(state.distance * 0.002f, 0.01f, 1.0f);
+  const float near_p = state.near_clip > 0.0f
+                           ? state.near_clip
+                           : std::clamp(state.distance * 0.002f, 0.01f, 1.0f);
   const float far_p = std::max(state.far_clip, state.distance * 20.0f);
   cam.SetClipPlanes(near_p, far_p);
 
@@ -1254,9 +1258,9 @@ std::optional<RaycastHit> HostMapScene::Raycast(
     if (!box_hit || box_hit->t < 0.0f || box_hit->t > max_distance) return;
 
     float hit_t = box_hit->t;
-    glm::vec3 world_normal = glm::normalize(
-        glm::transpose(glm::inverse(glm::mat3(bounds.model))) *
-        box_hit->normal);
+    glm::vec3 world_normal =
+        glm::normalize(glm::transpose(glm::inverse(glm::mat3(bounds.model))) *
+                       box_hit->normal);
 
     // Refine against exact RenderMesh triangles when CPU geometry is present
     // and reasonably sized, so curved/non-box meshes hit exact surfaces.
@@ -1428,8 +1432,8 @@ PickResult HostMapScene::PickAt(float x, float y, float width,
       if (ok) {
         float min_d = std::numeric_limits<float>::max();
         for (int i = 0; i < 4; ++i) {
-          min_d = std::min(min_d,
-                           DistanceToSegment2D(mouse, proj[i], proj[(i + 1) % 4]));
+          min_d = std::min(
+              min_d, DistanceToSegment2D(mouse, proj[i], proj[(i + 1) % 4]));
         }
         if (min_d < kPickRadiusPixels) {
           consider(node.uid, kCameraFrame, min_d, 0.0f, pos);
@@ -1536,7 +1540,8 @@ bool HostMapScene::BakeLightProbes(
       static_cast<uint64_t>(GIVolumeData::kBrickProbes);
   if (progress_cb) progress_cb("compressing", 0.85f, probes_count);
 
-  if (!SerializeGIVolumeInMemory(volume, out_summary.cooked_bytes, &out_error)) {
+  if (!SerializeGIVolumeInMemory(volume, out_summary.cooked_bytes,
+                                 &out_error)) {
     return false;
   }
 
