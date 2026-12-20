@@ -2099,7 +2099,7 @@ mod mtext_cfg {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::telemetry::test_support::{ENV_LOCK, ScopedEnvVar};
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2108,14 +2108,14 @@ mod tests {
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    struct ConfigEnvGuard {
+    pub(crate) struct ConfigEnvGuard {
         dir: PathBuf,
         _env: ScopedEnvVar,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
     impl ConfigEnvGuard {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
             let stamp = SystemTime::now()

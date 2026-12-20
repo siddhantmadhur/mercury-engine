@@ -240,24 +240,33 @@ pub fn compute_world_transforms(scene: &EditorScene) -> HashMap<u64, (Vec3, Quat
     out
 }
 
+/// Computes the parent world matrix for a specific `target_uid` in O(depth)
+/// without allocating a full scene transform map.
+fn find_parent_world_matrix(node: &MapNode, target_uid: u64, parent_world: Mat4) -> Option<Mat4> {
+    if node.uid == target_uid {
+        return Some(parent_world);
+    }
+    let world = parent_world * local_matrix_of(node);
+    for child in &node.children {
+        if let Some(found) = find_parent_world_matrix(child, target_uid, world) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Builds the `GizmoTargetTransform` for the currently selected node, if any.
 pub fn selected_gizmo_target(scene: &EditorScene) -> Option<GizmoTargetTransform> {
     let uid = scene.selected_uid();
     if uid == 0 {
         return None;
     }
-    let root_uid = scene.map().root().uid;
-    if uid == root_uid {
+    let root = scene.map().root();
+    if uid == root.uid {
         return None;
     }
     let node = scene.map().find_by_uid(uid)?;
-    let transforms = compute_world_transforms(scene);
-    let (_, _, _, parent_world) = transforms.get(&uid).copied().unwrap_or((
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        Vec3::ONE,
-        Mat4::IDENTITY,
-    ));
+    let parent_world = find_parent_world_matrix(root, uid, Mat4::IDENTITY).unwrap_or(Mat4::IDENTITY);
     let (parent_scale, parent_rot, parent_pos) = parent_world.to_scale_rotation_translation();
     let (pos, rot, scale) = node.transform();
     Some(GizmoTargetTransform::with_parent(
@@ -268,6 +277,17 @@ pub fn selected_gizmo_target(scene: &EditorScene) -> Option<GizmoTargetTransform
         parent_rot,
         parent_scale,
     ))
+}
+
+/// Returns `true` if any active node in `scene` references a `ModelRenderer`.
+pub fn scene_has_models(scene: &EditorScene) -> bool {
+    let mut found = false;
+    scene.map().visit(&mut |node: &MapNode| {
+        if !found && node.active && node.components.iter().any(|c| c.type_name == "ModelRenderer") {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Builds `SceneGizmoNode` descriptors for all active nodes in the scene so

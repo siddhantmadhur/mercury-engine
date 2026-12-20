@@ -14,6 +14,7 @@ pub mod console;
 pub mod engine;
 pub mod rpc_bridge;
 pub mod runtime_bridge;
+pub mod runtime_worker;
 pub mod settings;
 pub mod telemetry;
 

@@ -116,8 +116,8 @@ function(mercury_add_game TARGET)
                     Threads::Threads ${_MERCURY_SENTRY_LIBS}
                     "-framework AppKit" "-framework Cocoa"
                     "-framework CoreFoundation" "-framework CoreVideo"
-                    "-framework IOKit" "-framework Metal"
-                    "-framework QuartzCore" "-lobjc")
+                    "-framework IOKit" "-framework IOSurface"
+                    "-framework Metal" "-framework QuartzCore" "-lobjc")
             target_link_options(${TARGET} PRIVATE
                     $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-Wl,-dead_strip>)
         elseif (WIN32)
@@ -192,4 +192,12 @@ function(mercury_add_game TARGET)
                 WORKING_DIRECTORY "${GAME_PROJECT}"
                 COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
     endif ()
+endfunction()
+
+# Deprecated compatibility stub so existing projects whose CMakeLists.txt still
+# calls mercury_add_editor_system(...) continue configuring cleanly after C++
+# EditorExtension ABI v2 was retired.
+function(mercury_add_editor_system TARGET)
+    message(WARNING
+            "mercury_add_editor_system(${TARGET}) is deprecated (C++ EditorExtension ABI v2 was retired); skipping editor extension target.")
 endfunction()

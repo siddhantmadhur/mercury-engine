@@ -6,7 +6,6 @@
 //! `BuildPlayHost`, and `SceneRuntimeHost` directly to `EngineCore` with ZERO
 //! `LegacyToolFallback` and ZERO C++ FFI.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -31,7 +30,7 @@ use mercury_rpc::tools::build_play::handle_play_logs_from_console;
 use mercury_rpc::{RpcServer, RpcToolRouter, ServerConfig, instances_dir};
 use mercury_runtime_ipc::{
     BakeLightProbesParams, CaptureViewportParams, LoadCookedUiParams, RenderAssetPreviewParams,
-    RuntimeSupervisor, SetCameraParams,
+    SetCameraParams,
 };
 use mercury_scene::scene_ops::{
     EditorStateMeta, RaycastHit, SceneToolContext, SpatialNodeBounds, SpatialQueryProvider,
@@ -48,6 +47,7 @@ use crate::backend::runtime_bridge::{
     compute_world_transforms, find_examples_index_path, find_sdk_include_dirs,
     ipc_bounds_to_node_world_bounds,
 };
+use crate::backend::runtime_worker::RuntimeWorker;
 
 /// Owns the background Tokio runtime and the active `mercury_rpc::RpcServer`.
 pub struct RpcRuntime {
@@ -895,12 +895,12 @@ struct EditorSceneRuntimeHost {
     core: Arc<Mutex<EngineCore>>,
 }
 
-struct RuntimeSpatialProvider<'a> {
-    runtime: RefCell<&'a mut RuntimeSupervisor>,
+struct RuntimeSpatialProvider {
+    runtime: Arc<RuntimeWorker>,
     transforms: HashMap<u64, (Vec3, glam::Quat, Vec3, Mat4)>,
 }
 
-impl SpatialQueryProvider for RuntimeSpatialProvider<'_> {
+impl SpatialQueryProvider for RuntimeSpatialProvider {
     fn raycast(
         &self,
         origin: Vec3,
@@ -908,9 +908,14 @@ impl SpatialQueryProvider for RuntimeSpatialProvider<'_> {
         max_dist: f32,
         exclude_uids: &[u64],
     ) -> Option<RaycastHit> {
-        let mut rt = self.runtime.borrow_mut();
-        let hit = rt
-            .raycast(origin.to_array(), dir.to_array(), max_dist, exclude_uids)
+        let hit = self
+            .runtime
+            .raycast(
+                origin.to_array(),
+                dir.to_array(),
+                max_dist,
+                exclude_uids.to_vec(),
+            )
             .ok()??;
         Some(RaycastHit {
             point: Vec3::from_array(hit.point),
@@ -921,8 +926,7 @@ impl SpatialQueryProvider for RuntimeSpatialProvider<'_> {
     }
 
     fn node_bounds(&self, uids: &[u64]) -> Vec<SpatialNodeBounds> {
-        let mut rt = self.runtime.borrow_mut();
-        let Ok(entries) = rt.get_node_bounds(uids) else {
+        let Ok(entries) = self.runtime.get_node_bounds(uids.to_vec()) else {
             return Vec::new();
         };
         entries
@@ -986,18 +990,15 @@ fn dispatch_scene_sync(
         };
 
         let transforms = compute_world_transforms(&g.scene);
-        // Split borrows cleanly across `EngineCore` fields.
+        let spatial_opt = g.runtime.clone().map(|rt| RuntimeSpatialProvider {
+            runtime: rt,
+            transforms,
+        });
         let EngineCore {
             ref mut scene,
             ref schema,
-            ref mut runtime,
             ..
         } = *g;
-
-        let spatial_opt = runtime.as_mut().map(|rt| RuntimeSpatialProvider {
-            runtime: RefCell::new(&mut rt.0),
-            transforms,
-        });
 
         let mut ctx = match proj_root.as_deref() {
             Some(root) => SceneToolContext::new(scene, schema, root, "agent"),
@@ -1026,6 +1027,8 @@ fn dispatch_scene_sync(
     }
 
     // 2. The 6 runtime / visual / spatial / UI / GI tools backed directly by `mercury-runtime-ipc`!
+    // Drop `Mutex<EngineCore>` before waiting on the background runtime worker so
+    // RPC calls never block GPUI frame rendering or mouse input.
     match tool {
         "capture_viewport" => {
             g.sync_scene_to_runtime();
@@ -1035,16 +1038,17 @@ fn dispatch_scene_sync(
                 .and_then(JsonValue::as_u64)
                 .map(|v| v as u32);
             let camera_override = parse_camera_override(args);
-            let Some(ref mut sup) = g.runtime else {
+            let Some(rt) = g.runtime.clone() else {
                 return ToolOutput::err("runtime worker is not running");
             };
+            drop(g);
             let params = CaptureViewportParams {
                 camera_override,
                 width,
                 height,
                 format: Some("png".into()),
             };
-            match sup.capture_viewport(&params) {
+            match rt.capture_viewport(params) {
                 Ok(cap) => {
                     let meta = json!({
                         "width": cap.width,
@@ -1067,11 +1071,13 @@ fn dispatch_scene_sync(
             let Some(res_path) = args.get("res_path").and_then(JsonValue::as_str) else {
                 return ToolOutput::err("res_path is required");
             };
-            let Some(ref mut sup) = g.runtime else {
+            let Some(rt) = g.runtime.clone() else {
                 return ToolOutput::err("runtime worker is not running");
             };
+            let res_path_owned = res_path.to_string();
+            drop(g);
             let params = RenderAssetPreviewParams {
-                res_path: res_path.to_string(),
+                res_path: res_path_owned.clone(),
                 yaw: args.get("yaw").and_then(JsonValue::as_f64).map(|v| v as f32),
                 pitch: args
                     .get("pitch")
@@ -1087,16 +1093,16 @@ fn dispatch_scene_sync(
                     .and_then(JsonValue::as_u64)
                     .map(|v| v as u32),
             };
-            match sup.render_asset_preview_with_params(&params) {
+            match rt.render_asset_preview(params) {
                 Ok(cap) => ToolOutput::ok_with_images(
                     json!({
-                        "res_path": res_path,
+                        "res_path": res_path_owned,
                         "width": cap.width,
                         "height": cap.height,
                     }),
                     vec![ToolImage {
                         data: cap.png_bytes,
-                        label: res_path.to_string(),
+                        label: res_path_owned,
                     }],
                 ),
                 Err(e) => ToolOutput::err(format!("render_asset_preview failed: {e}")),
@@ -1109,12 +1115,15 @@ fn dispatch_scene_sync(
             let Some(root) = g.project_root().map(PathBuf::from) else {
                 return ToolOutput::err("no project is open");
             };
-            if let Some(ref mut sup) = g.runtime
-                && let Ok(val) = sup.inspect_asset(res_path)
+            let rt_opt = g.runtime.clone();
+            let res_path_owned = res_path.to_string();
+            drop(g);
+            if let Some(rt) = rt_opt
+                && let Ok(val) = rt.inspect_asset(res_path_owned.clone())
             {
                 return ToolOutput::ok(val);
             }
-            match inspect_asset_local(&root, res_path) {
+            match inspect_asset_local(&root, &res_path_owned) {
                 Ok(val) => ToolOutput::ok(val),
                 Err(err) => ToolOutput::err(err),
             }
@@ -1127,9 +1136,10 @@ fn dispatch_scene_sync(
                 .unwrap_or("bounds");
             match mode {
                 "raycast" => {
-                    let Some(ref mut sup) = g.runtime else {
+                    let Some(rt) = g.runtime.clone() else {
                         return ToolOutput::err("runtime worker is not running");
                     };
+                    drop(g);
                     let origin = parse_vec3_field(args, "origin").unwrap_or([0.0, 0.0, 0.0]);
                     let dir = parse_vec3_field(args, "direction")
                         .or_else(|| parse_vec3_field(args, "dir"))
@@ -1143,7 +1153,7 @@ fn dispatch_scene_sync(
                         .and_then(JsonValue::as_array)
                         .map(|a| a.iter().filter_map(JsonValue::as_u64).collect())
                         .unwrap_or_default();
-                    match sup.raycast(origin, dir, max_distance, &exclude_uids) {
+                    match rt.raycast(origin, dir, max_distance, exclude_uids) {
                         Ok(hit) => ToolOutput::ok(json!({ "hit": hit })),
                         Err(e) => ToolOutput::err(format!("raycast failed: {e}")),
                     }
@@ -1160,10 +1170,11 @@ fn dispatch_scene_sync(
                                 .map(|n| n.uid)
                                 .collect()
                         });
-                    let Some(ref mut sup) = g.runtime else {
+                    let Some(rt) = g.runtime.clone() else {
                         return ToolOutput::err("runtime worker is not running");
                     };
-                    match sup.get_node_bounds(&uids) {
+                    drop(g);
+                    match rt.get_node_bounds(uids) {
                         Ok(bounds) => ToolOutput::ok(json!({ "bounds": bounds })),
                         Err(e) => ToolOutput::err(format!("get_node_bounds failed: {e}")),
                     }
@@ -1202,9 +1213,10 @@ fn dispatch_scene_sync(
             }
             let width = args.get("width").and_then(JsonValue::as_u64).unwrap_or(1280) as u32;
             let height = args.get("height").and_then(JsonValue::as_u64).unwrap_or(720) as u32;
-            let Some(ref mut sup) = g.runtime else {
+            let Some(rt) = g.runtime.clone() else {
                 return ToolOutput::err("runtime worker is not running");
             };
+            drop(g);
             let params = LoadCookedUiParams {
                 uxml_fb,
                 uss_fbs,
@@ -1213,7 +1225,7 @@ fn dispatch_scene_sync(
                 theme: args.get("theme").and_then(JsonValue::as_str).map(String::from),
                 background: None,
             };
-            match sup.load_cooked_ui_with_params(&params) {
+            match rt.preview_ui_document(params) {
                 Ok(res) => ToolOutput::ok(serde_json::to_value(res).unwrap_or_default()),
                 Err(e) => ToolOutput::err(format!("preview_ui_document failed: {e}")),
             }
@@ -1247,10 +1259,11 @@ fn dispatch_scene_sync(
                     .and_then(JsonValue::as_str)
                     .map(String::from),
             };
-            let Some(ref mut sup) = g.runtime else {
+            let Some(rt) = g.runtime.clone() else {
                 return ToolOutput::err("runtime worker is not running");
             };
-            match sup.bake_light_probes(&params) {
+            drop(g);
+            match rt.bake_light_probes(params) {
                 Ok(res) => ToolOutput::ok(json!({
                     "probes_count": res.probes_count,
                     "brick_count": res.brick_count,

@@ -14,7 +14,7 @@ blake3.workspace = true
 flatbuffers.workspace = true
 glam.workspace = true
 hex.workspace = true
-image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tga"] }
+image = { workspace = true, features = ["png", "jpeg", "webp", "bmp", "tga", "hdr"] }
 mercury-fbs.workspace = true
 mercury-mpack.workspace = true
 mercury-mtext.workspace = true

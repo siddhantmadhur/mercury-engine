@@ -445,6 +445,9 @@ class BgfxSceneRenderer {
   IblEnvironment sky_ibl_;
   IblEnvironment probe_ibl_;
   std::string skybox_path_;
+  std::string skybox_failed_path_;
+  uint64_t skybox_failed_revision_ = 0;
+  uint64_t skybox_retry_frame_ = 0;
   bool procedural_sky_active_ = false;
   glm::vec3 procedural_sun_dir_{0.0f};
   glm::vec3 procedural_sun_color_{0.0f};

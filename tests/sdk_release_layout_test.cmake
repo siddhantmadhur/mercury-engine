@@ -246,17 +246,36 @@ configure_file("${TINY_GAME_V2_CMAKE}/CMakeLists.txt"
         "${TINY_GAME_V2_CMAKE}/CMakeLists.txt" @ONLY)
 
 set(NATIVE_V2_BUILD "${WORK}/build-native-v2")
-run_checked("configure layout v2 tiny_game_v2 against installed native SDK"
+# Use Debug here (matching editor Play sessions, without -Wl,-dead_strip) so
+# any missing system framework or link dependency in MercuryGameSdk.cmake fails.
+run_checked("configure layout v2 tiny_game_v2 (Debug) against installed native SDK"
         "${CMAKE_COMMAND}" -S "${TINY_GAME_V2_CMAKE}" -B "${NATIVE_V2_BUILD}"
         -G "${MERCURY_GENERATOR}"
-        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_BUILD_TYPE=Debug
         "-DMercury_DIR=${SDK_DIR}/cmake"
         ${NATIVE_EXTRA})
-run_checked("build layout v2 tiny_game_v2 against installed native SDK"
+run_checked("build layout v2 tiny_game_v2 (Debug) against installed native SDK"
         "${CMAKE_COMMAND}" --build "${NATIVE_V2_BUILD}" --target tiny_game_v2)
 set(NATIVE_V2_EXE "${NATIVE_V2_BUILD}/bin/tiny_game_v2")
 if (CMAKE_HOST_WIN32)
     set(NATIVE_V2_EXE "${NATIVE_V2_BUILD}/bin/tiny_game_v2.exe")
+endif ()
+if (NOT EXISTS "${NATIVE_V2_EXE}")
+    message(FATAL_ERROR "tiny_game_v2 executable missing at ${NATIVE_V2_EXE}")
+endif ()
+# Verify `--dump-schema` writes valid `.mercury/scripts.mschema` even before cooking.
+set(TINY_V2_SCHEMA "${TINY_GAME_V2}/.mercury/scripts.mschema")
+run_checked("dump script schema from tiny_game_v2"
+        "${NATIVE_V2_EXE}" "${TINY_GAME_V2}/tiny_game_v2.mproj"
+        --dump-schema "${TINY_V2_SCHEMA}")
+if (NOT EXISTS "${TINY_V2_SCHEMA}")
+    message(FATAL_ERROR "tiny_game_v2 --dump-schema did not create ${TINY_V2_SCHEMA}")
+endif ()
+file(READ "${TINY_V2_SCHEMA}" TINY_V2_SCHEMA_TEXT)
+string(FIND "${TINY_V2_SCHEMA_TEXT}" "name = \"TinySpinV2\"" TINY_V2_SCRIPT_POS)
+if (TINY_V2_SCRIPT_POS EQUAL -1)
+    message(FATAL_ERROR
+            "tiny_game_v2 --dump-schema output missing TinySpinV2:\n${TINY_V2_SCHEMA_TEXT}")
 endif ()
 if (NOT EXISTS "${NATIVE_V2_EXE}")
     message(FATAL_ERROR "tiny_game_v2 executable missing at ${NATIVE_V2_EXE}")

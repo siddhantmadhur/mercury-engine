@@ -1832,7 +1832,12 @@ impl MercuryEngine {
     }
 
     pub fn ui_save(&mut self) -> bool {
-        self.lock().ui_builder.save()
+        let mut g = self.lock();
+        let ok = g.ui_builder.save();
+        if ok {
+            g.start_background_cook(true);
+        }
+        ok
     }
 
     pub fn ui_revert(&mut self) -> bool {
@@ -2200,7 +2205,12 @@ impl MercuryEngine {
     }
 
     pub fn input_save(&mut self) -> bool {
-        self.lock().input_actions.save().is_ok()
+        let mut g = self.lock();
+        let ok = g.input_actions.save().is_ok();
+        if ok {
+            g.start_background_cook(true);
+        }
+        ok
     }
 
     pub fn input_undo(&mut self) {
@@ -2352,7 +2362,12 @@ impl MercuryEngine {
     }
 
     pub fn anim_save(&mut self) -> bool {
-        self.lock().animator.save().is_ok()
+        let mut g = self.lock();
+        let ok = g.animator.save().is_ok();
+        if ok {
+            g.start_background_cook(true);
+        }
+        ok
     }
 
     pub fn anim_undo(&mut self) {

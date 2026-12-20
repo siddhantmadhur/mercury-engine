@@ -691,6 +691,15 @@ pub struct HandshakeParams {
     pub protocol_version: u32,
     pub editor_pid: u32,
     pub transport: TransportKind,
+    /// When `true`, instructs `mercury_runtime_host` to skip CPU `IOSurfaceLock`
+    /// pixel checksum hashing on interactive GPU viewport frames (returning
+    /// `checksum: 0` for maximum 120fps throughput).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_frame_checksum: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1419,6 +1428,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 editor_pid: 12345,
                 transport: TransportKind::IoSurface,
+                skip_frame_checksum: false,
             },
         )
         .unwrap();

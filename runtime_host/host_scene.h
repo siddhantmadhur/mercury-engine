@@ -46,6 +46,7 @@ struct ViewportCameraState {
   bool lighting_enabled = true;
   bool grid_enabled = true;
   bool skybox_enabled = true;
+  bool has_explicit_background = false;
   glm::vec4 background{0.11f, 0.12f, 0.15f, 1.0f};
   uint64_t camera_entity_uid = 0;
 

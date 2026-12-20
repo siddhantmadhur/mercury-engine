@@ -491,6 +491,7 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
   bgfx::setViewClear(gbuf_view, BGFX_CLEAR_COLOR, 0x00000000,
                      reverse_z ? 0.0f : 1.0f, 0);
   bgfx::setViewTransform(gbuf_view, &input.camera.view[0][0], &base_proj[0][0]);
+  const uint32_t gbuf_start_draws = out.draw_calls;
   input.scene.BindFrameAndLightingUniforms(
       input.camera, input.settings, input.prev_view_proj, input.width,
       input.height, false, input.camera.far_clip,
@@ -610,6 +611,9 @@ PipelineOutput DeferredPipeline::Execute(const PipelineFrameInput& input) {
       input.scene.SubmitDraw(gbuf_view, prog, dc, st);
       ++out.draw_calls;
     }
+  }
+  if (out.draw_calls == gbuf_start_draws) {
+    bgfx::touch(gbuf_view);
   }
 
   if (input.is_main_view && input.invoke_hooks) {

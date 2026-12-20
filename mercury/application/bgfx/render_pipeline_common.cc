@@ -277,6 +277,7 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
                                    : BGFX_CLEAR_DEPTH;
   bgfx::setViewClear(view, clear_flags, 0x00000000, reverse_z ? 0.0f : 1.0f, 0);
   bgfx::setViewTransform(view, &input.camera.view[0][0], &api_proj[0][0]);
+  const uint32_t start_draws = draw_calls;
 
   bgfx::ProgramHandle p_static =
       input.shaders.GetProgram("vs_depth", "fs_depth");
@@ -335,6 +336,9 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
                              Use::kDepth);
       ++draw_calls;
     }
+    if (draw_calls == start_draws) {
+      bgfx::touch(view);
+    }
     return;
   }
 
@@ -375,6 +379,9 @@ void RenderPrepass(bgfx::ViewId view, const PipelineFrameInput& input,
     input.scene.SubmitDraw(view, prog, dc, st, BGFX_INVALID_HANDLE,
                            Use::kDepth);
     ++draw_calls;
+  }
+  if (draw_calls == start_draws) {
+    bgfx::touch(view);
   }
 }
 
