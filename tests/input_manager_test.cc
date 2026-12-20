@@ -191,5 +191,32 @@ TEST(InputScriptTest, DumpNeedsAFileArgument) {
   EXPECT_NE(error.find("dump needs a file"), std::string::npos) << error;
 }
 
+TEST_F(InputManagerTest, SynthesizesMappingForNewerXboxSeriesBleFirmware) {
+  // Xbox Series S|X BLE fw 0x0509 on macOS (VID 0x045e, PID 0x0b13).
+  const std::string fw0509 = InputManager::BuildGamepadMappingForGuid(
+      "030000005e040000130b000009050000", "Mac OS X");
+  ASSERT_FALSE(fw0509.empty());
+  EXPECT_EQ(fw0509.find("030000005e040000130b000009050000,"), 0u);
+  EXPECT_NE(fw0509.find("x:b3,y:b4"), std::string::npos);
+  EXPECT_NE(fw0509.find("leftshoulder:b6"), std::string::npos);
+  EXPECT_NE(fw0509.find("rightshoulder:b7"), std::string::npos);
+  EXPECT_NE(fw0509.find("lefttrigger:a5"), std::string::npos);
+  EXPECT_NE(fw0509.find("righttrigger:a4"), std::string::npos);
+  EXPECT_NE(fw0509.find("platform:Mac OS X,"), std::string::npos);
+
+  // Future firmware revision (0x09ff) matches via (VID, PID) ignoring fw bytes.
+  const std::string future_fw = InputManager::BuildGamepadMappingForGuid(
+      "030000005e040000130b0000ff090000", "Mac OS X");
+  ASSERT_FALSE(future_fw.empty());
+  EXPECT_EQ(future_fw.find("030000005e040000130b0000ff090000,"), 0u);
+
+  // Unknown and malformed GUIDs safely return empty.
+  EXPECT_TRUE(InputManager::BuildGamepadMappingForGuid(
+                  "03000000dead0000beef000001000000", "Mac OS X")
+                  .empty());
+  EXPECT_TRUE(InputManager::BuildGamepadMappingForGuid("not-a-guid", "Mac OS X")
+                  .empty());
+}
+
 }  // namespace
 }  // namespace Mercury

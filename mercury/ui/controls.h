@@ -389,6 +389,7 @@ class TextField : public BaseField<std::string> {
 
   const std::string& text() const { return value_; }
   void SetText(std::string text) { SetValue(std::move(text)); }
+  void SetValueWithoutNotify(std::string value) override;
 
   int maxLength() const { return max_length_; }
   void SetMaxLength(int length) { max_length_ = length; }
@@ -422,7 +423,6 @@ class TextField : public BaseField<std::string> {
   void DrawCaretAndSelection(MeshGenerationContext& context);
 
  protected:
-  void SetValueWithoutNotify(std::string value) override;
   std::string Coerce(std::string value) const override;
   // Called with the edited text; numeric fields override it.
   virtual void CommitText(const std::string& text);

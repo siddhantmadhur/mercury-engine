@@ -6,12 +6,34 @@ package discovery
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func startLoopbackListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return "http://" + ln.Addr().String()
+}
+
+func closedLoopbackEndpoint(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return "http://" + addr
+}
 
 func writeInstance(t *testing.T, dir string, inst Instance) {
 	t.Helper()
@@ -65,13 +87,13 @@ func TestListLivePrunesDeadPIDs(t *testing.T) {
 
 	writeInstance(t, dir, Instance{
 		PID:         alivePID,
-		Endpoint:    "http://127.0.0.1:50001",
+		Endpoint:    startLoopbackListener(t),
 		Token:       "tok-alive",
 		ProjectName: "Pong",
 	})
 	writeInstance(t, dir, Instance{
 		PID:         deadPID,
-		Endpoint:    "http://127.0.0.1:50002",
+		Endpoint:    closedLoopbackEndpoint(t),
 		Token:       "tok-dead",
 		ProjectName: "Stale",
 	})
@@ -105,14 +127,14 @@ func TestResolveTargets(t *testing.T) {
 
 	writeInstance(t, dir, Instance{
 		PID:         pidA,
-		Endpoint:    "http://127.0.0.1:50011",
+		Endpoint:    startLoopbackListener(t),
 		Token:       "tok-a",
 		ProjectName: "Alpha",
 		ProjectRoot: projA,
 	})
 	writeInstance(t, dir, Instance{
 		PID:         pidB,
-		Endpoint:    "http://127.0.0.1:50012",
+		Endpoint:    startLoopbackListener(t),
 		Token:       "tok-b",
 		ProjectName: "Beta",
 		ProjectRoot: projB,
@@ -164,7 +186,7 @@ func TestResolveSingleEditorFallbackAndNoEditors(t *testing.T) {
 	pid := os.Getpid()
 	writeInstance(t, dir, Instance{
 		PID:         pid,
-		Endpoint:    "http://127.0.0.1:50021",
+		Endpoint:    startLoopbackListener(t),
 		Token:       "tok-solo",
 		ProjectName: "Solo",
 		ProjectRoot: t.TempDir(),
@@ -174,5 +196,75 @@ func TestResolveSingleEditorFallbackAndNoEditors(t *testing.T) {
 	got, err := ResolveInDir(dir, TargetOptions{}, t.TempDir())
 	if err != nil || got.PID != pid {
 		t.Fatalf("single-editor fallback failed: got %+v, err=%v", got, err)
+	}
+}
+
+func TestListLivePrunesUnreachableEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	alivePID := os.Getpid()
+	staleHelperPID := spawnAliveHelper(t)
+
+	writeInstance(t, dir, Instance{
+		PID:         alivePID,
+		Endpoint:    startLoopbackListener(t),
+		Token:       "tok-live",
+		ProjectName: "Live",
+	})
+	writeInstance(t, dir, Instance{
+		PID:         staleHelperPID,
+		Endpoint:    closedLoopbackEndpoint(t),
+		Token:       "tok-stale",
+		ProjectName: "Unreachable",
+	})
+
+	live, err := ListLiveInDir(dir)
+	if err != nil {
+		t.Fatalf("ListLiveInDir: %v", err)
+	}
+	if len(live) != 1 || live[0].PID != alivePID {
+		t.Fatalf("expected only reachable PID %d, got %+v", alivePID, live)
+	}
+	if _, err := os.Stat(filepath.Join(dir, jsonName(staleHelperPID))); !os.IsNotExist(err) {
+		t.Fatalf("expected unreachable descriptor for PID %d to be pruned", staleHelperPID)
+	}
+}
+
+func TestResolveDefaultsToMostRecentInstanceForSameProject(t *testing.T) {
+	dir := t.TempDir()
+	proj := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	olderPID := os.Getpid()
+	newerPID := spawnAliveHelper(t)
+
+	writeInstance(t, dir, Instance{
+		PID:         olderPID,
+		Endpoint:    startLoopbackListener(t),
+		Token:       "tok-old",
+		ProjectName: "Workspace",
+		ProjectRoot: proj,
+		StartedAt:   "2026-12-20T10:00:00Z",
+	})
+	writeInstance(t, dir, Instance{
+		PID:         newerPID,
+		Endpoint:    startLoopbackListener(t),
+		Token:       "tok-new",
+		ProjectName: "Workspace",
+		ProjectRoot: proj,
+		StartedAt:   "2026-12-20T11:00:00Z",
+	})
+
+	// CWD match defaults to the most recently started live instance.
+	got, err := ResolveInDir(dir, TargetOptions{}, proj)
+	if err != nil || got.PID != newerPID {
+		t.Fatalf("expected newest PID %d by CWD, got %+v, err=%v", newerPID, got, err)
+	}
+
+	// Explicit --project match also defaults to the most recent live instance.
+	got, err = ResolveInDir(dir, TargetOptions{Project: proj}, "")
+	if err != nil || got.PID != newerPID {
+		t.Fatalf("expected newest PID %d by --project, got %+v, err=%v", newerPID, got, err)
 	}
 }

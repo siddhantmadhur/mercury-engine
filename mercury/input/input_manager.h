@@ -93,6 +93,11 @@ class InputManager {
   bool IsPhysicalGamepadIgnored() const { return ignore_physical_gamepad_; }
   static int GamepadButtonFromName(std::string_view name);
   static int GamepadAxisFromName(std::string_view name);
+  // Synthesizes a GLFW/SDL gamepad mapping line for known controllers whose
+  // firmware version bytes outpace bundled GLFW mappings (e.g. Xbox Series
+  // BLE fw 0x0509+ on macOS). Returns empty string if no mapping matches.
+  static std::string BuildGamepadMappingForGuid(std::string_view guid,
+                                                std::string_view platform);
 
   // Live input introspection & cleanup (for agent/LLM step telemetry).
   static std::string KeyName(Key k);
@@ -217,6 +222,8 @@ class InputManager {
   bool ignore_physical_gamepad_ = false;
   GamepadState virtual_gamepad_;
   bool trigger_calibrated_[16][2] = {};
+  std::string logged_gamepad_guid_;
+  bool logged_gamepad_raw_fallback_ = false;
 };
 
 }  // namespace Mercury

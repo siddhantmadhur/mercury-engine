@@ -11,10 +11,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 
+#include "debugger/debugger.h"
 #include "math/time.h"
 
 namespace Mercury {
@@ -27,7 +30,91 @@ std::function<void(const std::string&)>& ClipboardSetter() {
   static std::function<void(const std::string&)> fn;
   return fn;
 }
+
+bool ParseHexByte(std::string_view s, size_t offset, uint8_t& out) {
+  if (offset + 2 > s.size()) return false;
+  auto nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+  };
+  const int hi = nibble(s[offset]);
+  const int lo = nibble(s[offset + 1]);
+  if (hi < 0 || lo < 0) return false;
+  out = static_cast<uint8_t>((hi << 4) | lo);
+  return true;
+}
+
+bool ParseSdlGuidVidPid(std::string_view guid, uint16_t& vid, uint16_t& pid) {
+  if (guid.size() != 32) return false;
+  uint8_t bytes[16] = {};
+  for (size_t i = 0; i < 16; ++i) {
+    if (!ParseHexByte(guid, i * 2, bytes[i])) return false;
+  }
+  // Standard SDL_JoystickGUID layout: bytes 4..5 = vendor (LE),
+  // bytes 8..9 = product (LE), bytes 12..13 = firmware version (ignored).
+  vid =
+      static_cast<uint16_t>(bytes[4] | (static_cast<uint16_t>(bytes[5]) << 8));
+  pid =
+      static_cast<uint16_t>(bytes[8] | (static_cast<uint16_t>(bytes[9]) << 8));
+  return vid != 0 && pid != 0;
+}
+
+constexpr const char* CurrentGlfwPlatformName() {
+#if defined(__APPLE__)
+  return "Mac OS X";
+#elif defined(_WIN32)
+  return "Windows";
+#else
+  return "Linux";
+#endif
+}
 }  // namespace
+
+std::string InputManager::BuildGamepadMappingForGuid(
+    std::string_view guid, std::string_view platform) {
+  uint16_t vid = 0;
+  uint16_t pid = 0;
+  if (!ParseSdlGuidVidPid(guid, vid, pid)) return {};
+
+  // Microsoft controllers (VID 0x045e) whose firmware revisions outpace
+  // bundled GLFW mappings.h, keyed by (VID, PID) ignoring firmware bytes.
+  if (vid == 0x045e) {
+    // Xbox Series S|X Bluetooth LE (PID 0x0b13, e.g. fw 0x0509+).
+    if (pid == 0x0b13 && (platform == "Mac OS X" || platform == "Linux")) {
+      return std::string(guid) +
+             ",Xbox Series Controller,"
+             "a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,"
+             "dpup:h0.1,guide:b12,leftshoulder:b6,leftstick:b13,"
+             "lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b7,"
+             "rightstick:b14,righttrigger:a4,rightx:a2,righty:a3,"
+             "start:b11,x:b3,y:b4,platform:" +
+             std::string(platform) + ",\n";
+    }
+    // Xbox One S|X Bluetooth LE (PID 0x02fd) on macOS.
+    if (pid == 0x02fd && platform == "Mac OS X") {
+      return std::string(guid) +
+             ",Xbox Wireless Controller,"
+             "a:b0,b:b1,back:b16,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,"
+             "dpup:h0.1,guide:b15,leftshoulder:b6,leftstick:b13,"
+             "lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b7,"
+             "rightstick:b14,righttrigger:a4,rightx:a2,righty:a3,"
+             "start:b11,x:b3,y:b4,platform:Mac OS X,\n";
+    }
+    // Xbox Series S|X USB (PID 0x0b12) on Linux.
+    if (pid == 0x0b12 && platform == "Linux") {
+      return std::string(guid) +
+             ",Xbox Series Controller,"
+             "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,"
+             "dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,"
+             "lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,"
+             "rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,"
+             "start:b7,x:b2,y:b3,platform:Linux,\n";
+    }
+  }
+  return {};
+}
 
 InputManager::InputManager() {}
 
@@ -279,12 +366,37 @@ void InputManager::PollGamepads() {
   };
 
   for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST; jid++) {
+#if !defined(__EMSCRIPTEN__)
+    // If GLFW does not recognize this joystick as a gamepad (e.g. newer Xbox
+    // Series BLE firmware revision on macOS), synthesize a mapping by (VID,
+    // PID) ignoring firmware version bytes before falling back to raw HID.
+    if (glfwJoystickPresent(jid) && !glfwJoystickIsGamepad(jid)) {
+      if (const char* guid = glfwGetJoystickGUID(jid); guid && *guid) {
+        static std::unordered_set<std::string> attempted_guids;
+        if (attempted_guids.insert(guid).second) {
+          const std::string mapping =
+              BuildGamepadMappingForGuid(guid, CurrentGlfwPlatformName());
+          if (!mapping.empty()) {
+            glfwUpdateGamepadMappings(mapping.c_str());
+          }
+        }
+      }
+    }
+#endif
     if (!glfwJoystickIsGamepad(jid)) continue;
     GLFWgamepadstate state;
     if (!glfwGetGamepadState(jid, &state)) continue;
     gamepad_.connected = true;
     const char* jname = glfwGetJoystickName(jid);
     gamepad_.name = jname ? jname : "Gamepad";
+    const char* guid = glfwGetJoystickGUID(jid);
+    const std::string guid_str = guid ? guid : "";
+    if (logged_gamepad_guid_ != guid_str || logged_gamepad_raw_fallback_) {
+      logged_gamepad_guid_ = guid_str;
+      logged_gamepad_raw_fallback_ = false;
+      PDebug::log("Input: gamepad '{}' (GUID {}) connected [mapped]",
+                  gamepad_.name, guid_str.empty() ? "unknown" : guid_str);
+    }
     for (int i = 0; i < 15; i++)
       gamepad_.buttons[i] = state.buttons[i] == GLFW_PRESS;
     for (int i = 0; i < 6; i++) gamepad_.axes[i] = state.axes[i];
@@ -316,6 +428,8 @@ void InputManager::PollGamepads() {
     if (chosen_jid < 0) chosen_jid = jid;
   }
   if (chosen_jid < 0) {
+    logged_gamepad_guid_.clear();
+    logged_gamepad_raw_fallback_ = false;
     for (int j = 0; j < 16; ++j) {
       trigger_calibrated_[j][0] = false;
       trigger_calibrated_[j][1] = false;
@@ -329,8 +443,18 @@ void InputManager::PollGamepads() {
       glfwGetJoystickButtons(chosen_jid, &btn_count);
   const unsigned char* raw_hats = glfwGetJoystickHats(chosen_jid, &hat_count);
   const char* jname = glfwGetJoystickName(chosen_jid);
+  const char* raw_guid = glfwGetJoystickGUID(chosen_jid);
+  const std::string raw_guid_str = raw_guid ? raw_guid : "";
   gamepad_.connected = true;
   gamepad_.name = jname ? jname : "Xbox 360 Controller";
+  if (logged_gamepad_guid_ != raw_guid_str || !logged_gamepad_raw_fallback_) {
+    logged_gamepad_guid_ = raw_guid_str;
+    logged_gamepad_raw_fallback_ = true;
+    PDebug::warn(
+        "Input: gamepad '{}' (GUID {}) has no SDL mapping; falling back to "
+        "raw HID layout (buttons/axes may differ)",
+        gamepad_.name, raw_guid_str.empty() ? "unknown" : raw_guid_str);
+  }
 
   if (raw_axes) {
     if (axis_count > 0) gamepad_.axes[GLFW_GAMEPAD_AXIS_LEFT_X] = raw_axes[0];

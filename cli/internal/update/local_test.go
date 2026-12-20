@@ -6,6 +6,7 @@ package update
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,16 @@ import (
 	"strings"
 	"testing"
 )
+
+func startTestEditorListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return "http://" + ln.Addr().String()
+}
 
 func initFakeMercuryRepo(t *testing.T, withGit bool) string {
 	t.Helper()
@@ -262,7 +273,7 @@ func TestRunLocalEditorStagingAndStatePreservation(t *testing.T) {
 	// Seed a live editor instance matching our own PID to verify the running-editor guard.
 	liveInst := map[string]any{
 		"pid":      os.Getpid(),
-		"endpoint": "http://127.0.0.1:12345",
+		"endpoint": startTestEditorListener(t),
 	}
 	rawInst, _ := json.Marshal(liveInst)
 	if err := os.WriteFile(filepath.Join(instancesDir, "editor-self.json"), rawInst, 0o644); err != nil {
@@ -430,7 +441,7 @@ func TestRunningEditorGuardBlocksBeforeCLIUpdate(t *testing.T) {
 	}
 
 	instancesDir := t.TempDir()
-	rawInst, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "endpoint": "http://127.0.0.1:12345"})
+	rawInst, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "endpoint": startTestEditorListener(t)})
 	if err := os.WriteFile(filepath.Join(instancesDir, "editor-self.json"), rawInst, 0o644); err != nil {
 		t.Fatal(err)
 	}

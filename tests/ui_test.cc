@@ -476,6 +476,38 @@ TEST(Events, TextFieldEditing) {
   EXPECT_EQ(field->value(), "xab");
 }
 
+TEST(Events, TextFieldSetValueWithoutNotifyIsPublicAndSilent) {
+  TestPanel t;
+  auto* field = t.root()->Emplace<TextField>();
+  t.Update();
+
+  int change_count = 0;
+  std::string last_prev;
+  std::string last_new;
+  field->RegisterValueChangedCallback<std::string>(
+      [&](ChangeEvent<std::string>& e) {
+        ++change_count;
+        last_prev = e.previousValue;
+        last_new = e.newValue;
+      });
+
+  field->SetValueWithoutNotify("initial");
+  EXPECT_EQ(field->value(), "initial");
+  EXPECT_EQ(field->text(), "initial");
+  EXPECT_EQ(field->DisplayText(), "initial");
+  EXPECT_EQ(change_count, 0);
+
+  field->SetMaxLength(5);
+  field->SetValueWithoutNotify("truncated");
+  EXPECT_EQ(field->value(), "trunc");
+  EXPECT_EQ(change_count, 0);
+
+  field->SetValue("next");
+  EXPECT_EQ(change_count, 1);
+  EXPECT_EQ(last_prev, "trunc");
+  EXPECT_EQ(last_new, "next");
+}
+
 // --------------------------------------------------------------- Binding --
 
 namespace {
