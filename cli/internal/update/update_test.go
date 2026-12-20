@@ -344,7 +344,7 @@ func TestChannelFilteringETagAndEditorGuard(t *testing.T) {
 	// Running-editor guard blocks overwrite when an alive editor PID is listed.
 	instDir := t.TempDir()
 	xdgDataHome := t.TempDir()
-	instJSON := fmt.Sprintf(`{"pid":%d,"endpoint":"http://127.0.0.1:12345"}`, os.Getpid())
+	instJSON := fmt.Sprintf(`{"pid":%d,"endpoint":%q}`, os.Getpid(), startTestEditorListener(t))
 	if err := os.WriteFile(filepath.Join(instDir, fmt.Sprintf("%d.json", os.Getpid())), []byte(instJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}

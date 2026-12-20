@@ -11,12 +11,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Instance describes one running Mercury Editor gRPC endpoint written to
@@ -87,6 +90,39 @@ func ListLive() ([]Instance, error) {
 	return ListLiveInDir(dir)
 }
 
+// endpointReachable reports whether an instance's gRPC endpoint is reachable.
+// Overridable in unit tests that register synthetic endpoints.
+var endpointReachable = isLoopbackEndpointReachable
+
+func isLoopbackEndpointReachable(endpoint string) bool {
+	if endpoint == "" {
+		return false
+	}
+	hostPort := endpoint
+	if strings.Contains(endpoint, "://") {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		hostPort = u.Host
+	}
+	host, _, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return false
+	}
+	// Only probe local loopback endpoints; treat non-loopback endpoints as
+	// reachable so discovery never stalls on remote networks.
+	if host != "127.0.0.1" && host != "::1" && !strings.EqualFold(host, "localhost") {
+		return true
+	}
+	conn, err := net.DialTimeout("tcp", hostPort, 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 // ListLiveInDir is like ListLive but scans an explicit instances directory.
 func ListLiveInDir(dir string) ([]Instance, error) {
 	entries, err := os.ReadDir(dir)
@@ -111,7 +147,7 @@ func ListLiveInDir(dir string) ([]Instance, error) {
 		if err := json.Unmarshal(data, &inst); err != nil || inst.PID <= 0 || inst.Endpoint == "" {
 			continue
 		}
-		if !isProcessAlive(inst.PID) {
+		if !isProcessAlive(inst.PID) || !endpointReachable(inst.Endpoint) {
 			_ = os.Remove(fullPath)
 			continue
 		}
@@ -211,6 +247,9 @@ func resolveByProject(live []Instance, selector string) (Instance, error) {
 		return matches[0], nil
 	}
 	if len(matches) > 1 {
+		if sameProjectRoot(matches) {
+			return pickMostRecent(matches), nil
+		}
 		return Instance{}, fmt.Errorf("multiple running editors match project %q:\n%s\nSpecify --pid <pid> to choose one.",
 			selector, formatInstancesList(matches))
 	}
@@ -238,7 +277,55 @@ func matchByCWD(live []Instance, cwd string) (Instance, bool) {
 	if len(best) == 1 {
 		return best[0], true
 	}
+	if len(best) > 1 && sameProjectRoot(best) {
+		return pickMostRecent(best), true
+	}
 	return Instance{}, false
+}
+
+func sameProjectRoot(list []Instance) bool {
+	if len(list) == 0 || list[0].ProjectRoot == "" {
+		return false
+	}
+	first := canonicalPath(list[0].ProjectRoot)
+	for _, inst := range list[1:] {
+		if inst.ProjectRoot == "" || canonicalPath(inst.ProjectRoot) != first {
+			return false
+		}
+	}
+	return true
+}
+
+func pickMostRecent(list []Instance) Instance {
+	best := list[0]
+	bestTime, bestHasTime := parseStartedAt(best.StartedAt)
+	for _, inst := range list[1:] {
+		curTime, curHasTime := parseStartedAt(inst.StartedAt)
+		switch {
+		case curHasTime && !bestHasTime:
+			best, bestTime, bestHasTime = inst, curTime, true
+		case curHasTime && bestHasTime && curTime.After(bestTime):
+			best, bestTime, bestHasTime = inst, curTime, true
+		case curHasTime == bestHasTime && (!curHasTime || curTime.Equal(bestTime)):
+			if inst.PID > best.PID {
+				best, bestTime, bestHasTime = inst, curTime, curHasTime
+			}
+		}
+	}
+	return best
+}
+
+func parseStartedAt(raw string) (time.Time, bool) {
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return ts, true
+	}
+	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
 }
 
 func isSameOrSubdir(path, root string) bool {
