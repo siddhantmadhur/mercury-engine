@@ -2,14 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Checks every C++ example project as a whole: its executable dumps its
-// script schema cleanly, validates its project files, and every map only uses
-// components, properties and resources that exist.
+// Checks every C++ example project as a whole: cooks its assets via
+// mercury-cook, dumps its script schema cleanly, and verifies every cooked map
+// only uses components, properties, and resources that exist.
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,7 @@
 #include "project/map.h"
 #include "project/project.h"
 #include "scripting/type_registry.h"
+#include "test_cook_helper.h"
 #include "test_paths.h"
 
 using namespace Mercury;
@@ -25,7 +28,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const std::set<std::string> kScriptProperties = {"enabled"};
 const std::set<std::string> kLegacyProperties = {"Rigidbody.allowed_dofs"};
 
 void CollectResources(const mtext::Variant& value,
@@ -35,6 +37,30 @@ void CollectResources(const mtext::Variant& value,
   if (const auto* array = value.Get<mtext::Array>()) {
     for (const auto& element : *array) CollectResources(element, out);
   }
+}
+
+// Extracts script names (`[[script]]\nname = "..."`) from a dumped
+// `scripts.mschema` file so we can verify every map's script components match
+// the compiled example binary.
+std::set<std::string> ExtractSchemaScripts(const fs::path& schema_path) {
+  std::set<std::string> scripts;
+  std::ifstream in(schema_path);
+  std::string line;
+  bool in_script = false;
+  while (std::getline(in, line)) {
+    if (line == "[[script]]") {
+      in_script = true;
+      continue;
+    }
+    if (!line.empty() && line[0] == '[') {
+      in_script = false;
+      continue;
+    }
+    if (in_script && line.starts_with("name = \"") && line.back() == '"') {
+      scripts.insert(line.substr(8, line.size() - 9));
+    }
+  }
+  return scripts;
 }
 
 fs::path ExampleExecutable(const std::string& name) {
@@ -58,8 +84,10 @@ TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
   const fs::path exe = ExampleExecutable(name);
   ASSERT_TRUE(fs::exists(exe)) << "missing example executable: " << exe;
 
-  const fs::path mproj = source / (name + ".mproj");
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(source, &error)) << error;
+
+  const fs::path mproj = source / (name + ".mproj");
   auto project = Project::Load(mproj, &error);
   ASSERT_TRUE(project) << error;
   EXPECT_FALSE(project->GetMainMap().empty()) << "no main_map";
@@ -90,11 +118,11 @@ TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
                      schema_path.string()}),
             0);
   ASSERT_TRUE(fs::is_regular_file(schema_path));
-  ASSERT_EQ(run_exe({exe.string(), mproj.string(), "--validate"}), 0);
 
   RegisterBuiltinTypes();
-  TypeRegistry::Instance().ClearSchemaScripts();
-  ASSERT_TRUE(TypeRegistry::Instance().LoadSchema(schema_path));
+  const std::set<std::string> schema_scripts =
+      ExtractSchemaScripts(schema_path);
+  EXPECT_FALSE(schema_scripts.empty()) << name << " dumped no scripts";
 
   const auto& registry = TypeRegistry::Instance();
   int scripts_seen = 0;
@@ -112,19 +140,18 @@ TEST_P(ExampleProjectTest, BuildsLoadsAndMapsMatchTheScripts) {
         const std::string where =
             map_name + ": " + node.GetPath() + "/" + component.type;
         const ComponentInfo* info = registry.FindComponent(component.type);
-        if (!info) {
+        if (info) {
+          for (const auto& property : component.properties) {
+            if (info->FindField(property.key)) continue;
+            if (kLegacyProperties.count(component.type + "." + property.key))
+              continue;
+            ADD_FAILURE() << where << ": unknown property \"" << property.key
+                          << "\"";
+          }
+        } else if (schema_scripts.count(component.type)) {
+          scripts_seen++;
+        } else {
           ADD_FAILURE() << where << ": unknown component";
-          continue;
-        }
-        if (info->is_script) scripts_seen++;
-        for (const auto& property : component.properties) {
-          if (info->FindField(property.key)) continue;
-          if (info->is_script && kScriptProperties.count(property.key))
-            continue;
-          if (kLegacyProperties.count(component.type + "." + property.key))
-            continue;
-          ADD_FAILURE() << where << ": unknown property \"" << property.key
-                        << "\"";
         }
         for (const auto& property : component.properties) {
           std::vector<std::string> resources;

@@ -28,6 +28,7 @@
 #include "ui_generated.h"
 #include "ui_stylesheet_generated.h"
 #include "worker_session.h"
+#include "../tests/test_cook_helper.h"
 
 #if !defined(_WIN32)
 #include <signal.h>
@@ -552,6 +553,10 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   }
   WriteTestPngFile(tmp.path / "textures" / "checker.png", 32, 32);
   WriteMinimalWavFile(tmp.path / "audio" / "beep.wav", 22050, 2205);
+
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.path, &cook_err, true))
+      << cook_err;
 
   RealIpcHarness ipc;
   std::string err;

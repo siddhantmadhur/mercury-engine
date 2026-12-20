@@ -301,36 +301,6 @@ class Model {
                       std::vector<glm::mat4>& globals) const;
 
  private:
-  friend class ModelCache;
-
-  // A texture as the file names it, and how a material uses it.
-  struct TextureSource {
-    std::string reference;  // empty: none
-    ModelTextureUse use = ModelTextureUse::kColor;
-    float bump_scale = 1.0f;
-  };
-  struct MaterialSources {
-    TextureSource texture, emission, normal, opacity, orm;
-  };
-  // Composites a separate grayscale opacity mask (e.g., OBJ map_d) into the
-  // alpha channel of `base` (or a white RGBA image if `base` is null).
-  static std::shared_ptr<ImageData> CompositeOpacityMask(
-      const std::shared_ptr<ImageData>& base,
-      const std::shared_ptr<ImageData>& opacity);
-  // True when an RGBA color image carries a cutout alpha mask (foliage/decals).
-  static bool HasCutoutAlpha(const ImageData& image);
-
-  // The import itself, with assimp.
-  static std::shared_ptr<Model> Import(const std::string& path,
-                                       const ModelImportSettings& settings,
-                                       std::string* error,
-                                       std::atomic<float>* progress,
-                                       std::atomic<bool>* cancel);
-  // A texture file the model refers to, found, decoded and prepared as the
-  // import does it (null if missing).
-  static std::shared_ptr<ImageData> DecodeTexture(
-      const std::string& model_path, const TextureSource& source,
-      const ModelImportSettings& settings);
   // The bind pose and bounds, from the nodes and meshes.
   void Finish();
 
@@ -343,10 +313,6 @@ class Model {
   glm::vec3 bounds_min_ = glm::vec3(0.0f);
   glm::vec3 bounds_max_ = glm::vec3(0.0f);
   bool root_on_object_ = false;
-  // Per material, where its textures came from (for the cache), and
-  // whether any came from inside the file (no cache then).
-  std::vector<MaterialSources> material_sources_;
-  bool embedded_textures_ = false;
 };
 
 }  // namespace Mercury

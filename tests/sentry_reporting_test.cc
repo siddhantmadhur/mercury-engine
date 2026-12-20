@@ -12,6 +12,7 @@
 
 #include "player/player.h"
 #include "project/project.h"
+#include "test_cook_helper.h"
 #include "test_env.h"
 
 namespace Mercury {
@@ -308,6 +309,7 @@ TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
   ASSERT_TRUE(created->Save());
 
   std::string err;
+  ASSERT_TRUE(Mercury::test::CookProject(temp.Path(), &err, true)) << err;
   auto loaded = Project::Load(mproj, &err);
   ASSERT_NE(loaded, nullptr) << err;
   EXPECT_TRUE(loaded->GetCrashReportingEnabled());
@@ -317,6 +319,7 @@ TEST(SentryReportingTest, ProjectPersistsCrashReportingSettings) {
   loaded->SetCrashReportingEnabled(false);
   EXPECT_FALSE(loaded->SetCrashReportingSentryDsn("not-valid"));
   ASSERT_TRUE(loaded->Save());
+  ASSERT_TRUE(Mercury::test::CookProject(temp.Path(), &err, true)) << err;
   auto reloaded = Project::Load(mproj, &err);
   ASSERT_NE(reloaded, nullptr) << err;
   EXPECT_FALSE(reloaded->GetCrashReportingEnabled());

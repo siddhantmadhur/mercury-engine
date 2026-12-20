@@ -117,8 +117,6 @@ class Map {
   Map(const Map& other);
   Map& operator=(const Map& other);
 
-  bool LoadFromString(std::string_view source, std::string* error = nullptr,
-                      const PrefabLoaderFn& prefabs = {});
   bool Load(const std::filesystem::path& path, std::string* error = nullptr,
             const PrefabLoaderFn& prefabs = {});
   // Zero-copy load from a cooked FlatBuffers CookedMap ("MMAP") binary.

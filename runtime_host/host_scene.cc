@@ -6,6 +6,13 @@
 
 #include <zstd.h>
 
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb/stb_image.h>
+#undef STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb/stb_image_write.h>
+#undef STB_IMAGE_WRITE_IMPLEMENTATION
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -739,11 +746,19 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
     return true;
   }
 
-  // 8. Raw encoded image fallback (PNG/JPG/etc.)
-  if (auto img = ImageData::FromMemory(data.data(), data.size(), res_path)) {
-    out_kind = "Texture";
-    out_reloaded_count = static_cast<uint64_t>(ReloadImageAsset(res_path, img));
-    return true;
+  // 8. Raw encoded image fallback (PNG/JPG/etc.) for direct IPC preview pushes
+  if (!data.empty() && data.size() <= static_cast<size_t>(INT32_MAX)) {
+    int w = 0, h = 0, ch = 0;
+    if (stbi_uc* pixels = stbi_load_from_memory(
+            data.data(), static_cast<int>(data.size()), &w, &h, &ch, 4)) {
+      std::vector<uint8_t> rgba(pixels,
+                                pixels + static_cast<size_t>(w) * h * 4);
+      stbi_image_free(pixels);
+      auto img = ImageData::FromPixels(w, h, std::move(rgba), res_path);
+      out_kind = "Texture";
+      out_reloaded_count = static_cast<uint64_t>(ReloadImageAsset(res_path, img));
+      return true;
+    }
   }
 
   out_error = "unrecognized cooked asset format for '" + res_path + "'";

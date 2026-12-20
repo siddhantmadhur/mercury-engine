@@ -129,17 +129,15 @@ TEST(PlayerArgs, FramesIsKnownEvenForGameHooks) {
   EXPECT_FALSE(args.project_given);
 }
 
-// The whole validate path, not just the parsing: load the example, build its
-// scripts and run the introspection pass. The example must validate clean:
-// exit 0 with no errors. Warnings (e.g. unknown types) are allowed and do not
-// change the exit code.
-TEST(PlayerArgs, ValidateRunsTheExampleProjectClean) {
+// Project validation moved to `mercury-cook`; passing --validate to
+// mercury_player exits non-zero and directs callers to mercury-cook.
+TEST(PlayerArgs, ValidatePointsUsersToMercuryCook) {
   std::string program = "player";
   std::string project = std::string(MERCURY_SOURCE_DIR) +
                         "/examples/roll_a_ball/roll_a_ball.mproj";
   std::string validate = "--validate";
   char* argv[] = {program.data(), project.data(), validate.data()};
-  EXPECT_EQ(RunPlayer(3, argv, nullptr), 0);
+  EXPECT_EQ(RunPlayer(3, argv, nullptr), 1);
 }
 
 // --json without --validate is rejected with exit 2, not silently ignored.

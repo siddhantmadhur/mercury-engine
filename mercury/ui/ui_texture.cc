@@ -4,11 +4,11 @@
 
 #include "ui_texture.h"
 
+#include <cstdlib>
 #include <cstring>
 
 #include "debugger/debugger.h"
 #include "properties/texture2d.h"
-#include "stb/stb_image.h"
 #include "ui/draw_data.h"
 
 namespace Mercury::UI {
@@ -86,7 +86,7 @@ std::shared_ptr<UITexture> UITextureRegistry::LoadFile(
     }
   }
   int width = 0, height = 0, channels = 0;
-  stbi_uc* pixels = LoadImageFile(absolute_path, &width, &height, &channels, 4);
+  uint8_t* pixels = LoadImageFile(absolute_path, &width, &height, &channels, 4);
   if (!pixels) {
     PDebug::warn("UI: could not load image {}", absolute_path);
     std::lock_guard lock(mutex_);
@@ -95,7 +95,7 @@ std::shared_ptr<UITexture> UITextureRegistry::LoadFile(
   }
   std::vector<uint8_t> rgba(pixels,
                             pixels + static_cast<size_t>(width) * height * 4);
-  stbi_image_free(pixels);
+  std::free(pixels);
   if (width < 1 || height < 1 || width > kMaxTextureDimension ||
       height > kMaxTextureDimension) {
     PDebug::warn("UI: invalid texture size {}x{}", width, height);

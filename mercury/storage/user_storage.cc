@@ -421,26 +421,6 @@ StorageResult<std::string> UserStorage::LoadJson(std::string_view key) {
   return text;
 }
 
-StorageStatus UserStorage::SaveMText(std::string_view key,
-                                     const mtext::Document& document) {
-  return WriteText(key, mtext::Write(document));
-}
-
-StorageResult<mtext::Document> UserStorage::LoadMText(std::string_view key) {
-  auto text = ReadText(key);
-  if (!text) {
-    return StorageResult<mtext::Document>::Fail(std::move(text.error));
-  }
-  mtext::Document doc;
-  mtext::ParseError parse_error;
-  if (!mtext::Parse(text.value, doc, &parse_error)) {
-    return StorageResult<mtext::Document>::Fail(
-        parse_error.message.empty() ? "could not parse mtext save file"
-                                    : std::move(parse_error.message));
-  }
-  return StorageResult<mtext::Document>::Ok(std::move(doc));
-}
-
 void UserStorage::ReadBytesAsync(
     std::string_view key,
     std::function<void(StorageResult<std::vector<uint8_t>>)> callback) {
@@ -597,34 +577,6 @@ void UserStorage::LoadJsonAsync(
       return;
     }
     cb(std::move(result));
-  });
-}
-
-void UserStorage::SaveMTextAsync(std::string_view key,
-                                 const mtext::Document& document,
-                                 std::function<void(StorageStatus)> callback) {
-  WriteTextAsync(key, mtext::Write(document), std::move(callback));
-}
-
-void UserStorage::LoadMTextAsync(
-    std::string_view key,
-    std::function<void(StorageResult<mtext::Document>)> callback) {
-  ReadTextAsync(key, [cb = std::move(callback)](
-                         StorageResult<std::string> result) mutable {
-    if (!cb) return;
-    if (!result) {
-      cb(StorageResult<mtext::Document>::Fail(std::move(result.error)));
-      return;
-    }
-    mtext::Document doc;
-    mtext::ParseError parse_error;
-    if (!mtext::Parse(result.value, doc, &parse_error)) {
-      cb(StorageResult<mtext::Document>::Fail(
-          parse_error.message.empty() ? "could not parse mtext save file"
-                                      : std::move(parse_error.message)));
-      return;
-    }
-    cb(StorageResult<mtext::Document>::Ok(std::move(doc)));
   });
 }
 

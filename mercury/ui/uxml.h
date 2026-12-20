@@ -96,13 +96,9 @@ class VisualTreeAsset {
   // style_sheets apply to the whole document.
   UxmlNode root{"UXML"};
 
-  static std::shared_ptr<VisualTreeAsset> Parse(
-      std::string_view xml, std::string path = "",
-      std::vector<UxmlError>* errors = nullptr);
   // Zero-copy load from a cooked FlatBuffers CookedVisualTree ("MUIX") binary.
   static std::shared_ptr<VisualTreeAsset> LoadCooked(
       std::span<const uint8_t> data, std::string* error = nullptr);
-  std::string Write() const;
 
   /**
    * @brief Builds the document's elements and adds them to `target`

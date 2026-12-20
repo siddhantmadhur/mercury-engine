@@ -20,6 +20,7 @@
 #include "introspection/variant_json.h"
 #include "os/filesystem.h"
 #include "project/asset_database.h"
+#include "project/cooked_asset.h"
 #include "project/map.h"
 #include "project/prefab_cache.h"
 #include "properties/model.h"
@@ -537,12 +538,6 @@ HotReloadEvent HotReloadManager::ReloadAudio(std::string_view res_path,
 
   const std::string ext = ToLower(abs.extension().string());
   if (ext == ".maudio") {
-    auto text = os::ReadText(abs);
-    if (!text) {
-      ev.message = "could not read audio mixer file";
-      ev.duration_ms = ElapsedMs(start);
-      return ev;
-    }
     AudioSystem* audio = scene_.GetAudio();
     if (!audio) {
       ev.message = "audio system is not active";
@@ -550,7 +545,7 @@ HotReloadEvent HotReloadManager::ReloadAudio(std::string_view res_path,
       return ev;
     }
     std::string error;
-    if (!audio->LoadMixerFromString(*text, &error)) {
+    if (!audio->LoadMixer(res_path, &error)) {
       ev.message = std::format("kept previous mixer ({})", error);
       ev.duration_ms = ElapsedMs(start);
       PDebug::warn("Hot-reload failed for audio mixer {}: {}", res_path, error);
@@ -559,8 +554,6 @@ HotReloadEvent HotReloadManager::ReloadAudio(std::string_view res_path,
     ev.success = true;
     ev.duration_ms = ElapsedMs(start);
     ev.message = "reloaded audio mixer";
-    PDebug::info("Hot-reloaded audio mixer {} ({:.1f} ms)", res_path,
-                 ev.duration_ms);
     return ev;
   }
 
@@ -590,24 +583,22 @@ HotReloadEvent HotReloadManager::ReloadUxml(std::string_view res_path,
     return ev;
   }
 
-  auto text = os::ReadText(abs);
-  if (!text) {
-    ev.message = "kept previous UXML (could not read file)";
+  auto cooked = cooked::TryReadCookedBytes(abs, "MUIX");
+  if (!cooked) {
+    ev.message = "kept previous UXML (cooked .uxml.mbin not found)";
     ev.duration_ms = ElapsedMs(start);
     return ev;
   }
-  std::vector<UI::UxmlError> errors;
-  auto tree = UI::VisualTreeAsset::Parse(*text, std::string(res_path), &errors);
-  if (!tree || !errors.empty()) {
-    std::string detail =
-        errors.empty()
-            ? "invalid UXML"
-            : std::format("line {}: {}", errors[0].line, errors[0].message);
+  std::string err;
+  auto tree = UI::VisualTreeAsset::LoadCooked(*cooked, &err);
+  if (!tree) {
+    std::string detail = err.empty() ? "invalid cooked UXML" : err;
     ev.message = std::format("kept previous UXML ({})", detail);
     ev.duration_ms = ElapsedMs(start);
     PDebug::warn("Hot-reload failed for UXML {}: {}", res_path, detail);
     return ev;
   }
+  if (tree->path.empty()) tree->path = std::string(res_path);
 
   scene_.GetUI().resources().UpdateUxml(res_path, tree);
   const size_t updated = scene_.ReloadUIDocuments(res_path);
@@ -633,24 +624,22 @@ HotReloadEvent HotReloadManager::ReloadUss(std::string_view res_path,
     return ev;
   }
 
-  auto text = os::ReadText(abs);
-  if (!text) {
-    ev.message = "kept previous USS (could not read file)";
+  auto cooked = cooked::TryReadCookedBytes(abs, "MUSS");
+  if (!cooked) {
+    ev.message = "kept previous USS (cooked .uss.mbin not found)";
     ev.duration_ms = ElapsedMs(start);
     return ev;
   }
-  std::vector<UI::StyleParseError> errors;
-  auto sheet = UI::StyleSheet::Parse(*text, std::string(res_path), &errors);
-  if (!sheet || !errors.empty()) {
-    std::string detail =
-        errors.empty()
-            ? "invalid USS"
-            : std::format("line {}: {}", errors[0].line, errors[0].message);
+  std::string err;
+  auto sheet = UI::StyleSheet::LoadCooked(*cooked, &err);
+  if (!sheet) {
+    std::string detail = err.empty() ? "invalid cooked USS" : err;
     ev.message = std::format("kept previous USS ({})", detail);
     ev.duration_ms = ElapsedMs(start);
     PDebug::warn("Hot-reload failed for USS {}: {}", res_path, detail);
     return ev;
   }
+  if (sheet->path.empty()) sheet->path = std::string(res_path);
 
   // UpdateUss bumps UIResources::version_, so all panels re-resolve styles
   // automatically on the next frame!

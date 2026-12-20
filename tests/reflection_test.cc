@@ -7,7 +7,9 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <random>
+#include <sstream>
 
 #include "components/components.h"
 #include "project/project.h"
@@ -294,7 +296,7 @@ TEST(Reflection, SettingAnEnumByNumberChecksTheRange) {
   EXPECT_EQ(instance.mode, Mode::kA);
 }
 
-TEST(TypeRegistry, BuiltinsAndSchemaRoundTrip) {
+TEST(TypeRegistry, BuiltinsAndSaveSchemaFormat) {
   RegisterBuiltinTypes();
   auto& registry = TypeRegistry::Instance();
   ASSERT_NE(registry.FindComponent("Transform"), nullptr);
@@ -302,66 +304,37 @@ TEST(TypeRegistry, BuiltinsAndSchemaRoundTrip) {
   EXPECT_FALSE(registry.FindComponent("Transform")->removable);
   ASSERT_NE(registry.FindAssetType("Material"), nullptr);
 
-  // A schema written for a script reads back with the same fields.
+  // SaveSchema writes script fields in declaration order with full metadata.
   ComponentInfo script;
-  script.name = "TestScript";
+  script.name = "OrderScript";
   script.is_script = true;
   script.fields = DescribeFields<Everything>();
   script.attach = [](MapScene&, kEntityId, const mtext::PropertyList&) {};
   registry.RegisterComponent(script);
   const auto file =
-      std::filesystem::temp_directory_path() / "mercury_test.mschema";
-  ASSERT_TRUE(registry.SaveSchema(file));
-
-  // Pretend to be the editor: drop the compiled script, load the schema.
-  script.attach = nullptr;
-  registry.RegisterComponent(script);
-  registry.ClearSchemaScripts();
-  EXPECT_EQ(registry.FindComponent("TestScript"), nullptr);
-  ASSERT_TRUE(registry.LoadSchema(file));
-  auto loaded = registry.FindComponent("TestScript");
-  ASSERT_NE(loaded, nullptr);
-  ASSERT_EQ(loaded->fields.size(), 10u);
-  EXPECT_EQ(loaded->fields[9].type, FieldType::kEnum);
-  EXPECT_EQ(loaded->fields[8].asset_type, "Material");
-  EXPECT_EQ(loaded->fields[2].tooltip, "fast");
-  std::filesystem::remove(file);
-  registry.ClearSchemaScripts();
-}
-
-// The schema's [[field]] entries are the single representation of a field:
-// save -> load keeps declaration order (the inspector's order) and details.
-TEST(TypeRegistry, SchemaFieldsKeepDeclarationOrderAndDetails) {
-  RegisterBuiltinTypes();
-  auto& registry = TypeRegistry::Instance();
-  ComponentInfo script;
-  script.name = "OrderScript";
-  script.is_script = true;
-  script.fields = DescribeFields<Everything>();
-  script.attach = nullptr;
-  registry.RegisterComponent(script);
-  const auto file =
       std::filesystem::temp_directory_path() / "mercury_order.mschema";
   ASSERT_TRUE(registry.SaveSchema(file));
-  registry.ClearSchemaScripts();
-  ASSERT_TRUE(registry.LoadSchema(file));
-  auto loaded = registry.FindComponent("OrderScript");
-  ASSERT_NE(loaded, nullptr);
-  ASSERT_EQ(loaded->fields.size(), 10u);
-  // Declaration order, not the alphabetical order the TOML reader would
-  // give [script.props].
-  int index = 0;
+
+  std::ifstream in(file);
+  std::stringstream buf;
+  buf << in.rdbuf();
+  const std::string text = buf.str();
+  EXPECT_NE(text.find("name = \"OrderScript\""), std::string::npos) << text;
+  EXPECT_NE(text.find("tooltip = \"fast\""), std::string::npos) << text;
+  EXPECT_NE(text.find("asset_type = \"Material\""), std::string::npos) << text;
+  EXPECT_NE(text.find("enum = [\"a\", \"b\"]"), std::string::npos) << text;
+
+  // Declaration order is preserved in [[field]] entries.
+  size_t prev_pos = 0;
   for (const char* name : {"flag", "count", "speed", "label", "v2", "v3",
                            "color", "target", "material", "mode"}) {
-    EXPECT_EQ(loaded->fields[index].name, name) << index;
-    index++;
+    const std::string needle = std::string("name = \"") + name + "\"";
+    const size_t pos = text.find(needle, prev_pos);
+    ASSERT_NE(pos, std::string::npos) << "missing " << needle;
+    EXPECT_GT(pos, prev_pos);
+    prev_pos = pos;
   }
-  EXPECT_EQ(loaded->fields[0].default_value.ToBool(), true);
-  EXPECT_EQ(loaded->fields[2].tooltip, "fast");
-  EXPECT_EQ(loaded->fields[8].asset_type, "Material");
-  EXPECT_EQ(loaded->fields[9].type, FieldType::kEnum);
-  EXPECT_EQ(loaded->fields[9].enum_values,
-            (std::vector<std::string>{"a", "b"}));
+
   std::filesystem::remove(file);
   registry.ClearSchemaScripts();
 }

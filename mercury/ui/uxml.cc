@@ -4,8 +4,6 @@
 
 #include "uxml.h"
 
-#include <tinyxml2.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -21,111 +19,29 @@ namespace Mercury::UI {
 
 namespace {
 
-std::string LocalName(std::string_view tag) {
-  const size_t colon = tag.rfind(':');
-  return std::string(colon == std::string_view::npos ? tag
-                                                     : tag.substr(colon + 1));
-}
-
-// "UnityEngine.UIElements.Button" style fully qualified names.
-std::string TypeNameOf(std::string_view tag) {
-  std::string name = LocalName(tag);
-  const size_t dot = name.rfind('.');
-  return dot == std::string::npos ? name : name.substr(dot + 1);
-}
-
-void ParseElement(const tinyxml2::XMLElement* xml, UxmlNode& node,
-                  std::vector<UxmlError>* errors) {
-  node.type = TypeNameOf(xml->Name());
-  node.line = xml->GetLineNum();
-  for (const auto* a = xml->FirstAttribute(); a; a = a->Next()) {
-    node.attributes.push_back({a->Name(), a->Value()});
+std::string UnwrapUrl(std::string_view raw) {
+  std::string_view s = raw;
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+    s.remove_prefix(1);
   }
-  for (const auto* child = xml->FirstChildElement(); child;
-       child = child->NextSiblingElement()) {
-    const std::string type = TypeNameOf(child->Name());
-    if (type == "Style") {
-      if (const char* src = child->Attribute("src")) {
-        node.style_sheets.emplace_back(src);
-      } else if (const char* p = child->Attribute("path")) {
-        node.style_sheets.emplace_back(p);
-      }
-    } else if (type == "Bindings") {
-      for (const auto* b = child->FirstChildElement(); b;
-           b = b->NextSiblingElement()) {
-        UxmlBindingDesc binding;
-        if (const char* p = b->Attribute("property")) binding.property = p;
-        if (const char* p = b->Attribute("data-source-path"))
-          binding.data_source_path = p;
-        if (const char* m = b->Attribute("binding-mode")) {
-          if (auto mode = BindingModeFromName(m)) binding.mode = *mode;
-        }
-        if (binding.property.empty()) {
-          if (errors)
-            errors->push_back(
-                {b->GetLineNum(), "DataBinding needs a property"});
-          continue;
-        }
-        node.bindings.push_back(std::move(binding));
-      }
-    } else if (type == "AttributeOverrides") {
-      UxmlAttributeOverride o;
-      for (const auto* a = child->FirstAttribute(); a; a = a->Next()) {
-        if (std::string_view(a->Name()) == "element-name") {
-          o.element_name = a->Value();
-        } else {
-          o.attributes.push_back({a->Name(), a->Value()});
-        }
-      }
-      node.overrides.push_back(std::move(o));
-    } else {
-      UxmlNode& c = node.children.emplace_back();
-      ParseElement(child, c, errors);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+    s.remove_suffix(1);
+  }
+  if (s.size() >= 5 && s.starts_with("url(") && s.back() == ')') {
+    s = s.substr(4, s.size() - 5);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+      s.remove_prefix(1);
+    }
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+      s.remove_suffix(1);
+    }
+    if (s.size() >= 2 &&
+        ((s.front() == '"' && s.back() == '"') ||
+         (s.front() == '\'' && s.back() == '\''))) {
+      s = s.substr(1, s.size() - 2);
     }
   }
-}
-
-// Serializes one node of the tree into `doc`. tinyxml2 keeps attributes in
-// the order they are set, so the attribute order the tree holds is preserved.
-tinyxml2::XMLElement* WriteElement(tinyxml2::XMLDocument& doc,
-                                   const UxmlNode& node) {
-  const bool known = node.type == "Instance" ||
-                     UxmlFactoryRegistry::Instance().Find(node.type) != nullptr;
-  const std::string tag = (known ? "ui:" : "") + node.type;
-  tinyxml2::XMLElement* element = doc.NewElement(tag.c_str());
-  for (const auto& a : node.attributes) {
-    element->SetAttribute(a.name.c_str(), a.value.c_str());
-  }
-  for (const auto& sheet : node.style_sheets) {
-    tinyxml2::XMLElement* style = doc.NewElement("Style");
-    style->SetAttribute("src", sheet.c_str());
-    element->InsertEndChild(style);
-  }
-  for (const auto& o : node.overrides) {
-    tinyxml2::XMLElement* overrides = doc.NewElement("ui:AttributeOverrides");
-    overrides->SetAttribute("element-name", o.element_name.c_str());
-    for (const auto& a : o.attributes) {
-      overrides->SetAttribute(a.name.c_str(), a.value.c_str());
-    }
-    element->InsertEndChild(overrides);
-  }
-  if (!node.bindings.empty()) {
-    tinyxml2::XMLElement* bindings = doc.NewElement("Bindings");
-    for (const auto& b : node.bindings) {
-      tinyxml2::XMLElement* binding = doc.NewElement("ui:DataBinding");
-      binding->SetAttribute("property", b.property.c_str());
-      binding->SetAttribute("data-source-path", b.data_source_path.c_str());
-      if (b.mode != BindingMode::kToTarget) {
-        binding->SetAttribute("binding-mode", BindingModeName(b.mode));
-      }
-      bindings->InsertEndChild(binding);
-    }
-    element->InsertEndChild(bindings);
-  }
-  for (const auto& child : node.children) {
-    element->InsertEndChild(WriteElement(doc, child));
-  }
-  return element;
+  return std::string(s);
 }
 
 mtext::Variant ConvertAttribute(const UxmlAttributeDescription* desc,
@@ -151,13 +67,7 @@ mtext::Variant ConvertAttribute(const UxmlAttributeDescription* desc,
       if (auto c = ParseColor(value)) return mtext::Color{c->rgba};
       return std::string(value);
     case FieldType::kAsset: {
-      std::string v(value);
-      // project://database/... or url("...") forms.
-      if (v.starts_with("url(")) {
-        auto tokens = TokenizeStyleValue(v);
-        if (!tokens.empty() && !tokens[0].args.empty())
-          v = tokens[0].args[0].text;
-      }
+      std::string v = UnwrapUrl(value);
       return mtext::Resource{ResolveRelativePath(base, v)};
     }
     default:
@@ -325,82 +235,6 @@ void UxmlNode::RemoveAttribute(std::string_view name) {
                 [&](const UxmlAttribute& a) { return a.name == name; });
 }
 
-std::shared_ptr<VisualTreeAsset> VisualTreeAsset::Parse(
-    std::string_view xml, std::string path, std::vector<UxmlError>* errors) {
-  auto asset = std::make_shared<VisualTreeAsset>();
-  asset->path = std::move(path);
-  tinyxml2::XMLDocument doc;
-  if (doc.Parse(xml.data(), xml.size()) != tinyxml2::XML_SUCCESS) {
-    if (errors) {
-      errors->push_back(
-          {doc.ErrorLineNum(), doc.ErrorStr() ? doc.ErrorStr() : "bad XML"});
-    }
-    return asset;
-  }
-  const tinyxml2::XMLElement* root = doc.RootElement();
-  if (!root || TypeNameOf(root->Name()) != "UXML") {
-    if (errors)
-      errors->push_back(
-          {root ? root->GetLineNum() : 1, "the root must be <ui:UXML>"});
-    return asset;
-  }
-  for (const auto* a = root->FirstAttribute(); a; a = a->Next()) {
-    asset->root.attributes.push_back({a->Name(), a->Value()});
-  }
-  asset->root.line = root->GetLineNum();
-  for (const auto* child = root->FirstChildElement(); child;
-       child = child->NextSiblingElement()) {
-    const std::string type = TypeNameOf(child->Name());
-    if (type == "Style") {
-      if (const char* src = child->Attribute("src"))
-        asset->root.style_sheets.emplace_back(src);
-      else if (const char* path = child->Attribute("path"))
-        asset->root.style_sheets.emplace_back(path);
-    } else if (type == "Template") {
-      UxmlTemplateRef ref;
-      if (const char* n = child->Attribute("name")) ref.name = n;
-      if (const char* s = child->Attribute("src"))
-        ref.src = s;
-      else if (const char* p = child->Attribute("path"))
-        ref.src = p;
-      asset->templates.push_back(std::move(ref));
-    } else {
-      UxmlNode& node = asset->root.children.emplace_back();
-      ParseElement(child, node, errors);
-    }
-  }
-  return asset;
-}
-
-std::string VisualTreeAsset::Write() const {
-  tinyxml2::XMLDocument doc;
-  tinyxml2::XMLElement* xml_root = doc.NewElement("ui:UXML");
-  if (!root.FindAttribute("xmlns:ui")) {
-    xml_root->SetAttribute("xmlns:ui", "Mercury.UI");
-  }
-  for (const auto& a : root.attributes) {
-    xml_root->SetAttribute(a.name.c_str(), a.value.c_str());
-  }
-  for (const auto& sheet : root.style_sheets) {
-    tinyxml2::XMLElement* style = doc.NewElement("Style");
-    style->SetAttribute("src", sheet.c_str());
-    xml_root->InsertEndChild(style);
-  }
-  for (const auto& t : templates) {
-    tinyxml2::XMLElement* template_element = doc.NewElement("ui:Template");
-    template_element->SetAttribute("name", t.name.c_str());
-    template_element->SetAttribute("src", t.src.c_str());
-    xml_root->InsertEndChild(template_element);
-  }
-  for (const auto& child : root.children) {
-    xml_root->InsertEndChild(WriteElement(doc, child));
-  }
-  doc.InsertEndChild(xml_root);
-  tinyxml2::XMLPrinter printer;
-  doc.Print(&printer);
-  return std::string(printer.CStr());
-}
-
 void VisualTreeAsset::CloneTree(VisualElement* target,
                                 UIResources& resources) const {
   CloneContext context;
@@ -487,13 +321,8 @@ bool ApplyUxmlAttribute(VisualElement* element, const UxmlTypeInfo* type,
     return true;
   }
   if (name == "style") {
-    for (const auto& d : ParseInlineStyle(value)) {
-      for (const auto& expanded : ExpandDeclaration(d.property, d.tokens)) {
-        if (auto v = ParseStyleValue(expanded.id, expanded.tokens, base_path)) {
-          element->style().Set(expanded.id, *v);
-        }
-      }
-    }
+    // Inline styles are pre-parsed into UxmlNode::inline_style at cook time
+    // and applied directly by CloneNode().
     return true;
   }
   if (name == "binding-path") {

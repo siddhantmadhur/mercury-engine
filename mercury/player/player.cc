@@ -283,10 +283,10 @@ int RunPlayer(int argc, char** argv, const char* default_project) {
   }
 
   if (validate) {
-    const introspection::ValidationReport report =
-        introspection::ValidateProject(*project);
-    std::cout << (json ? report.ToJson() : report.ToText()) << "\n";
-    return report.HasErrors() ? 1 : 0;
+    PDebug::error(
+        "--validate has moved to mercury-cook / Mercury Editor; run "
+        "mercury-cook --project <dir>");
+    return 1;
   }
   if (!inspect_asset.empty()) {
     std::string asset_json;

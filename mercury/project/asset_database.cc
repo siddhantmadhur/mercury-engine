@@ -58,25 +58,11 @@ bool LoadAssetFile(const std::filesystem::path& file, Asset& out,
   if (auto cooked = cooked::TryReadCookedBytes(file, "MAST")) {
     return LoadCookedAsset(*cooked, out, error);
   }
-  mtext::Document document;
-  mtext::ParseError parse_error;
-  if (!mtext::LoadFile(file, document, &parse_error)) {
-    if (error) *error = file.string() + ":" + parse_error.ToString();
-    return false;
+  if (error) {
+    *error = file.string() +
+             ": cooked asset (.masset.mbin) not found; run mercury-cook";
   }
-  auto header = document.Find("masset");
-  if (!header) {
-    if (error)
-      *error = file.string() + ": missing [masset] header with format = 2";
-    return false;
-  }
-  for (const mtext::KeyIssue& issue : mtext::CheckKeys(*header, kMassetKeys)) {
-    PDebug::warn("{}: {}", file.string(), issue.Message());
-  }
-  mtext::AcceptMisplacedKeys(*header, kMassetKeys);
-  out.type = header->attributes.GetString("type");
-  out.properties = header->properties;
-  return true;
+  return false;
 }
 
 bool SaveAssetFile(const std::filesystem::path& file, const Asset& asset) {

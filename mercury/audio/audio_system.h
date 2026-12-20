@@ -36,6 +36,10 @@
 
 namespace Mercury {
 
+namespace mtext {
+struct Document;
+}  // namespace mtext
+
 class AudioSystem {
  public:
   using SourceId = AudioSourceId;
@@ -129,8 +133,9 @@ class AudioSystem {
   void SetParameter(std::string_view name, float value);
   float GetParameter(std::string_view name) const;
 
-  // --- Mixer asset (.maudio TOML format 2) ---
-  bool LoadMixerFromString(std::string_view text, std::string* error = nullptr);
+  // --- Mixer asset (in-memory Document or cooked) ---
+  bool LoadMixerFromDocument(const mtext::Document& doc,
+                             std::string* error = nullptr);
   bool LoadMixer(std::string_view res_path, std::string* error = nullptr);
 
   // Advances fades, snapshot transitions, and reaps finished one-shots.

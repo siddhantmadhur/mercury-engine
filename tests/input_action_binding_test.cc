@@ -15,6 +15,7 @@
 #include "scene/map_scene.h"
 #include "scripting/behaviour.h"
 #include "scripting/type_registry.h"
+#include "test_cook_helper.h"
 #include "test_paths.h"
 #include "test_scripts.h"
 
@@ -64,12 +65,13 @@ TEST(InputActionBindingTest, ScriptCanReadActionsInOnTick) {
 
   RegisterBuiltinTypes();
   std::string error;
+  ASSERT_TRUE(test::CookProject(work, &error)) << error;
   auto project = Project::Load(work / "roll_a_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -83,7 +85,7 @@ name = "Root"
 name = "A"
 parent = "."
 )",
-                                 &error))
+                                   &error))
       << error;
   scene.Instantiate(map);
   scene.OnStart();
