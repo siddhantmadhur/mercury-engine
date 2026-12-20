@@ -481,7 +481,10 @@ std::vector<ModelPreloader::Job> MapScene::MissingModels(const Map& map,
   std::sort(paths.begin(), paths.end());
   paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
   for (const std::string& path : paths) {
-    if (!all && model_assets_.contains(path)) continue;
+    if (!all) {
+      auto it = model_assets_.find(path);
+      if (it != model_assets_.end() && it->second != nullptr) continue;
+    }
     jobs.push_back(MakeModelJob(path));
   }
   return jobs;
@@ -502,7 +505,10 @@ void MapScene::StartModelPreload(std::vector<ModelPreloader::Job> jobs) {
 bool MapScene::PollModelPreload() {
   if (!preloader_.IsFinished()) return false;
   for (auto& result : preloader_.TakeResults()) {
-    model_assets_.emplace(std::move(result.res_path), std::move(result.model));
+    if (result.model) {
+      model_assets_.insert_or_assign(std::move(result.res_path),
+                                     std::move(result.model));
+    }
   }
   return true;
 }
@@ -2735,15 +2741,19 @@ ModelImportSettings MapScene::ModelSettings(const std::string& file) const {
 std::shared_ptr<const Model> MapScene::GetModelAsset(
     std::string_view res_path) {
   if (res_path.empty() || !project_) return nullptr;
-  if (auto it = model_assets_.find(res_path); it != model_assets_.end()) {
+  if (auto it = model_assets_.find(res_path);
+      it != model_assets_.end() && it->second != nullptr) {
     return it->second;
   }
   const std::string file = project_->Resolve(res_path).string();
   std::string error;
   std::shared_ptr<const Model> model =
       Model::Load(file, ModelSettings(file), &error);
-  if (!model) PDebug::warn("Could not load model {}: {}", res_path, error);
-  model_assets_.emplace(std::string(res_path), model);
+  if (!model) {
+    PDebug::warn("Could not load model {}: {}", res_path, error);
+    return nullptr;
+  }
+  model_assets_.insert_or_assign(std::string(res_path), model);
   return model;
 }
 
@@ -2753,11 +2763,17 @@ std::shared_ptr<ImageData> MapScene::GetImage(std::string_view res_path,
   // Data textures (normal maps) are decoded separately from color ones.
   const std::string key =
       srgb ? std::string(res_path) : "linear:" + std::string(res_path);
-  if (auto it = images_.find(key); it != images_.end()) return it->second;
+  if (auto it = images_.find(key);
+      it != images_.end() && it->second != nullptr) {
+    return it->second;
+  }
   auto image = ImageData::Load(project_->Resolve(res_path).string());
-  if (!image) PDebug::warn("Could not load image {}", res_path);
-  if (image) image->srgb = srgb;
-  images_.emplace(key, image);
+  if (!image) {
+    PDebug::warn("Could not load image {}", res_path);
+    return nullptr;
+  }
+  image->srgb = srgb;
+  images_.insert_or_assign(key, image);
   return image;
 }
 

@@ -39,6 +39,12 @@
 #include <unistd.h>
 #endif
 
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreVideo/CoreVideo.h>
+#include <IOSurface/IOSurface.h>
+#endif
+
 namespace Mercury::runtime_host {
 namespace {
 
@@ -1018,6 +1024,598 @@ TEST(RuntimeHostSessionTest, RejectsInvalidInputsCleanly) {
       should_exit, err));
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_FALSE(sent.back().value("ok", true));
+
+  // Handshake negotiates skip_frame_checksum cleanly
+  sent.clear();
+  ASSERT_TRUE(session.HandleRequest(
+      json{{"kind", "req"},
+           {"id", 5},
+           {"method", "Handshake"},
+           {"params",
+            {{"protocol_version", 1},
+             {"transport", "shm"},
+             {"skip_frame_checksum", true}}}},
+      should_exit, err));
+  ASSERT_EQ(sent.size(), 1u);
+  ASSERT_TRUE(sent.back().value("ok", false));
+  EXPECT_TRUE(sent.back()["result"]["skip_frame_checksum"].get<bool>());
+}
+
+namespace {
+
+fs::path RepoRootDir() {
+  return fs::path(__FILE__).parent_path().parent_path();
+}
+
+void CopyProjectWithoutCookCache(const fs::path& src, const fs::path& dst) {
+  fs::create_directories(dst);
+  for (const auto& entry : fs::recursive_directory_iterator(src)) {
+    const fs::path rel = fs::relative(entry.path(), src);
+    if (!rel.empty()) {
+      const std::string first = rel.begin()->string();
+      if (first == ".mercury" || first == "build" || first == ".git") {
+        continue;
+      }
+    }
+    const fs::path target = dst / rel;
+    if (entry.is_directory()) {
+      fs::create_directories(target);
+    } else if (entry.is_regular_file()) {
+      fs::create_directories(target.parent_path());
+      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing);
+    }
+  }
+}
+
+std::vector<uint8_t> ReadFileBytes(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in.good()) return {};
+  return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+}
+
+struct ImageLumaStats {
+  double mean_luma = 0.0;
+  double luma_stddev = 0.0;
+  double color_diff_mean = 0.0;  // mean(|R-G| + |G-B|)
+  uint32_t non_black_pixels = 0;
+  uint32_t total_pixels = 0;
+};
+
+ImageLumaStats AnalyzeRgbaImage(const uint8_t* rgba, int w, int h) {
+  ImageLumaStats s;
+  if (!rgba || w <= 0 || h <= 0) return s;
+  s.total_pixels = static_cast<uint32_t>(w) * static_cast<uint32_t>(h);
+  double sum = 0.0;
+  double sum_sq = 0.0;
+  double color_diff = 0.0;
+  for (uint32_t i = 0; i < s.total_pixels; ++i) {
+    const uint8_t r = rgba[i * 4u + 0u];
+    const uint8_t g = rgba[i * 4u + 1u];
+    const uint8_t b = rgba[i * 4u + 2u];
+    const double y = 0.299 * r + 0.587 * g + 0.114 * b;
+    sum += y;
+    sum_sq += y * y;
+    color_diff += std::abs(static_cast<int>(r) - static_cast<int>(g)) +
+                  std::abs(static_cast<int>(g) - static_cast<int>(b));
+    if (r > 8 || g > 8 || b > 8) ++s.non_black_pixels;
+  }
+  s.mean_luma = sum / static_cast<double>(s.total_pixels);
+  const double var =
+      std::max(0.0, (sum_sq / static_cast<double>(s.total_pixels)) -
+                        s.mean_luma * s.mean_luma);
+  s.luma_stddev = std::sqrt(var);
+  s.color_diff_mean = color_diff / static_cast<double>(s.total_pixels);
+  return s;
+}
+
+}  // namespace
+
+TEST(RuntimeHostIpcTest, RendersCookedRollABallAndMonkeyBallNonBlackLit3D) {
+  const fs::path repo = RepoRootDir();
+  const fs::path roll_src = repo / "examples" / "roll_a_ball";
+  const fs::path monkey_src = repo / "examples" / "monkey_ball";
+  ASSERT_TRUE(fs::is_directory(roll_src)) << roll_src;
+  ASSERT_TRUE(fs::is_directory(monkey_src)) << monkey_src;
+
+  TempDir tmp;
+  const fs::path roll_dir = tmp.path / "roll_a_ball";
+  const fs::path monkey_dir = tmp.path / "monkey_ball";
+  CopyProjectWithoutCookCache(roll_src, roll_dir);
+  CopyProjectWithoutCookCache(monkey_src, monkey_dir);
+
+  RealIpcHarness ipc;
+  std::string err;
+  ASSERT_TRUE(ipc.Start(err)) << err;
+
+  json resp;
+  std::vector<RealIpcHarness::ReceivedFrame> events;
+
+  ASSERT_TRUE(ipc.Call("Handshake",
+                       json{{"protocol_version", 1},
+                            {"editor_pid", static_cast<uint32_t>(getpid())},
+                            {"transport", "shm"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  // 1. Uncooked project SetProjectRoot MUST succeed (fallback in-memory
+  // Project) so uncooked projects don't stay permanently disconnected while
+  // background auto-cook runs!
+  ASSERT_TRUE(ipc.Call("SetProjectRoot",
+                       json{{"project_root", roll_dir.string()},
+                            {"cooked_profile", "desktop"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  EXPECT_TRUE(resp["result"]["has_mproj"].get<bool>());
+
+  // 2. Cook roll_a_ball and verify real lit 3D scene pixels via CaptureViewport!
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(roll_dir, &cook_err, true))
+      << cook_err;
+
+  ASSERT_TRUE(ipc.Call("SetProjectRoot",
+                       json{{"project_root", roll_dir.string()},
+                            {"cooked_profile", "desktop"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  const auto roll_map_bytes = ReadFileBytes(
+      roll_dir / ".mercury" / "cooked" / "desktop" / "Content" / "Maps" /
+      "main.mmap.mbin");
+  ASSERT_FALSE(roll_map_bytes.empty());
+
+  ASSERT_TRUE(ipc.Call("LoadCookedMap",
+                       json{{"flatbuf_bytes", MakeBinary(roll_map_bytes)},
+                            {"map_path", "res://Content/Maps/main.mmap"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  EXPECT_GT(resp["result"]["node_count"].get<uint64_t>(), 5u);
+
+  ASSERT_TRUE(ipc.Call(
+      "CaptureViewport",
+      json{{"width", 320},
+           {"height", 180},
+           {"format", "png"},
+           {"camera_override",
+            json{{"position", json::array({0.0f, 10.0f, 12.0f})},
+                 {"target", json::array({0.0f, 0.0f, 0.0f})},
+                 {"fov", 60.0f},
+                 {"render_mode", "lit"},
+                 {"lighting_enabled", true},
+                 {"skybox_enabled", true}}}},
+      resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  {
+    const std::string backend = resp["result"].value("backend", "");
+    std::vector<uint8_t> png_bytes;
+    ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
+    int w = 0, h = 0, c = 0;
+    stbi_uc* rgba = stbi_load_from_memory(
+        png_bytes.data(), static_cast<int>(png_bytes.size()), &w, &h, &c, 4);
+    ASSERT_NE(rgba, nullptr);
+    const ImageLumaStats stats = AnalyzeRgbaImage(rgba, w, h);
+    stbi_image_free(rgba);
+    std::printf(
+        "[roll_a_ball CaptureViewport] backend=%s mean_luma=%.1f "
+        "luma_stddev=%.1f color_diff=%.1f non_black=%u/%u\n",
+        backend.c_str(), stats.mean_luma, stats.luma_stddev,
+        stats.color_diff_mean, stats.non_black_pixels, stats.total_pixels);
+    EXPECT_EQ(backend, "bgfx");
+    EXPECT_GT(stats.mean_luma, 25.0);
+    EXPECT_GT(stats.luma_stddev, 10.0);
+    EXPECT_GT(stats.non_black_pixels, stats.total_pixels / 2u);
+  }
+
+  // 3. Cook monkey_ball (includes equirect skybox + track + obstacles + ball)
+  //    and verify real lit 3D geometry + skybox pixels via CaptureViewport!
+  ASSERT_TRUE(Mercury::test::CookProject(monkey_dir, &cook_err, true))
+      << cook_err;
+
+  ASSERT_TRUE(ipc.Call("SetProjectRoot",
+                       json{{"project_root", monkey_dir.string()},
+                            {"cooked_profile", "desktop"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  const auto monkey_map_bytes = ReadFileBytes(
+      monkey_dir / ".mercury" / "cooked" / "desktop" / "Content" / "Maps" /
+      "main.mmap.mbin");
+  ASSERT_FALSE(monkey_map_bytes.empty());
+
+  ASSERT_TRUE(ipc.Call("LoadCookedMap",
+                       json{{"flatbuf_bytes", MakeBinary(monkey_map_bytes)},
+                            {"map_path", "res://Content/Maps/main.mmap"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  EXPECT_GT(resp["result"]["node_count"].get<uint64_t>(), 5u);
+
+  ASSERT_TRUE(ipc.Call(
+      "CaptureViewport",
+      json{{"width", 320},
+           {"height", 180},
+           {"format", "png"},
+           {"camera_override",
+            json{{"position", json::array({0.0f, 5.5f, 9.0f})},
+                 {"target", json::array({0.0f, 0.5f, -4.0f})},
+                 {"fov", 60.0f},
+                 {"render_mode", "lit"},
+                 {"lighting_enabled", true},
+                 {"skybox_enabled", true}}}},
+      resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  {
+    const std::string backend = resp["result"].value("backend", "");
+    std::vector<uint8_t> png_bytes;
+    ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
+    int w = 0, h = 0, c = 0;
+    stbi_uc* rgba = stbi_load_from_memory(
+        png_bytes.data(), static_cast<int>(png_bytes.size()), &w, &h, &c, 4);
+    ASSERT_NE(rgba, nullptr);
+    const ImageLumaStats stats = AnalyzeRgbaImage(rgba, w, h);
+    stbi_image_free(rgba);
+    std::printf(
+        "[monkey_ball CaptureViewport] backend=%s mean_luma=%.1f "
+        "luma_stddev=%.1f color_diff=%.1f non_black=%u/%u\n",
+        backend.c_str(), stats.mean_luma, stats.luma_stddev,
+        stats.color_diff_mean, stats.non_black_pixels, stats.total_pixels);
+    EXPECT_EQ(backend, "bgfx");
+    EXPECT_GT(stats.mean_luma, 25.0);
+    EXPECT_GT(stats.luma_stddev, 10.0);
+    EXPECT_GT(stats.color_diff_mean, 5.0);
+    EXPECT_GT(stats.non_black_pixels, stats.total_pixels / 2u);
+  }
+
+  ASSERT_TRUE(ipc.Call("Shutdown", json::object(), resp, events));
+  ASSERT_TRUE(resp.value("ok", false));
+  CloseEventFds(events);
+}
+
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+TEST(RuntimeHostMacosZeroCopyTest,
+     IosurfaceRendersNonBlack3DAndSustainsOver120Fps) {
+  const fs::path roll_src = RepoRootDir() / "examples" / "roll_a_ball";
+  ASSERT_TRUE(fs::is_directory(roll_src));
+
+  TempDir tmp;
+  const fs::path roll_dir = tmp.path / "roll_a_ball";
+  CopyProjectWithoutCookCache(roll_src, roll_dir);
+
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(roll_dir, &cook_err, true))
+      << cook_err;
+
+  HostRenderer renderer;
+  std::string proj_name;
+  bool has_mproj = false;
+  std::string err;
+  ASSERT_TRUE(renderer.Scene().SetProjectRoot(
+      roll_dir.string(), "desktop", proj_name, has_mproj, err))
+      << err;
+  ASSERT_TRUE(has_mproj);
+
+  const auto map_bytes = ReadFileBytes(
+      roll_dir / ".mercury" / "cooked" / "desktop" / "Content" / "Maps" /
+      "main.mmap.mbin");
+  ASSERT_FALSE(map_bytes.empty());
+
+  uint64_t node_count = 0;
+  uint64_t root_uid = 0;
+  ASSERT_TRUE(renderer.Scene().LoadCookedMap(
+      map_bytes, "res://Content/Maps/main.mmap", node_count, root_uid, err))
+      << err;
+  ASSERT_GT(node_count, 5u);
+
+  // Bind bgfx's shared MetalViewportSurface at 1280x720 (zero staging texture).
+  std::shared_ptr<Mercury::gfx::MetalViewportSurface> surface;
+  ASSERT_TRUE(renderer.ResizeMainViewportMacOS(1280, 720, surface, err)) << err;
+  ASSERT_NE(surface, nullptr);
+  EXPECT_EQ(surface->Width(), 1280u);
+  EXPECT_EQ(surface->Height(), 720u);
+
+  ViewportCameraState cam;
+  cam.target = glm::vec3(0.0f, 0.0f, 0.0f);
+  cam.distance = 16.0f;
+  cam.pitch = -35.0f;
+  cam.yaw = 25.0f;
+  cam.fov = 60.0f;
+  cam.render_mode = "lit";
+  cam.lighting_enabled = true;
+  cam.skybox_enabled = true;
+  renderer.Scene().SetMainCamera(cam);
+
+  // Warmup shader pipelines & Metal caches.
+  int last_slot = -1;
+  uint64_t last_fid = 0;
+  std::string backend;
+  for (int i = 0; i < 6; ++i) {
+    ASSERT_TRUE(
+        renderer.RenderMainViewportMacOS(last_slot, last_fid, backend, err))
+        << err;
+    EXPECT_EQ(backend, "bgfx_metal_iosurface");
+    EXPECT_GE(last_slot, 0);
+    EXPECT_LT(last_slot, 3);
+  }
+  EXPECT_EQ(renderer.CpuReadbackFrames(), 0u);
+
+  // Benchmark 120 interactive orbiting frames at 1280x720 with ZERO CPU readback.
+  constexpr int kBenchFrames = 120;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBenchFrames; ++i) {
+    cam.yaw = 25.0f + static_cast<float>(i) * 1.5f;
+    renderer.Scene().SetMainCamera(cam);
+    ASSERT_TRUE(
+        renderer.RenderMainViewportMacOS(last_slot, last_fid, backend, err))
+        << err;
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  const double elapsed_sec =
+      std::chrono::duration<double>(t1 - t0).count();
+  const double fps = static_cast<double>(kBenchFrames) / elapsed_sec;
+  const double ms_per_frame = (elapsed_sec * 1000.0) / kBenchFrames;
+
+  std::printf(
+      "[macOS Zero-Copy Metal IOSurface Benchmark 1280x720] %d frames in %.3f s "
+      "=> %.1f FPS (%.2f ms/frame), cpu_readbacks=%llu, zero_copy_frames=%llu\n",
+      kBenchFrames, elapsed_sec, fps, ms_per_frame,
+      static_cast<unsigned long long>(renderer.CpuReadbackFrames()),
+      static_cast<unsigned long long>(renderer.ZeroCopyMacosFrames()));
+
+  EXPECT_EQ(renderer.CpuReadbackFrames(), 0u);
+  EXPECT_GE(renderer.ZeroCopyMacosFrames(),
+            static_cast<uint64_t>(kBenchFrames + 6));
+  EXPECT_GT(fps, 120.0)
+      << "Zero-copy macOS Metal IOSurface rendering must sustain >120fps";
+
+  // Inspect actual NV12 pixels written by the GPU Metal compute shader into the
+  // IOSurface slot (verifies real lit 3D scene geometry, NOT black/empty!).
+  auto verify_iosurface_non_black = [&](int slot, const char* label) {
+    void* pb_raw = surface->AcquireSlot(slot);
+    ASSERT_NE(pb_raw, nullptr);
+    CVPixelBufferRef pb = static_cast<CVPixelBufferRef>(pb_raw);
+    IOSurfaceRef iosurf = CVPixelBufferGetIOSurface(pb);
+    ASSERT_NE(iosurf, nullptr);
+    ASSERT_EQ(IOSurfaceLock(iosurf, kIOSurfaceLockReadOnly, nullptr),
+              kIOReturnSuccess);
+
+    const size_t yw = IOSurfaceGetWidthOfPlane(iosurf, 0);
+    const size_t yh = IOSurfaceGetHeightOfPlane(iosurf, 0);
+    const size_t ybpr = IOSurfaceGetBytesPerRowOfPlane(iosurf, 0);
+    const uint8_t* ybase =
+        static_cast<const uint8_t*>(IOSurfaceGetBaseAddressOfPlane(iosurf, 0));
+    ASSERT_NE(ybase, nullptr);
+
+    double y_sum = 0.0;
+    double y_sum_sq = 0.0;
+    size_t non_black = 0;
+    const size_t total = yw * yh;
+    for (size_t row = 0; row < yh; ++row) {
+      const uint8_t* p = ybase + row * ybpr;
+      for (size_t x = 0; x < yw; ++x) {
+        const double v = static_cast<double>(p[x]);
+        y_sum += v;
+        y_sum_sq += v * v;
+        if (p[x] > 12) ++non_black;
+      }
+    }
+    const double mean_y = y_sum / static_cast<double>(total);
+    const double std_y =
+        std::sqrt(std::max(0.0, y_sum_sq / static_cast<double>(total) -
+                                    mean_y * mean_y));
+
+    const size_t uvw = IOSurfaceGetWidthOfPlane(iosurf, 1);
+    const size_t uvh = IOSurfaceGetHeightOfPlane(iosurf, 1);
+    const size_t uvbpr = IOSurfaceGetBytesPerRowOfPlane(iosurf, 1);
+    const uint8_t* uvbase =
+        static_cast<const uint8_t*>(IOSurfaceGetBaseAddressOfPlane(iosurf, 1));
+    ASSERT_NE(uvbase, nullptr);
+    int max_chroma_dev = 0;
+    for (size_t row = 0; row < uvh; ++row) {
+      const uint8_t* p = uvbase + row * uvbpr;
+      for (size_t x = 0; x < uvw * 2u; ++x) {
+        max_chroma_dev =
+            std::max(max_chroma_dev, std::abs(static_cast<int>(p[x]) - 128));
+      }
+    }
+
+    IOSurfaceUnlock(iosurf, kIOSurfaceLockReadOnly, nullptr);
+    CFRelease(pb);
+
+    std::printf(
+        "[%s NV12 IOSurface slot=%d] mean_Y=%.1f stddev_Y=%.1f "
+        "max_chroma_dev=%d non_black=%zu/%zu\n",
+        label, slot, mean_y, std_y, max_chroma_dev, non_black, total);
+    EXPECT_GT(mean_y, 25.0);
+    EXPECT_GT(std_y, 10.0);
+    EXPECT_GT(max_chroma_dev, 12);
+    EXPECT_GT(non_black, total / 2u);
+  };
+
+  verify_iosurface_non_black(last_slot, "before_capture");
+
+  // Taking an arbitrary-size PNG CaptureViewport MUST NOT clobber or invalidate
+  // the live macOS IOSurface ring!
+  std::vector<uint8_t> cap_rgba;
+  std::string cap_backend;
+  ASSERT_TRUE(
+      renderer.RenderMainViewport(320, 180, cap_rgba, cap_backend, err))
+      << err;
+  EXPECT_EQ(cap_backend, "bgfx");
+  const ImageLumaStats cap_stats = AnalyzeRgbaImage(cap_rgba.data(), 320, 180);
+  EXPECT_GT(cap_stats.mean_luma, 25.0);
+  EXPECT_GT(cap_stats.luma_stddev, 10.0);
+
+  // Subsequent live zero-copy frame must still render cleanly into the 1280x720
+  // IOSurface ring!
+  EXPECT_EQ(surface->Width(), 1280u);
+  EXPECT_EQ(surface->Height(), 720u);
+  ASSERT_TRUE(
+      renderer.RenderMainViewportMacOS(last_slot, last_fid, backend, err))
+      << err;
+  verify_iosurface_non_black(last_slot, "after_capture");
+}
+#endif
+
+TEST(RuntimeHostIpcTest, UncookedModelDoesNotPoisonCacheAfterCookReload) {
+  TempDir tmp;
+  auto proj = Project::Create(tmp.path / "model_proj.mproj", "ModelProj");
+  ASSERT_TRUE(proj->Save());
+
+  // Write a simple raw OBJ cube (3x3x3 centered at origin) into models/box.obj.
+  const fs::path obj_path = tmp.path / "models" / "box.obj";
+  fs::create_directories(obj_path.parent_path());
+  {
+    std::ofstream of(obj_path);
+    of << "v -1.5 -1.5 -1.5\n"
+       << "v  1.5 -1.5 -1.5\n"
+       << "v  1.5  1.5 -1.5\n"
+       << "v -1.5  1.5 -1.5\n"
+       << "v -1.5 -1.5  1.5\n"
+       << "v  1.5 -1.5  1.5\n"
+       << "v  1.5  1.5  1.5\n"
+       << "v -1.5  1.5  1.5\n"
+       << "f 1 3 2\nf 1 4 3\n"
+       << "f 5 6 7\nf 5 7 8\n"
+       << "f 1 2 6\nf 1 6 5\n"
+       << "f 2 3 7\nf 2 7 6\n"
+       << "f 3 4 8\nf 3 8 7\n"
+       << "f 4 1 5\nf 4 5 8\n";
+  }
+
+  // Build a CookedMap referencing res://models/box.obj with a DirectionalLight.
+  flatbuffers::FlatBufferBuilder fbb(1024);
+  mtext::PropertyList tr_props;
+  tr_props.Set("position", glm::vec3(0.0f, 0.0f, 0.0f));
+  tr_props.Set("rotation", glm::vec3(0.0f, 0.0f, 0.0f));
+  tr_props.Set("scale", glm::vec3(1.0f, 1.0f, 1.0f));
+
+  mtext::PropertyList mr_props;
+  mr_props.Set("mesh", std::string("model"));
+  mr_props.Set("model", mtext::Resource{"res://models/box.obj"});
+  mr_props.Set("color", mtext::Color{glm::vec4(0.95f, 0.45f, 0.15f, 1.0f)});
+  mr_props.Set("visible", true);
+
+  std::vector<flatbuffers::Offset<Fbs::CookedComponent>> model_comps;
+  model_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
+      cooked::PropertyListToFbs(fbb, tr_props)));
+  model_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("MeshRenderer"), cooked::Fnv1a64("MeshRenderer"),
+      cooked::PropertyListToFbs(fbb, mr_props)));
+
+  mtext::PropertyList sun_tr;
+  sun_tr.Set("position", glm::vec3(0.0f, 8.0f, 0.0f));
+  sun_tr.Set("rotation", glm::vec3(-45.0f, -30.0f, 0.0f));
+  mtext::PropertyList sun_light;
+  sun_light.Set("intensity", 1.5);
+  sun_light.Set("ambient", mtext::Color{glm::vec4(0.35f, 0.38f, 0.45f, 1.0f)});
+  std::vector<flatbuffers::Offset<Fbs::CookedComponent>> sun_comps;
+  sun_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
+      cooked::PropertyListToFbs(fbb, sun_tr)));
+  sun_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("DirectionalLight"),
+      cooked::Fnv1a64("DirectionalLight"),
+      cooked::PropertyListToFbs(fbb, sun_light)));
+
+  const uint64_t kRootUid = 1;
+  const uint64_t kModelUid = 2;
+  const uint64_t kSunUid = 3;
+  std::vector<flatbuffers::Offset<Fbs::CookedNode>> nodes;
+  nodes.push_back(Fbs::CreateCookedNodeDirect(fbb, -1, kRootUid, "World", "", 0,
+                                              true, nullptr, 0, false));
+  nodes.push_back(Fbs::CreateCookedNode(
+      fbb, 0, kModelUid, fbb.CreateString("HeroModel"),
+      fbb.CreateString("Default"), 0, true, fbb.CreateVector(model_comps), 0,
+      false));
+  nodes.push_back(Fbs::CreateCookedNode(
+      fbb, 0, kSunUid, fbb.CreateString("Sun"), fbb.CreateString("Default"), 0,
+      true, fbb.CreateVector(sun_comps), 0, false));
+
+  auto root = Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
+  Fbs::FinishCookedMapBuffer(fbb, root);
+  std::vector<uint8_t> map_bytes(fbb.GetBufferPointer(),
+                                 fbb.GetBufferPointer() + fbb.GetSize());
+
+  RealIpcHarness ipc;
+  std::string err;
+  ASSERT_TRUE(ipc.Start(err)) << err;
+  json resp;
+  std::vector<RealIpcHarness::ReceivedFrame> events;
+
+  ASSERT_TRUE(ipc.Call("Handshake",
+                       json{{"protocol_version", 1},
+                            {"editor_pid", static_cast<uint32_t>(getpid())},
+                            {"transport", "shm"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false));
+
+  // Open BEFORE cooking: SetProjectRoot and LoadCookedMap both succeed; model
+  // isn't cooked yet so bounds are invalid, but nullptr MUST NOT be cached!
+  ASSERT_TRUE(ipc.Call("SetProjectRoot",
+                       json{{"project_root", tmp.path.string()},
+                            {"cooked_profile", "desktop"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  ASSERT_TRUE(ipc.Call("LoadCookedMap",
+                       json{{"flatbuf_bytes", MakeBinary(map_bytes)},
+                            {"map_path", "res://world.mmap"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  // Now run mercury-cook (simulating background auto-cook completing).
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.path, &cook_err, true))
+      << cook_err;
+
+  // Reload the map (without even needing SetProjectRoot again!) -> model loads!
+  ASSERT_TRUE(ipc.Call("LoadCookedMap",
+                       json{{"flatbuf_bytes", MakeBinary(map_bytes)},
+                            {"map_path", "res://world.mmap"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  ASSERT_TRUE(ipc.Call("GetNodeBounds",
+                       json{{"uids", json::array({kModelUid})}}, resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  ASSERT_EQ(resp["result"]["bounds"].size(), 1u);
+  EXPECT_TRUE(resp["result"]["bounds"][0]["valid"].get<bool>());
+  EXPECT_NEAR(resp["result"]["bounds"][0]["min"][0].get<float>(), -1.5f, 0.05f);
+  EXPECT_NEAR(resp["result"]["bounds"][0]["max"][0].get<float>(), 1.5f, 0.05f);
+
+  // CaptureViewport must show the lit orange 3D model!
+  ASSERT_TRUE(ipc.Call(
+      "CaptureViewport",
+      json{{"width", 256},
+           {"height", 144},
+           {"format", "png"},
+           {"camera_override",
+            json{{"position", json::array({4.0f, 3.0f, 5.0f})},
+                 {"target", json::array({0.0f, 0.0f, 0.0f})},
+                 {"fov", 55.0f},
+                 {"render_mode", "lit"},
+                 {"lighting_enabled", true}}}},
+      resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  std::vector<uint8_t> png_bytes;
+  ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
+  int w = 0, h = 0, c = 0;
+  stbi_uc* rgba = stbi_load_from_memory(
+      png_bytes.data(), static_cast<int>(png_bytes.size()), &w, &h, &c, 4);
+  ASSERT_NE(rgba, nullptr);
+  const ImageLumaStats stats = AnalyzeRgbaImage(rgba, w, h);
+  stbi_image_free(rgba);
+  std::printf(
+      "[Uncooked->Cooked OBJ model CaptureViewport] mean_luma=%.1f "
+      "luma_stddev=%.1f color_diff=%.1f\n",
+      stats.mean_luma, stats.luma_stddev, stats.color_diff_mean);
+  EXPECT_GT(stats.mean_luma, 25.0);
+  EXPECT_GT(stats.luma_stddev, 15.0);
+  EXPECT_GT(stats.color_diff_mean, 10.0);
+
+  ASSERT_TRUE(ipc.Call("Shutdown", json::object(), resp, events));
+  ASSERT_TRUE(resp.value("ok", false));
+  CloseEventFds(events);
 }
 
 #endif  // !defined(_WIN32)

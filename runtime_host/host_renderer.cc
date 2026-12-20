@@ -346,6 +346,7 @@ bool HostRenderer::EnsureBgfxReady() {
   }
 
   app->EnableSceneTexture(true);
+  app->SetEditorFastMode(true);
   bgfx_app_ = std::move(app);
   bgfx_ready_ = true;
   return true;
@@ -444,6 +445,7 @@ bool HostRenderer::RenderMainViewport(uint32_t width, uint32_t height,
     std::string why;
     if (bgfx_app_->RenderScenePixelsNow(&out_rgba, &w, &h, &why) &&
         out_rgba.size() == static_cast<size_t>(w) * static_cast<size_t>(h) * 4u) {
+      ++cpu_readback_frames_;
       out_backend = "bgfx";
       return true;
     }
@@ -733,10 +735,106 @@ bool HostRenderer::RenderAssetPreview(const std::string& res_path,
 }
 
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+bool HostRenderer::ResizeMainViewportMacOS(
+    uint32_t width, uint32_t height,
+    std::shared_ptr<Mercury::gfx::MetalViewportSurface>& out_surface,
+    std::string& out_error) {
+  out_surface.reset();
+  if (!EnsureBgfxReady() || !bgfx_app_) {
+    out_error = "bgfx Metal renderer unavailable";
+    return false;
+  }
+  auto surf = bgfx_app_->SceneSurfaceMacOS();
+  if (!surf) {
+    out_error = "BgfxApplication has no MetalViewportSurface";
+    return false;
+  }
+  if (!bgfx_app_->ResizeSceneSurfaceMacOS(width, height)) {
+    out_error = "BgfxApplication::ResizeSceneSurfaceMacOS failed";
+    return false;
+  }
+  out_surface = std::move(surf);
+  return true;
+}
+
+bool HostRenderer::RenderMainViewportMacOS(int& out_slot,
+                                           uint64_t& out_frame_id,
+                                           std::string& out_backend,
+                                           std::string& out_error) {
+  out_slot = -1;
+  out_frame_id = 0;
+  if (!bgfx_ready_ || !bgfx_app_) {
+    out_error = "bgfx Metal renderer not initialized";
+    return false;
+  }
+  scene_ptr_->SyncDefaultCameraEntity();
+
+  uint64_t gen = 0;
+  std::string why;
+  if (!bgfx_app_->RenderSceneToMacosSurfaceNow(out_slot, out_frame_id, gen,
+                                               &why)) {
+    out_error =
+        why.empty() ? "RenderSceneToMacosSurfaceNow failed" : std::move(why);
+    return false;
+  }
+  ++zero_copy_macos_frames_;
+  out_backend = "bgfx_metal_iosurface";
+  return true;
+}
+
+bool HostRenderer::ComputeNv12SurfaceChecksum(
+    Mercury::gfx::MetalViewportSurface& surface, int slot,
+    uint64_t& out_checksum, std::string& out_error) {
+  out_checksum = 0;
+  void* pb_raw = surface.AcquireSlot(slot);
+  if (!pb_raw) {
+    out_error = "MetalViewportSurface::AcquireSlot returned nullptr";
+    return false;
+  }
+  CVPixelBufferRef pb = static_cast<CVPixelBufferRef>(pb_raw);
+  IOSurfaceRef iosurf = CVPixelBufferGetIOSurface(pb);
+  if (!iosurf) {
+    CFRelease(pb);
+    out_error = "CVPixelBufferGetIOSurface returned nullptr";
+    return false;
+  }
+  if (IOSurfaceLock(iosurf, kIOSurfaceLockReadOnly, nullptr) !=
+      kIOReturnSuccess) {
+    CFRelease(pb);
+    out_error = "IOSurfaceLock(read-only) failed";
+    return false;
+  }
+
+  uint64_t hash = kFnv1a64OffsetBasis;
+  const size_t plane_count = IOSurfaceGetPlaneCount(iosurf);
+  if (plane_count >= 2) {
+    for (size_t plane = 0; plane < 2; ++plane) {
+      const size_t pw = IOSurfaceGetWidthOfPlane(iosurf, plane);
+      const size_t ph = IOSurfaceGetHeightOfPlane(iosurf, plane);
+      const size_t bpe =
+          std::max<size_t>(1u, IOSurfaceGetBytesPerElementOfPlane(iosurf, plane));
+      const size_t bpr = IOSurfaceGetBytesPerRowOfPlane(iosurf, plane);
+      const uint8_t* base = static_cast<const uint8_t*>(
+          IOSurfaceGetBaseAddressOfPlane(iosurf, plane));
+      const size_t active_row = pw * bpe;
+      if (base && bpr >= active_row && ph > 0 && active_row > 0) {
+        for (size_t y = 0; y < ph; ++y) {
+          hash = Fnv1a64Update(hash, base + y * bpr, active_row);
+        }
+      }
+    }
+  }
+
+  IOSurfaceUnlock(iosurf, kIOSurfaceLockReadOnly, nullptr);
+  CFRelease(pb);
+  out_checksum = hash;
+  return true;
+}
+
 bool HostRenderer::WriteRgbaToNv12Surface(
     Mercury::gfx::MetalViewportSurface& surface, int slot, uint64_t frame_id,
     const uint8_t* rgba, uint32_t src_w, uint32_t src_h, uint64_t& out_checksum,
-    std::string& out_error) {
+    std::string& out_error, bool compute_checksum) {
   if (!rgba || src_w == 0 || src_h == 0) {
     out_error = "invalid RGBA source buffer";
     return false;
@@ -778,7 +876,8 @@ bool HostRenderer::WriteRgbaToNv12Surface(
 
   uint64_t hash = kFnv1a64OffsetBasis;
 
-  // Plane 0 (Y): BT.709 full-range luma
+  // Plane 0 (Y): BT.601 full-range luma matching metal_surface_darwin.cc and
+  // GPUI's surface_fragment shader.
   for (uint32_t y = 0; y < dst_h; ++y) {
     uint8_t* row = plane0 + static_cast<size_t>(y) * bpr0;
     const uint32_t sy = (y * src_h) / dst_h;
@@ -788,13 +887,15 @@ bool HostRenderer::WriteRgbaToNv12Surface(
       const uint8_t r = src_row[sx * 4u + 0u];
       const uint8_t g = src_row[sx * 4u + 1u];
       const uint8_t b = src_row[sx * 4u + 2u];
-      const float yf = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+      const float yf = 0.299000f * r + 0.587000f * g + 0.114000f * b;
       row[x] = static_cast<uint8_t>(std::clamp(yf, 0.0f, 255.0f));
     }
-    hash = Fnv1a64Update(hash, row, dst_w);
+    if (compute_checksum) {
+      hash = Fnv1a64Update(hash, row, dst_w);
+    }
   }
 
-  // Plane 1 (CbCr interleaved): 2x2 subsampled BT.709 chroma
+  // Plane 1 (CbCr interleaved): 2x2 subsampled BT.601 full-range chroma
   const uint32_t uv_h = dst_h / 2u;
   const uint32_t uv_w = dst_w / 2u;
   for (uint32_t y = 0; y < uv_h; ++y) {
@@ -806,12 +907,14 @@ bool HostRenderer::WriteRgbaToNv12Surface(
       const float r = static_cast<float>(src_row[sx * 4u + 0u]);
       const float g = static_cast<float>(src_row[sx * 4u + 1u]);
       const float b = static_cast<float>(src_row[sx * 4u + 2u]);
-      const float cb = -0.1146f * r - 0.3854f * g + 0.5000f * b + 128.0f;
-      const float cr = 0.5000f * r - 0.4542f * g - 0.0458f * b + 128.0f;
+      const float cb = -0.168736f * r - 0.331264f * g + 0.500000f * b + 128.0f;
+      const float cr = 0.500000f * r - 0.418688f * g - 0.081312f * b + 128.0f;
       row[x * 2u + 0u] = static_cast<uint8_t>(std::clamp(cb, 0.0f, 255.0f));
       row[x * 2u + 1u] = static_cast<uint8_t>(std::clamp(cr, 0.0f, 255.0f));
     }
-    hash = Fnv1a64Update(hash, row, dst_w);
+    if (compute_checksum) {
+      hash = Fnv1a64Update(hash, row, dst_w);
+    }
   }
 
   std::atomic_thread_fence(std::memory_order_release);
@@ -819,7 +922,7 @@ bool HostRenderer::WriteRgbaToNv12Surface(
   CFRelease(pb);
 
   surface.MarkSlotReady(slot, frame_id);
-  out_checksum = hash;
+  out_checksum = compute_checksum ? hash : 0u;
   return true;
 }
 #endif

@@ -247,11 +247,14 @@ bool WorkerSession::HandleHandshake(uint64_t req_id, const json& params,
   active_transport_ = "shm";
 #endif
 
+  skip_frame_checksum_ = params.value("skip_frame_checksum", false);
+
   json result{
       {"protocol_version", uint64_t{1}},
       {"engine_version", std::string(MERCURY_VERSION_STRING)},
       {"worker_pid", CurrentPid()},
       {"transport", active_transport_},
+      {"skip_frame_checksum", skip_frame_checksum_},
   };
   return SendMsg(MakeOkResponse(req_id, std::move(result)), out_error);
 }
@@ -290,20 +293,34 @@ bool WorkerSession::HandleResizeSurface(uint64_t req_id, const json& params,
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   if (active_transport_ == "iosurface" && mach_sender_ &&
       mach_sender_->IsConnected()) {
-    if (!state.metal_surface) {
-      state.metal_surface = Mercury::gfx::MetalViewportSurface::Create();
-      if (!state.metal_surface) {
-        return SendMsg(MakeErrorResponse(
-                           req_id, "failed to create MetalViewportSurface"),
-                       out_error);
+    state.uses_gpu_metal_surface = false;
+    if (surface_name == "main_viewport") {
+      std::shared_ptr<Mercury::gfx::MetalViewportSurface> gpu_surf;
+      std::string gpu_err;
+      if (renderer_.ResizeMainViewportMacOS(req_width, req_height, gpu_surf,
+                                            gpu_err) &&
+          gpu_surf) {
+        state.metal_surface = std::move(gpu_surf);
+        state.uses_gpu_metal_surface = true;
       }
     }
 
-    state.metal_surface->Reset();
-    if (!state.metal_surface->Resize(req_width, req_height)) {
-      return SendMsg(
-          MakeErrorResponse(req_id, "MetalViewportSurface::Resize failed"),
-          out_error);
+    if (!state.uses_gpu_metal_surface) {
+      if (!state.metal_surface) {
+        state.metal_surface = Mercury::gfx::MetalViewportSurface::Create();
+        if (!state.metal_surface) {
+          return SendMsg(MakeErrorResponse(
+                             req_id, "failed to create MetalViewportSurface"),
+                         out_error);
+        }
+      }
+
+      state.metal_surface->Reset();
+      if (!state.metal_surface->Resize(req_width, req_height)) {
+        return SendMsg(
+            MakeErrorResponse(req_id, "MetalViewportSurface::Resize failed"),
+            out_error);
+      }
     }
 
     const uint32_t actual_w = state.metal_surface->Width();
@@ -471,7 +488,8 @@ bool WorkerSession::RenderAndPublishSurface(const std::string& surface_name,
                                             json& out_frame_meta,
                                             std::string& out_render_error,
                                             bool& out_send_ok,
-                                            std::string& out_send_error) {
+                                            std::string& out_send_error,
+                                            bool skip_checksum) {
   out_send_ok = true;
   auto it = surfaces_.find(surface_name);
   if (it == surfaces_.end() || it->second.generation == 0) {
@@ -490,6 +508,57 @@ bool WorkerSession::RenderAndPublishSurface(const std::string& surface_name,
   }
 
   SurfaceState& state = it->second;
+  const bool effective_skip_checksum = skip_checksum || skip_frame_checksum_;
+
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  if (active_transport_ == "iosurface" && surface_name == "main_viewport" &&
+      state.uses_gpu_metal_surface && state.metal_surface) {
+    int gpu_slot = -1;
+    uint64_t gpu_frame_id = 0;
+    std::string backend;
+    if (!renderer_.RenderMainViewportMacOS(gpu_slot, gpu_frame_id, backend,
+                                           out_render_error)) {
+      return false;
+    }
+    const uint32_t slot = static_cast<uint32_t>(gpu_slot);
+    const uint64_t frame_id = ++state.frame_counter;
+    uint64_t checksum = 0;
+    if (!effective_skip_checksum) {
+      if (!HostRenderer::ComputeNv12SurfaceChecksum(
+              *state.metal_surface, gpu_slot, checksum, out_render_error)) {
+        return false;
+      }
+    }
+
+    if (!SendEvent("FrameReady",
+                   json{
+                       {"surface", surface_name},
+                       {"generation", state.generation},
+                       {"slot", slot},
+                       {"frame_id", frame_id},
+                       {"width", state.width},
+                       {"height", state.height},
+                       {"checksum", checksum},
+                   },
+                   out_send_error)) {
+      out_send_ok = false;
+      return false;
+    }
+
+    out_frame_meta = json{
+        {"frame_id", frame_id},
+        {"generation", state.generation},
+        {"slot", slot},
+        {"width", state.width},
+        {"height", state.height},
+        {"checksum", checksum},
+        {"backend", backend},
+        {"zero_copy", true},
+    };
+    return true;
+  }
+#endif
+
   std::vector<uint8_t> rgba;
   std::string backend;
   bool ok = false;
@@ -523,7 +592,8 @@ bool WorkerSession::RenderAndPublishSurface(const std::string& surface_name,
     }
     written = HostRenderer::WriteRgbaToNv12Surface(
         *state.metal_surface, static_cast<int>(slot), frame_id, rgba.data(),
-        state.width, state.height, checksum, out_render_error);
+        state.width, state.height, checksum, out_render_error,
+        !effective_skip_checksum);
   } else
 #endif
   {
@@ -557,6 +627,7 @@ bool WorkerSession::RenderAndPublishSurface(const std::string& surface_name,
       {"height", state.height},
       {"checksum", checksum},
       {"backend", backend},
+      {"zero_copy", false},
   };
   return true;
 }
@@ -717,6 +788,7 @@ bool WorkerSession::HandleSetCamera(uint64_t req_id, const json& params,
   const std::string surface_name =
       params.value("surface", std::string{"main_viewport"});
   const bool render_immediately = params.value("render_immediately", true);
+  const bool skip_checksum = params.value("skip_checksum", false);
 
   if (surface_name == "camera_preview") {
     renderer_.Scene().ApplyCameraParams(params,
@@ -738,13 +810,14 @@ bool WorkerSession::HandleSetCamera(uint64_t req_id, const json& params,
     std::string render_err;
     bool send_ok = true;
     if (RenderAndPublishSurface(surface_name, meta, render_err, send_ok,
-                                out_error)) {
+                                out_error, skip_checksum)) {
       result["rendered"] = true;
       result["frame_id"] = meta["frame_id"];
       result["generation"] = meta["generation"];
       result["slot"] = meta["slot"];
       result["checksum"] = meta["checksum"];
       result["backend"] = meta["backend"];
+      if (meta.contains("zero_copy")) result["zero_copy"] = meta["zero_copy"];
     } else if (!send_ok) {
       return false;
     } else {
@@ -759,12 +832,13 @@ bool WorkerSession::HandleRenderFrame(uint64_t req_id, const json& params,
                                       std::string& out_error) {
   const std::string surface_name =
       params.value("surface", std::string{"main_viewport"});
+  const bool skip_checksum = params.value("skip_checksum", false);
 
   json meta;
   std::string render_err;
   bool send_ok = true;
   if (!RenderAndPublishSurface(surface_name, meta, render_err, send_ok,
-                               out_error)) {
+                               out_error, skip_checksum)) {
     if (!send_ok) return false;
     return SendMsg(MakeErrorResponse(req_id, render_err), out_error);
   }

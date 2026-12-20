@@ -364,6 +364,86 @@ void MetalViewportSurface::ConvertFromSlotAsync(int color_slot,
   }
 }
 
+bool MetalViewportSurface::ConvertFromSlotAndWait(int color_slot,
+                                                  uint64_t frame_id,
+                                                  uint64_t generation,
+                                                  int& out_surf_slot) {
+  out_surf_slot = -1;
+  if (color_slot < 0 || color_slot >= kColorSlots) return false;
+  @autoreleasepool {
+    id<MTLTexture> src_tex = nil;
+    id<MTLTexture> y_tex = nil;
+    id<MTLTexture> cbcr_tex = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLComputePipelineState> pipeline = nil;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    int surf_slot = 0;
+
+    {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      if (generation != impl_->generation || impl_->width < 2 ||
+          impl_->height < 2) {
+        return false;
+      }
+      src_tex = impl_->color_textures[color_slot];
+      if (!src_tex) return false;
+      surf_slot = impl_->next_write_slot;
+      if (surf_slot == impl_->latest_ready_slot) {
+        surf_slot = (surf_slot + 1) % kSurfaceSlots;
+      }
+      impl_->next_write_slot = (surf_slot + 1) % kSurfaceSlots;
+      y_tex = impl_->y_textures[surf_slot];
+      cbcr_tex = impl_->cbcr_textures[surf_slot];
+      if (!y_tex || !cbcr_tex) return false;
+      queue = impl_->queue;
+      pipeline = impl_->pipeline;
+      w = impl_->width;
+      h = impl_->height;
+      ++impl_->pending_conversions;
+    }
+
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    if (!cmd) {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      if (generation == impl_->generation && impl_->pending_conversions > 0) {
+        --impl_->pending_conversions;
+      }
+      return false;
+    }
+    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    [enc setComputePipelineState:pipeline];
+    [enc setTexture:src_tex atIndex:0];
+    [enc setTexture:y_tex atIndex:1];
+    [enc setTexture:cbcr_tex atIndex:2];
+
+    const NSUInteger gw = (w + 1u) / 2u;
+    const NSUInteger gh = (h + 1u) / 2u;
+    const MTLSize threads_per_group = MTLSizeMake(16, 16, 1);
+    const MTLSize grid_size = MTLSizeMake(gw, gh, 1);
+    [enc dispatchThreads:grid_size threadsPerThreadgroup:threads_per_group];
+    [enc endEncoding];
+
+    [cmd commit];
+    [cmd waitUntilCompleted];
+
+    {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      if (generation == impl_->generation) {
+        if (frame_id >= impl_->latest_frame_id) {
+          impl_->latest_ready_slot = surf_slot;
+          impl_->latest_frame_id = frame_id;
+        }
+        if (impl_->pending_conversions > 0) {
+          --impl_->pending_conversions;
+        }
+      }
+    }
+    out_surf_slot = surf_slot;
+    return [cmd status] == MTLCommandBufferStatusCompleted;
+  }
+}
+
 void* MetalViewportSurface::AcquireLatest(int& out_w, int& out_h,
                                           uint64_t* out_frame_id) const {
   std::lock_guard<std::mutex> lock(impl_->mutex);

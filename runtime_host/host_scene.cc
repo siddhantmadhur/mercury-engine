@@ -362,9 +362,15 @@ bool HostMapScene::SetProjectRoot(const std::string& project_root,
     std::string load_err;
     proj = Project::Load(mproj_path, &load_err);
     if (!proj) {
-      out_error = "failed to load project '" + mproj_path.string() +
-                  "': " + load_err;
-      return false;
+      // Allow opening uncooked projects before background mercury-cook finishes
+      // writing .mercury/cooked/<profile>/<name>.mproj.mbin so res:// paths
+      // resolve immediately and subsequent reloads pick up cooked assets.
+      const std::string fallback_name =
+          !mproj_path.stem().empty()
+              ? mproj_path.stem().string()
+              : (root_dir.filename().empty() ? "Untitled"
+                                             : root_dir.filename().string());
+      proj = Project::Create(mproj_path, fallback_name);
     }
     out_has_mproj = true;
   } else {
@@ -375,9 +381,15 @@ bool HostMapScene::SetProjectRoot(const std::string& project_root,
     proj = Project::Create(root_dir / "project.mproj", fallback_name);
   }
 
+  const bool same_root =
+      !project_root_.empty() && project_root_ == proj->GetRoot();
   project_root_ = proj->GetRoot();
   out_project_name = proj->GetName();
   SetProject(proj);
+  if (same_root && map_.GetRoot() && map_.NodeCount() > 1) {
+    SyncFromMap(map_);
+    ApplySelectionHighlight();
+  }
   SyncDefaultCameraEntity();
   return true;
 }
@@ -406,14 +418,8 @@ bool HostMapScene::LoadCookedMap(std::span<const uint8_t> flatbuf_bytes,
   map_ = std::move(loaded);
   current_map_path_ = map_path;
 
-  // Preload any models synchronously/asynchronously when a project is open.
-  if (GetProject()) {
-    auto jobs = MissingModels(map_, false);
-    if (!jobs.empty()) {
-      StartModelPreload(std::move(jobs));
-    }
-  }
-
+  // Cooked models (.mbin) are zero-copy FlatBuffers and load directly inside
+  // SyncFromMap; avoid duplicating work on a concurrent preloader thread.
   SyncFromMap(map_);
   SyncDefaultCameraEntity();
   ApplySelectionHighlight();
@@ -873,6 +879,9 @@ void HostMapScene::ApplyCameraParams(const nlohmann::json& params,
     glm::vec4 bg(0.11f, 0.12f, 0.15f, 1.0f);
     if (ParseVec4(params["background"], bg)) {
       cam.background = bg;
+      cam.has_explicit_background = true;
+    } else if (params["background"].is_null()) {
+      cam.has_explicit_background = false;
     }
   }
   if (params.contains("camera_entity_uid") &&
@@ -944,8 +953,23 @@ RenderCamera HostMapScene::BuildRenderCamera(const ViewportCameraState& state,
   rc.near_clip = near_p;
   rc.far_clip = far_p;
   rc.culling_mask = 0xFFFFFFFFu;
-  rc.background = state.background;
-  rc.clear = state.skybox_enabled && !GetSkyboxPath().empty()
+  bool has_scene_camera = false;
+  bool scene_wants_procedural_sky = false;
+  for (auto [e, cam_comp] : GetRegistry().view<CameraComponent>().each()) {
+    (void)e;
+    if (!cam_comp.enabled) continue;
+    has_scene_camera = true;
+    if (cam_comp.clear == CameraClear::kSkybox) {
+      scene_wants_procedural_sky = true;
+    }
+  }
+  rc.background = (state.has_explicit_background || !has_scene_camera)
+                      ? state.background
+                      : GetClearColor();
+  const bool has_sky =
+      !GetSkyboxPath().empty() ||
+      (scene_wants_procedural_sky && GetRenderSettings().procedural_sky);
+  rc.clear = (state.skybox_enabled && has_sky)
                  ? static_cast<int>(CameraClear::kSkybox)
                  : static_cast<int>(CameraClear::kColor);
   rc.post_processing = state.render_mode == "lit" && state.lighting_enabled;

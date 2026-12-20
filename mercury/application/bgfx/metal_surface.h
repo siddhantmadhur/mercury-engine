@@ -45,6 +45,12 @@ class MetalViewportSurface
   void ConvertFromSlotAsync(int color_slot, uint64_t frame_id,
                             uint64_t generation);
 
+  // Dispatches the GPU-only RGBA8 -> NV12 compute pass on the shared Metal
+  // command queue and waits for GPU completion so the target IOSurface slot
+  // is immediately safe for cross-process Metal sampling. Zero CPU readback.
+  bool ConvertFromSlotAndWait(int color_slot, uint64_t frame_id,
+                              uint64_t generation, int& out_surf_slot);
+
   // Returns a CFRetain'd CVPixelBufferRef for the latest completed frame
   // (caller owns the retain and must CFRelease it), or nullptr if none ready.
   void* AcquireLatest(int& out_w, int& out_h, uint64_t* out_frame_id) const;

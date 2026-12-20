@@ -164,7 +164,10 @@ bool BgfxApplication::OnLoad() {
   // With no fallback API, bgfx would go on without drawing. That suits a run
   // with no window, but a window would just stay black.
   init.fallback = IsHeadless();
-  init.reset = ShouldDisableVsync() ? BGFX_RESET_NONE : BGFX_RESET_VSYNC;
+  // Headless hosts render offscreen (e.g. mercury_runtime_host) with no window
+  // swapchain and must never be throttled by display VSync.
+  init.reset = (IsHeadless() || ShouldDisableVsync()) ? BGFX_RESET_NONE
+                                                      : BGFX_RESET_VSYNC;
   reset_flags_ = init.reset;
 
   int fb_w = 0;
@@ -602,9 +605,11 @@ void BgfxApplication::RenderCameraToTarget(
   // Post-processing (FSR 1, TAA/FXAA, Kawase Bloom, Uber Grading + Tonemap)
   const bgfx::ViewId post_base = view_cursor;
   if (IsMapLoading()) exposure_settling_ = kExposureSettlingFrames;
+  const float exposure_dt =
+      GetLastDeltaMs() > 0.0 ? static_cast<float>(GetLastDeltaMs() / 1000.0)
+                             : (1.0f / 60.0f);
   pipelines.post.SetExposureTiming(
-      static_cast<float>(GetLastDeltaMs() / 1000.0),
-      exposure_settling_ > 0 || capture_after_load_);
+      exposure_dt, exposure_settling_ > 0 || capture_after_load_);
   if (is_main_view && exposure_settling_ > 0) --exposure_settling_;
   pipelines.post.Execute(
       post_base, pout.hdr_color, pout.velocity, pout.hdr_fb, pout.depth,
@@ -1144,6 +1149,106 @@ uint64_t BgfxApplication::SceneFrameId() const {
   return OffscreenFrameId(scene_target_);
 }
 
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+bool BgfxApplication::ResizeSceneSurfaceMacOS(uint32_t width, uint32_t height) {
+  if (!bgfx_initialized_ || !scene_surface_) return false;
+  const uint32_t w = std::clamp(width, 2u, 8192u);
+  const uint32_t h = std::clamp(height, 2u, 8192u);
+  EnsureOffscreen(scene_target_, w, h, /*need_staging=*/false,
+                  /*use_macos_surface=*/true);
+  if (!scene_target_.uses_imported_surface || !bgfx::isValid(scene_target_.fb)) {
+    return false;
+  }
+  if (scene_texture_enabled_ && game_scene_) {
+    game_scene_->SetWidth(static_cast<float>(scene_target_.width));
+    game_scene_->SetHeight(static_cast<float>(scene_target_.height));
+  }
+  return true;
+}
+
+bool BgfxApplication::RenderSceneToMacosSurfaceNow(int& out_slot,
+                                                   uint64_t& out_frame_id,
+                                                   uint64_t& out_generation,
+                                                   std::string* why) {
+  out_slot = -1;
+  out_frame_id = 0;
+  out_generation = 0;
+  if (why) why->clear();
+  auto fail = [why](const char* r) {
+    if (why) *why = r;
+    return false;
+  };
+  if (!bgfx_initialized_ || !game_scene_) return fail("renderer not ready");
+  if (!scene_target_.uses_imported_surface || !scene_surface_ ||
+      !bgfx::isValid(scene_target_.fb)) {
+    return fail("macOS MetalViewportSurface not bound");
+  }
+
+  frame_counter_++;
+  resources_.Tick(frame_counter_);
+  scene_renderer_.SetWaitForGI(false);
+  scene_renderer_.SyncScene(*game_scene_);
+
+  const std::vector<RenderCamera> cameras =
+      FrameCameras(static_cast<float>(scene_target_.width),
+                   static_cast<float>(scene_target_.height));
+  const RenderCamera* main = nullptr;
+  for (const RenderCamera& cam : cameras) {
+    if (cam.target_texture.empty() && !cam.overlay) {
+      main = &cam;
+      break;
+    }
+  }
+  if (!main) return fail("no scene camera available");
+
+  const RenderSettings settings = game_scene_->GetRenderSettings();
+  scene_renderer_.SetProbeBackground(main->background);
+  scene_renderer_.SetShowSkyPanorama(main->clear ==
+                                     static_cast<int>(CameraClear::kSkybox));
+
+  const int active_slot = scene_color_slot_;
+  const bgfx::FrameBufferHandle target_fb =
+      (active_slot == 1 && bgfx::isValid(scene_target_.alt_fb))
+          ? scene_target_.alt_fb
+          : scene_target_.fb;
+
+  bgfx::ViewId cursor = gfx::Views::kFrameBase;
+  uint32_t dc = 0;
+  uint32_t culled = 0;
+  uint32_t inst = 0;
+  std::vector<std::pair<bgfx::ViewId, bgfx::ViewId>> hook_insertions;
+
+  RenderCameraToTarget(scene_renderer_, scene_target_.pipelines, *main,
+                       settings, target_fb, scene_target_.width,
+                       scene_target_.height, true, editor_fast_mode_, nullptr,
+                       cursor, dc, culled, inst, true, &hook_insertions);
+  scene_renderer_.SetLastFrameDrawStats({dc, culled, inst});
+
+  const uint64_t surface_gen = scene_surface_->Generation();
+  scene_color_slot_ =
+      (scene_color_slot_ + 1) % gfx::MetalViewportSurface::kColorSlots;
+
+  ApplyViewOrder(hook_insertions);
+  // First frame() dispatches encoding to bgfx's render thread; second frame()
+  // ensures bgfx has committed its Metal command buffer onto idata->queue so
+  // ConvertFromSlotAndWait runs immediately behind it on the same queue.
+  last_bgfx_frame_ = bgfx::frame();
+  last_bgfx_frame_ = bgfx::frame();
+
+  int surf_slot = -1;
+  if (!scene_surface_->ConvertFromSlotAndWait(active_slot, frame_counter_,
+                                              surface_gen, surf_slot) ||
+      surf_slot < 0) {
+    return fail("MetalViewportSurface GPU NV12 conversion failed");
+  }
+
+  out_slot = surf_slot;
+  out_frame_id = frame_counter_;
+  out_generation = surface_gen;
+  return true;
+}
+#endif
+
 bool BgfxApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
                                            int* width, int* height,
                                            std::string* why) {
@@ -1165,13 +1270,20 @@ bool BgfxApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
                   : (scene_target_.height > 0
                          ? scene_target_.height
                          : static_cast<uint32_t>(std::max(1, GetHeight())));
-  EnsureOffscreen(scene_target_, w, h, true,
-                  scene_target_.uses_imported_surface);
 
+  // Never clobber an active macOS imported IOSurface live viewport target when
+  // taking an arbitrary-size CPU readback capture (e.g. CaptureViewport).
+  OffscreenTarget& target =
+      scene_target_.uses_imported_surface ? capture_target_ : scene_target_;
+  EnsureOffscreen(target, w, h, true, false);
+
+  frame_counter_++;
+  resources_.Tick(frame_counter_);
+  scene_renderer_.SetWaitForGI(false);
   scene_renderer_.SyncScene(*game_scene_);
   const std::vector<RenderCamera> cameras =
-      FrameCameras(static_cast<float>(scene_target_.width),
-                   static_cast<float>(scene_target_.height));
+      FrameCameras(static_cast<float>(target.width),
+                   static_cast<float>(target.height));
   const RenderCamera* main = nullptr;
   for (const RenderCamera& cam : cameras) {
     if (cam.target_texture.empty() && !cam.overlay) {
@@ -1186,23 +1298,22 @@ bool BgfxApplication::RenderScenePixelsNow(std::vector<uint8_t>* rgba,
   scene_renderer_.SetShowSkyPanorama(main->clear ==
                                      static_cast<int>(CameraClear::kSkybox));
 
-  frame_counter_++;
   bgfx::ViewId cursor = gfx::Views::kFrameBase;
   uint32_t dc = 0;
   uint32_t culled = 0;
   uint32_t inst = 0;
   std::vector<std::pair<bgfx::ViewId, bgfx::ViewId>> hook_insertions;
 
-  RenderCameraToTarget(scene_renderer_, scene_target_.pipelines, *main,
-                       settings, scene_target_.fb, scene_target_.width,
-                       scene_target_.height, true, false, nullptr, cursor, dc,
-                       culled, inst, true, &hook_insertions);
+  RenderCameraToTarget(scene_renderer_, target.pipelines, *main, settings,
+                       target.fb, target.width, target.height, true, false,
+                       nullptr, cursor, dc, culled, inst, true,
+                       &hook_insertions);
   scene_renderer_.SetLastFrameDrawStats({dc, culled, inst});
-  QueueReadback(scene_target_, cursor++, scene_target_.color);
+  QueueReadback(target, cursor++, target.color);
   ApplyViewOrder(hook_insertions);
   FlushAndWait();
 
-  if (!CopyOffscreen(scene_target_, *width, *height, *rgba, nullptr)) {
+  if (!CopyOffscreen(target, *width, *height, *rgba, nullptr)) {
     return fail("offscreen readback produced no pixels");
   }
   return true;
