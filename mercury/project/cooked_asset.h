@@ -8,9 +8,10 @@
  * Shared helpers for loading cooked FlatBuffers binary assets (.mbin / .ktx2)
  * alongside source text assets during the strangler-fig migration:
  *
- *   - Cooked-first lookup: checks `<project>/.mercury/cooked/<profile>/<rel>.mbin`,
- *     `<path>.mbin`, or an already-cooked binary at `<path>` itself (e.g. inside
- *     a mounted `.mpk` archive).
+ *   - Cooked-first lookup: checks
+ * `<project>/.mercury/cooked/<profile>/<rel>.mbin`,
+ *     `<path>.mbin`, or an already-cooked binary at `<path>` itself (e.g.
+ * inside a mounted `.mpk` archive).
  *   - Zero-copy FlatBuffers VariantValue / PropertyEntry / CookedSection /
  *     ResourceRef conversion helpers.
  */

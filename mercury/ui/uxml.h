@@ -62,7 +62,7 @@ struct UxmlAttributeOverride {
 struct UxmlNode {
   std::string type;  // "VisualElement", "Button", or "Instance"
   std::vector<UxmlAttribute> attributes;
-  std::vector<std::string> style_sheets;  // <Style src> children
+  std::vector<std::string> style_sheets;            // <Style src> children
   std::vector<TypedStyleDeclaration> inline_style;  // pre-parsed cooked style
   std::vector<UxmlBindingDesc> bindings;
   std::vector<UxmlAttributeOverride> overrides;  // for Instance

@@ -20,19 +20,14 @@ namespace Mercury::test {
 // Runs `mercury-cook` on `project_dir` so runtime C++ tests load cooked
 // FlatBuffers (.mbin) and KTX2 textures from `.mercury/cooked/desktop/`.
 inline bool CookProject(const std::filesystem::path& project_dir,
-                        std::string* error = nullptr,
-                        bool force = false) {
+                        std::string* error = nullptr, bool force = false) {
 #if !defined(MERCURY_COOK_BIN)
   if (error) *error = "MERCURY_COOK_BIN is not defined";
   return false;
 #else
   std::vector<std::string> args = {
-      MERCURY_COOK_BIN,
-      "--project",
-      project_dir.string(),
-      "--profile",
-      "desktop",
-      "--quiet",
+      MERCURY_COOK_BIN, "--project", project_dir.string(),
+      "--profile",      "desktop",   "--quiet",
   };
   if (force) args.push_back("--force");
 #if defined(MERCURY_MODEL_COOK_BIN)
@@ -69,10 +64,10 @@ inline bool CookProject(const std::filesystem::path& project_dir,
 inline std::filesystem::path MakeCookTempDir(std::string_view prefix) {
   static std::atomic<uint64_t> counter{0};
   const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
-  const auto dir = std::filesystem::temp_directory_path() /
-                   (std::string(prefix) + "_" +
-                    std::to_string(std::random_device{}()) + "_" +
-                    std::to_string(id));
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      (std::string(prefix) + "_" + std::to_string(std::random_device{}()) +
+       "_" + std::to_string(id));
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   return dir;

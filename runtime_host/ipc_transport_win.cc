@@ -33,8 +33,7 @@ bool WriteAll(HANDLE pipe, const uint8_t* data, size_t len,
   size_t written_total = 0;
   while (written_total < len) {
     DWORD chunk = 0;
-    const DWORD to_write =
-        static_cast<DWORD>(len - written_total);
+    const DWORD to_write = static_cast<DWORD>(len - written_total);
     if (!WriteFile(pipe, data + written_total, to_write, &chunk, nullptr)) {
       out_error = "WriteFile on named pipe failed (error " +
                   std::to_string(GetLastError()) + ")";
@@ -49,8 +48,8 @@ bool WriteAll(HANDLE pipe, const uint8_t* data, size_t len,
   return true;
 }
 
-RecvStatus ReadExact(HANDLE pipe, uint8_t* dst, size_t len,
-                     bool allow_eof_at_0, std::string& out_error) {
+RecvStatus ReadExact(HANDLE pipe, uint8_t* dst, size_t len, bool allow_eof_at_0,
+                     std::string& out_error) {
   size_t read_total = 0;
   while (read_total < len) {
     DWORD chunk = 0;
@@ -61,8 +60,8 @@ RecvStatus ReadExact(HANDLE pipe, uint8_t* dst, size_t len,
           allow_eof_at_0 && read_total == 0) {
         return RecvStatus::kEof;
       }
-      out_error = "ReadFile on named pipe failed (error " +
-                  std::to_string(err) + ")";
+      out_error =
+          "ReadFile on named pipe failed (error " + std::to_string(err) + ")";
       return RecvStatus::kError;
     }
     if (chunk == 0) {
@@ -166,11 +165,10 @@ RecvStatus IpcClient::Recv(IpcFrame& out_frame, std::string& out_error) {
     return hdr_status;
   }
 
-  const uint32_t payload_len =
-      static_cast<uint32_t>(header[0]) |
-      (static_cast<uint32_t>(header[1]) << 8) |
-      (static_cast<uint32_t>(header[2]) << 16) |
-      (static_cast<uint32_t>(header[3]) << 24);
+  const uint32_t payload_len = static_cast<uint32_t>(header[0]) |
+                               (static_cast<uint32_t>(header[1]) << 8) |
+                               (static_cast<uint32_t>(header[2]) << 16) |
+                               (static_cast<uint32_t>(header[3]) << 24);
   if (payload_len > kMaxIpcPayloadBytes) {
     out_error = "IPC frame payload exceeds 64 MiB limit";
     return RecvStatus::kError;

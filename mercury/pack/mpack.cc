@@ -757,15 +757,13 @@ std::optional<std::vector<uint8_t>> Reader::ReadSolidBlock(
   return decompressed;
 }
 
-std::optional<std::vector<uint8_t>> Reader::ReadEntry(const Entry& entry,
-                                                      std::string_view label,
-                                                      std::string* error) const {
+std::optional<std::vector<uint8_t>> Reader::ReadEntry(
+    const Entry& entry, std::string_view label, std::string* error) const {
   auto fail = [&](std::string message) -> std::optional<std::vector<uint8_t>> {
     if (error) *error = std::string(label) + ": " + message;
     return std::nullopt;
   };
-  if (entry.stored_size > kMaxWholeFileSize ||
-      entry.size > kMaxWholeFileSize) {
+  if (entry.stored_size > kMaxWholeFileSize || entry.size > kMaxWholeFileSize) {
     return fail("entry is too large to read");
   }
 
@@ -878,9 +876,8 @@ std::optional<std::vector<uint8_t>> Reader::ReadByHash(
     if (error) *error = std::format("{:#018x}: not in the pack", path_hash);
     return std::nullopt;
   }
-  const std::string label = entry->path.empty()
-                                ? std::format("{:#018x}", path_hash)
-                                : entry->path;
+  const std::string label =
+      entry->path.empty() ? std::format("{:#018x}", path_hash) : entry->path;
   return ReadEntry(*entry, label, error);
 }
 

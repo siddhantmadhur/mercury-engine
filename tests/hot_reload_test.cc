@@ -272,9 +272,8 @@ TEST(HotReloadAssetTest, MaterialReloadsAndMalformedRollsBack) {
   // Corrupt cooked .masset.mbin on disk -> graceful failure, previous good
   // material kept!
   WriteTextFile(tmp.Path() / "mat.masset", "<<<not valid toml!!!");
-  WriteTextFile(
-      tmp.Path() / ".mercury/cooked/desktop/mat.masset.mbin",
-      "not-a-valid-flatbuffer");
+  WriteTextFile(tmp.Path() / ".mercury/cooked/desktop/mat.masset.mbin",
+                "not-a-valid-flatbuffer");
   ASSERT_EQ(scene.HotReload().PollAndFlush(true), 1u);
   EXPECT_FLOAT_EQ(mesh->materials[0].color.g, 1.0f);
   EXPECT_FLOAT_EQ(mesh->materials[0].metallic, 0.9f);

@@ -482,8 +482,9 @@ bool InputActionAsset::Load(const std::filesystem::path& file,
     return true;
   }
   if (error) {
-    *error = file.string() +
-             ": cooked input actions (.minput.mbin) not found; run mercury-cook";
+    *error =
+        file.string() +
+        ": cooked input actions (.minput.mbin) not found; run mercury-cook";
   }
   return false;
 }
@@ -569,17 +570,16 @@ bool ParseCookedInputActions(std::span<const uint8_t> data,
       }
       if (const auto* comps = a->composites()) {
         ad.composites.reserve(comps->size());
-        auto copy_vec =
-            [](const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
-                   v) {
-              std::vector<std::string> res;
-              if (!v) return res;
-              res.reserve(v->size());
-              for (const auto* s : *v) {
-                if (s) res.push_back(s->str());
-              }
-              return res;
-            };
+        auto copy_vec = [](const flatbuffers::Vector<
+                            flatbuffers::Offset<flatbuffers::String>>* v) {
+          std::vector<std::string> res;
+          if (!v) return res;
+          res.reserve(v->size());
+          for (const auto* s : *v) {
+            if (s) res.push_back(s->str());
+          }
+          return res;
+        };
         for (const auto* c : *comps) {
           if (!c) continue;
           InputActionDesc::Composite2D comp;

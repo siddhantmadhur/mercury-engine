@@ -34,9 +34,9 @@ bool HostAudio::EnsureInitialized(std::string& out_error) {
 
   // Allow forcing headless offline audio via env var (for CI / tests).
   const char* headless_env = std::getenv("MERCURY_AUDIO_NO_DEVICE");
-  const bool force_no_device =
-      headless_env != nullptr && headless_env[0] != '\0' &&
-      std::strcmp(headless_env, "0") != 0;
+  const bool force_no_device = headless_env != nullptr &&
+                               headless_env[0] != '\0' &&
+                               std::strcmp(headless_env, "0") != 0;
 
   bool ok = false;
   if (!force_no_device) {

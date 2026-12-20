@@ -191,11 +191,10 @@ TEST(AudioSystemTest, MixerSnapshotsAndRuntimeParametersInterpolateSmoothly) {
   param.attributes.Set("bus", "CombatMusic");
   param.attributes.Set("target", "volume");
   param.properties.Set(
-      "curve",
-      mtext::Array{
-          mtext::Variant(mtext::Array{mtext::Variant(0.0), mtext::Variant(0.1)}),
-          mtext::Variant(
-              mtext::Array{mtext::Variant(1.0), mtext::Variant(0.9)})});
+      "curve", mtext::Array{mtext::Variant(mtext::Array{mtext::Variant(0.0),
+                                                        mtext::Variant(0.1)}),
+                            mtext::Variant(mtext::Array{mtext::Variant(1.0),
+                                                        mtext::Variant(0.9)})});
 
   std::string error;
   ASSERT_TRUE(audio.LoadMixerFromDocument(doc, &error)) << error;

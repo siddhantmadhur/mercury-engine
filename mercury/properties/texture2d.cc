@@ -194,19 +194,19 @@ Ktx2FormatInfo LookupVkFormat(uint32_t vk_format) {
   using F = CookedTextureFormat;
   using B = bgfx::TextureFormat;
   switch (vk_format) {
-    case 9:    // VK_FORMAT_R8_UNORM
+    case 9:  // VK_FORMAT_R8_UNORM
       return {F::kR8, B::R8, false, 1, 1, 1};
-    case 16:   // VK_FORMAT_R8G8_UNORM
+    case 16:  // VK_FORMAT_R8G8_UNORM
       return {F::kRG8, B::RG8, false, 1, 1, 2};
-    case 37:   // VK_FORMAT_R8G8B8A8_UNORM
+    case 37:  // VK_FORMAT_R8G8B8A8_UNORM
       return {F::kRGBA8, B::RGBA8, false, 1, 1, 4};
-    case 43:   // VK_FORMAT_R8G8B8A8_SRGB
+    case 43:  // VK_FORMAT_R8G8B8A8_SRGB
       return {F::kRGBA8, B::RGBA8, true, 1, 1, 4};
-    case 44:   // VK_FORMAT_B8G8R8A8_UNORM
+    case 44:  // VK_FORMAT_B8G8R8A8_UNORM
       return {F::kBGRA8, B::BGRA8, false, 1, 1, 4};
-    case 50:   // VK_FORMAT_B8G8R8A8_SRGB
+    case 50:  // VK_FORMAT_B8G8R8A8_SRGB
       return {F::kBGRA8, B::BGRA8, true, 1, 1, 4};
-    case 97:   // VK_FORMAT_R16G16B16A16_SFLOAT
+    case 97:  // VK_FORMAT_R16G16B16A16_SFLOAT
       return {F::kRGBA16F, B::RGBA16F, false, 1, 1, 8};
     case 131:  // VK_FORMAT_BC1_RGB_UNORM_BLOCK
     case 133:  // VK_FORMAT_BC1_RGBA_UNORM_BLOCK
@@ -318,10 +318,10 @@ uint64_t ReadLe64(const uint8_t* p) {
 
 uint64_t ExpectedMipByteSize(uint32_t w, uint32_t h,
                              const Ktx2FormatInfo& info) {
-  const uint64_t bx = (static_cast<uint64_t>(w) + info.block_width - 1) /
-                      info.block_width;
-  const uint64_t by = (static_cast<uint64_t>(h) + info.block_height - 1) /
-                      info.block_height;
+  const uint64_t bx =
+      (static_cast<uint64_t>(w) + info.block_width - 1) / info.block_width;
+  const uint64_t by =
+      (static_cast<uint64_t>(h) + info.block_height - 1) / info.block_height;
   return bx * by * info.block_bytes;
 }
 
@@ -439,8 +439,8 @@ std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2(
         std::memcpy(dst, src, static_cast<size_t>(rl.src_length));
       }
     } else if (supercompression == 2) {
-      const size_t res = ZSTD_decompress(
-          dst, ml.size, src, static_cast<size_t>(rl.src_length));
+      const size_t res = ZSTD_decompress(dst, ml.size, src,
+                                         static_cast<size_t>(rl.src_length));
       if (ZSTD_isError(res) || res != ml.size) {
         return fail("KTX2 Zstd decompression failed for mip level " +
                     std::to_string(mip));
@@ -473,8 +473,8 @@ std::shared_ptr<Texture2D> Texture2D::LoadCookedKtx2(
   tex->cooked_mip_data_ = std::move(decoded);
   tex->dirty_ = true;
 
-  // Populate CPU-accessible mip 0 for uncompressed RGBA8/BGRA8 so legacy callers
-  // reading GetData() continue to work seamlessly.
+  // Populate CPU-accessible mip 0 for uncompressed RGBA8/BGRA8 so legacy
+  // callers reading GetData() continue to work seamlessly.
   if ((fmt.format == CookedTextureFormat::kRGBA8 ||
        fmt.format == CookedTextureFormat::kBGRA8) &&
       !tex->mip_levels_.empty()) {
@@ -536,8 +536,9 @@ uint16_t Texture2D::CreateBgfxTexture(uint64_t sampler_flags) const {
     }
     if (srgb_) flags |= BGFX_TEXTURE_SRGB;
     const bool has_mips = mip_levels_.size() > 1;
-    const bgfx::Memory* mem = bgfx::copy(
-        cooked_mip_data_.data(), static_cast<uint32_t>(cooked_mip_data_.size()));
+    const bgfx::Memory* mem =
+        bgfx::copy(cooked_mip_data_.data(),
+                   static_cast<uint32_t>(cooked_mip_data_.size()));
     return bgfx::createTexture2D(static_cast<uint16_t>(x),
                                  static_cast<uint16_t>(y), has_mips, 1, fmt,
                                  flags, mem)
@@ -547,8 +548,7 @@ uint16_t Texture2D::CreateBgfxTexture(uint64_t sampler_flags) const {
   if (!raw_data) return kInvalidBgfxHandle;
   const size_t bytes = static_cast<size_t>(x) * static_cast<size_t>(y) * 4;
   if (bytes > std::numeric_limits<uint32_t>::max()) return kInvalidBgfxHandle;
-  const bgfx::Memory* mem =
-      bgfx::copy(raw_data, static_cast<uint32_t>(bytes));
+  const bgfx::Memory* mem = bgfx::copy(raw_data, static_cast<uint32_t>(bytes));
   return bgfx::createTexture2D(static_cast<uint16_t>(x),
                                static_cast<uint16_t>(y), false, 1,
                                bgfx::TextureFormat::RGBA8, flags, mem)

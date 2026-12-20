@@ -100,10 +100,10 @@ std::vector<uint8_t> BuildCookedCubeMap(uint64_t root_uid, uint64_t cube_uid,
   std::vector<flatbuffers::Offset<Fbs::CookedNode>> nodes;
   nodes.push_back(Fbs::CreateCookedNodeDirect(fbb, -1, root_uid, "World", "", 0,
                                               true, nullptr, 0, false));
-  nodes.push_back(Fbs::CreateCookedNode(
-      fbb, 0, cube_uid, fbb.CreateString("HeroCube"),
-      fbb.CreateString("Default"), 0, true, fbb.CreateVector(cube_comps), 0,
-      false));
+  nodes.push_back(
+      Fbs::CreateCookedNode(fbb, 0, cube_uid, fbb.CreateString("HeroCube"),
+                            fbb.CreateString("Default"), 0, true,
+                            fbb.CreateVector(cube_comps), 0, false));
 
   auto root =
       Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
@@ -118,20 +118,22 @@ std::vector<uint8_t> BuildCookedTestStyleSheet(const std::string& res_path,
                                                float left_w, float left_h,
                                                float right_w, float right_h) {
   flatbuffers::FlatBufferBuilder fbb(2048);
-  auto src =
-      Fbs::CreateResourceRefDirect(fbb, cooked::Fnv1a64(res_path), res_path.c_str());
+  auto src = Fbs::CreateResourceRefDirect(fbb, cooked::Fnv1a64(res_path),
+                                          res_path.c_str());
 
-  // Rule 0: #row-container { flex-direction: row; width: 600px; height: 200px; }
+  // Rule 0: #row-container { flex-direction: row; width: 600px; height: 200px;
+  // }
   std::vector<flatbuffers::Offset<Fbs::CookedSimpleSelector>> r0_parts = {
-      Fbs::CreateCookedSimpleSelectorDirect(fbb, "", "row-container", nullptr, 0,
-                                            0)};
+      Fbs::CreateCookedSimpleSelectorDirect(fbb, "", "row-container", nullptr,
+                                            0, 0)};
   std::vector<flatbuffers::Offset<Fbs::CookedComplexSelector>> r0_sels = {
       Fbs::CreateCookedComplexSelectorDirect(fbb, &r0_parts, nullptr, 10000,
                                              "#row-container")};
   std::vector<flatbuffers::Offset<Fbs::CookedTypedDeclaration>> r0_decls;
   r0_decls.push_back(Fbs::CreateCookedTypedDeclaration(
       fbb, Fbs::StylePropertyId::FlexDirection, Fbs::StyleValue::StyleEnumValue,
-      Fbs::CreateStyleEnumValue(fbb, static_cast<int32_t>(UI::FlexDirection::kRow))
+      Fbs::CreateStyleEnumValue(fbb,
+                                static_cast<int32_t>(UI::FlexDirection::kRow))
           .Union()));
   const Fbs::StyleLength row_w(600.0f, Fbs::LengthUnit::Pixel);
   const Fbs::StyleLength row_h(200.0f, Fbs::LengthUnit::Pixel);
@@ -144,7 +146,8 @@ std::vector<uint8_t> BuildCookedTestStyleSheet(const std::string& res_path,
   auto rule0 =
       Fbs::CreateCookedStyleRuleDirect(fbb, &r0_sels, &r0_decls, nullptr, 1);
 
-  // Rule 1: #left-panel { width: left_w; height: left_h; background-color: blue }
+  // Rule 1: #left-panel { width: left_w; height: left_h; background-color: blue
+  // }
   std::vector<flatbuffers::Offset<Fbs::CookedSimpleSelector>> r1_parts = {
       Fbs::CreateCookedSimpleSelectorDirect(fbb, "", "left-panel", nullptr, 0,
                                             0)};
@@ -168,7 +171,8 @@ std::vector<uint8_t> BuildCookedTestStyleSheet(const std::string& res_path,
   auto rule1 =
       Fbs::CreateCookedStyleRuleDirect(fbb, &r1_sels, &r1_decls, nullptr, 2);
 
-  // Rule 2: #right-panel { width: right_w; height: right_h; background-color: red }
+  // Rule 2: #right-panel { width: right_w; height: right_h; background-color:
+  // red }
   std::vector<flatbuffers::Offset<Fbs::CookedSimpleSelector>> r2_parts = {
       Fbs::CreateCookedSimpleSelectorDirect(fbb, "", "right-panel", nullptr, 0,
                                             0)};
@@ -201,15 +205,15 @@ std::vector<uint8_t> BuildCookedTestStyleSheet(const std::string& res_path,
 
   std::vector<flatbuffers::Offset<Fbs::CookedStyleRule>> rules = {rule0, rule1,
                                                                   rule2};
-  auto root =
-      Fbs::CreateCookedStyleSheetDirect(fbb, 1, src, nullptr, &rules);
+  auto root = Fbs::CreateCookedStyleSheetDirect(fbb, 1, src, nullptr, &rules);
   Fbs::FinishCookedStyleSheetBuffer(fbb, root);
 
   const uint8_t* ptr = fbb.GetBufferPointer();
   return std::vector<uint8_t>(ptr, ptr + fbb.GetSize());
 }
 
-// Builds a CookedVisualTree ("MUIX") with row-container -> (left-panel, right-panel).
+// Builds a CookedVisualTree ("MUIX") with row-container -> (left-panel,
+// right-panel).
 std::vector<uint8_t> BuildCookedTestUxml(const std::string& res_path,
                                          const std::string& sheet_path) {
   flatbuffers::FlatBufferBuilder fbb(1024);
@@ -232,19 +236,18 @@ std::vector<uint8_t> BuildCookedTestUxml(const std::string& res_path,
   nodes.push_back(Fbs::CreateCookedUxmlNodeDirect(
       fbb, -1, "UXML", nullptr, &root_sheets, nullptr, nullptr, nullptr, 1));
   // 1: row-container
-  nodes.push_back(Fbs::CreateCookedUxmlNodeDirect(
-      fbb, 0, "VisualElement", &row_attrs, nullptr, nullptr, nullptr, nullptr,
-      2));
+  nodes.push_back(Fbs::CreateCookedUxmlNodeDirect(fbb, 0, "VisualElement",
+                                                  &row_attrs, nullptr, nullptr,
+                                                  nullptr, nullptr, 2));
   // 2: left-panel
-  nodes.push_back(Fbs::CreateCookedUxmlNodeDirect(
-      fbb, 1, "VisualElement", &left_attrs, nullptr, nullptr, nullptr, nullptr,
-      3));
+  nodes.push_back(Fbs::CreateCookedUxmlNodeDirect(fbb, 1, "VisualElement",
+                                                  &left_attrs, nullptr, nullptr,
+                                                  nullptr, nullptr, 3));
   // 3: right-panel (Button so it can be hovered/clicked in Preview Mode)
   nodes.push_back(Fbs::CreateCookedUxmlNodeDirect(
       fbb, 1, "Button", &right_attrs, nullptr, nullptr, nullptr, nullptr, 4));
 
-  auto root =
-      Fbs::CreateCookedVisualTreeDirect(fbb, 1, src, nullptr, &nodes);
+  auto root = Fbs::CreateCookedVisualTreeDirect(fbb, 1, src, nullptr, &nodes);
   Fbs::FinishCookedVisualTreeBuffer(fbb, root);
 
   const uint8_t* ptr = fbb.GetBufferPointer();
@@ -262,9 +265,9 @@ std::vector<uint8_t> BuildCookedMaterialAsset(const std::string& res_path,
   props.Set("smoothness", 0.75);
   auto props_fbs = cooked::PropertyListToFbs(fbb, props);
 
-  auto root = Fbs::CreateCookedAsset(fbb, 2, fbb.CreateString("Material"),
-                                     cooked::Fnv1a64("Material"), ref,
-                                     props_fbs, 0);
+  auto root =
+      Fbs::CreateCookedAsset(fbb, 2, fbb.CreateString("Material"),
+                             cooked::Fnv1a64("Material"), ref, props_fbs, 0);
   Fbs::FinishCookedAssetBuffer(fbb, root);
   const uint8_t* ptr = fbb.GetBufferPointer();
   return std::vector<uint8_t>(ptr, ptr + fbb.GetSize());
@@ -282,8 +285,12 @@ void WriteMinimalWavFile(const fs::path& path, uint32_t sample_rate = 22050,
 
   std::ofstream out(path, std::ios::binary);
   ASSERT_TRUE(out.good());
-  auto w32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
-  auto w16 = [&](uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+  auto w32 = [&](uint32_t v) {
+    out.write(reinterpret_cast<const char*>(&v), 4);
+  };
+  auto w16 = [&](uint16_t v) {
+    out.write(reinterpret_cast<const char*>(&v), 2);
+  };
 
   out.write("RIFF", 4);
   w32(riff_size);
@@ -334,8 +341,8 @@ class RealIpcHarness {
 
   bool Start(std::string& out_error) {
     const auto nonce = std::random_device{}();
-    sock_path_ =
-        fs::temp_directory_path() / ("mrh_ipc_" + std::to_string(nonce) + ".sock");
+    sock_path_ = fs::temp_directory_path() /
+                 ("mrh_ipc_" + std::to_string(nonce) + ".sock");
     std::error_code ec;
     fs::remove(sock_path_, ec);
 
@@ -353,7 +360,8 @@ class RealIpcHarness {
       return false;
     }
     std::memcpy(addr.sun_path, sp.data(), sp.size() + 1);
-    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) <
+        0) {
       out_error = "bind failed";
       return false;
     }
@@ -585,10 +593,10 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   EXPECT_EQ(resp["result"]["nonce"], 98765);
 
   // 2. SetProjectRoot
-  ASSERT_TRUE(ipc.Call("SetProjectRoot",
-                       json{{"project_root", tmp.path.string()},
-                            {"cooked_profile", "desktop"}},
-                       resp, events));
+  ASSERT_TRUE(ipc.Call(
+      "SetProjectRoot",
+      json{{"project_root", tmp.path.string()}, {"cooked_profile", "desktop"}},
+      resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   EXPECT_EQ(resp["result"]["project_name"], "RuntimeHostTest");
   EXPECT_TRUE(resp["result"]["has_mproj"].get<bool>());
@@ -596,9 +604,9 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   // 3. LoadCookedMap (real FlatBuffers "MMAP" over MessagePack bin)
   const uint64_t kRootUid = 100;
   const uint64_t kCubeUid = 200;
-  auto map_bytes = BuildCookedCubeMap(kRootUid, kCubeUid,
-                                      glm::vec3(0.0f, 0.0f, 0.0f),
-                                      glm::vec3(2.0f, 2.0f, 2.0f));
+  auto map_bytes =
+      BuildCookedCubeMap(kRootUid, kCubeUid, glm::vec3(0.0f, 0.0f, 0.0f),
+                         glm::vec3(2.0f, 2.0f, 2.0f));
   ASSERT_TRUE(ipc.Call("LoadCookedMap",
                        json{{"flatbuf_bytes", MakeBinary(map_bytes)},
                             {"map_path", "res://maps/test.mmap"}},
@@ -608,8 +616,8 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   EXPECT_EQ(resp["result"]["root_uid"], kRootUid);
 
   // 4. GetNodeBounds: 2x2x2 cube centered at origin -> [-1,-1,-1]..[1,1,1]
-  ASSERT_TRUE(ipc.Call("GetNodeBounds",
-                       json{{"uids", json::array({kCubeUid})}}, resp, events));
+  ASSERT_TRUE(ipc.Call("GetNodeBounds", json{{"uids", json::array({kCubeUid})}},
+                       resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   ASSERT_EQ(resp["result"]["bounds"].size(), 1u);
   EXPECT_TRUE(resp["result"]["bounds"][0]["valid"].get<bool>());
@@ -619,16 +627,17 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   // 5. ApplySceneDelta: transform-only fast path moving cube to (5, 0, 0)
   ASSERT_TRUE(ipc.Call(
       "ApplySceneDelta",
-      json{{"set_transforms",
-            json::array({json{{"uid", kCubeUid},
-                              {"position", json::array({5.0f, 0.0f, 0.0f})}}})}},
+      json{
+          {"set_transforms",
+           json::array({json{{"uid", kCubeUid},
+                             {"position", json::array({5.0f, 0.0f, 0.0f})}}})}},
       resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   EXPECT_TRUE(resp["result"]["fast_path"].get<bool>());
   EXPECT_EQ(resp["result"]["applied_transforms"], 1);
 
-  ASSERT_TRUE(ipc.Call("GetNodeBounds",
-                       json{{"uids", json::array({kCubeUid})}}, resp, events));
+  ASSERT_TRUE(ipc.Call("GetNodeBounds", json{{"uids", json::array({kCubeUid})}},
+                       resp, events));
   ASSERT_TRUE(resp.value("ok", false));
   EXPECT_NEAR(resp["result"]["bounds"][0]["min"][0].get<float>(), 4.0f, 1e-3f);
   EXPECT_NEAR(resp["result"]["bounds"][0]["max"][0].get<float>(), 6.0f, 1e-3f);
@@ -663,7 +672,8 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   ASSERT_TRUE(resp.value("ok", false));
   EXPECT_TRUE(resp["result"]["found"].get<bool>());
 
-  // 8. Raycast: ray along -Z from (0, 0, 10) hits TargetBox at (0, 0, 1), normal (0, 0, 1)
+  // 8. Raycast: ray along -Z from (0, 0, 10) hits TargetBox at (0, 0, 1),
+  // normal (0, 0, 1)
   ASSERT_TRUE(ipc.Call("Raycast",
                        json{{"origin", json::array({0.0f, 0.0f, 10.0f})},
                             {"dir", json::array({0.0f, 0.0f, -1.0f})},
@@ -727,12 +737,13 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
 
   // Verify the SHM slot pixels match the exact FrameReady checksum!
   const size_t slot_bytes = 320u * 180u * 4u;
-  void* mapped = mmap(nullptr, slot_bytes * 3u, PROT_READ, MAP_SHARED,
-                      main_shm_fd, 0);
+  void* mapped =
+      mmap(nullptr, slot_bytes * 3u, PROT_READ, MAP_SHARED, main_shm_fd, 0);
   ASSERT_NE(mapped, MAP_FAILED);
   const uint8_t* slot_ptr =
       static_cast<const uint8_t*>(mapped) + rendered_slot * slot_bytes;
-  uint64_t computed_hash = Fnv1a64Update(kFnv1a64OffsetBasis, slot_ptr, slot_bytes);
+  uint64_t computed_hash =
+      Fnv1a64Update(kFnv1a64OffsetBasis, slot_ptr, slot_bytes);
   EXPECT_EQ(computed_hash, rendered_checksum);
   munmap(mapped, slot_bytes * 3u);
   close(main_shm_fd);
@@ -745,52 +756,48 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   EXPECT_EQ(resp["result"]["uid"], kSecondUid);
 
   // PickAt top-left corner misses
-  ASSERT_TRUE(
-      ipc.Call("PickAt", json{{"x", 2.0f}, {"y", 2.0f}}, resp, events));
+  ASSERT_TRUE(ipc.Call("PickAt", json{{"x", 2.0f}, {"y", 2.0f}}, resp, events));
   ASSERT_TRUE(resp.value("ok", false));
   EXPECT_TRUE(resp["result"]["uid"].is_null());
 
   // 10. CaptureViewport -> valid PNG magic header & decodable dimensions!
   ASSERT_TRUE(ipc.Call("CaptureViewport",
-                       json{{"width", 160},
-                            {"height", 90},
-                            {"format", "png"}},
+                       json{{"width", 160}, {"height", 90}, {"format", "png"}},
                        resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   std::vector<uint8_t> png_bytes;
   ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
   ASSERT_GE(png_bytes.size(), 8u);
-  static constexpr uint8_t kPngMagic[8] = {0x89, 'P', 'N', 'G',
+  static constexpr uint8_t kPngMagic[8] = {0x89, 'P',  'N',  'G',
                                            0x0D, 0x0A, 0x1A, 0x0A};
   EXPECT_EQ(std::memcmp(png_bytes.data(), kPngMagic, 8), 0);
   int dec_w = 0, dec_h = 0, dec_c = 0;
-  stbi_uc* decoded = stbi_load_from_memory(
-      png_bytes.data(), static_cast<int>(png_bytes.size()), &dec_w, &dec_h,
-      &dec_c, 4);
+  stbi_uc* decoded = stbi_load_from_memory(png_bytes.data(),
+                                           static_cast<int>(png_bytes.size()),
+                                           &dec_w, &dec_h, &dec_c, 4);
   ASSERT_NE(decoded, nullptr);
   EXPECT_EQ(dec_w, 160);
   EXPECT_EQ(dec_h, 90);
   stbi_image_free(decoded);
 
   // 11. LoadCookedUi -> REAL Yoga flexbox layout rects + UiPreviewPointer/Key!
-  ASSERT_TRUE(ipc.Call("ResizeSurface",
-                       json{{"surface", "ui_builder"},
-                            {"width", 600},
-                            {"height", 200}},
-                       resp, events));
+  ASSERT_TRUE(
+      ipc.Call("ResizeSurface",
+               json{{"surface", "ui_builder"}, {"width", 600}, {"height", 200}},
+               resp, events));
   ASSERT_TRUE(resp.value("ok", false));
   CloseEventFds(events);
 
-  auto uss_bytes =
-      BuildCookedTestStyleSheet("res://ui/hud.uss", 200.0f, 100.0f, 300.0f, 100.0f);
-  auto uxml_bytes = BuildCookedTestUxml("res://ui/hud.uxml", "res://ui/hud.uss");
-  ASSERT_TRUE(ipc.Call(
-      "LoadCookedUi",
-      json{{"uxml_fb", MakeBinary(uxml_bytes)},
-           {"uss_fbs", json::array({MakeBinary(uss_bytes)})},
-           {"canvas_w", 600},
-           {"canvas_h", 200}},
-      resp, events));
+  auto uss_bytes = BuildCookedTestStyleSheet("res://ui/hud.uss", 200.0f, 100.0f,
+                                             300.0f, 100.0f);
+  auto uxml_bytes =
+      BuildCookedTestUxml("res://ui/hud.uxml", "res://ui/hud.uss");
+  ASSERT_TRUE(ipc.Call("LoadCookedUi",
+                       json{{"uxml_fb", MakeBinary(uxml_bytes)},
+                            {"uss_fbs", json::array({MakeBinary(uss_bytes)})},
+                            {"canvas_w", 600},
+                            {"canvas_h", 200}},
+                       resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   CloseEventFds(events);
   EXPECT_TRUE(resp["result"]["rendered"].get<bool>());
@@ -914,11 +921,10 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
 
   // 17. RenderFrame on camera_preview surface + CaptureViewport camera_override
   //     + RenderAssetPreview on texture + ApplySceneDelta update & remove
-  ASSERT_TRUE(ipc.Call("ResizeSurface",
-                       json{{"surface", "camera_preview"},
-                            {"width", 160},
-                            {"height", 90}},
-                       resp, events));
+  ASSERT_TRUE(ipc.Call(
+      "ResizeSurface",
+      json{{"surface", "camera_preview"}, {"width", 160}, {"height", 90}}, resp,
+      events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   CloseEventFds(events);
 
@@ -928,16 +934,15 @@ TEST(RuntimeHostIpcTest, CompletePhase6ProtocolOverRealIpc) {
   EXPECT_NE(resp["result"]["checksum"].get<uint64_t>(), 0u);
   CloseEventFds(events);
 
-  ASSERT_TRUE(ipc.Call(
-      "CaptureViewport",
-      json{{"width", 128},
-           {"height", 72},
-           {"format", "png"},
-           {"camera_override",
-            json{{"position", json::array({0.0f, 3.0f, 8.0f})},
-                 {"target", json::array({0.0f, 0.0f, 0.0f})},
-                 {"render_mode", "wireframe"}}}},
-      resp, events));
+  ASSERT_TRUE(ipc.Call("CaptureViewport",
+                       json{{"width", 128},
+                            {"height", 72},
+                            {"format", "png"},
+                            {"camera_override",
+                             json{{"position", json::array({0.0f, 3.0f, 8.0f})},
+                                  {"target", json::array({0.0f, 0.0f, 0.0f})},
+                                  {"render_mode", "wireframe"}}}},
+                       resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   std::vector<uint8_t> override_png;
   ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], override_png));
@@ -1014,28 +1019,27 @@ TEST(RuntimeHostSessionTest, RejectsInvalidInputsCleanly) {
 
   // Zero-length Raycast direction
   sent.clear();
-  ASSERT_TRUE(session.HandleRequest(
-      json{{"kind", "req"},
-           {"id", 4},
-           {"method", "Raycast"},
-           {"params",
-            {{"origin", json::array({0.0f, 0.0f, 0.0f})},
-             {"dir", json::array({0.0f, 0.0f, 0.0f})}}}},
-      should_exit, err));
+  ASSERT_TRUE(
+      session.HandleRequest(json{{"kind", "req"},
+                                 {"id", 4},
+                                 {"method", "Raycast"},
+                                 {"params",
+                                  {{"origin", json::array({0.0f, 0.0f, 0.0f})},
+                                   {"dir", json::array({0.0f, 0.0f, 0.0f})}}}},
+                            should_exit, err));
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_FALSE(sent.back().value("ok", true));
 
   // Handshake negotiates skip_frame_checksum cleanly
   sent.clear();
-  ASSERT_TRUE(session.HandleRequest(
-      json{{"kind", "req"},
-           {"id", 5},
-           {"method", "Handshake"},
-           {"params",
-            {{"protocol_version", 1},
-             {"transport", "shm"},
-             {"skip_frame_checksum", true}}}},
-      should_exit, err));
+  ASSERT_TRUE(session.HandleRequest(json{{"kind", "req"},
+                                         {"id", 5},
+                                         {"method", "Handshake"},
+                                         {"params",
+                                          {{"protocol_version", 1},
+                                           {"transport", "shm"},
+                                           {"skip_frame_checksum", true}}}},
+                                    should_exit, err));
   ASSERT_EQ(sent.size(), 1u);
   ASSERT_TRUE(sent.back().value("ok", false));
   EXPECT_TRUE(sent.back()["result"]["skip_frame_checksum"].get<bool>());
@@ -1141,27 +1145,28 @@ TEST(RuntimeHostIpcTest, RendersCookedRollABallAndMonkeyBallNonBlackLit3D) {
   // 1. Uncooked project SetProjectRoot MUST succeed (fallback in-memory
   // Project) so uncooked projects don't stay permanently disconnected while
   // background auto-cook runs!
-  ASSERT_TRUE(ipc.Call("SetProjectRoot",
-                       json{{"project_root", roll_dir.string()},
-                            {"cooked_profile", "desktop"}},
-                       resp, events));
+  ASSERT_TRUE(ipc.Call(
+      "SetProjectRoot",
+      json{{"project_root", roll_dir.string()}, {"cooked_profile", "desktop"}},
+      resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   EXPECT_TRUE(resp["result"]["has_mproj"].get<bool>());
 
-  // 2. Cook roll_a_ball and verify real lit 3D scene pixels via CaptureViewport!
+  // 2. Cook roll_a_ball and verify real lit 3D scene pixels via
+  // CaptureViewport!
   std::string cook_err;
   ASSERT_TRUE(Mercury::test::CookProject(roll_dir, &cook_err, true))
       << cook_err;
 
-  ASSERT_TRUE(ipc.Call("SetProjectRoot",
-                       json{{"project_root", roll_dir.string()},
-                            {"cooked_profile", "desktop"}},
-                       resp, events));
+  ASSERT_TRUE(ipc.Call(
+      "SetProjectRoot",
+      json{{"project_root", roll_dir.string()}, {"cooked_profile", "desktop"}},
+      resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
 
-  const auto roll_map_bytes = ReadFileBytes(
-      roll_dir / ".mercury" / "cooked" / "desktop" / "Content" / "Maps" /
-      "main.mmap.mbin");
+  const auto roll_map_bytes =
+      ReadFileBytes(roll_dir / ".mercury" / "cooked" / "desktop" / "Content" /
+                    "Maps" / "main.mmap.mbin");
   ASSERT_FALSE(roll_map_bytes.empty());
 
   ASSERT_TRUE(ipc.Call("LoadCookedMap",
@@ -1171,19 +1176,19 @@ TEST(RuntimeHostIpcTest, RendersCookedRollABallAndMonkeyBallNonBlackLit3D) {
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   EXPECT_GT(resp["result"]["node_count"].get<uint64_t>(), 5u);
 
-  ASSERT_TRUE(ipc.Call(
-      "CaptureViewport",
-      json{{"width", 320},
-           {"height", 180},
-           {"format", "png"},
-           {"camera_override",
-            json{{"position", json::array({0.0f, 10.0f, 12.0f})},
-                 {"target", json::array({0.0f, 0.0f, 0.0f})},
-                 {"fov", 60.0f},
-                 {"render_mode", "lit"},
-                 {"lighting_enabled", true},
-                 {"skybox_enabled", true}}}},
-      resp, events));
+  ASSERT_TRUE(
+      ipc.Call("CaptureViewport",
+               json{{"width", 320},
+                    {"height", 180},
+                    {"format", "png"},
+                    {"camera_override",
+                     json{{"position", json::array({0.0f, 10.0f, 12.0f})},
+                          {"target", json::array({0.0f, 0.0f, 0.0f})},
+                          {"fov", 60.0f},
+                          {"render_mode", "lit"},
+                          {"lighting_enabled", true},
+                          {"skybox_enabled", true}}}},
+               resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   {
     const std::string backend = resp["result"].value("backend", "");
@@ -1217,9 +1222,9 @@ TEST(RuntimeHostIpcTest, RendersCookedRollABallAndMonkeyBallNonBlackLit3D) {
                        resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
 
-  const auto monkey_map_bytes = ReadFileBytes(
-      monkey_dir / ".mercury" / "cooked" / "desktop" / "Content" / "Maps" /
-      "main.mmap.mbin");
+  const auto monkey_map_bytes =
+      ReadFileBytes(monkey_dir / ".mercury" / "cooked" / "desktop" / "Content" /
+                    "Maps" / "main.mmap.mbin");
   ASSERT_FALSE(monkey_map_bytes.empty());
 
   ASSERT_TRUE(ipc.Call("LoadCookedMap",
@@ -1229,19 +1234,18 @@ TEST(RuntimeHostIpcTest, RendersCookedRollABallAndMonkeyBallNonBlackLit3D) {
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   EXPECT_GT(resp["result"]["node_count"].get<uint64_t>(), 5u);
 
-  ASSERT_TRUE(ipc.Call(
-      "CaptureViewport",
-      json{{"width", 320},
-           {"height", 180},
-           {"format", "png"},
-           {"camera_override",
-            json{{"position", json::array({0.0f, 5.5f, 9.0f})},
-                 {"target", json::array({0.0f, 0.5f, -4.0f})},
-                 {"fov", 60.0f},
-                 {"render_mode", "lit"},
-                 {"lighting_enabled", true},
-                 {"skybox_enabled", true}}}},
-      resp, events));
+  ASSERT_TRUE(ipc.Call("CaptureViewport",
+                       json{{"width", 320},
+                            {"height", 180},
+                            {"format", "png"},
+                            {"camera_override",
+                             json{{"position", json::array({0.0f, 5.5f, 9.0f})},
+                                  {"target", json::array({0.0f, 0.5f, -4.0f})},
+                                  {"fov", 60.0f},
+                                  {"render_mode", "lit"},
+                                  {"lighting_enabled", true},
+                                  {"skybox_enabled", true}}}},
+                       resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   {
     const std::string backend = resp["result"].value("backend", "");
@@ -1288,14 +1292,14 @@ TEST(RuntimeHostMacosZeroCopyTest,
   std::string proj_name;
   bool has_mproj = false;
   std::string err;
-  ASSERT_TRUE(renderer.Scene().SetProjectRoot(
-      roll_dir.string(), "desktop", proj_name, has_mproj, err))
+  ASSERT_TRUE(renderer.Scene().SetProjectRoot(roll_dir.string(), "desktop",
+                                              proj_name, has_mproj, err))
       << err;
   ASSERT_TRUE(has_mproj);
 
-  const auto map_bytes = ReadFileBytes(
-      roll_dir / ".mercury" / "cooked" / "desktop" / "Content" / "Maps" /
-      "main.mmap.mbin");
+  const auto map_bytes =
+      ReadFileBytes(roll_dir / ".mercury" / "cooked" / "desktop" / "Content" /
+                    "Maps" / "main.mmap.mbin");
   ASSERT_FALSE(map_bytes.empty());
 
   uint64_t node_count = 0;
@@ -1337,7 +1341,8 @@ TEST(RuntimeHostMacosZeroCopyTest,
   }
   EXPECT_EQ(renderer.CpuReadbackFrames(), 0u);
 
-  // Benchmark 120 interactive orbiting frames at 1280x720 with ZERO CPU readback.
+  // Benchmark 120 interactive orbiting frames at 1280x720 with ZERO CPU
+  // readback.
   constexpr int kBenchFrames = 120;
   const auto t0 = std::chrono::steady_clock::now();
   for (int i = 0; i < kBenchFrames; ++i) {
@@ -1348,14 +1353,15 @@ TEST(RuntimeHostMacosZeroCopyTest,
         << err;
   }
   const auto t1 = std::chrono::steady_clock::now();
-  const double elapsed_sec =
-      std::chrono::duration<double>(t1 - t0).count();
+  const double elapsed_sec = std::chrono::duration<double>(t1 - t0).count();
   const double fps = static_cast<double>(kBenchFrames) / elapsed_sec;
   const double ms_per_frame = (elapsed_sec * 1000.0) / kBenchFrames;
 
   std::printf(
-      "[macOS Zero-Copy Metal IOSurface Benchmark 1280x720] %d frames in %.3f s "
-      "=> %.1f FPS (%.2f ms/frame), cpu_readbacks=%llu, zero_copy_frames=%llu\n",
+      "[macOS Zero-Copy Metal IOSurface Benchmark 1280x720] %d frames in %.3f "
+      "s "
+      "=> %.1f FPS (%.2f ms/frame), cpu_readbacks=%llu, "
+      "zero_copy_frames=%llu\n",
       kBenchFrames, elapsed_sec, fps, ms_per_frame,
       static_cast<unsigned long long>(renderer.CpuReadbackFrames()),
       static_cast<unsigned long long>(renderer.ZeroCopyMacosFrames()));
@@ -1398,9 +1404,8 @@ TEST(RuntimeHostMacosZeroCopyTest,
       }
     }
     const double mean_y = y_sum / static_cast<double>(total);
-    const double std_y =
-        std::sqrt(std::max(0.0, y_sum_sq / static_cast<double>(total) -
-                                    mean_y * mean_y));
+    const double std_y = std::sqrt(
+        std::max(0.0, y_sum_sq / static_cast<double>(total) - mean_y * mean_y));
 
     const size_t uvw = IOSurfaceGetWidthOfPlane(iosurf, 1);
     const size_t uvh = IOSurfaceGetHeightOfPlane(iosurf, 1);
@@ -1436,8 +1441,7 @@ TEST(RuntimeHostMacosZeroCopyTest,
   // the live macOS IOSurface ring!
   std::vector<uint8_t> cap_rgba;
   std::string cap_backend;
-  ASSERT_TRUE(
-      renderer.RenderMainViewport(320, 180, cap_rgba, cap_backend, err))
+  ASSERT_TRUE(renderer.RenderMainViewport(320, 180, cap_rgba, cap_backend, err))
       << err;
   EXPECT_EQ(cap_backend, "bgfx");
   const ImageLumaStats cap_stats = AnalyzeRgbaImage(cap_rgba.data(), 320, 180);
@@ -1512,10 +1516,10 @@ TEST(RuntimeHostIpcTest, UncookedModelDoesNotPoisonCacheAfterCookReload) {
   sun_comps.push_back(Fbs::CreateCookedComponent(
       fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
       cooked::PropertyListToFbs(fbb, sun_tr)));
-  sun_comps.push_back(Fbs::CreateCookedComponent(
-      fbb, fbb.CreateString("DirectionalLight"),
-      cooked::Fnv1a64("DirectionalLight"),
-      cooked::PropertyListToFbs(fbb, sun_light)));
+  sun_comps.push_back(
+      Fbs::CreateCookedComponent(fbb, fbb.CreateString("DirectionalLight"),
+                                 cooked::Fnv1a64("DirectionalLight"),
+                                 cooked::PropertyListToFbs(fbb, sun_light)));
 
   const uint64_t kRootUid = 1;
   const uint64_t kModelUid = 2;
@@ -1523,15 +1527,16 @@ TEST(RuntimeHostIpcTest, UncookedModelDoesNotPoisonCacheAfterCookReload) {
   std::vector<flatbuffers::Offset<Fbs::CookedNode>> nodes;
   nodes.push_back(Fbs::CreateCookedNodeDirect(fbb, -1, kRootUid, "World", "", 0,
                                               true, nullptr, 0, false));
-  nodes.push_back(Fbs::CreateCookedNode(
-      fbb, 0, kModelUid, fbb.CreateString("HeroModel"),
-      fbb.CreateString("Default"), 0, true, fbb.CreateVector(model_comps), 0,
-      false));
+  nodes.push_back(
+      Fbs::CreateCookedNode(fbb, 0, kModelUid, fbb.CreateString("HeroModel"),
+                            fbb.CreateString("Default"), 0, true,
+                            fbb.CreateVector(model_comps), 0, false));
   nodes.push_back(Fbs::CreateCookedNode(
       fbb, 0, kSunUid, fbb.CreateString("Sun"), fbb.CreateString("Default"), 0,
       true, fbb.CreateVector(sun_comps), 0, false));
 
-  auto root = Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
+  auto root =
+      Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
   Fbs::FinishCookedMapBuffer(fbb, root);
   std::vector<uint8_t> map_bytes(fbb.GetBufferPointer(),
                                  fbb.GetBufferPointer() + fbb.GetSize());
@@ -1551,10 +1556,10 @@ TEST(RuntimeHostIpcTest, UncookedModelDoesNotPoisonCacheAfterCookReload) {
 
   // Open BEFORE cooking: SetProjectRoot and LoadCookedMap both succeed; model
   // isn't cooked yet so bounds are invalid, but nullptr MUST NOT be cached!
-  ASSERT_TRUE(ipc.Call("SetProjectRoot",
-                       json{{"project_root", tmp.path.string()},
-                            {"cooked_profile", "desktop"}},
-                       resp, events));
+  ASSERT_TRUE(ipc.Call(
+      "SetProjectRoot",
+      json{{"project_root", tmp.path.string()}, {"cooked_profile", "desktop"}},
+      resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
 
   ASSERT_TRUE(ipc.Call("LoadCookedMap",
@@ -1584,18 +1589,17 @@ TEST(RuntimeHostIpcTest, UncookedModelDoesNotPoisonCacheAfterCookReload) {
   EXPECT_NEAR(resp["result"]["bounds"][0]["max"][0].get<float>(), 1.5f, 0.05f);
 
   // CaptureViewport must show the lit orange 3D model!
-  ASSERT_TRUE(ipc.Call(
-      "CaptureViewport",
-      json{{"width", 256},
-           {"height", 144},
-           {"format", "png"},
-           {"camera_override",
-            json{{"position", json::array({4.0f, 3.0f, 5.0f})},
-                 {"target", json::array({0.0f, 0.0f, 0.0f})},
-                 {"fov", 55.0f},
-                 {"render_mode", "lit"},
-                 {"lighting_enabled", true}}}},
-      resp, events));
+  ASSERT_TRUE(ipc.Call("CaptureViewport",
+                       json{{"width", 256},
+                            {"height", 144},
+                            {"format", "png"},
+                            {"camera_override",
+                             json{{"position", json::array({4.0f, 3.0f, 5.0f})},
+                                  {"target", json::array({0.0f, 0.0f, 0.0f})},
+                                  {"fov", 55.0f},
+                                  {"render_mode", "lit"},
+                                  {"lighting_enabled", true}}}},
+                       resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   std::vector<uint8_t> png_bytes;
   ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
@@ -1632,7 +1636,8 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
     f << "[project]\nformat = 2\n[project.props]\nname = \"TexTest\"\n";
   }
   {
-    // Gitignore private/ (simulating WrenchingSpace's 91k-file raw asset folder)
+    // Gitignore private/ (simulating WrenchingSpace's 91k-file raw asset
+    // folder)
     std::ofstream f(tmp.path / ".gitignore");
     f << ".mercury/\nprivate/\nBuilds/\n";
   }
@@ -1658,13 +1663,13 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
       rgba[i * 4 + 2] = b;
       rgba[i * 4 + 3] = 255;
     }
-    ASSERT_NE(stbi_write_png(p.string().c_str(), kW, kH, 4, rgba.data(),
-                             kW * 4),
-              0)
+    ASSERT_NE(
+        stbi_write_png(p.string().c_str(), kW, kH, 4, rgba.data(), kW * 4), 0)
         << "failed to write " << p;
   };
 
-  // Vivid external PNG textures in BOTH root `textures/` and `Content/Textures/`.
+  // Vivid external PNG textures in BOTH root `textures/` and
+  // `Content/Textures/`.
   write_solid_png(tmp.path / "textures" / "vivid_green.png", 15, 240, 20);
   write_solid_png(tmp.path / "Content" / "Textures" / "vivid_blue.png", 20, 35,
                   245);
@@ -1696,8 +1701,10 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
   {
     std::ofstream f(tmp.path / "models" / "red_box.obj");
     f << "mtllib red_box.mtl\nusemtl RedMat\n"
-      << "v -1.0 -1.0  1.0\nv  1.0 -1.0  1.0\nv  1.0  1.0  1.0\nv -1.0  1.0  1.0\n"
-      << "v -1.0 -1.0 -1.0\nv  1.0 -1.0 -1.0\nv  1.0  1.0 -1.0\nv -1.0  1.0 -1.0\n"
+      << "v -1.0 -1.0  1.0\nv  1.0 -1.0  1.0\nv  1.0  1.0  1.0\nv -1.0  1.0  "
+         "1.0\n"
+      << "v -1.0 -1.0 -1.0\nv  1.0 -1.0 -1.0\nv  1.0  1.0 -1.0\nv -1.0  1.0 "
+         "-1.0\n"
       << "vt 0.0 0.0\nvt 1.0 0.0\nvt 1.0 1.0\nvt 0.0 1.0\n"
       << "f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n"
       << "f 6/1 5/2 8/3\nf 6/1 8/3 7/4\n"
@@ -1757,26 +1764,27 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
   sun_comps.push_back(Fbs::CreateCookedComponent(
       fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
       cooked::PropertyListToFbs(fbb, sun_tr)));
-  sun_comps.push_back(Fbs::CreateCookedComponent(
-      fbb, fbb.CreateString("DirectionalLight"),
-      cooked::Fnv1a64("DirectionalLight"),
-      cooked::PropertyListToFbs(fbb, sun_light)));
+  sun_comps.push_back(
+      Fbs::CreateCookedComponent(fbb, fbb.CreateString("DirectionalLight"),
+                                 cooked::Fnv1a64("DirectionalLight"),
+                                 cooked::PropertyListToFbs(fbb, sun_light)));
 
   std::vector<flatbuffers::Offset<Fbs::CookedNode>> nodes;
   nodes.push_back(Fbs::CreateCookedNodeDirect(fbb, -1, 1, "World", "", 0, true,
                                               nullptr, 0, false));
-  nodes.push_back(
-      make_cube_node(2, "GreenCube", -3.0f, "res://Content/Assets/mat_green.masset"));
-  nodes.push_back(
-      make_cube_node(3, "BlueCube", 0.0f, "res://Content/Assets/mat_blue.masset"));
+  nodes.push_back(make_cube_node(2, "GreenCube", -3.0f,
+                                 "res://Content/Assets/mat_green.masset"));
+  nodes.push_back(make_cube_node(3, "BlueCube", 0.0f,
+                                 "res://Content/Assets/mat_blue.masset"));
   nodes.push_back(Fbs::CreateCookedNode(
       fbb, 0, 4, fbb.CreateString("RedModel"), fbb.CreateString("Default"), 0,
       true, fbb.CreateVector(model_comps), 0, false));
-  nodes.push_back(Fbs::CreateCookedNode(
-      fbb, 0, 5, fbb.CreateString("Sun"), fbb.CreateString("Default"), 0, true,
-      fbb.CreateVector(sun_comps), 0, false));
+  nodes.push_back(Fbs::CreateCookedNode(fbb, 0, 5, fbb.CreateString("Sun"),
+                                        fbb.CreateString("Default"), 0, true,
+                                        fbb.CreateVector(sun_comps), 0, false));
 
-  auto root = Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
+  auto root =
+      Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
   Fbs::FinishCookedMapBuffer(fbb, root);
   std::vector<uint8_t> map_bytes(fbb.GetBufferPointer(),
                                  fbb.GetBufferPointer() + fbb.GetSize());
@@ -1794,11 +1802,12 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
                        resp, events));
   ASSERT_TRUE(resp.value("ok", false));
 
-  // 1. Open UNCOOKED project first (simulating editor opening before auto-cook).
-  ASSERT_TRUE(ipc.Call("SetProjectRoot",
-                       json{{"project_root", tmp.path.string()},
-                            {"cooked_profile", "desktop"}},
-                       resp, events));
+  // 1. Open UNCOOKED project first (simulating editor opening before
+  // auto-cook).
+  ASSERT_TRUE(ipc.Call(
+      "SetProjectRoot",
+      json{{"project_root", tmp.path.string()}, {"cooked_profile", "desktop"}},
+      resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   ASSERT_TRUE(ipc.Call("LoadCookedMap",
                        json{{"flatbuf_bytes", MakeBinary(map_bytes)},
@@ -1826,9 +1835,9 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
     std::vector<uint8_t> png_bytes;
     ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
     int c = 0;
-    stbi_uc* px = stbi_load_from_memory(
-        png_bytes.data(), static_cast<int>(png_bytes.size()), &out_w, &out_h,
-        &c, 4);
+    stbi_uc* px = stbi_load_from_memory(png_bytes.data(),
+                                        static_cast<int>(png_bytes.size()),
+                                        &out_w, &out_h, &c, 4);
     ASSERT_NE(px, nullptr);
     out_rgba.assign(px, px + static_cast<size_t>(out_w) * out_h * 4);
     stbi_image_free(px);
@@ -1839,26 +1848,29 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
   int pre_w = 0, pre_h = 0;
   capture_pixels(pre_rgba, pre_w, pre_h);
 
-  // 2. Run mercury-cook (must skip private/ & Builds/ and cook textures/ + Content/Textures/).
+  // 2. Run mercury-cook (must skip private/ & Builds/ and cook textures/ +
+  // Content/Textures/).
   std::string cook_err;
   ASSERT_TRUE(Mercury::test::CookProject(tmp.path, &cook_err, true))
       << cook_err;
   EXPECT_TRUE(std::filesystem::is_regular_file(
       tmp.path / ".mercury/cooked/desktop/textures/vivid_green.png.ktx2"));
   EXPECT_TRUE(std::filesystem::is_regular_file(
-      tmp.path / ".mercury/cooked/desktop/Content/Textures/vivid_blue.png.ktx2"));
+      tmp.path /
+      ".mercury/cooked/desktop/Content/Textures/vivid_blue.png.ktx2"));
   EXPECT_TRUE(std::filesystem::is_regular_file(
       tmp.path / ".mercury/cooked/desktop/textures/vivid_red.png.ktx2"));
-  EXPECT_FALSE(std::filesystem::exists(
-      tmp.path / ".mercury/cooked/desktop/private"));
-  EXPECT_FALSE(std::filesystem::exists(
-      tmp.path / ".mercury/cooked/desktop/Builds"));
+  EXPECT_FALSE(
+      std::filesystem::exists(tmp.path / ".mercury/cooked/desktop/private"));
+  EXPECT_FALSE(
+      std::filesystem::exists(tmp.path / ".mercury/cooked/desktop/Builds"));
 
-  // 3. Re-apply SetProjectRoot + LoadCookedMap (exact editor post-cook refresh).
-  ASSERT_TRUE(ipc.Call("SetProjectRoot",
-                       json{{"project_root", tmp.path.string()},
-                            {"cooked_profile", "desktop"}},
-                       resp, events));
+  // 3. Re-apply SetProjectRoot + LoadCookedMap (exact editor post-cook
+  // refresh).
+  ASSERT_TRUE(ipc.Call(
+      "SetProjectRoot",
+      json{{"project_root", tmp.path.string()}, {"cooked_profile", "desktop"}},
+      resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   ASSERT_TRUE(ipc.Call("LoadCookedMap",
                        json{{"flatbuf_bytes", MakeBinary(map_bytes)},
@@ -1890,7 +1902,8 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
   EXPECT_GT(green_pixels, 150)
       << "External texture res://textures/vivid_green.png did not appear!";
   EXPECT_GT(blue_pixels, 150)
-      << "External texture res://Content/Textures/vivid_blue.png did not appear!";
+      << "External texture res://Content/Textures/vivid_blue.png did not "
+         "appear!";
   EXPECT_GT(red_pixels, 150)
       << "External OBJ texture ../textures/vivid_red.png did not appear!";
 
@@ -1906,11 +1919,11 @@ TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
   }
   ASSERT_FALSE(green_ktx2.empty());
   // Swap blue texture with green KTX2 via ReloadCookedAsset:
-  ASSERT_TRUE(ipc.Call(
-      "ReloadCookedAsset",
-      json{{"res_path", "res://Content/Textures/vivid_blue.png"},
-           {"data", MakeBinary(green_ktx2)}},
-      resp, events));
+  ASSERT_TRUE(
+      ipc.Call("ReloadCookedAsset",
+               json{{"res_path", "res://Content/Textures/vivid_blue.png"},
+                    {"data", MakeBinary(green_ktx2)}},
+               resp, events));
   ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
   EXPECT_EQ(resp["result"]["kind"], "TextureKtx2");
   EXPECT_GE(resp["result"]["reloaded_count"].get<uint64_t>(), 1u);

@@ -357,8 +357,8 @@ std::pair<Mercury::Fbs::VariantValue, flatbuffers::Offset<void>> VariantToFbs(
       return {VV::FloatValue, off.Union()};
     }
     case mtext::Variant::Type::kString: {
-      const auto off =
-          Mercury::Fbs::CreateStringValueDirect(fbb, v.Get<std::string>()->c_str());
+      const auto off = Mercury::Fbs::CreateStringValueDirect(
+          fbb, v.Get<std::string>()->c_str());
       return {VV::StringValue, off.Union()};
     }
     case mtext::Variant::Type::kVector2: {
@@ -392,8 +392,8 @@ std::pair<Mercury::Fbs::VariantValue, flatbuffers::Offset<void>> VariantToFbs(
     }
     case mtext::Variant::Type::kResource: {
       const auto& path = v.Get<mtext::Resource>()->path;
-      const auto off = Mercury::Fbs::CreateResourceRefDirect(
-          fbb, Fnv1a64(path), path.c_str());
+      const auto off = Mercury::Fbs::CreateResourceRefDirect(fbb, Fnv1a64(path),
+                                                             path.c_str());
       return {VV::ResourceRef, off.Union()};
     }
     case mtext::Variant::Type::kArray: {

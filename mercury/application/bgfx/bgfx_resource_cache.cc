@@ -777,12 +777,10 @@ bool BgfxResourceCache::FilterCubemapToIbl(
   const ShaderUniforms& u = shaders.Uniforms();
 
   constexpr uint16_t kIrrSize = 32;
-  constexpr uint8_t kMaxSourceMips = 7;
   const uint16_t pref_size = std::min<uint16_t>(size, 256);
   const uint8_t pref_mips =
       std::min<uint8_t>(kIblPrefilterMips, CountMips(pref_size, pref_size));
-  const uint8_t src_mips =
-      std::min<uint8_t>(kMaxSourceMips, CountMips(size, size));
+  const uint8_t src_mips = CountMips(size, size);
   const float max_src_lod = static_cast<float>(src_mips - 1);
   const float irradiance_lod = std::min(
       max_src_lod, std::log2(std::max(1.0f, static_cast<float>(size) / 16.0f)));
@@ -828,13 +826,36 @@ bool BgfxResourceCache::FilterCubemapToIbl(
     const auto groups = [](uint32_t texels) { return (texels + 7) / 8; };
 
     // The filters take their samples from a blurred mip of the source, which
-    // keeps small bright features from turning into fireflies. The source has
-    // no mips of its own here, so build them in a scratch cube.
+    // keeps small bright features from turning into fireflies. Build the full
+    // mip chain down to 1x1 so rough GGX lobes (which cover wide solid angles)
+    // never clamp to a too-fine mip and alias the sun into bright white spots.
+    // Stage 1 builds mips 0..5 (up to 16x16 bilinear taps = 32x32 texels) from
+    // src_cube and writes a tiny scratch cube at mip 5; Stage 2 builds mips
+    // 6..src_mips-1 from that scratch cube (again at most 16x16 taps, zero
+    // read/write hazard on mipped).
     bgfx::TextureHandle mipped = bgfx::createTextureCube(
         size, true, 1, bgfx::TextureFormat::RGBA16F, flags);
-    const bgfx::ViewId mv = base_view + IblViews::kSourceMips;
-    bgfx::setViewName(mv, "IBL Source Mips");
-    for (uint8_t m = 0; m < src_mips; ++m) {
+    constexpr uint8_t kStage1MaxMip = 5;
+    const uint8_t stage1_mips =
+        std::min<uint8_t>(src_mips, static_cast<uint8_t>(kStage1MaxMip + 1));
+    const bool need_stage2 = src_mips > stage1_mips;
+    const uint16_t mid_size = std::max<uint16_t>(1, size >> kStage1MaxMip);
+    bgfx::TextureHandle mid_cube =
+        need_stage2
+            ? bgfx::createTextureCube(mid_size, false, 1,
+                                      bgfx::TextureFormat::RGBA16F, flags)
+            : bgfx::TextureHandle(BGFX_INVALID_HANDLE);
+
+    // Compute Equirect->Cube only occupies base_view + kEquirect (single view),
+    // so base_view + kSourceMips - 1 is free for Stage 1 and kSourceMips for
+    // Stage 2.
+    static_assert(IblViews::kEquirect + 1 < IblViews::kSourceMips,
+                  "IBL compute Stage 1 view must follow kEquirect");
+    const bgfx::ViewId mv1 = static_cast<bgfx::ViewId>(
+        base_view +
+        (need_stage2 ? IblViews::kSourceMips - 1 : IblViews::kSourceMips));
+    bgfx::setViewName(mv1, "IBL Source Mips");
+    for (uint8_t m = 0; m < stage1_mips; ++m) {
       const uint16_t ms = std::max<uint16_t>(1, size >> m);
       const float ao[4] = {static_cast<float>(std::clamp((1 << m) / 2, 1, 16)),
                            max_radiance, 0.0f, 0.0f};
@@ -842,7 +863,34 @@ bool BgfxResourceCache::FilterCubemapToIbl(
       bgfx::setTexture(0, u.s_tex_ibl_prefilter, src_cube);
       bgfx::setImage(1, mipped, m, bgfx::Access::Write,
                      bgfx::TextureFormat::RGBA16F);
-      bgfx::dispatch(mv, p_mips, groups(ms), groups(ms), 6);
+      bgfx::dispatch(mv1, p_mips, groups(ms), groups(ms), 6);
+    }
+    if (need_stage2 && bgfx::isValid(mid_cube)) {
+      const float ao_mid[4] = {
+          static_cast<float>(std::clamp((1 << kStage1MaxMip) / 2, 1, 16)),
+          max_radiance, 0.0f, 0.0f};
+      bgfx::setUniform(u.ao_params, ao_mid);
+      bgfx::setTexture(0, u.s_tex_ibl_prefilter, src_cube);
+      bgfx::setImage(1, mid_cube, 0, bgfx::Access::Write,
+                     bgfx::TextureFormat::RGBA16F);
+      bgfx::dispatch(mv1, p_mips, groups(mid_size), groups(mid_size), 6);
+
+      const bgfx::ViewId mv2 =
+          static_cast<bgfx::ViewId>(base_view + IblViews::kSourceMips);
+      bgfx::setViewName(mv2, "IBL Source Mips Low");
+      for (uint8_t m = stage1_mips; m < src_mips; ++m) {
+        const uint16_t ms = std::max<uint16_t>(1, size >> m);
+        const uint8_t rel = static_cast<uint8_t>(m - kStage1MaxMip);
+        const float ao[4] = {
+            static_cast<float>(std::clamp((1 << rel) / 2, 1, 16)), max_radiance,
+            0.0f, 0.0f};
+        bgfx::setUniform(u.ao_params, ao);
+        bgfx::setTexture(0, u.s_tex_ibl_prefilter, mid_cube);
+        bgfx::setImage(1, mipped, m, bgfx::Access::Write,
+                       bgfx::TextureFormat::RGBA16F);
+        bgfx::dispatch(mv2, p_mips, groups(ms), groups(ms), 6);
+      }
+      DeferDestroy(mid_cube);
     }
 
     const bgfx::ViewId iv = base_view + IblViews::kIrradiance;

@@ -186,8 +186,8 @@ TEST(PlayerArgs, ANonOptionAfterUnknownGameArgsIsNotAProject) {
 // succeed even when the project has not been cooked (`.mproj.mbin` absent) or
 // when no project path is supplied.
 TEST(PlayerArgs, DumpSchemaSucceedsWithoutCookedProject) {
-  const std::filesystem::path dir =
-      std::filesystem::temp_directory_path() / "mercury_player_dump_schema_test";
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                    "mercury_player_dump_schema_test";
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
   std::filesystem::create_directories(dir, ec);

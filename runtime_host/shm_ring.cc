@@ -80,13 +80,13 @@ bool ShmRing::Allocate(uint32_t width, uint32_t height,
                 static_cast<unsigned long long>(seq));
   std::wstring wide_name(name_buf, name_buf + std::strlen(name_buf));
 
-  const DWORD size_high =
-      static_cast<DWORD>((static_cast<uint64_t>(total_bytes) >> 32) & 0xFFFFFFFFu);
+  const DWORD size_high = static_cast<DWORD>(
+      (static_cast<uint64_t>(total_bytes) >> 32) & 0xFFFFFFFFu);
   const DWORD size_low =
       static_cast<DWORD>(static_cast<uint64_t>(total_bytes) & 0xFFFFFFFFu);
-  HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr,
-                                      PAGE_READWRITE, size_high, size_low,
-                                      wide_name.c_str());
+  HANDLE mapping =
+      CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+                         size_high, size_low, wide_name.c_str());
   if (!mapping) {
     out_error = "CreateFileMappingW failed (error " +
                 std::to_string(GetLastError()) + ")";
@@ -94,8 +94,8 @@ bool ShmRing::Allocate(uint32_t width, uint32_t height,
   }
   void* view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, total_bytes);
   if (!view) {
-    out_error = "MapViewOfFile failed (error " +
-                std::to_string(GetLastError()) + ")";
+    out_error =
+        "MapViewOfFile failed (error " + std::to_string(GetLastError()) + ")";
     CloseHandle(mapping);
     return false;
   }
@@ -180,8 +180,8 @@ bool ShmRing::WriteTestFrame(uint32_t slot, uint64_t generation,
   uint8_t* slot_ptr = base_ + static_cast<size_t>(slot) * slot_bytes_;
   const uint32_t s0 = static_cast<uint32_t>(
       (generation * 2654435761ULL) ^ (frame_seed * 11400714819323198485ULL));
-  const uint32_t s1 = static_cast<uint32_t>(
-      (generation >> 16) ^ (frame_seed >> 32) ^ 0x9E3779B9u);
+  const uint32_t s1 = static_cast<uint32_t>((generation >> 16) ^
+                                            (frame_seed >> 32) ^ 0x9E3779B9u);
 
   uint64_t hash = kFnv1a64OffsetBasis;
   const size_t active_row_bytes = static_cast<size_t>(width_) * 4u;
@@ -189,8 +189,7 @@ bool ShmRing::WriteTestFrame(uint32_t slot, uint64_t generation,
   for (uint32_t y = 0; y < height_; ++y) {
     uint8_t* row = slot_ptr + static_cast<size_t>(y) * stride_;
     for (uint32_t x = 0; x < width_; ++x) {
-      const uint8_t b =
-          static_cast<uint8_t>(((x * 3u + y + s0) & 0xFEu) | 1u);
+      const uint8_t b = static_cast<uint8_t>(((x * 3u + y + s0) & 0xFEu) | 1u);
       const uint8_t g =
           static_cast<uint8_t>(((x + y * 5u + (s0 >> 8)) & 0xFEu) | 1u);
       const uint8_t r =

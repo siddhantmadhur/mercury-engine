@@ -178,7 +178,7 @@ name = "Root"
 name = "PlayerCapsule"
 parent = "."
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -248,7 +248,7 @@ name = "Root"
 name = "PlayerCapsule"
 parent = "."
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -321,7 +321,7 @@ name = "Root"
 name = "LockedBody"
 parent = "."
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);
@@ -394,7 +394,7 @@ parent = "."
 name = "Ball"
 parent = "."
 )",
-                                 &error))
+                                            &error))
       << error;
 
   MapScene scene(project, MapScene::Mode::kPlay);

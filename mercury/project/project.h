@@ -96,9 +96,9 @@ class Project {
    * @brief Zero-copy load of a cooked FlatBuffers CookedProject ("MPRJ") blob
    * @return nullptr (with `error` filled) if the buffer is invalid or corrupted
    */
-  static std::shared_ptr<Project> LoadCooked(
-      std::span<const uint8_t> data, const fs::path& project_root = {},
-      std::string* error = nullptr);
+  static std::shared_ptr<Project> LoadCooked(std::span<const uint8_t> data,
+                                             const fs::path& project_root = {},
+                                             std::string* error = nullptr);
 
   /**
    * @brief Create a project file in memory; call Save() to write it

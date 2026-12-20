@@ -77,7 +77,9 @@ class Texture2D {
   int GetWidth() const { return x; }
   int GetHeight() const { return y; }
 
-  bool IsCooked() const { return cooked_format_ != CookedTextureFormat::kUnknown; }
+  bool IsCooked() const {
+    return cooked_format_ != CookedTextureFormat::kUnknown;
+  }
   CookedTextureFormat GetCookedFormat() const { return cooked_format_; }
   bool IsSrgb() const { return srgb_; }
   uint32_t GetMipCount() const {

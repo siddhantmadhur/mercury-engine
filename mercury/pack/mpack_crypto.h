@@ -60,7 +60,8 @@ class Blake3Hasher {
   void Update(const uint8_t* input, size_t len) {
     while (len > 0) {
       if (chunk_state_.Len() == kChunkLen) {
-        std::array<uint32_t, 8> chunk_cv = chunk_state_.MakeOutput().ChainingValue();
+        std::array<uint32_t, 8> chunk_cv =
+            chunk_state_.MakeOutput().ChainingValue();
         const uint64_t total_chunks = chunk_state_.chunk_counter + 1;
         AddChunkChainingValue(chunk_cv, total_chunks);
         chunk_state_ = ChunkState(key_words_, total_chunks, flags_);
@@ -238,9 +239,9 @@ class Blake3Hasher {
         if (block_len == kBlockLen) {
           uint32_t block_words[16];
           WordsFromLittleEndianBytes(block, kBlockLen, block_words);
-          const auto cv = First8Words(
-              Compress(chaining_value, block_words, chunk_counter, kBlockLen,
-                       flags | StartFlag()));
+          const auto cv =
+              First8Words(Compress(chaining_value, block_words, chunk_counter,
+                                   kBlockLen, flags | StartFlag()));
           std::memcpy(chaining_value, cv.data(), sizeof(chaining_value));
           ++blocks_compressed;
           std::memset(block, 0, sizeof(block));

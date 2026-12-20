@@ -105,8 +105,7 @@ std::shared_ptr<const Asset> AssetDatabase::Load(std::string_view res_path) {
   }
   // Check cooked-first (.mercury/cooked/<profile>/..., <file>.mbin, or packed
   // cooked binary).
-  const auto cooked_path =
-      cooked::ResolveCookedPath(file, project_->GetRoot());
+  const auto cooked_path = cooked::ResolveCookedPath(file, project_->GetRoot());
   const auto& target_file = cooked_path.empty() ? file : cooked_path;
   // Packed files never change, so they keep the default time.
   std::error_code ec;

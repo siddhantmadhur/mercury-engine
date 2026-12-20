@@ -4,7 +4,8 @@
 
 // Standalone verification suite for mercury_model_cook:
 //  1. OBJ + MTL + TGA textures (albedo, bump->normal, opacity mask) + .mimport
-//  2. Large static mesh (>4096 tris) spatial clustering & meshoptimizer pipeline
+//  2. Large static mesh (>4096 tris) spatial clustering & meshoptimizer
+//  pipeline
 //  3. glTF 2.0 skeleton (bones + inverse bind matrices) & animation clips
 //  4. Parallel OBJ multi-object fast path equivalence
 // Every cooked .mbin is verified via Mercury::Fbs::VerifyCookedModelBuffer and
@@ -39,14 +40,14 @@ using namespace Mercury::ModelCook;
     }                                                                        \
   } while (0)
 
-#define CHECK_NEAR(a, b, eps)                                            \
-  do {                                                                   \
-    const float _a = (a), _b = (b);                                      \
-    if (std::fabs(_a - _b) > (eps)) {                                    \
+#define CHECK_NEAR(a, b, eps)                                             \
+  do {                                                                    \
+    const float _a = (a), _b = (b);                                       \
+    if (std::fabs(_a - _b) > (eps)) {                                     \
       std::fprintf(stderr, "FAIL [%s:%d]: %s (%f) != %s (%f) [eps=%f]\n", \
-                   __FILE__, __LINE__, #a, _a, #b, _b, (eps));           \
-      return false;                                                      \
-    }                                                                    \
+                   __FILE__, __LINE__, #a, _a, #b, _b, (eps));            \
+      return false;                                                       \
+    }                                                                     \
   } while (0)
 
 struct TempDir {
@@ -79,7 +80,8 @@ void WriteSolidTga(const fs::path& file, uint16_t w, uint16_t h, uint8_t r,
     for (uint16_t x = 0; x < w; x++) {
       const size_t idx = 18 + (size_t(y) * w + x) * 3;
       if (gradient) {
-        const uint8_t v = static_cast<uint8_t>((x * 255) / std::max<int>(1, w - 1));
+        const uint8_t v =
+            static_cast<uint8_t>((x * 255) / std::max<int>(1, w - 1));
         data[idx + 0] = v;
         data[idx + 1] = v;
         data[idx + 2] = v;
@@ -169,7 +171,8 @@ bool VerifyBufferAndAlignment(const std::vector<uint8_t>& buf,
   CHECK(out_model->vertex_blob() != nullptr);
   CHECK(out_model->index_blob() != nullptr);
 
-  // Check 16-byte alignment relative to buffer start for vertex_blob & index_blob.
+  // Check 16-byte alignment relative to buffer start for vertex_blob &
+  // index_blob.
   const uintptr_t base = reinterpret_cast<uintptr_t>(buf.data());
   if (out_model->vertex_blob()->size() > 0) {
     const uintptr_t voff =
@@ -277,7 +280,8 @@ bool TestObjMtlTexturesAndMimport() {
 
   CHECK(std::string(model->source()->debug_path()->c_str()) ==
         "res://Models/scene.obj");
-  CHECK(model->source()->path_hash() == HashPathFnv1a("res://Models/scene.obj"));
+  CHECK(model->source()->path_hash() ==
+        HashPathFnv1a("res://Models/scene.obj"));
   CHECK(!model->root_on_object());
 
   // Scale=2.0 doubles [0..2, 0..2, 0..2] -> [0..4, 0..4, 0..4]
@@ -290,7 +294,8 @@ bool TestObjMtlTexturesAndMimport() {
 
   CHECK(model->meshes()->size() == 2);
   CHECK(model->materials()->size() >= 2);
-  CHECK(model->embedded_images()->size() >= 3);  // albedo, bump->normal, composited foliage
+  CHECK(model->embedded_images()->size() >=
+        3);  // albedo, bump->normal, composited foliage
 
   bool found_brick = false;
   bool found_foliage = false;
@@ -304,8 +309,8 @@ bool TestObjMtlTexturesAndMimport() {
       CHECK(mat->albedo_tex()->embedded_image_idx() >= 0);
       CHECK(mat->normal_tex() != nullptr);
       CHECK(mat->normal_tex()->embedded_image_idx() >= 0);
-      const auto* norm_img =
-          model->embedded_images()->Get(mat->normal_tex()->embedded_image_idx());
+      const auto* norm_img = model->embedded_images()->Get(
+          mat->normal_tex()->embedded_image_idx());
       CHECK(norm_img->width() == 8 && norm_img->height() == 8);
       CHECK(!norm_img->srgb());
       CHECK(norm_img->pixels()->size() == 8 * 8 * 4);
@@ -318,8 +323,8 @@ bool TestObjMtlTexturesAndMimport() {
       CHECK(mat->albedo_tex() != nullptr);
       CHECK(mat->albedo_tex()->embedded_image_idx() >= 0);
       // Opacity mask was composited into albedo alpha channel (half alpha=0).
-      const auto* comp_img =
-          model->embedded_images()->Get(mat->albedo_tex()->embedded_image_idx());
+      const auto* comp_img = model->embedded_images()->Get(
+          mat->albedo_tex()->embedded_image_idx());
       size_t zero_alpha = 0;
       for (size_t i = 0; i < comp_img->pixels()->size(); i += 4) {
         if (comp_img->pixels()->Get(i + 3) == 0) zero_alpha++;
@@ -437,7 +442,7 @@ bool TestGltfSkinningAndAnimation() {
   const float weights[12] = {1, 0, 0, 0, 0.5f, 0.5f, 0, 0, 1, 0, 0, 0};
   const uint16_t indices[3] = {0, 1, 2};
   const float ibm[32] = {
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0,  0, 1,
       1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1,
   };
   const float times[2] = {0.0f, 1.5f};
@@ -461,41 +466,36 @@ bool TestGltfSkinningAndAnimation() {
       {"asset", {{"version", "2.0"}}},
       {"scene", 0},
       {"scenes", nlohmann::json::array({{{"nodes", {0, 1}}}})},
-      {"nodes",
-       nlohmann::json::array({
-           {{"name", "SkinnedMeshNode"}, {"mesh", 0}, {"skin", 0}},
-           {{"name", "RootJoint"}, {"children", {2}}},
-           {{"name", "TipJoint"}, {"translation", {0.0, 1.0, 0.0}}},
-       })},
-      {"skins",
-       nlohmann::json::array({{
-           {"inverseBindMatrices", 5},
-           {"joints", {1, 2}},
-       }})},
-      {"materials",
-       nlohmann::json::array({{
-           {"name", "MetalPBR"},
-           {"pbrMetallicRoughness",
-            {{"baseColorFactor", {0.9, 0.2, 0.1, 1.0}},
-             {"metallicFactor", 0.8},
-             {"roughnessFactor", 0.25}}},
-           {"emissiveFactor", {0.1, 0.2, 0.3}},
-           {"doubleSided", true},
-       }})},
-      {"meshes",
-       nlohmann::json::array({{
-           {"name", "Arm"},
-           {"primitives",
-            nlohmann::json::array({{
-                {"attributes",
-                 {{"POSITION", 0},
-                  {"NORMAL", 1},
-                  {"JOINTS_0", 2},
-                  {"WEIGHTS_0", 3}}},
-                {"indices", 4},
-                {"material", 0},
-            }})},
-       }})},
+      {"nodes", nlohmann::json::array({
+                    {{"name", "SkinnedMeshNode"}, {"mesh", 0}, {"skin", 0}},
+                    {{"name", "RootJoint"}, {"children", {2}}},
+                    {{"name", "TipJoint"}, {"translation", {0.0, 1.0, 0.0}}},
+                })},
+      {"skins", nlohmann::json::array({{
+                    {"inverseBindMatrices", 5},
+                    {"joints", {1, 2}},
+                }})},
+      {"materials", nlohmann::json::array({{
+                        {"name", "MetalPBR"},
+                        {"pbrMetallicRoughness",
+                         {{"baseColorFactor", {0.9, 0.2, 0.1, 1.0}},
+                          {"metallicFactor", 0.8},
+                          {"roughnessFactor", 0.25}}},
+                        {"emissiveFactor", {0.1, 0.2, 0.3}},
+                        {"doubleSided", true},
+                    }})},
+      {"meshes", nlohmann::json::array({{
+                     {"name", "Arm"},
+                     {"primitives", nlohmann::json::array({{
+                                        {"attributes",
+                                         {{"POSITION", 0},
+                                          {"NORMAL", 1},
+                                          {"JOINTS_0", 2},
+                                          {"WEIGHTS_0", 3}}},
+                                        {"indices", 4},
+                                        {"material", 0},
+                                    }})},
+                 }})},
       {"animations",
        nlohmann::json::array({{
            {"name", "Wave"},
@@ -507,43 +507,96 @@ bool TestGltfSkinningAndAnimation() {
             })},
            {"channels",
             nlohmann::json::array({
-                {{"sampler", 0}, {"target", {{"node", 2}, {"path", "translation"}}}},
-                {{"sampler", 1}, {"target", {{"node", 2}, {"path", "rotation"}}}},
+                {{"sampler", 0},
+                 {"target", {{"node", 2}, {"path", "translation"}}}},
+                {{"sampler", 1},
+                 {"target", {{"node", 2}, {"path", "rotation"}}}},
                 {{"sampler", 2}, {"target", {{"node", 2}, {"path", "scale"}}}},
             })},
        }})},
-      {"buffers",
-       nlohmann::json::array({{
-           {"byteLength", bin.size()},
-           {"uri", "data:application/octet-stream;base64," +
-                       Base64Encode(bin.data(), bin.size())},
-       }})},
-      {"bufferViews",
-       nlohmann::json::array({
-           {{"buffer", 0}, {"byteOffset", off_pos}, {"byteLength", sizeof(positions)}},
-           {{"buffer", 0}, {"byteOffset", off_nrm}, {"byteLength", sizeof(normals)}},
-           {{"buffer", 0}, {"byteOffset", off_jnt}, {"byteLength", sizeof(joints)}},
-           {{"buffer", 0}, {"byteOffset", off_wgt}, {"byteLength", sizeof(weights)}},
-           {{"buffer", 0}, {"byteOffset", off_idx}, {"byteLength", sizeof(indices)}},
-           {{"buffer", 0}, {"byteOffset", off_ibm}, {"byteLength", sizeof(ibm)}},
-           {{"buffer", 0}, {"byteOffset", off_tim}, {"byteLength", sizeof(times)}},
-           {{"buffer", 0}, {"byteOffset", off_at}, {"byteLength", sizeof(anim_t)}},
-           {{"buffer", 0}, {"byteOffset", off_ar}, {"byteLength", sizeof(anim_r)}},
-           {{"buffer", 0}, {"byteOffset", off_as}, {"byteLength", sizeof(anim_s)}},
-       })},
-      {"accessors",
-       nlohmann::json::array({
-           {{"bufferView", 0}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"}, {"min", {0, 0, 0}}, {"max", {1, 2, 0}}},
-           {{"bufferView", 1}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"}},
-           {{"bufferView", 2}, {"componentType", 5123}, {"count", 3}, {"type", "VEC4"}},
-           {{"bufferView", 3}, {"componentType", 5126}, {"count", 3}, {"type", "VEC4"}},
-           {{"bufferView", 4}, {"componentType", 5123}, {"count", 3}, {"type", "SCALAR"}},
-           {{"bufferView", 5}, {"componentType", 5126}, {"count", 2}, {"type", "MAT4"}},
-           {{"bufferView", 6}, {"componentType", 5126}, {"count", 2}, {"type", "SCALAR"}, {"min", {0.0}}, {"max", {1.5}}},
-           {{"bufferView", 7}, {"componentType", 5126}, {"count", 2}, {"type", "VEC3"}},
-           {{"bufferView", 8}, {"componentType", 5126}, {"count", 2}, {"type", "VEC4"}},
-           {{"bufferView", 9}, {"componentType", 5126}, {"count", 2}, {"type", "VEC3"}},
-       })},
+      {"buffers", nlohmann::json::array({{
+                      {"byteLength", bin.size()},
+                      {"uri", "data:application/octet-stream;base64," +
+                                  Base64Encode(bin.data(), bin.size())},
+                  }})},
+      {"bufferViews", nlohmann::json::array({
+                          {{"buffer", 0},
+                           {"byteOffset", off_pos},
+                           {"byteLength", sizeof(positions)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_nrm},
+                           {"byteLength", sizeof(normals)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_jnt},
+                           {"byteLength", sizeof(joints)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_wgt},
+                           {"byteLength", sizeof(weights)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_idx},
+                           {"byteLength", sizeof(indices)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_ibm},
+                           {"byteLength", sizeof(ibm)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_tim},
+                           {"byteLength", sizeof(times)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_at},
+                           {"byteLength", sizeof(anim_t)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_ar},
+                           {"byteLength", sizeof(anim_r)}},
+                          {{"buffer", 0},
+                           {"byteOffset", off_as},
+                           {"byteLength", sizeof(anim_s)}},
+                      })},
+      {"accessors", nlohmann::json::array({
+                        {{"bufferView", 0},
+                         {"componentType", 5126},
+                         {"count", 3},
+                         {"type", "VEC3"},
+                         {"min", {0, 0, 0}},
+                         {"max", {1, 2, 0}}},
+                        {{"bufferView", 1},
+                         {"componentType", 5126},
+                         {"count", 3},
+                         {"type", "VEC3"}},
+                        {{"bufferView", 2},
+                         {"componentType", 5123},
+                         {"count", 3},
+                         {"type", "VEC4"}},
+                        {{"bufferView", 3},
+                         {"componentType", 5126},
+                         {"count", 3},
+                         {"type", "VEC4"}},
+                        {{"bufferView", 4},
+                         {"componentType", 5123},
+                         {"count", 3},
+                         {"type", "SCALAR"}},
+                        {{"bufferView", 5},
+                         {"componentType", 5126},
+                         {"count", 2},
+                         {"type", "MAT4"}},
+                        {{"bufferView", 6},
+                         {"componentType", 5126},
+                         {"count", 2},
+                         {"type", "SCALAR"},
+                         {"min", {0.0}},
+                         {"max", {1.5}}},
+                        {{"bufferView", 7},
+                         {"componentType", 5126},
+                         {"count", 2},
+                         {"type", "VEC3"}},
+                        {{"bufferView", 8},
+                         {"componentType", 5126},
+                         {"count", 2},
+                         {"type", "VEC4"}},
+                        {{"bufferView", 9},
+                         {"componentType", 5126},
+                         {"count", 2},
+                         {"type", "VEC3"}},
+                    })},
   };
 
   {

@@ -72,10 +72,10 @@ bool IsAlreadyCompressedExtension(std::string_view path) {
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   }
   for (std::string_view compressed_ext :
-       {".png",  ".jpg",  ".jpeg", ".webp", ".gif",  ".ktx2",  ".mp3", ".ogg",
-        ".opus", ".aac",  ".m4a",  ".mp4",  ".webm", ".mov",   ".zip", ".gz",
-        ".tgz",  ".bz2",  ".xz",   ".7z",   ".zst",  ".woff2", ".mpk",
-        ".mpack"}) {
+       {".png",  ".jpg", ".jpeg", ".webp",  ".gif", ".ktx2",
+        ".mp3",  ".ogg", ".opus", ".aac",   ".m4a", ".mp4",
+        ".webm", ".mov", ".zip",  ".gz",    ".tgz", ".bz2",
+        ".xz",   ".7z",  ".zst",  ".woff2", ".mpk", ".mpack"}) {
     if (ext == compressed_ext) return true;
   }
   return false;

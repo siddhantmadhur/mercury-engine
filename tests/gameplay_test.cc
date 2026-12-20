@@ -173,7 +173,7 @@ type = "TestEmitter"
 fired = [[{ path = "Target" }, "TestCounter", "Add", 2.5],
          [{ path = "Target" }, "TestCounter", "Bump"]]
 )",
-                                 &error))
+                                            &error))
       << error;
   MapScene scene(project, MapScene::Mode::kPlay);
   scene.Instantiate(map);
@@ -272,7 +272,7 @@ radius = 0.3
 node = "Player"
 type = "TestWalker"
 )",
-                                 &error))
+                                            &error))
       << error;
   MapScene scene(project, MapScene::Mode::kPlay);
   scene.Instantiate(map);
@@ -355,7 +355,7 @@ type = "BoxCollider"
 is_trigger = true
 size = { vec3 = [0.5, 0.5, 0.5] }
 )",
-                                 &error))
+                                            &error))
       << error;
   MapScene scene(project, MapScene::Mode::kPlay);
   scene.Instantiate(map);
@@ -520,8 +520,8 @@ TEST(Gameplay, ObjMaterialsImportTexturesEmissionAndGloss) {
   }
   std::string error;
   ASSERT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
-  auto model = Model::Load((dir / "scene.obj").string(), ModelImportSettings{},
-                           &error);
+  auto model =
+      Model::Load((dir / "scene.obj").string(), ModelImportSettings{}, &error);
   ASSERT_TRUE(model) << error;
 
   const ModelMaterial* lamp = nullptr;
@@ -593,7 +593,7 @@ parent = "."
 node = "Replacer"
 type = "TestSceneReplacer"
 )",
-                                   &error))
+                                            &error))
       << error;
   ASSERT_TRUE(Mercury::test::CookAndLoadMap(second, R"([mmap]
 format = 2
@@ -605,7 +605,7 @@ name = "Other"
 name = "Survivor"
 parent = "."
 )",
-                                    &error))
+                                            &error))
       << error;
   TestSceneReplacer::replacement = &second;
   TestSceneReplacer::frames = 0;
@@ -643,7 +643,7 @@ parent = "."
 node = "Starter"
 type = "TestStartReplacer"
 )",
-                                   &error))
+                                            &error))
       << error;
   ASSERT_TRUE(Mercury::test::CookAndLoadMap(second, R"([mmap]
 format = 2
@@ -655,7 +655,7 @@ name = "Other"
 name = "Survivor"
 parent = "."
 )",
-                                    &error))
+                                            &error))
       << error;
   TestStartReplacer::replacement = &second;
 
@@ -790,7 +790,7 @@ include_emission = false
 resolution = { vec3 = [4.0, 40.0, 1.0] }
 size = { vec3 = [2.0, 2.0, 4.0] }
 )",
-                                 &error))
+                                            &error))
       << error;
   MapScene scene(project, MapScene::Mode::kPlay);
   scene.Instantiate(map);
@@ -958,7 +958,7 @@ to = "Locomotion"
 exit_time = 0.9
 has_exit_time = true
 )",
-                                                   &error);
+                                                             &error);
   ASSERT_TRUE(controller) << error;
   EXPECT_EQ(controller->GetModel(), "res://hero.fbx");
   ASSERT_EQ(controller->Parameters().size(), 2u);

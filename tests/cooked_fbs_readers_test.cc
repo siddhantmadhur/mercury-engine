@@ -52,9 +52,8 @@ namespace Fbs = Mercury::Fbs;
 struct TempDir {
   fs::path path;
   TempDir() {
-    path = fs::temp_directory_path() /
-           ("mercury_cooked_fbs_test_" +
-            std::to_string(std::random_device{}()));
+    path = fs::temp_directory_path() / ("mercury_cooked_fbs_test_" +
+                                        std::to_string(std::random_device{}()));
     fs::create_directories(path);
   }
   ~TempDir() {
@@ -89,10 +88,10 @@ void AppendLe64(std::vector<uint8_t>& buf, uint64_t v) {
 }
 
 // Helper to build a spec-compliant KTX2 2D texture binary.
-std::vector<uint8_t> BuildKtx2(
-    uint32_t vk_format, uint32_t width, uint32_t height,
-    const std::vector<std::vector<uint8_t>>& mips,
-    uint32_t supercompression = 0) {
+std::vector<uint8_t> BuildKtx2(uint32_t vk_format, uint32_t width,
+                               uint32_t height,
+                               const std::vector<std::vector<uint8_t>>& mips,
+                               uint32_t supercompression = 0) {
   static constexpr uint8_t kMagic[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32,
                                          0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
 
@@ -167,8 +166,8 @@ TEST(CookedFbsReadersTest, ProjectRoundTripAndCookedFirstLookup) {
       fbb, cooked::Fnv1a64("res://input/game.minput"),
       "res://input/game.minput");
 
-  auto win = Fbs::CreateCookedWindowSettingsDirect(fbb, "Cooked Game", 1920,
-                                                   1080);
+  auto win =
+      Fbs::CreateCookedWindowSettingsDirect(fbb, "Cooked Game", 1920, 1080);
   auto pkg = Fbs::CreateCookedPackageSettingsDirect(
       fbb, "Cooked Title", "Mercury Studio", "2.3.4", "com.mercury.cooked",
       "A cooked test game", icon);
@@ -267,7 +266,8 @@ TEST(CookedFbsReadersTest, ProjectRoundTripAndCookedFirstLookup) {
   EXPECT_EQ(proj->LayerName(1), "Player");
   EXPECT_EQ(proj->LayerName(2), "Enemy");
   const auto all_tags = proj->GetTags();
-  EXPECT_NE(std::find(all_tags.begin(), all_tags.end(), "Boss"), all_tags.end());
+  EXPECT_NE(std::find(all_tags.begin(), all_tags.end(), "Boss"),
+            all_tags.end());
   const auto* loaded_extra = proj->GetDocument().Find("custom_meta");
   ASSERT_NE(loaded_extra, nullptr);
   EXPECT_EQ(loaded_extra->properties.GetString("author"), "test_runner");
@@ -293,7 +293,8 @@ TEST(CookedFbsReadersTest, MapPreOrderHierarchyAndAllVariantTypes) {
   auto ext_res_ref = Fbs::CreateResourceRefDirect(
       fbb, cooked::Fnv1a64("res://mat/hero.masset"), "res://mat/hero.masset");
   std::vector<flatbuffers::Offset<Fbs::CookedExtResource>> exts = {
-      Fbs::CreateCookedExtResourceDirect(fbb, "mat_1", "Material", ext_res_ref)};
+      Fbs::CreateCookedExtResourceDirect(fbb, "mat_1", "Material",
+                                         ext_res_ref)};
 
   // Build properties covering every VariantValue union type.
   mtext::PropertyList tr_props;
@@ -315,13 +316,12 @@ TEST(CookedFbsReadersTest, MapPreOrderHierarchyAndAllVariantTypes) {
   auto tr_props_fbs = cooked::PropertyListToFbs(fbb, tr_props);
   std::vector<flatbuffers::Offset<Fbs::CookedComponent>> player_comps = {
       Fbs::CreateCookedComponentDirect(fbb, "Transform",
-                                       cooked::Fnv1a64("Transform"),
-                                       nullptr)};
+                                       cooked::Fnv1a64("Transform"), nullptr)};
   // Recreate with tr_props_fbs properly.
   player_comps.clear();
-  player_comps.push_back(Fbs::CreateCookedComponent(
-      fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
-      tr_props_fbs));
+  player_comps.push_back(
+      Fbs::CreateCookedComponent(fbb, fbb.CreateString("Transform"),
+                                 cooked::Fnv1a64("Transform"), tr_props_fbs));
 
   auto prefab_ref = Fbs::CreateResourceRefDirect(
       fbb, cooked::Fnv1a64("res://prefabs/hero.mprefab"),
@@ -498,9 +498,9 @@ TEST(CookedFbsReadersTest, AnimatorControllerLoadCooked) {
           fbb, "Locomotion", 1.0f, "Speed",
           Fbs::AnimatorBlendType::Blend2DFreeform, "", "Speed", "Strafe",
           &motions, true, &state0_pos),
-      Fbs::CreateCookedAnimatorStateDirect(
-          fbb, "JumpState", 1.2f, "", Fbs::AnimatorBlendType::Clip, "Jump", "",
-          "", nullptr, true, &state1_pos)};
+      Fbs::CreateCookedAnimatorStateDirect(fbb, "JumpState", 1.2f, "",
+                                           Fbs::AnimatorBlendType::Clip, "Jump",
+                                           "", "", nullptr, true, &state1_pos)};
 
   std::vector<flatbuffers::Offset<Fbs::CookedAnimatorCondition>> conds = {
       Fbs::CreateCookedAnimatorConditionDirect(
@@ -508,9 +508,9 @@ TEST(CookedFbsReadersTest, AnimatorControllerLoadCooked) {
           Fbs::AnimatorConditionMode::If, 0.0f),
       Fbs::CreateCookedAnimatorConditionDirect(
           fbb, "Speed", 0, Fbs::AnimatorConditionMode::Greater, 0.1f)};
-  std::vector<flatbuffers::Offset<Fbs::CookedAnimatorTransition>> transitions = {
-      Fbs::CreateCookedAnimatorTransitionDirect(fbb, 0, 1, 0.15f, false, 0.05f,
-                                                true, 0.85f, &conds)};
+  std::vector<flatbuffers::Offset<Fbs::CookedAnimatorTransition>> transitions =
+      {Fbs::CreateCookedAnimatorTransitionDirect(fbb, 0, 1, 0.15f, false, 0.05f,
+                                                 true, 0.85f, &conds)};
 
   const Fbs::Vec2 entry_pos(10.0f, 20.0f);
   const Fbs::Vec2 any_pos(10.0f, 80.0f);
@@ -677,7 +677,8 @@ TEST(CookedFbsReadersTest, StyleSheetAndVisualTreeZeroCssParsing) {
   auto rule0 = Fbs::CreateCookedStyleRuleDirect(uss_fbb, &root_sels, nullptr,
                                                 &root_vars, 1);
 
-  // Rule 1: VisualElement > Label.title#score:enabled { typed decls + var(--accent) }
+  // Rule 1: VisualElement > Label.title#score:enabled { typed decls +
+  // var(--accent) }
   std::vector<flatbuffers::Offset<flatbuffers::String>> classes = {
       uss_fbb.CreateString("title")};
   std::vector<flatbuffers::Offset<Fbs::CookedSimpleSelector>> r1_parts = {
@@ -741,8 +742,8 @@ TEST(CookedFbsReadersTest, StyleSheetAndVisualTreeZeroCssParsing) {
       Fbs::CreateCookedVarDeclarationDirect(uss_fbb, "color", "var(--accent)",
                                             &var_toks)};
 
-  auto rule1 = Fbs::CreateCookedStyleRuleDirect(uss_fbb, &r1_sels, &decls,
-                                                &r1_vars, 5);
+  auto rule1 =
+      Fbs::CreateCookedStyleRuleDirect(uss_fbb, &r1_sels, &decls, &r1_vars, 5);
   std::vector<flatbuffers::Offset<Fbs::CookedStyleRule>> rules = {rule0, rule1};
 
   auto uss_root =
@@ -843,7 +844,8 @@ TEST(CookedFbsReadersTest, StyleSheetAndVisualTreeZeroCssParsing) {
   EXPECT_EQ(cs.textShadow.offset, glm::vec2(2.0f, 3.0f));
   EXPECT_FLOAT_EQ(cs.textShadow.blur_radius, 4.0f);
   ASSERT_EQ(cs.transitionTimingFunction.modes.size(), 1u);
-  EXPECT_EQ(cs.transitionTimingFunction.modes[0], UI::EasingMode::kEaseOutCubic);
+  EXPECT_EQ(cs.transitionTimingFunction.modes[0],
+            UI::EasingMode::kEaseOutCubic);
   // Resolved var(--accent) = #ff8800!
   EXPECT_NEAR(cs.color.rgba.r, 1.0f, 1e-2f);
   EXPECT_NEAR(cs.color.rgba.g, 0x88 / 255.0f, 1e-2f);
@@ -901,7 +903,8 @@ TEST(CookedFbsReadersTest, ModelLoadCookedDirectWithoutAssimp) {
           Fbs::TextureWrapMode::ClampToEdge,
           Fbs::TextureWrapMode::MirroredRepeat, false, false, albedo_slot)};
 
-  // Vertex & index blobs (1 triangle, 3 ModelVertex96 vertices + uint16 indices)
+  // Vertex & index blobs (1 triangle, 3 ModelVertex96 vertices + uint16
+  // indices)
   ModelVertex verts[3];
   verts[0].position = glm::vec3(0.0f, 0.0f, 0.0f);
   verts[1].position = glm::vec3(1.0f, 0.0f, 0.0f);
@@ -915,8 +918,8 @@ TEST(CookedFbsReadersTest, ModelLoadCookedDirectWithoutAssimp) {
   std::vector<uint8_t> iblob(sizeof(raw_indices));
   std::memcpy(iblob.data(), raw_indices, sizeof(raw_indices));
 
-  std::vector<Fbs::CookedMeshCluster> clusters = {Fbs::CookedMeshCluster(
-      0, 3, Fbs::Vec3(0, 0, 0), Fbs::Vec3(1, 1, 0))};
+  std::vector<Fbs::CookedMeshCluster> clusters = {
+      Fbs::CookedMeshCluster(0, 3, Fbs::Vec3(0, 0, 0), Fbs::Vec3(1, 1, 0))};
   std::vector<Fbs::CookedModelBone> bones = {
       Fbs::CookedModelBone(1, MakeFbsMat4(glm::inverse(g1)))};
   const Fbs::Vec3 mb_min(0, 0, 0);
@@ -945,14 +948,15 @@ TEST(CookedFbsReadersTest, ModelLoadCookedDirectWithoutAssimp) {
   const Fbs::Vec3 bmax(1, 2, 1);
   auto vblob_off = fbb.CreateVector(vblob);
   auto iblob_off = fbb.CreateVector(iblob);
-  auto root = Fbs::CreateCookedModelDirect(
-      fbb, 1, src_ref, true, &bmin, &bmax, &nodes, &bind_globals, &materials,
-      &meshes, &clips, &embedded_imgs);
+  auto root = Fbs::CreateCookedModelDirect(fbb, 1, src_ref, true, &bmin, &bmax,
+                                           &nodes, &bind_globals, &materials,
+                                           &meshes, &clips, &embedded_imgs);
   // Rebuild with vertex_blob & index_blob passed in.
   flatbuffers::FlatBufferBuilder fbb2(4096);
   // Use direct vectors cleanly on fbb2:
   auto src2 = Fbs::CreateResourceRefDirect(
-      fbb2, cooked::Fnv1a64("res://models/crate.glb"), "res://models/crate.glb");
+      fbb2, cooked::Fnv1a64("res://models/crate.glb"),
+      "res://models/crate.glb");
   std::vector<flatbuffers::Offset<Fbs::CookedEmbeddedImage>> eimgs2 = {
       Fbs::CreateCookedEmbeddedImageDirect(fbb2, 2, 2, true, "crate_albedo",
                                            &img_pixels)};
@@ -1046,7 +1050,8 @@ TEST(CookedFbsReadersTest, ModelLoadCookedDirectWithoutAssimp) {
 }
 
 // ===========================================================================
-// 9. CookedSaveData ("MSAV") + UserStorage::SaveData/LoadData + SaveJson/LoadJson
+// 9. CookedSaveData ("MSAV") + UserStorage::SaveData/LoadData +
+// SaveJson/LoadJson
 // ===========================================================================
 TEST(CookedFbsReadersTest, UserStorageSaveDataAndJsonRoundTrip) {
   TempDir tmp;
@@ -1117,8 +1122,8 @@ TEST(CookedFbsReadersTest, Texture2DLoadCookedKtx2FormatsAndMips) {
   std::vector<uint8_t> mip0(4 * 4 * 4, 0xAA);
   std::vector<uint8_t> mip1(2 * 2 * 4, 0x55);
   std::vector<uint8_t> mip2(1 * 1 * 4, 0xFF);
-  const auto rgba_ktx2 = BuildKtx2(43 /* VK_FORMAT_R8G8B8A8_SRGB */, 4, 4,
-                                   {mip0, mip1, mip2}, 0);
+  const auto rgba_ktx2 =
+      BuildKtx2(43 /* VK_FORMAT_R8G8B8A8_SRGB */, 4, 4, {mip0, mip1, mip2}, 0);
 
   std::string err;
   auto tex = Texture2D::LoadCookedKtx2(rgba_ktx2, &err);
@@ -1156,8 +1161,8 @@ TEST(CookedFbsReadersTest, Texture2DLoadCookedKtx2FormatsAndMips) {
 
   // 3) ASTC 4x4 UNORM 8x8
   std::vector<uint8_t> astc_m0(64, 0x11);
-  const auto astc_ktx2 = BuildKtx2(157 /* VK_FORMAT_ASTC_4x4_UNORM_BLOCK */, 8,
-                                   8, {astc_m0}, 0);
+  const auto astc_ktx2 =
+      BuildKtx2(157 /* VK_FORMAT_ASTC_4x4_UNORM_BLOCK */, 8, 8, {astc_m0}, 0);
   auto astc_tex = Texture2D::LoadCookedKtx2(astc_ktx2, &err);
   ASSERT_NE(astc_tex, nullptr) << err;
   EXPECT_EQ(astc_tex->GetCookedFormat(), CookedTextureFormat::kASTC4x4);
@@ -1165,8 +1170,8 @@ TEST(CookedFbsReadersTest, Texture2DLoadCookedKtx2FormatsAndMips) {
 
   // 4) ETC2A SRGB 4x4
   std::vector<uint8_t> etc2_m0(16, 0x22);
-  const auto etc2_ktx2 = BuildKtx2(
-      152 /* VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK */, 4, 4, {etc2_m0}, 0);
+  const auto etc2_ktx2 = BuildKtx2(152 /* VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK */,
+                                   4, 4, {etc2_m0}, 0);
   auto etc2_tex = Texture2D::LoadCookedKtx2(etc2_ktx2, &err);
   ASSERT_NE(etc2_tex, nullptr) << err;
   EXPECT_EQ(etc2_tex->GetCookedFormat(), CookedTextureFormat::kETC2A);
@@ -1231,13 +1236,12 @@ TEST(CookedFbsReadersTest, CorruptedAndTruncatedBuffersSafelyRejected) {
             fbb, "BadMesh", 0, 0, Fbs::VertexFormat::ModelVertex96, 96, 0,
             1000 /* exceeds empty vertex_blob */, Fbs::IndexFormat::Uint32, 0,
             0)};
-    auto root = Fbs::CreateCookedModelDirect(
-        fbb, 1, 0, false, nullptr, nullptr, &nodes, nullptr, nullptr, &meshes);
+    auto root = Fbs::CreateCookedModelDirect(fbb, 1, 0, false, nullptr, nullptr,
+                                             &nodes, nullptr, nullptr, &meshes);
     Fbs::FinishCookedModelBuffer(fbb, root);
     std::string err;
-    EXPECT_EQ(
-        Model::LoadCooked({fbb.GetBufferPointer(), fbb.GetSize()}, &err),
-        nullptr);
+    EXPECT_EQ(Model::LoadCooked({fbb.GetBufferPointer(), fbb.GetSize()}, &err),
+              nullptr);
   }
 
   // Corrupted Zstd payload in KTX2 must be rejected.

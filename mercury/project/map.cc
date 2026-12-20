@@ -248,8 +248,9 @@ bool Map::LoadCooked(std::span<const uint8_t> data, std::string* error) {
   if (!fbs) return fail("empty cooked map root table");
 
   if (fbs->format_version() > static_cast<uint32_t>(kMapFormatVersion)) {
-    return fail(std::format("cooked map format {} is newer than this engine ({})",
-                            fbs->format_version(), kMapFormatVersion));
+    return fail(
+        std::format("cooked map format {} is newer than this engine ({})",
+                    fbs->format_version(), kMapFormatVersion));
   }
 
   const auto* fbs_nodes = fbs->nodes();
@@ -358,8 +359,8 @@ bool Map::Load(const std::filesystem::path& path, std::string* error,
     return true;
   }
   if (error) {
-    *error = path.string() +
-             ": cooked map (.mmap.mbin) not found; run mercury-cook";
+    *error =
+        path.string() + ": cooked map (.mmap.mbin) not found; run mercury-cook";
   }
   return false;
 }

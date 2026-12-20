@@ -389,12 +389,10 @@ void HostUi::RenderSoftwareRgba(uint32_t width, uint32_t height,
         if (!el || !el->visible()) return;
         const auto& st = el->resolvedStyle();
         const UI::Rect wb = el->worldBound();
-        const int x0 =
-            std::clamp(static_cast<int>(std::floor(wb.x * sx)), 0,
-                       static_cast<int>(width));
-        const int y0 =
-            std::clamp(static_cast<int>(std::floor(wb.y * sy)), 0,
-                       static_cast<int>(height));
+        const int x0 = std::clamp(static_cast<int>(std::floor(wb.x * sx)), 0,
+                                  static_cast<int>(width));
+        const int y0 = std::clamp(static_cast<int>(std::floor(wb.y * sy)), 0,
+                                  static_cast<int>(height));
         const int x1 =
             std::clamp(static_cast<int>(std::ceil((wb.x + wb.width) * sx)), 0,
                        static_cast<int>(width));
@@ -410,7 +408,8 @@ void HostUi::RenderSoftwareRgba(uint32_t width, uint32_t height,
           const uint8_t b = FloatToByte(col.b);
           const uint8_t a = FloatToByte(alpha);
           for (int y = y0; y < y1; ++y) {
-            uint8_t* row = out_rgba.data() + static_cast<size_t>(y) * width * 4u;
+            uint8_t* row =
+                out_rgba.data() + static_cast<size_t>(y) * width * 4u;
             for (int x = x0; x < x1; ++x) {
               BlendPixel(row + static_cast<size_t>(x) * 4u, r, g, b, a);
             }

@@ -133,8 +133,8 @@ class StyleSheet {
 
   // Zero-copy load from a cooked FlatBuffers CookedStyleSheet ("MUSS") binary.
   // Populates typed_declarations directly with zero CSS parsing at runtime.
-  static std::shared_ptr<StyleSheet> LoadCooked(
-      std::span<const uint8_t> data, std::string* error = nullptr);
+  static std::shared_ptr<StyleSheet> LoadCooked(std::span<const uint8_t> data,
+                                                std::string* error = nullptr);
 
   // The first rule whose selector text is exactly `selector`.
   StyleRule* FindRule(std::string_view selector);

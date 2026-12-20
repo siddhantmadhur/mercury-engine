@@ -59,7 +59,8 @@ nlohmann::json EncodeVariant(const mtext::Variant& v) {
   return {{"t", "nil"}};
 }
 
-bool DecodeVariant(const nlohmann::json& j, mtext::Variant& out, int depth = 0) {
+bool DecodeVariant(const nlohmann::json& j, mtext::Variant& out,
+                   int depth = 0) {
   if (depth > 64 || !j.is_object() || !j.contains("t") || !j["t"].is_string()) {
     return false;
   }
@@ -99,9 +100,9 @@ bool DecodeVariant(const nlohmann::json& j, mtext::Variant& out, int depth = 0) 
   }
   if (t == "c" && v.is_array() && v.size() == 4 && v[0].is_number() &&
       v[1].is_number() && v[2].is_number() && v[3].is_number()) {
-    out = mtext::Variant(mtext::Color{glm::vec4(
-        v[0].get<float>(), v[1].get<float>(), v[2].get<float>(),
-        v[3].get<float>())});
+    out = mtext::Variant(
+        mtext::Color{glm::vec4(v[0].get<float>(), v[1].get<float>(),
+                               v[2].get<float>(), v[3].get<float>())});
     return true;
   }
   if (t == "np" && v.is_string()) {
