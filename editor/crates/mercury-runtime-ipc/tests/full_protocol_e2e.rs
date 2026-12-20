@@ -56,6 +56,67 @@ fn discover_runtime_host_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+struct TempProjectDir(PathBuf);
+
+impl TempProjectDir {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempProjectDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        if name_s.starts_with('.') || name_s == "build" || name_s == "target" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_cooked_roll_a_ball(tag: &str) -> TempProjectDir {
+    let src = repo_root().join("examples/roll_a_ball");
+    assert!(
+        src.join("roll_a_ball.mproj").is_file(),
+        "expected examples/roll_a_ball/roll_a_ball.mproj"
+    );
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dst = std::env::temp_dir().join(format!(
+        "mercury_e2e_{tag}_{}_{nanos}",
+        std::process::id()
+    ));
+    copy_dir_recursive(&src, &dst).expect("failed to copy examples/roll_a_ball to temp dir");
+    let mut opts = mercury_cook::CookOptions::new(&dst, mercury_cook::TargetProfile::Desktop);
+    if let Ok(model_cook) = std::env::var("MERCURY_MODEL_COOK_BIN") {
+        let p = PathBuf::from(model_cook);
+        if p.is_file() {
+            opts.model_cook_bin = Some(p);
+        }
+    }
+    opts.quiet = true;
+    mercury_cook::cook_project_dir(&opts).expect("failed to cook temp roll_a_ball project");
+    TempProjectDir(dst)
+}
+
 // ============================================================================
 // Minimal, dependency-free FlatBuffers builder for test CookedMap ("MMAP"),
 // CookedVisualTree ("MUIX"), CookedStyleSheet ("MUSS"), and CookedAsset ("MAST")
@@ -600,11 +661,8 @@ fn full_phase6_protocol_end_to_end() {
         return;
     };
 
-    let roll_a_ball = repo_root().join("examples/roll_a_ball");
-    assert!(
-        roll_a_ball.join("roll_a_ball.mproj").is_file(),
-        "expected examples/roll_a_ball/roll_a_ball.mproj"
-    );
+    let roll_a_ball_dir = prepare_cooked_roll_a_ball("phase6");
+    let roll_a_ball = roll_a_ball_dir.path();
 
     let cfg = SupervisorConfig::new(&bin).with_env("MERCURY_AUDIO_NO_DEVICE", "1");
     let mut sup = RuntimeSupervisor::spawn(cfg).expect("failed to spawn mercury_runtime_host");
@@ -967,7 +1025,8 @@ fn sigkill_crash_auto_resyncs_full_project_scene_camera_surfaces_and_ui() {
         return;
     };
 
-    let roll_a_ball = repo_root().join("examples/roll_a_ball");
+    let roll_a_ball_dir = prepare_cooked_roll_a_ball("sigkill");
+    let roll_a_ball = roll_a_ball_dir.path();
     let cfg = SupervisorConfig::new(&bin).with_env("MERCURY_AUDIO_NO_DEVICE", "1");
     let mut sup = RuntimeSupervisor::spawn(cfg).expect("failed to spawn worker");
 

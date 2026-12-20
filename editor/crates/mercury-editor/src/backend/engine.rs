@@ -9,7 +9,9 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec2, Vec3};
@@ -25,12 +27,12 @@ use mercury_build::{
     launch_editor_update_and_relaunch, launch_update_check, new_map_text, plan_project_migration,
     set_project_trust, updater_state_snapshot,
 };
+use mercury_cook::{CookOptions, TargetProfile, cook_project_dir};
 use mercury_mtext::{Color, Value};
 use mercury_rpc::{ActivityJournal, ConsentBroker, RpcClientScope as RpcConsentScope};
 use mercury_runtime_ipc::{
-    BakeLightProbesParams, LoadCookedUiParams, RenderAssetPreviewParams, RuntimeSupervisor,
-    SceneDelta, SetCameraParams, SupervisorConfig, SurfaceKind, UiPointerKind, UiPreviewKeyParams,
-    UiPreviewPointerParams,
+    BakeLightProbesParams, LoadCookedUiParams, RenderAssetPreviewParams, SetCameraParams,
+    SupervisorConfig, SurfaceKind, UiPointerKind, UiPreviewKeyParams, UiPreviewPointerParams,
 };
 use mercury_scene::animator::{AnimatorConditionMode, AnimatorDoc, AnimatorParameterType};
 use mercury_scene::input_actions::{InputActionType, InputActionsDoc};
@@ -56,12 +58,13 @@ use walkdir::WalkDir;
 
 use crate::backend::console::{Console, ConsoleLevel, ConsoleSource};
 use crate::backend::runtime_bridge::{
-    collect_pick_candidates, collect_scene_gizmo_nodes, compute_world_transforms, copy_shm_bgra,
+    collect_pick_candidates, collect_scene_gizmo_nodes, compute_world_transforms,
     decode_image_bytes_to_bgra, decode_image_file_to_bgra, find_examples_dirs,
-    find_runtime_host_binary, ipc_bounds_to_node_world_bounds, node_to_transform_delta,
-    scene_world_aabb, selected_gizmo_target, ui_overlay_to_overlay_batch,
-    view_state_to_camera_params,
+    find_model_cook_binary, find_runtime_host_binary, ipc_bounds_to_node_world_bounds,
+    node_to_transform_delta, scene_has_models, scene_world_aabb, selected_gizmo_target,
+    ui_overlay_to_overlay_batch, view_state_to_camera_params,
 };
+use crate::backend::runtime_worker::RuntimeWorker;
 use crate::backend::settings::{
     EditorSettings, PreferencesSnapshotContext, RpcClientScope as SettingsRpcScope,
     load_updater_state,
@@ -96,29 +99,18 @@ pub struct ProfFrameRecord {
     pub spans: Vec<ProfSpan>,
 }
 
-/// Send-safe wrapper around `RuntimeSupervisor` (macOS `CVPixelBuffer`/`IOSurfaceRef`
-/// handles inside `MacosSurfaceCache` are thread-safe ref-counted CoreFoundation
-/// objects, and `EngineCore` always accesses `SendRuntime` exclusively under a `Mutex`).
-pub struct SendRuntime(pub RuntimeSupervisor);
-
-// SAFETY: `RuntimeSupervisor` is only ever accessed exclusively through `&mut SendRuntime`
-// while holding `Mutex<EngineCore>`; CoreVideo/IOSurface handles are thread-safe to retain/release.
-unsafe impl Send for SendRuntime {}
-
-impl std::ops::Deref for SendRuntime {
-    type Target = RuntimeSupervisor;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
+/// Result delivered asynchronously by the background project asset cooker.
+struct CookCompletion {
+    generation: u64,
+    project_root: PathBuf,
+    cooked: usize,
+    skipped: usize,
+    elapsed_ms: f64,
+    error: Option<String>,
 }
 
-impl std::ops::DerefMut for SendRuntime {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-/// Pure-Rust editor engine owning all authoritative state and runtime worker IPC.
+/// Pure-Rust editor engine owning all authoritative state and non-blocking
+/// runtime worker IPC handle.
 pub struct EngineCore {
     pub settings: EditorSettings,
     pub console: Arc<Console>,
@@ -137,8 +129,14 @@ pub struct EngineCore {
     pub play_session: PlaySession,
     pub play_log_cursor: u64,
     pub release_build: ReleaseBuild,
-    pub runtime: Option<SendRuntime>,
+    pub runtime: Option<Arc<RuntimeWorker>>,
     pub runtime_host_bin: Option<PathBuf>,
+
+    cook_generation: Arc<AtomicU64>,
+    cook_completions: Arc<Mutex<Vec<CookCompletion>>>,
+    pub cook_in_progress: bool,
+    animator_inspect_inflight: Option<String>,
+    animator_inspect_results: Arc<Mutex<Vec<(String, JsonValue)>>>,
 
     pub cached_node_bounds: HashMap<u64, NodeWorldBounds>,
     pub selected_asset_meta: HashMap<String, JsonValue>,
@@ -172,9 +170,11 @@ pub struct EngineCore {
     pub profiler_frames: VecDeque<ProfFrameRecord>,
     pub next_prof_frame: u64,
     pub last_step_time: Instant,
+    pub last_activity_time: Instant,
+    pub was_render_active: bool,
     pub fps: f32,
     pub fps_accum_frames: u32,
-    pub fps_accum_time: f32,
+    pub fps_window_start: Instant,
 
     // RPC live state synced by `RpcRuntime`
     pub rpc_running: bool,
@@ -246,6 +246,11 @@ impl EngineCore {
             release_build: ReleaseBuild::new(),
             runtime: None,
             runtime_host_bin,
+            cook_generation: Arc::new(AtomicU64::new(0)),
+            cook_completions: Arc::new(Mutex::new(Vec::new())),
+            cook_in_progress: false,
+            animator_inspect_inflight: None,
+            animator_inspect_results: Arc::new(Mutex::new(Vec::new())),
             cached_node_bounds: HashMap::new(),
             selected_asset_meta: HashMap::new(),
             viewport_size: (1280, 720),
@@ -274,9 +279,11 @@ impl EngineCore {
             profiler_frames: VecDeque::with_capacity(240),
             next_prof_frame: 1,
             last_step_time: Instant::now(),
+            last_activity_time: Instant::now(),
+            was_render_active: false,
             fps: 0.0,
             fps_accum_frames: 0,
-            fps_accum_time: 0.0,
+            fps_window_start: Instant::now(),
             rpc_running: false,
             rpc_url: String::new(),
             rpc_error: String::new(),
@@ -299,7 +306,8 @@ impl EngineCore {
         core
     }
 
-    /// Spawns `mercury_runtime_host` under `RuntimeSupervisor` if binary is available.
+    /// Spawns the dedicated background `mercury_runtime_host` IPC worker thread
+    /// without blocking the UI thread.
     pub fn try_spawn_runtime(&mut self) {
         if self.runtime.is_some() {
             return;
@@ -307,34 +315,19 @@ impl EngineCore {
         let Some(bin) = self.runtime_host_bin.clone() else {
             return;
         };
-        let mut cfg = SupervisorConfig::new(bin);
+        let mut cfg = SupervisorConfig::new(bin).with_skip_frame_checksum(true);
         if self.settings.show_metal_hud {
             cfg = cfg.with_env("MTL_HUD_ENABLED", "1");
         }
-        match RuntimeSupervisor::spawn(cfg) {
-            Ok(mut sup) => {
-                sup.set_auto_resync(true);
-                let _ = sup.resize_surface(
-                    SurfaceKind::MainViewport,
-                    self.viewport_size.0.max(1),
-                    self.viewport_size.1.max(1),
-                    1.0,
-                );
-                self.runtime = Some(SendRuntime(sup));
-                self.console.info("Runtime worker connected (mercury_runtime_host).");
-            }
-            Err(err) => {
-                self.console
-                    .warn(format!("Failed to start mercury_runtime_host worker: {err}"));
-            }
-        }
+        self.runtime = Some(RuntimeWorker::spawn(cfg, self.viewport_size));
     }
 
     pub fn shutdown(&mut self) {
         self.play_session.stop();
         self.release_build.cancel();
-        if let Some(mut sup) = self.runtime.take() {
-            sup.shutdown();
+        self.cook_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown();
         }
         let _ = self.settings.save();
     }
@@ -437,9 +430,125 @@ impl EngineCore {
         }
     }
 
-    /// Synchronizes authoritative `EditorScene` to `mercury_runtime_host` if `map_revision` changed.
+    /// Ensures `<root>/.mercury/cooked/desktop/<file>.mproj.mbin` exists before
+    /// sending `SetProjectRoot` to `mercury_runtime_host`. Runs in <1ms.
+    fn ensure_cooked_mproj(mproj_path: &Path, project_root: &Path) -> Result<(), String> {
+        let rel = mproj_path
+            .strip_prefix(project_root)
+            .ok()
+            .or_else(|| mproj_path.file_name().map(Path::new))
+            .ok_or_else(|| format!("invalid .mproj path: {}", mproj_path.display()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let cache_dir = project_root
+            .join(".mercury")
+            .join("cooked")
+            .join(TargetProfile::Desktop.as_str());
+        let cooked_path = cache_dir.join(format!("{rel}.mbin"));
+
+        let needs_cook = match (fs::metadata(mproj_path), fs::metadata(&cooked_path)) {
+            (Ok(src_m), Ok(dst_m)) => {
+                match (src_m.modified(), dst_m.modified()) {
+                    (Ok(st), Ok(dt)) => st > dt || dst_m.len() == 0,
+                    _ => dst_m.len() == 0,
+                }
+            }
+            _ => true,
+        };
+        if !needs_cook {
+            return Ok(());
+        }
+
+        let text = fs::read_to_string(mproj_path)
+            .map_err(|e| format!("failed to read {}: {e}", mproj_path.display()))?;
+        let bytes = mercury_cook::tier1::cook_project(&text, mproj_path)
+            .map_err(|e| format!("failed to cook project file: {e}"))?;
+        if let Some(parent) = cooked_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        let tmp_path = cooked_path.with_extension(format!("mbin.tmp.{}", std::process::id()));
+        fs::write(&tmp_path, &bytes)
+            .map_err(|e| format!("failed to write {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, &cooked_path)
+            .map_err(|e| format!("failed to commit {}: {e}", cooked_path.display()))?;
+        Ok(())
+    }
+
+    /// Launches a non-blocking incremental `mercury_cook::cook_project_dir` pass
+    /// on a background thread so opening or saving a project automatically populates
+    /// `.mercury/cooked/desktop/` (models, textures, materials, maps, UI, audio).
+    pub fn start_background_cook(&mut self, quiet_when_noop: bool) {
+        let Some(root) = self.project_root().map(Path::to_path_buf) else {
+            return;
+        };
+        let cook_gen = self.cook_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let completions = Arc::clone(&self.cook_completions);
+        let model_cook_bin = find_model_cook_binary();
+        self.cook_in_progress = true;
+        self.model_preloading = true;
+        self.last_activity_time = Instant::now();
+        if !quiet_when_noop {
+            self.console
+                .info("Cooking project assets incrementally (.mercury/cooked/desktop)...");
+        }
+
+        let _ = thread::Builder::new()
+            .name("mercury-asset-cook".into())
+            .spawn(move || {
+                let mut opts = CookOptions::new(root.clone(), TargetProfile::Desktop);
+                opts.model_cook_bin = model_cook_bin;
+                opts.quiet = true;
+                let event = match cook_project_dir(&opts) {
+                    Ok(report) => CookCompletion {
+                        generation: cook_gen,
+                        project_root: root,
+                        cooked: report.cooked,
+                        skipped: report.skipped,
+                        elapsed_ms: report.elapsed_ms,
+                        error: None,
+                    },
+                    Err(err) => CookCompletion {
+                        generation: cook_gen,
+                        project_root: root,
+                        cooked: 0,
+                        skipped: 0,
+                        elapsed_ms: 0.0,
+                        error: Some(err.to_string()),
+                    },
+                };
+                if let Ok(mut queue) = completions.lock() {
+                    queue.push(event);
+                }
+            });
+    }
+
+    /// Pushes the latest camera pose to the background runtime worker immediately
+    /// (coalesced in the mailbox; zero blocking).
+    fn push_main_camera_now(&mut self, request_render: bool) {
+        self.last_activity_time = Instant::now();
+        if let Some(ref rt) = self.runtime {
+            let cam_params = view_state_to_camera_params(
+                &self.scene_view.camera.view,
+                SurfaceKind::MainViewport,
+            );
+            rt.set_main_camera(cam_params, request_render);
+            self.camera_dirty = false;
+            if request_render {
+                self.render_requested = false;
+            }
+        } else {
+            self.camera_dirty = true;
+            if request_render {
+                self.render_requested = true;
+            }
+        }
+    }
+
+    /// Enqueues the authoritative `EditorScene` to `mercury_runtime_host` if
+    /// `map_revision` changed. Strictly non-blocking (pushes to worker mailbox).
     pub fn sync_scene_to_runtime(&mut self) {
-        let Some(ref mut sup) = self.runtime else {
+        let Some(ref rt) = self.runtime else {
             return;
         };
         let rev = self.scene.map_revision();
@@ -452,32 +561,23 @@ impl EngineCore {
         let map_path_opt = if path.is_empty() {
             None
         } else {
-            Some(path.as_str())
+            Some(path.clone())
         };
-        match sup.load_cooked_map(&fbs, map_path_opt) {
-            Ok(_) => {
-                self.scene_synced_rev = rev;
-                self.scene_synced_path = path;
-                let sel = self.scene.selected_uid();
-                let _ = sup.set_selected_uid(if sel != 0 { Some(sel) } else { None });
-                self.render_requested = true;
-                self.preview_requested = true;
-                // Fetch fresh node bounds for selection & framing.
-                let uids: Vec<u64> = self
-                    .scene
-                    .to_hierarchy()
-                    .into_iter()
-                    .map(|n| n.uid)
-                    .collect();
-                if let Ok(entries) = sup.get_node_bounds(&uids) {
-                    self.ingest_bounds_entries(&entries);
-                }
-            }
-            Err(err) => {
-                self.console
-                    .warn(format!("Runtime worker LoadCookedMap failed: {err}"));
-            }
-        }
+        let uids: Vec<u64> = self
+            .scene
+            .to_hierarchy()
+            .into_iter()
+            .map(|n| n.uid)
+            .collect();
+        let has_models = scene_has_models(&self.scene);
+        rt.load_cooked_map(fbs, map_path_opt, uids, has_models);
+        let sel = self.scene.selected_uid();
+        rt.set_selected_uid(if sel != 0 { Some(sel) } else { None });
+        self.scene_synced_rev = rev;
+        self.scene_synced_path = path;
+        self.render_requested = true;
+        self.preview_requested = true;
+        self.last_activity_time = Instant::now();
     }
 
     pub fn ui_state_rev(&self) -> u64 {
@@ -487,7 +587,8 @@ impl EngineCore {
             .wrapping_add(self.ui_builder.preview_revision().wrapping_mul(997))
     }
 
-    /// Synchronizes `UiBuilder` in-memory cooked FlatBuffers to `mercury_runtime_host`.
+    /// Enqueues `UiBuilder` in-memory cooked FlatBuffers to `mercury_runtime_host`
+    /// without blocking the UI thread.
     pub fn sync_ui_to_runtime(&mut self) {
         if !self.ui_builder.is_open() {
             return;
@@ -504,9 +605,9 @@ impl EngineCore {
         let bg = self.ui_builder.background();
         let theme = self.ui_builder.theme().to_string();
 
-        if let Some(ref mut sup) = self.runtime {
+        if let Some(ref rt) = self.runtime {
             if self.ui_surface_size != (cw, ch) {
-                let _ = sup.resize_surface(SurfaceKind::UiBuilder, cw, ch, 1.0);
+                rt.resize_surface(SurfaceKind::UiBuilder, cw, ch, 1.0);
                 self.ui_surface_size = (cw, ch);
             }
             let params = LoadCookedUiParams {
@@ -517,26 +618,10 @@ impl EngineCore {
                 theme: if theme.is_empty() { None } else { Some(theme) },
                 background: Some(bg),
             };
-            match sup.load_cooked_ui_with_params(&params) {
-                Ok(res) => {
-                    self.ui_synced_rev = rev;
-                    if let Some(fid) = res.frame_id {
-                        self.ui_frame_id = fid;
-                    }
-                    if !res.layout_rects.is_empty() {
-                        let mapped = map_ipc_layout_rects(&self.ui_builder, &res.layout_rects);
-                        self.ui_builder.set_layout_rects(mapped);
-                    } else {
-                        self.ui_builder.update_layout_from_styles();
-                    }
-                }
-                Err(err) => {
-                    self.console
-                        .warn(format!("Runtime worker LoadCookedUi failed: {err}"));
-                    self.ui_builder.update_layout_from_styles();
-                    self.ui_synced_rev = rev;
-                }
-            }
+            rt.load_cooked_ui(params);
+            self.ui_builder.update_layout_from_styles();
+            self.ui_synced_rev = rev;
+            self.last_activity_time = Instant::now();
         } else {
             self.ui_builder.update_layout_from_styles();
             self.ui_synced_rev = rev;
@@ -566,19 +651,10 @@ impl EngineCore {
             .clamp(0.0001, 0.1);
         self.last_step_time = frame_start;
 
-        self.fps_accum_frames += 1;
-        self.fps_accum_time += dt;
-        if self.fps_accum_time >= 0.5 {
-            self.fps = self.fps_accum_frames as f32 / self.fps_accum_time;
-            self.fps_accum_frames = 0;
-            self.fps_accum_time = 0.0;
-        }
-
-        // 1. Tick smooth camera transitions
+        // 1. Tick smooth camera transitions (non-blocking)
         if self.scene_view.camera.tick_smooth(dt) {
             self.scene.request_view_redraw();
-            self.camera_dirty = true;
-            self.render_requested = true;
+            self.push_main_camera_now(true);
         }
 
         // 2. Tick PlaySession, ReleaseBuild, VCS, ConsentBroker
@@ -595,32 +671,87 @@ impl EngineCore {
             consent.tick();
         }
         self.drain_subsystem_logs();
+
+        // Drain completed background asset cooks without blocking.
+        let cook_events: Vec<CookCompletion> = self
+            .cook_completions
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        let current_cook_gen = self.cook_generation.load(Ordering::Acquire);
+        for ev in cook_events {
+            if ev.generation != current_cook_gen {
+                continue;
+            }
+            self.cook_in_progress = false;
+            self.model_preloading = false;
+            if let Some(err) = ev.error {
+                self.console
+                    .warn(format!("Background project cook failed: {err}"));
+            } else if ev.cooked > 0 {
+                self.console.info(format!(
+                    "Cooked {} asset(s) ({} up-to-date) in {:.0}ms.",
+                    ev.cooked, ev.skipped, ev.elapsed_ms
+                ));
+                if let Some(ref rt) = self.runtime {
+                    rt.set_project_root(ev.project_root.to_string_lossy().into_owned(), None);
+                }
+                // Force full scene reload + fresh camera/render now that all models,
+                // textures, and materials exist in `.mercury/cooked/desktop/`.
+                self.scene_synced_rev = 0;
+                self.scene_synced_path.clear();
+                self.camera_dirty = true;
+                self.render_requested = true;
+                self.preview_requested = true;
+                self.asset_preview_rev = self.asset_preview_rev.wrapping_add(1);
+                self.last_activity_time = frame_start;
+            }
+        }
         let sub_ms = t_sub.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. Animator model info refresh via worker InspectAsset
-        if self.animator.is_open() && self.animator.needs_model_info_refresh() {
-            let model_path = self.animator.controller().model.clone();
-            if !model_path.is_empty()
-                && let Some(ref mut sup) = self.runtime
-                && let Ok(val) = sup.inspect_asset(&model_path)
-            {
+        // 3. Non-blocking Animator model info refresh via background thread
+        let anim_results: Vec<(String, JsonValue)> = self
+            .animator_inspect_results
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for (path, val) in anim_results {
+            if self.animator_inspect_inflight.as_deref() == Some(path.as_str()) {
+                self.animator_inspect_inflight = None;
+            }
+            if self.animator.is_open() && self.animator.controller().model == path {
                 let _ = self.animator.populate_from_inspect_asset_value(&val);
             }
         }
-
-        // 4. Sync authoritative scene & UI to runtime worker and render if needed
-        let t_rt = Instant::now();
-        if self.has_project() {
-            self.sync_scene_to_runtime();
-
-            // Drain crash reports & bounds updates from supervisor.
-            let mut crash_reports = Vec::new();
-            let mut bounds_updates = Vec::new();
-            if let Some(ref mut sup) = self.runtime {
-                crash_reports = sup.drain_crash_reports();
-                bounds_updates = sup.drain_bounds_updates();
+        if self.animator.is_open() && self.animator.needs_model_info_refresh() {
+            let model_path = self.animator.controller().model.clone();
+            if !model_path.is_empty()
+                && self.animator_inspect_inflight.as_deref() != Some(model_path.as_str())
+                && let Some(rt) = self.runtime.clone()
+            {
+                self.animator_inspect_inflight = Some(model_path.clone());
+                let results = Arc::clone(&self.animator_inspect_results);
+                let _ = thread::Builder::new()
+                    .name("mercury-anim-inspect".into())
+                    .spawn(move || {
+                        if let Ok(val) = rt.inspect_asset(model_path.clone())
+                            && let Ok(mut q) = results.lock()
+                        {
+                            q.push((model_path, val));
+                        }
+                    });
             }
-            for cr in crash_reports {
+        }
+
+        // 4. Non-blocking sync with background runtime IPC worker
+        let t_rt = Instant::now();
+        let mut presented_delta: u32 = 0;
+        if let Some(rt) = self.runtime.clone() {
+            for (lvl, msg) in rt.drain_logs() {
+                self.console.add(lvl, ConsoleSource::Editor, msg);
+            }
+            let crashes = rt.drain_crash_reports();
+            for cr in crashes {
                 let msg = format!(
                     "Runtime worker crashed (respawn #{}, {:?}): {}. Scene & undo history preserved and auto-resynced.",
                     cr.respawn_number, cr.exit_status, cr.reason
@@ -637,66 +768,111 @@ impl EngineCore {
                 let _ = self.crashes.write_report("runtime_worker_crash", &detail);
                 self.render_requested = true;
             }
+            let bounds_updates = rt.drain_bounds_updates();
             if !bounds_updates.is_empty() {
                 self.ingest_bounds_entries(&bounds_updates);
+                self.scene.request_view_redraw();
+                self.last_activity_time = frame_start;
+            }
+            if let Some(rects) = rt.take_ui_layout_rects()
+                && self.ui_builder.is_open()
+            {
+                let mapped = map_ipc_layout_rects(&self.ui_builder, &rects);
+                self.ui_builder.set_layout_rects(mapped);
             }
 
-            if self.camera_dirty || self.render_requested {
-                let cam_params = view_state_to_camera_params(
-                    &self.scene_view.camera.view,
-                    SurfaceKind::MainViewport,
-                );
-                if let Some(ref mut sup) = self.runtime {
+            if self.has_project() {
+                self.sync_scene_to_runtime();
+
+                if self.camera_dirty || self.render_requested {
                     if self.camera_dirty {
-                        let _ = sup.set_camera(&cam_params);
+                        let cam_params = view_state_to_camera_params(
+                            &self.scene_view.camera.view,
+                            SurfaceKind::MainViewport,
+                        );
+                        rt.set_main_camera(cam_params, self.render_requested);
                         self.camera_dirty = false;
-                    }
-                    if self.render_requested {
-                        if let Ok(res) = sup.render_frame(SurfaceKind::MainViewport) {
-                            self.scene_frame_id = res.frame_id;
-                        }
+                        self.render_requested = false;
+                    } else if self.render_requested {
+                        rt.request_render(SurfaceKind::MainViewport);
                         self.render_requested = false;
                     }
-                } else {
-                    self.camera_dirty = false;
-                    self.render_requested = false;
+                    self.last_activity_time = frame_start;
+                }
+
+                if self.preview_requested {
+                    if let Some(cam_uid) = self.find_active_scene_camera_uid() {
+                        let preview_cam = SetCameraParams {
+                            surface: Some(SurfaceKind::CameraPreview),
+                            camera_entity_uid: Some(cam_uid),
+                            render_immediately: Some(true),
+                            ..SetCameraParams::default()
+                        };
+                        rt.set_preview_camera(preview_cam);
+                    }
+                    self.preview_requested = false;
+                }
+
+                if self.ui_builder.is_open() {
+                    self.sync_ui_to_runtime();
+                    if self.ui_render_requested {
+                        rt.request_render(SurfaceKind::UiBuilder);
+                        self.ui_render_requested = false;
+                    }
                 }
             }
 
-            if self.preview_requested {
-                if let Some(cam_uid) = self.find_active_scene_camera_uid()
-                    && let Some(ref mut sup) = self.runtime
-                {
-                    let preview_cam = SetCameraParams {
-                        surface: Some(SurfaceKind::CameraPreview),
-                        camera_entity_uid: Some(cam_uid),
-                        render_immediately: Some(true),
-                        ..SetCameraParams::default()
-                    };
-                    if let Ok(res) = sup.set_camera(&preview_cam) {
-                        if let Some(fid) = res.frame_id {
-                            self.preview_frame_id = fid;
-                        } else if let Ok(rf) = sup.render_frame(SurfaceKind::CameraPreview) {
-                            self.preview_frame_id = rf.frame_id;
-                        }
-                    }
-                }
-                self.preview_requested = false;
+            let next_scene_fid = rt.frame_id(SurfaceKind::MainViewport);
+            if next_scene_fid != self.scene_frame_id {
+                presented_delta = next_scene_fid
+                    .saturating_sub(self.scene_frame_id)
+                    .max(1) as u32;
+                self.scene_frame_id = next_scene_fid;
+                self.last_activity_time = frame_start;
             }
-
-            if self.ui_builder.is_open() {
-                self.sync_ui_to_runtime();
-                if self.ui_render_requested {
-                    if let Some(ref mut sup) = self.runtime
-                        && let Ok(rf) = sup.render_frame(SurfaceKind::UiBuilder)
-                    {
-                        self.ui_frame_id = rf.frame_id;
-                    }
-                    self.ui_render_requested = false;
-                }
+            let next_preview_fid = rt.frame_id(SurfaceKind::CameraPreview);
+            if next_preview_fid != self.preview_frame_id {
+                self.preview_frame_id = next_preview_fid;
             }
+            let next_ui_fid = rt.frame_id(SurfaceKind::UiBuilder);
+            if next_ui_fid != self.ui_frame_id {
+                self.ui_frame_id = next_ui_fid;
+            }
+        } else {
+            if self.camera_dirty || self.render_requested {
+                presented_delta = 1;
+                self.camera_dirty = false;
+                self.render_requested = false;
+            }
+            self.preview_requested = false;
+            self.ui_render_requested = false;
         }
         let rt_ms = t_rt.elapsed().as_secs_f64() * 1000.0;
+
+        // Measure true presented FPS while actively rendering; reset the window
+        // when waking from idle so static pauses never dilute FPS down to ~60Hz.
+        let now_active = self.is_render_active();
+        if now_active && !self.was_render_active {
+            self.fps_accum_frames = 0;
+            self.fps_window_start = frame_start;
+        }
+        self.was_render_active = now_active;
+        if presented_delta > 0 {
+            self.fps_accum_frames = self.fps_accum_frames.saturating_add(presented_delta);
+        }
+        let fps_elapsed = frame_start
+            .duration_since(self.fps_window_start)
+            .as_secs_f32();
+        if now_active && self.fps_accum_frames > 0 && fps_elapsed >= 0.25 {
+            let instant = self.fps_accum_frames as f32 / fps_elapsed.max(1e-4);
+            self.fps = if self.fps > 0.0 {
+                self.fps * 0.65 + instant * 0.35
+            } else {
+                instant
+            };
+            self.fps_accum_frames = 0;
+            self.fps_window_start = frame_start;
+        }
 
         // 5. Record profiler frame when recording is enabled
         if self.profiler_recording {
@@ -735,6 +911,20 @@ impl EngineCore {
                 spans,
             });
         }
+    }
+
+    fn is_render_active(&self) -> bool {
+        let worker_busy = self.runtime.as_ref().is_some_and(|r| r.is_busy());
+        let recently_active = self.last_activity_time.elapsed() < Duration::from_millis(200);
+        worker_busy
+            || recently_active
+            || self.render_requested
+            || self.camera_dirty
+            || self.drag_active
+            || self.scene_view.camera.is_transitioning()
+            || self.play_session.is_busy()
+            || self.cook_in_progress
+            || self.ui_render_requested
     }
 
     pub fn poll_tick_state(&mut self) -> MeFastTickState {
@@ -785,16 +975,11 @@ impl EngineCore {
         if self.settings.show_metal_hud {
             flags |= ME_TICK_FLAG_SHOW_METAL_HUD;
         }
-        let render_active = self.render_requested
-            || self.camera_dirty
-            || self.drag_active
-            || self.scene_view.camera.is_transitioning()
-            || self.play_session.is_busy()
-            || self.ui_render_requested;
-        if render_active {
+        let worker_busy = self.runtime.as_ref().is_some_and(|r| r.is_busy());
+        if self.is_render_active() {
             flags |= ME_TICK_FLAG_RENDER_ACTIVE;
         }
-        if self.render_requested || self.ui_render_requested {
+        if worker_busy || self.render_requested || self.ui_render_requested {
             flags |= ME_TICK_FLAG_GPU_BUSY;
         }
 
@@ -1021,6 +1206,7 @@ impl EngineCore {
         };
 
         let root = proj.root().to_path_buf();
+        let proj_file = proj.file().to_path_buf();
         let main_map = proj.main_map();
         let input_path = proj.input_actions_path();
         let default_gen_dir = proj.layout().generated_dir.to_string();
@@ -1052,8 +1238,16 @@ impl EngineCore {
         self.cached_node_bounds.clear();
         self.selected_asset_meta.clear();
 
-        if let Some(ref mut sup) = self.runtime {
-            let _ = sup.set_project_root(root.to_string_lossy().as_ref(), None);
+        // Ensure `<project>.mproj.mbin` exists immediately (<1ms) so `SetProjectRoot`
+        // succeeds right away, then launch incremental background cooking of all
+        // project models, textures, materials, maps, UI, and audio.
+        if let Err(err) = Self::ensure_cooked_mproj(&proj_file, &root) {
+            self.console
+                .warn(format!("Could not pre-cook project manifest: {err}"));
+        }
+
+        if let Some(ref rt) = self.runtime {
+            rt.set_project_root(root.to_string_lossy().into_owned(), None);
         }
 
         if !main_map.is_empty() {
@@ -1063,7 +1257,10 @@ impl EngineCore {
             self.scene.set_project_root(Some(root));
             self.scene_synced_rev = 0;
             self.render_requested = true;
+            self.push_main_camera_now(true);
         }
+
+        self.start_background_cook(false);
 
         self.console.info(format!(
             "Opened project '{}'",
@@ -1089,6 +1286,9 @@ impl EngineCore {
     pub fn close_project(&mut self) {
         self.play_session.stop();
         self.release_build.cancel();
+        self.cook_generation.fetch_add(1, Ordering::AcqRel);
+        self.cook_in_progress = false;
+        self.model_preloading = false;
         self.project = None;
         self.scene = EditorScene::new();
         self.ui_builder.close();
@@ -1170,6 +1370,7 @@ impl EngineCore {
             Ok(()) => {
                 self.console
                     .info(format!("Saved map {}", self.scene.map_path()));
+                self.start_background_cook(true);
                 true
             }
             Err(err) => {
@@ -1186,6 +1387,7 @@ impl EngineCore {
         match self.scene.save_map_as(&root, res_path) {
             Ok(()) => {
                 self.console.info(format!("Saved map as {res_path}"));
+                self.start_background_cook(true);
                 true
             }
             Err(err) => {
@@ -1294,8 +1496,8 @@ impl EngineCore {
         if wants_worker_meta {
             let meta = if let Some(cached) = self.selected_asset_meta.get(&res_path) {
                 Some(cached.clone())
-            } else if let Some(ref mut sup) = self.runtime {
-                sup.inspect_asset(&res_path).ok().inspect(|v| {
+            } else if let Some(ref rt) = self.runtime {
+                rt.inspect_asset(res_path.clone()).ok().inspect(|v| {
                     self.selected_asset_meta.insert(res_path.clone(), v.clone());
                 })
             } else {
@@ -1339,7 +1541,7 @@ impl EngineCore {
         }
 
         // Delegate 3D models / materials / shaders to `mercury_runtime_host`.
-        let sup = self.runtime.as_mut()?;
+        let rt = self.runtime.as_ref()?;
         let params = RenderAssetPreviewParams {
             res_path: res_path.to_string(),
             yaw: Some(yaw_deg),
@@ -1348,7 +1550,7 @@ impl EngineCore {
             width: Some(mw),
             height: Some(mh),
         };
-        let cap = sup.render_asset_preview_with_params(&params).ok()?;
+        let cap = rt.render_asset_preview(params).ok()?;
         let (w, h, bgra) = decode_image_bytes_to_bgra(&cap.png_bytes, mw, mh)?;
         Some(AssetPreviewImage {
             width: w,
@@ -1383,12 +1585,14 @@ impl EngineCore {
         if asset.save(&abs).is_err() {
             return false;
         }
-        if let Some(ref mut sup) = self.runtime {
+        if let Some(ref rt) = self.runtime {
             let cooked = asset.cook_to_fbs();
-            let _ = sup.reload_cooked_asset(&res_path, &cooked);
+            rt.reload_cooked_asset(res_path.clone(), cooked);
         }
+        self.start_background_cook(true);
         self.asset_preview_rev = self.asset_preview_rev.wrapping_add(1);
         self.render_requested = true;
+        self.last_activity_time = Instant::now();
         true
     }
 
@@ -1399,10 +1603,11 @@ impl EngineCore {
 
     pub fn select_uid(&mut self, uid: u64) {
         self.scene.select(if uid != 0 { Some(uid) } else { None });
-        if let Some(ref mut sup) = self.runtime {
-            let _ = sup.set_selected_uid(if uid != 0 { Some(uid) } else { None });
+        if let Some(ref rt) = self.runtime {
+            rt.set_selected_uid(if uid != 0 { Some(uid) } else { None });
         }
         self.render_requested = true;
+        self.last_activity_time = Instant::now();
     }
 
     pub fn select_asset(&mut self, res_path: &str) {
@@ -1516,6 +1721,7 @@ impl EngineCore {
         if uid == 0 {
             return;
         }
+        let prev_rev = self.scene.map_revision();
         if self.scene.set_node_transform(
             uid,
             Vec3::from_array(pos),
@@ -1523,27 +1729,28 @@ impl EngineCore {
             Vec3::from_array(scale),
             coalesced,
         ) {
-            self.push_fast_transform_delta(uid);
+            self.push_fast_transform_delta(uid, prev_rev);
         }
     }
 
-    /// Sends a fast-path `ApplySceneDelta(TransformDelta)` to `mercury_runtime_host`
-    /// and advances `scene_synced_rev` so `step_frame` avoids full `LoadCookedMap`.
-    fn push_fast_transform_delta(&mut self, uid: u64) {
-        if let Some(node) = self.scene.map().find_by_uid(uid) {
+    /// Enqueues a coalesced fast-path `ApplySceneDelta(TransformDelta)` to the
+    /// background runtime worker without blocking the UI thread.
+    fn push_fast_transform_delta(&mut self, uid: u64, prev_rev: u64) {
+        let map_already_synced = self.scene_synced_rev == prev_rev
+            && self.scene_synced_path == self.scene.map_path();
+        if map_already_synced
+            && let Some(node) = self.scene.map().find_by_uid(uid)
+            && let Some(ref rt) = self.runtime
+        {
             let td = node_to_transform_delta(node);
-            if let Some(ref mut sup) = self.runtime {
-                let delta = SceneDelta {
-                    set_transforms: vec![td],
-                    ..SceneDelta::default()
-                };
-                if sup.apply_scene_delta(&delta).is_ok() {
-                    self.scene_synced_rev = self.scene.map_revision();
-                }
-            }
+            rt.push_transform_delta(td);
+            self.scene_synced_rev = self.scene.map_revision();
+            self.last_activity_time = Instant::now();
+            return;
         }
         self.render_requested = true;
         self.preview_requested = true;
+        self.last_activity_time = Instant::now();
     }
 
     pub fn commit_edit(&mut self) {
@@ -1660,16 +1867,18 @@ impl EngineCore {
     pub fn viewport_set_size(&mut self, width: i32, height: i32) {
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
+        if self.viewport_size == (w, h) {
+            return;
+        }
         self.viewport_size = (w, h);
         self.scene_view
             .camera
             .view
             .set_viewport_size(Vec2::new(w as f32, h as f32));
-        if let Some(ref mut sup) = self.runtime {
-            let _ = sup.resize_surface(SurfaceKind::MainViewport, w, h, 1.0);
+        if let Some(ref rt) = self.runtime {
+            rt.resize_surface(SurfaceKind::MainViewport, w, h, 1.0);
         }
-        self.camera_dirty = true;
-        self.render_requested = true;
+        self.push_main_camera_now(true);
         self.scene.request_view_redraw();
     }
 
@@ -1679,16 +1888,17 @@ impl EngineCore {
         surface: SurfaceKind,
         last_frame_id: u64,
     ) -> Option<MacosSurfaceFrame> {
-        let sup = self.runtime.as_ref()?;
-        let view = sup.latest_macos_frame(surface)?;
-        if view.frame_id == 0 || view.frame_id == last_frame_id {
+        let rt = self.runtime.as_ref()?;
+        let frame = rt.latest_presented(surface)?;
+        if frame.frame_id == 0 || frame.frame_id == last_frame_id {
             return None;
         }
+        let pb = frame.pixel_buffer?;
         Some(MacosSurfaceFrame {
-            width: view.width,
-            height: view.height,
-            frame_id: view.frame_id,
-            pixel_buffer: view.pixel_buffer.clone(),
+            width: frame.width,
+            height: frame.height,
+            frame_id: frame.frame_id,
+            pixel_buffer: pb.0,
         })
     }
 
@@ -1698,16 +1908,16 @@ impl EngineCore {
         last_frame_id: u64,
         label: String,
     ) -> Option<FramePixels> {
-        let sup = self.runtime.as_ref()?;
-        let view = sup.latest_shm_frame(surface)?;
-        if view.frame_id == 0 || view.frame_id == last_frame_id {
+        let rt = self.runtime.as_ref()?;
+        let frame = rt.latest_presented(surface)?;
+        if frame.frame_id == 0 || frame.frame_id == last_frame_id {
             return None;
         }
-        let bgra = copy_shm_bgra(&view);
+        let bgra = frame.bgra?.as_ref().clone();
         Some(FramePixels {
-            width: view.width,
-            height: view.height,
-            frame_id: view.frame_id,
+            width: frame.width,
+            height: frame.height,
+            frame_id: frame.frame_id,
             bgra,
             label,
         })
@@ -1718,10 +1928,11 @@ impl EngineCore {
         let h = req_h.max(64) as u32;
         if self.preview_size != (w, h) {
             self.preview_size = (w, h);
-            if let Some(ref mut sup) = self.runtime {
-                let _ = sup.resize_surface(SurfaceKind::CameraPreview, w, h, 1.0);
+            if let Some(ref rt) = self.runtime {
+                rt.resize_surface(SurfaceKind::CameraPreview, w, h, 1.0);
             }
             self.preview_requested = true;
+            self.last_activity_time = Instant::now();
         }
         self.active_camera_label()
     }
@@ -1773,8 +1984,7 @@ impl EngineCore {
         });
         if let Some(aabb) = bounds {
             self.scene_view.camera.smooth_focus_bounds(aabb, 12.0);
-            self.camera_dirty = true;
-            self.render_requested = true;
+            self.push_main_camera_now(true);
             self.scene.request_view_redraw();
         }
     }
@@ -1789,8 +1999,7 @@ impl EngineCore {
         } else {
             self.scene_view.camera.view.frame_map_3d(bounds);
         }
-        self.camera_dirty = true;
-        self.render_requested = true;
+        self.push_main_camera_now(true);
         self.scene.request_view_redraw();
     }
 
@@ -1807,8 +2016,7 @@ impl EngineCore {
     pub fn toggle_view_2d(&mut self) {
         let next = !self.scene_view.camera.view.view_2d;
         self.scene_view.camera.view.set_view_2d(next);
-        self.camera_dirty = true;
-        self.render_requested = true;
+        self.push_main_camera_now(true);
         self.scene.request_view_redraw();
     }
 
@@ -1834,30 +2042,19 @@ impl EngineCore {
             self.drag_active = true;
             self.scene.begin_edit(Some("gizmo_drag"));
             self.scene.request_view_redraw();
+            self.last_activity_time = Instant::now();
             return;
         }
 
-        // Otherwise pick node under cursor (worker PickAt first, local fallback second).
-        let mut picked = None;
-        if let Some(ref mut sup) = self.runtime
-            && let Ok(res) = sup.pick_at(
-                x,
-                y,
-                self.viewport_size.0 as f32,
-                self.viewport_size.1 as f32,
-            )
-        {
-            picked = res.uid.filter(|&u| u != 0);
-        }
-        if picked.is_none() {
-            let candidates = collect_pick_candidates(&self.scene, &self.cached_node_bounds);
-            picked = pick_node(
-                mouse,
-                &self.scene_view.camera.view,
-                &candidates,
-                self.scene_view.game_aspect,
-            );
-        }
+        // Non-blocking instant local picking backed by worker-synced `cached_node_bounds`
+        // so clicking in the viewport never stalls the UI thread on IPC.
+        let candidates = collect_pick_candidates(&self.scene, &self.cached_node_bounds);
+        let picked = pick_node(
+            mouse,
+            &self.scene_view.camera.view,
+            &candidates,
+            self.scene_view.game_aspect,
+        );
         self.select_uid(picked.unwrap_or(0));
     }
 
@@ -1869,6 +2066,7 @@ impl EngineCore {
         let Some(uid) = self.drag_node_uid else {
             return;
         };
+        let prev_rev = self.scene.map_revision();
         if let Some(res) = self.scene_view.gizmo.update_drag(
             Vec2::new(x, y),
             ctrl_snap,
@@ -1880,7 +2078,7 @@ impl EngineCore {
             res.scale,
             true,
         ) {
-            self.push_fast_transform_delta(uid);
+            self.push_fast_transform_delta(uid, prev_rev);
             self.scene.request_view_redraw();
         }
     }
@@ -1893,6 +2091,7 @@ impl EngineCore {
             self.scene.commit_edit();
             self.scene.request_view_redraw();
             self.render_requested = true;
+            self.last_activity_time = Instant::now();
         }
     }
 
@@ -1926,8 +2125,7 @@ impl EngineCore {
             .camera
             .zoom(wheel_steps, Vec2::new(x, y))
         {
-            self.camera_dirty = true;
-            self.render_requested = true;
+            self.push_main_camera_now(true);
             self.scene.request_view_redraw();
         }
     }
@@ -1953,8 +2151,7 @@ impl EngineCore {
             shift_down,
             dt,
         ) {
-            self.camera_dirty = true;
-            self.render_requested = true;
+            self.push_main_camera_now(true);
             self.scene.request_view_redraw();
         }
     }
@@ -2028,16 +2225,9 @@ impl EngineCore {
             wheel_y: Some(wheel_y),
             mods: None,
         };
-        if let Some(ref mut sup) = self.runtime
-            && let Ok(res) = sup.ui_preview_pointer(&params)
-        {
-            if let Some(fid) = res.frame_id {
-                self.ui_frame_id = fid;
-            }
-            if !res.layout_rects.is_empty() {
-                let mapped = map_ipc_layout_rects(&self.ui_builder, &res.layout_rects);
-                self.ui_builder.set_layout_rects(mapped);
-            }
+        if let Some(ref rt) = self.runtime {
+            rt.push_ui_pointer(params);
+            self.last_activity_time = Instant::now();
         }
     }
 
@@ -2051,11 +2241,9 @@ impl EngineCore {
             pressed: down,
             character: if ch != 0 { Some(ch) } else { None },
         };
-        if let Some(ref mut sup) = self.runtime
-            && let Ok(res) = sup.ui_preview_key(&params)
-            && let Some(fid) = res.frame_id
-        {
-            self.ui_frame_id = fid;
+        if let Some(ref rt) = self.runtime {
+            rt.push_ui_key(params);
+            self.last_activity_time = Instant::now();
         }
     }
 
@@ -2579,15 +2767,15 @@ impl EngineCore {
             .resolve_res(&save_res)
             .ok_or_else(|| format!("Invalid GI save path: {save_res}"))?;
 
-        let Some(ref mut sup) = self.runtime else {
+        let Some(rt) = self.runtime.clone() else {
             return Err("Runtime worker is not running.".into());
         };
         let params = BakeLightProbesParams {
             save_path: Some(save_abs.to_string_lossy().into_owned()),
             ..BakeLightProbesParams::default()
         };
-        let res = sup
-            .bake_light_probes(&params)
+        let res = rt
+            .bake_light_probes(params)
             .map_err(|e| format!("GI bake failed: {e}"))?;
         if !res.cooked_bytes.is_empty() {
             if let Some(parent) = save_abs.parent() {
@@ -2608,17 +2796,14 @@ impl EngineCore {
     // --------------------------------------------------------- Audio / OS ---
 
     pub fn preview_audio_clip(&mut self, res_path: &str) {
-        if let Some(ref mut sup) = self.runtime
-            && let Err(err) = sup.preview_audio_clip(res_path, 1.0, false)
-        {
-            self.console
-                .warn(format!("Audio preview failed for {res_path}: {err}"));
+        if let Some(ref rt) = self.runtime {
+            rt.preview_audio_clip(res_path.to_string(), 1.0, false);
         }
     }
 
     pub fn stop_audio_preview(&mut self) {
-        if let Some(ref mut sup) = self.runtime {
-            let _ = sup.stop_audio_preview();
+        if let Some(ref rt) = self.runtime {
+            rt.stop_audio_preview();
         }
     }
 
@@ -3681,5 +3866,208 @@ mod tests {
         let about = engine.get_about();
         assert!(!about.version.is_empty());
         assert!(!about.credits.is_empty());
+    }
+
+    #[test]
+    fn open_project_without_cooked_cache_auto_cooks_and_syncs_runtime() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mproj = scaffold_create_project(tmp.path(), "UncookedSpace", true)
+            .expect("scaffold project");
+        let proj_root = mproj.parent().expect("project root").to_path_buf();
+        let cooked_dir = proj_root.join(".mercury").join("cooked").join("desktop");
+        let _ = fs::remove_dir_all(proj_root.join(".mercury"));
+        assert!(!cooked_dir.exists(), "precondition: no .mercury/cooked yet");
+
+        let mut core = EngineCore::new(None, None);
+        assert!(
+            core.open_project(mproj.to_str().unwrap()),
+            "open_project should succeed on an uncooked project"
+        );
+
+        // Immediate <1ms bootstrap cook guarantees `.mproj.mbin` exists before SetProjectRoot.
+        assert!(
+            cooked_dir.join("UncookedSpace.mproj.mbin").is_file(),
+            "expected immediate cooked .mproj.mbin in {}",
+            cooked_dir.display()
+        );
+
+        // Poll step_frame until background incremental cook finishes.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.cook_in_progress && Instant::now() < deadline {
+            core.step_frame();
+            thread::sleep(Duration::from_millis(10));
+        }
+        core.step_frame();
+        assert!(
+            !core.cook_in_progress,
+            "background incremental cook should finish within timeout"
+        );
+        assert!(
+            cooked_dir.join("manifest.json").is_file(),
+            "expected cook manifest.json after auto-cook"
+        );
+
+        if let Some(rt) = core.runtime.clone() {
+            assert!(
+                rt.flush(Duration::from_secs(10)),
+                "runtime worker flush timed out"
+            );
+            core.step_frame();
+            assert!(
+                rt.project_root_sent_count() >= 1,
+                "expected SetProjectRoot to be sent to mercury_runtime_host"
+            );
+            assert!(
+                rt.cooked_map_sent_count() >= 1,
+                "expected LoadCookedMap to be sent to mercury_runtime_host"
+            );
+        }
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn viewport_input_and_tick_are_non_blocking_and_coalesce_camera_updates() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mproj = scaffold_create_project(tmp.path(), "PerfDemo", true)
+            .expect("scaffold project");
+
+        let mut core = EngineCore::new(None, None);
+        assert!(core.open_project(mproj.to_str().unwrap()));
+        core.viewport_set_size(640, 360);
+
+        // Wait for initial worker connection + initial frame if runtime binary is present.
+        if let Some(rt) = core.runtime.clone() {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !rt.is_connected() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let _ = rt.flush(Duration::from_secs(5));
+        }
+
+        let submitted_before = core
+            .runtime
+            .as_ref()
+            .map(|r| r.camera_stats().0)
+            .unwrap_or(0);
+        let sent_before = core
+            .runtime
+            .as_ref()
+            .map(|r| r.camera_stats().1)
+            .unwrap_or(0);
+
+        // Hammer 300 rapid mouse camera drags + wheel + ticks on the UI thread.
+        const ITERS: usize = 300;
+        let t0 = Instant::now();
+        for i in 0..ITERS {
+            core.viewport_navigate(2.5, -1.0, false, true, false, 0, false, 0.008);
+            if i % 10 == 0 {
+                core.viewport_wheel(0.25, 320.0, 180.0);
+            }
+            if i % 5 == 0 {
+                core.step_frame();
+            }
+        }
+        let elapsed = t0.elapsed();
+        let avg_ms = (elapsed.as_secs_f64() * 1000.0) / (ITERS as f64);
+        assert!(
+            avg_ms < 0.5,
+            "UI-thread viewport navigation + tick must stay non-blocking (<0.5ms/op), got {avg_ms:.3}ms/op (total {elapsed:?})"
+        );
+
+        // Render-active flag must remain set during active interaction so GPUI
+        // stays at high refresh rate instead of falling back to 16ms (60fps) sleep.
+        let tick = core.poll_tick_state();
+        assert_ne!(
+            tick.flags & ME_TICK_FLAG_RENDER_ACTIVE,
+            0,
+            "ME_TICK_FLAG_RENDER_ACTIVE must remain active during viewport navigation"
+        );
+
+        if let Some(rt) = core.runtime.clone() {
+            assert!(
+                rt.flush(Duration::from_secs(10)),
+                "runtime worker flush timed out after camera burst"
+            );
+            let (submitted_after, sent_after) = rt.camera_stats();
+            let submitted_delta = submitted_after - submitted_before;
+            let sent_delta = sent_after - sent_before;
+            assert!(
+                submitted_delta >= ITERS as u64,
+                "expected at least {ITERS} camera updates submitted, got {submitted_delta}"
+            );
+            assert!(
+                sent_delta < submitted_delta,
+                "expected background mailbox to coalesce rapid camera updates (sent={sent_delta}, submitted={submitted_delta})"
+            );
+        }
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn viewport_presents_macos_pixel_buffer_after_worker_frames() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mproj = scaffold_create_project(tmp.path(), "SurfaceDemo", true)
+            .expect("scaffold project");
+
+        let mut core = EngineCore::new(None, None);
+        let Some(rt) = core.runtime.clone() else {
+            eprintln!("skipping viewport_presents_macos_pixel_buffer_after_worker_frames: mercury_runtime_host not found");
+            return;
+        };
+
+        assert!(core.open_project(mproj.to_str().unwrap()));
+        core.viewport_set_size(320, 240);
+        core.create_preset(1); // Cube so scene has visible geometry
+        core.sync_scene_to_runtime();
+        core.frame_map();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.scene_frame_id == 0 && Instant::now() < deadline {
+            core.step_frame();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            core.scene_frame_id > 0,
+            "expected background worker to present at least one MainViewport frame"
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            let surf = core
+                .acquire_macos_surface(SurfaceKind::MainViewport, 0)
+                .expect("expected Some(MacosSurfaceFrame) on macOS after worker frames arrive");
+            assert!(surf.frame_id > 0);
+            assert!(surf.width > 0 && surf.height > 0);
+
+            // Triggering a resize must NOT drop the previously presented CVPixelBuffer
+            // before the new generation renders its first frame (zero black flicker).
+            core.viewport_set_size(400, 300);
+            let still_valid = core
+                .acquire_macos_surface(SurfaceKind::MainViewport, 0)
+                .expect("expected retained CVPixelBuffer during resize transition");
+            assert!(still_valid.frame_id >= surf.frame_id);
+
+            assert!(rt.flush(Duration::from_secs(10)));
+            core.step_frame();
+            let resized = core
+                .acquire_macos_surface(SurfaceKind::MainViewport, surf.frame_id)
+                .expect("expected fresh CVPixelBuffer after resize flush");
+            assert_eq!(resized.width, 400);
+            assert_eq!(resized.height, 300);
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = rt;
+            let frame = core
+                .copy_surface_bgra(SurfaceKind::MainViewport, 0, String::new())
+                .expect("expected SHM BGRA frame");
+            assert!(frame.frame_id > 0);
+            assert!(!frame.bgra.is_empty());
+        }
+
+        core.shutdown();
     }
 }

@@ -573,9 +573,7 @@ impl EditorStore {
             self.state.fps = fast.fps;
 
             if has_project {
-                if self.state.hierarchy_revision != self.last_hierarchy_rev
-                    || self.hierarchy.is_empty()
-                {
+                if self.state.hierarchy_revision != self.last_hierarchy_rev {
                     self.hierarchy = self.engine.hierarchy();
                     self.last_hierarchy_rev = self.state.hierarchy_revision;
                     any_changed = true;

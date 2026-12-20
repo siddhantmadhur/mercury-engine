@@ -47,6 +47,8 @@ pub struct SupervisorConfig {
     pub max_backoff: Duration,
     pub max_respawn_attempts: usize,
     pub stderr_tail_lines: usize,
+    /// Skip CPU `IOSurfaceLock` pixel checksum hashing on interactive GPU frames.
+    pub skip_frame_checksum: bool,
     /// Extra environment variables passed to spawned `mercury_runtime_host` children.
     pub env: Vec<(String, String)>,
 }
@@ -63,8 +65,15 @@ impl SupervisorConfig {
             max_backoff: Duration::from_millis(500),
             max_respawn_attempts: 5,
             stderr_tail_lines: 64,
+            skip_frame_checksum: false,
             env: Vec::new(),
         }
+    }
+
+    /// Skip per-frame CPU pixel checksum computation on GPU zero-copy surfaces.
+    pub fn with_skip_frame_checksum(mut self, skip: bool) -> Self {
+        self.skip_frame_checksum = skip;
+        self
     }
 
     /// Append an environment variable to pass to the spawned worker process.
@@ -1115,6 +1124,7 @@ fn spawn_session(config: &SupervisorConfig) -> io::Result<WorkerSession> {
             protocol_version: PROTOCOL_VERSION,
             editor_pid: std::process::id(),
             transport: config.preferred_transport,
+            skip_frame_checksum: config.skip_frame_checksum,
         },
     )?;
     if hs.protocol_version != PROTOCOL_VERSION {
