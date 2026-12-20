@@ -10,6 +10,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "debugger/crash_reporter.h"
+#include "debugger/sentry_reporting.h"
 #include "ipc_codec.h"
 #include "project/cooked_asset.h"
 #include "ui/style_sheet.h"
@@ -222,6 +224,8 @@ bool WorkerSession::HandleRequest(const json& msg, bool& out_should_exit,
     return HandlePreviewAudioClip(req_id, params, out_error);
   if (method == "StopAudioPreview")
     return HandleStopAudioPreview(req_id, params, out_error);
+  if (method == "SetTelemetry")
+    return HandleSetTelemetry(req_id, params, out_error);
 
   return SendMsg(MakeErrorResponse(req_id, "unknown method: " + method),
                  out_error);
@@ -639,6 +643,10 @@ bool WorkerSession::HandleSetProjectRoot(uint64_t req_id, const json& params,
   ui_.SetProject(proj);
   audio_.SetProject(proj);
 
+  crash_project_name_ = proj_name;
+  Mercury::CrashReporter::SetContext(crash_project_name_, crash_map_path_);
+  Mercury::CrashReporter::RecordBreadcrumb("Runtime host set project root");
+
   return SendMsg(
       MakeOkResponse(
           req_id,
@@ -672,6 +680,10 @@ bool WorkerSession::HandleLoadCookedMap(uint64_t req_id, const json& params,
                                        err)) {
     return SendMsg(MakeErrorResponse(req_id, err), out_error);
   }
+
+  crash_map_path_ = map_path;
+  Mercury::CrashReporter::SetContext(crash_project_name_, crash_map_path_);
+  Mercury::CrashReporter::RecordBreadcrumb("Runtime host loaded cooked map");
 
   return SendMsg(MakeOkResponse(req_id,
                                 json{
@@ -1284,6 +1296,19 @@ bool WorkerSession::HandleStopAudioPreview(uint64_t req_id, const json&,
                                            std::string& out_error) {
   const bool stopped = audio_.StopAudioPreview();
   return SendMsg(MakeOkResponse(req_id, json{{"stopped", stopped}}), out_error);
+}
+
+bool WorkerSession::HandleSetTelemetry(uint64_t req_id, const json& params,
+                                       std::string& out_error) {
+  const bool crash_reports = params.value("crash_reports", false);
+  Mercury::Sentry::TelemetryPreferences prefs{};
+  prefs.crash_reports = crash_reports;
+  Mercury::Sentry::SetPreferences(prefs);
+  return SendMsg(
+      MakeOkResponse(req_id, json{{"ok", true},
+                                  {"crash_reports",
+                                   Mercury::Sentry::CrashReportsEnabled()}}),
+      out_error);
 }
 
 }  // namespace Mercury::runtime_host

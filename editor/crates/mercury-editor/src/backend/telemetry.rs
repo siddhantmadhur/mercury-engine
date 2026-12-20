@@ -11,21 +11,22 @@
 //! minidump crash artifacts in the crash directory.
 
 use std::backtrace::Backtrace;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 /// Current Privacy Policy version (matches `PRIVACY.md` and C++
 /// `Mercury::Sentry::kCurrentPrivacyPolicyVersion`).
-pub const CURRENT_PRIVACY_POLICY_VERSION: i32 = 3;
+pub const CURRENT_PRIVACY_POLICY_VERSION: i32 = 4;
 
 /// Public URL to Mercury's Privacy Policy document.
 pub const PRIVACY_POLICY_URL: &str =
@@ -547,6 +548,9 @@ pub trait TelemetryBackend: Send + Sync {
     fn set_tag(&self, key: &str, value: &str);
     fn add_breadcrumb(&self, category: &str, message: &str);
     fn capture_error(&self, logger: &str, message: &str) -> bool;
+    fn capture_panic(&self, detail: &str) -> bool {
+        self.capture_error("rust::panic", detail)
+    }
     fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>>;
     fn record_usage_count(&self, name: &str, value: i64, attrs: &[(&str, &str)]) -> bool;
     fn record_usage_distribution(
@@ -609,6 +613,597 @@ impl TelemetryBackend for NoopTelemetryBackend {
         true
     }
     fn shutdown(&self, _end_session: bool) {}
+}
+
+// ============================================================================
+// Real Sentry Rust SDK Backend (`SentryTelemetryBackend`)
+// ============================================================================
+
+struct SentryAtomicPrefs {
+    crash_reports: AtomicBool,
+    session_health: AtomicBool,
+    performance_traces: AtomicBool,
+    product_usage: AtomicBool,
+    session_active: AtomicBool,
+    traces_sample_rate_bits: AtomicU64,
+}
+
+impl SentryAtomicPrefs {
+    fn new() -> Self {
+        Self {
+            crash_reports: AtomicBool::new(false),
+            session_health: AtomicBool::new(false),
+            performance_traces: AtomicBool::new(false),
+            product_usage: AtomicBool::new(false),
+            session_active: AtomicBool::new(false),
+            traces_sample_rate_bits: AtomicU64::new(DEFAULT_TRACES_SAMPLE_RATE.to_bits()),
+        }
+    }
+
+    fn store(&self, prefs: TelemetryPreferences) {
+        self.crash_reports
+            .store(prefs.crash_reports, Ordering::Release);
+        self.session_health
+            .store(prefs.session_health, Ordering::Release);
+        self.performance_traces
+            .store(prefs.performance_traces, Ordering::Release);
+        self.product_usage
+            .store(prefs.product_usage, Ordering::Release);
+    }
+}
+
+fn to_sentry_span_status(status: SpanStatus) -> sentry::protocol::SpanStatus {
+    match status {
+        SpanStatus::Ok => sentry::protocol::SpanStatus::Ok,
+        SpanStatus::Error => sentry::protocol::SpanStatus::InternalError,
+        SpanStatus::Cancelled => sentry::protocol::SpanStatus::Cancelled,
+        SpanStatus::Unknown => sentry::protocol::SpanStatus::UnknownError,
+    }
+}
+
+fn scrub_json_value(v: JsonValue) -> JsonValue {
+    match v {
+        JsonValue::String(s) => JsonValue::String(scrub_home_path(&s)),
+        JsonValue::Array(arr) => JsonValue::Array(arr.into_iter().map(scrub_json_value).collect()),
+        JsonValue::Object(map) => JsonValue::Object(
+            map.into_iter()
+                .map(|(k, val)| (k, scrub_json_value(val)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn scrub_sentry_stacktrace(st: &mut sentry::protocol::Stacktrace) {
+    for frame in &mut st.frames {
+        if let Some(ref mut p) = frame.abs_path {
+            *p = scrub_home_path(p);
+        }
+        if let Some(ref mut p) = frame.filename {
+            *p = scrub_home_path(p);
+        }
+        if let Some(ref mut line) = frame.context_line {
+            *line = scrub_home_path(line);
+        }
+        for line in &mut frame.pre_context {
+            *line = scrub_home_path(line);
+        }
+        for line in &mut frame.post_context {
+            *line = scrub_home_path(line);
+        }
+    }
+}
+
+fn scrub_sentry_event(mut event: sentry::protocol::Event<'static>) -> sentry::protocol::Event<'static> {
+    // Never attach user identity to error/crash events (matches PRIVACY.md §3A.2).
+    event.user = None;
+
+    if let Some(ref mut msg) = event.message {
+        *msg = scrub_home_path(msg);
+    }
+    if let Some(ref mut logentry) = event.logentry {
+        logentry.message = scrub_home_path(&logentry.message);
+    }
+    for exc in &mut event.exception.values {
+        if let Some(ref mut val) = exc.value {
+            *val = scrub_home_path(val);
+        }
+        if let Some(ref mut st) = exc.stacktrace {
+            scrub_sentry_stacktrace(st);
+        }
+    }
+    for thread in &mut event.threads.values {
+        if let Some(ref mut st) = thread.stacktrace {
+            scrub_sentry_stacktrace(st);
+        }
+    }
+    for crumb in &mut event.breadcrumbs.values {
+        if let Some(ref mut msg) = crumb.message {
+            *msg = scrub_home_path(msg);
+        }
+    }
+    for val in event.tags.values_mut() {
+        *val = scrub_home_path(val);
+    }
+    for img in &mut event.debug_meta.to_mut().images {
+        match img {
+            sentry::protocol::DebugImage::Apple(a) => {
+                a.name = scrub_module_path(&a.name);
+            }
+            sentry::protocol::DebugImage::Symbolic(s) => {
+                s.name = scrub_module_path(&s.name);
+                if let Some(ref mut df) = s.debug_file {
+                    *df = scrub_module_path(df);
+                }
+            }
+            sentry::protocol::DebugImage::Wasm(w) => {
+                w.name = scrub_module_path(&w.name);
+                if let Some(ref mut df) = w.debug_file {
+                    *df = scrub_module_path(df);
+                }
+            }
+            sentry::protocol::DebugImage::Proguard(_) => {}
+        }
+    }
+    event
+}
+
+fn scrub_sentry_metric(mut metric: sentry::protocol::Metric) -> sentry::protocol::Metric {
+    for attr in metric.attributes.values_mut() {
+        if let sentry::protocol::Value::String(ref s) = attr.0 {
+            attr.0 = sentry::protocol::Value::String(scrub_home_path(s));
+        }
+    }
+    metric
+}
+
+fn parse_sentry_unit(unit: &str) -> Option<sentry::protocol::Unit> {
+    let trimmed = unit.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    Some(sentry::protocol::Unit::from(Cow::Owned(trimmed.to_owned())))
+}
+
+/// Loads or lazily generates a local anonymous random installation UUID (`did`)
+/// inside `database_path` only once `session_health` is opted in.
+fn load_or_create_installation_id(database_path: &Path) -> String {
+    let id_path = if database_path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(database_path.join("installation_id"))
+    };
+    if let Some(ref p) = id_path
+        && let Ok(existing) = fs::read_to_string(p)
+    {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 64 {
+            return trimmed.to_owned();
+        }
+    }
+    let generated = sentry::types::Uuid::new_v4().to_string();
+    if let Some(ref p) = id_path {
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = write_file_atomic(p, format!("{generated}\n").as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o600));
+        }
+    }
+    generated
+}
+
+struct SentrySpanHandle {
+    inner: Mutex<Option<sentry::TransactionOrSpan>>,
+}
+
+impl SentrySpanHandle {
+    fn new(tx_or_span: sentry::TransactionOrSpan) -> Self {
+        Self {
+            inner: Mutex::new(Some(tx_or_span)),
+        }
+    }
+}
+
+impl TelemetrySpanHandle for SentrySpanHandle {
+    fn set_tag(&self, key: &str, value: &str) {
+        if key.is_empty() {
+            return;
+        }
+        let scrubbed = scrub_home_path(value);
+        if let Ok(guard) = self.inner.lock()
+            && let Some(ref handle) = *guard
+        {
+            handle.set_tag(key, scrubbed);
+        }
+    }
+
+    fn set_data(&self, key: &str, value: JsonValue) {
+        if key.is_empty() {
+            return;
+        }
+        let scrubbed = scrub_json_value(value);
+        if let Ok(guard) = self.inner.lock()
+            && let Some(ref handle) = *guard
+        {
+            handle.set_data(key, scrubbed);
+        }
+    }
+
+    fn set_status(&self, status: SpanStatus) {
+        if let Ok(guard) = self.inner.lock()
+            && let Some(ref handle) = *guard
+        {
+            handle.set_status(to_sentry_span_status(status));
+        }
+    }
+
+    fn start_child(&self, op: &str, description: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
+        let scrubbed = scrub_home_path(description);
+        let guard = self.inner.lock().ok()?;
+        let handle = guard.as_ref()?;
+        let child = handle.start_child(op, &scrubbed);
+        Some(Box::new(SentrySpanHandle::new(
+            sentry::TransactionOrSpan::Span(child),
+        )))
+    }
+
+    fn finish(self: Box<Self>) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(handle) = guard.take()
+        {
+            handle.finish();
+        }
+    }
+
+    fn discard(self: Box<Self>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            // Dropping TransactionOrSpan without calling `.finish()` discards it.
+            let _ = guard.take();
+        }
+    }
+}
+
+/// Real Sentry Rust SDK backend implementing [`TelemetryBackend`].
+///
+/// Enforces strict per-category gating (`crash_reports`, `session_health`,
+/// `performance_traces`, `product_usage`), home-path & debug-image scrubbing,
+/// anonymous release-health sessions without user IDs on crash events, and
+/// clean flushing on shutdown.
+pub struct SentryTelemetryBackend {
+    guard: Mutex<Option<sentry::ClientInitGuard>>,
+    database_path: Mutex<PathBuf>,
+    prefs: Arc<SentryAtomicPrefs>,
+    transport_factory: Option<Arc<dyn sentry::TransportFactory>>,
+}
+
+impl Default for SentryTelemetryBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SentryTelemetryBackend {
+    pub fn new() -> Self {
+        Self {
+            guard: Mutex::new(None),
+            database_path: Mutex::new(PathBuf::new()),
+            prefs: Arc::new(SentryAtomicPrefs::new()),
+            transport_factory: None,
+        }
+    }
+
+    /// Creates a backend with a custom Sentry [`sentry::TransportFactory`]
+    /// (for offline/mock-transport integration tests).
+    pub fn with_transport_factory(factory: Arc<dyn sentry::TransportFactory>) -> Self {
+        Self {
+            guard: Mutex::new(None),
+            database_path: Mutex::new(PathBuf::new()),
+            prefs: Arc::new(SentryAtomicPrefs::new()),
+            transport_factory: Some(factory),
+        }
+    }
+
+    fn start_session_if_needed(&self) {
+        if !self.prefs.session_health.load(Ordering::Acquire) {
+            return;
+        }
+        if self.prefs.session_active.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let db_path = self
+            .database_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let did = load_or_create_installation_id(&db_path);
+        // Attach anonymous installation UUID only while constructing the session,
+        // then clear it immediately so crash events never carry a user ID.
+        sentry::configure_scope(|scope| {
+            scope.set_user(Some(sentry::User {
+                id: Some(did),
+                ..Default::default()
+            }));
+        });
+        sentry::start_session();
+        sentry::configure_scope(|scope| {
+            scope.set_user(None);
+        });
+    }
+
+    fn end_session_if_active(&self, status: Option<sentry::protocol::SessionStatus>) {
+        if !self.prefs.session_active.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        match status {
+            Some(st) => sentry::end_session_with_status(st),
+            None => sentry::end_session(),
+        }
+    }
+}
+
+impl TelemetryBackend for SentryTelemetryBackend {
+    fn start(&self, config: &ResolvedTelemetryConfig, prefs: TelemetryPreferences) -> bool {
+        let Ok(parsed_dsn) = config.dsn.parse::<sentry::types::Dsn>() else {
+            return false;
+        };
+
+        self.prefs.store(prefs);
+        self.prefs
+            .traces_sample_rate_bits
+            .store(config.traces_sample_rate.to_bits(), Ordering::Release);
+        *self
+            .database_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = config.database_path.clone();
+
+        let before_send_prefs = Arc::clone(&self.prefs);
+        let sampler_prefs = Arc::clone(&self.prefs);
+        let metric_prefs = Arc::clone(&self.prefs);
+
+        let mut opts = sentry::ClientOptions::new();
+        opts.dsn = Some(parsed_dsn);
+        opts.debug = config.debug;
+        opts.release = if config.release.is_empty() {
+            None
+        } else {
+            Some(Cow::Owned(config.release.clone()))
+        };
+        opts.environment = if config.environment.is_empty() {
+            None
+        } else {
+            Some(Cow::Owned(config.environment.clone()))
+        };
+        opts.attach_stacktrace = true;
+        opts.send_default_pii = false;
+        opts.server_name = Some(Cow::Borrowed("mercury-editor"));
+        opts.auto_session_tracking = false;
+        opts.session_mode = sentry::SessionMode::Application;
+        opts.shutdown_timeout = Duration::from_millis(SHUTDOWN_TIMEOUT_MS);
+        opts.traces_sampling_strategy =
+            sentry::TracesSamplingStrategy::Function(Arc::new(move |_ctx| {
+                if !sampler_prefs.performance_traces.load(Ordering::Acquire) {
+                    return 0.0;
+                }
+                f64::from_bits(
+                    sampler_prefs
+                        .traces_sample_rate_bits
+                        .load(Ordering::Acquire),
+                ) as f32
+            }));
+        opts.before_send = Some(Arc::new(move |event| {
+            if !before_send_prefs.crash_reports.load(Ordering::Acquire) {
+                return None;
+            }
+            Some(scrub_sentry_event(event))
+        }));
+        opts.before_send_metric = Some(Arc::new(move |metric| {
+            if !metric_prefs.product_usage.load(Ordering::Acquire) {
+                return None;
+            }
+            Some(scrub_sentry_metric(metric))
+        }));
+        opts.transport = self.transport_factory.clone();
+        // Keep default integrations (backtrace, contexts, debug-images); panic
+        // feature is disabled in Cargo.toml so our CrashReportStore panic hook
+        // captures panics once without duplicates.
+        opts.default_integrations = true;
+
+        let client_guard = sentry::init(opts);
+        if !client_guard.is_enabled() {
+            return false;
+        }
+        sentry::configure_scope(|scope| {
+            scope.set_user(None);
+        });
+        *self.guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(client_guard);
+
+        if prefs.session_health {
+            self.start_session_if_needed();
+        }
+        true
+    }
+
+    fn update_preferences(&self, prefs: TelemetryPreferences) {
+        self.prefs.store(prefs);
+        if prefs.session_health {
+            self.start_session_if_needed();
+        } else {
+            self.end_session_if_active(None);
+        }
+    }
+
+    fn set_tag(&self, key: &str, value: &str) {
+        if key.is_empty() {
+            return;
+        }
+        let k = key.to_owned();
+        let v = scrub_home_path(value);
+        sentry::configure_scope(move |scope| {
+            scope.set_tag(&k, v);
+        });
+    }
+
+    fn add_breadcrumb(&self, category: &str, message: &str) {
+        if !self.prefs.crash_reports.load(Ordering::Acquire) || message.is_empty() {
+            return;
+        }
+        sentry::add_breadcrumb(sentry::Breadcrumb {
+            category: if category.is_empty() {
+                None
+            } else {
+                Some(category.to_owned())
+            },
+            message: Some(scrub_home_path(message)),
+            level: sentry::Level::Info,
+            ..Default::default()
+        });
+    }
+
+    fn capture_error(&self, logger: &str, message: &str) -> bool {
+        if !self.prefs.crash_reports.load(Ordering::Acquire) || message.is_empty() {
+            return false;
+        }
+        let scrubbed = scrub_home_path(message);
+        let event = sentry::protocol::Event {
+            logger: if logger.is_empty() {
+                None
+            } else {
+                Some(logger.to_owned())
+            },
+            message: Some(scrubbed),
+            level: sentry::Level::Error,
+            ..Default::default()
+        };
+        sentry::capture_event(event);
+        true
+    }
+
+    fn capture_panic(&self, detail: &str) -> bool {
+        if !self.prefs.crash_reports.load(Ordering::Acquire) || detail.is_empty() {
+            return false;
+        }
+        let scrubbed = scrub_home_path(detail);
+        let event = sentry::protocol::Event {
+            logger: Some("rust::panic".to_owned()),
+            level: sentry::Level::Fatal,
+            exception: vec![sentry::protocol::Exception {
+                ty: "panic".to_owned(),
+                value: Some(scrubbed),
+                mechanism: Some(sentry::protocol::Mechanism {
+                    ty: "panic".to_owned(),
+                    handled: Some(false),
+                    ..Default::default()
+                }),
+                stacktrace: sentry::integrations::backtrace::current_stacktrace(),
+                ..Default::default()
+            }]
+            .into(),
+            ..Default::default()
+        };
+        sentry::capture_event(event);
+        self.end_session_if_active(Some(sentry::protocol::SessionStatus::Crashed));
+        true
+    }
+
+    fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
+        if !self.prefs.performance_traces.load(Ordering::Acquire) {
+            return None;
+        }
+        let scrubbed_name = scrub_home_path(name);
+        let ctx = sentry::TransactionContext::new(&scrubbed_name, op);
+        let tx = sentry::start_transaction(ctx);
+        Some(Box::new(SentrySpanHandle::new(
+            sentry::TransactionOrSpan::Transaction(tx),
+        )))
+    }
+
+    fn record_usage_count(&self, name: &str, value: i64, attrs: &[(&str, &str)]) -> bool {
+        if !self.prefs.product_usage.load(Ordering::Acquire) || name.is_empty() {
+            return false;
+        }
+        let mut m = sentry::metrics::counter(name.to_owned(), value as f64);
+        for (k, v) in attrs {
+            if !k.is_empty() {
+                m = m.attribute((*k).to_owned(), scrub_home_path(v));
+            }
+        }
+        m.capture();
+        true
+    }
+
+    fn record_usage_distribution(
+        &self,
+        name: &str,
+        value: f64,
+        unit: Option<&str>,
+        attrs: &[(&str, &str)],
+    ) -> bool {
+        if !self.prefs.product_usage.load(Ordering::Acquire) || name.is_empty() || !value.is_finite()
+        {
+            return false;
+        }
+        let mut m = sentry::metrics::distribution(name.to_owned(), value);
+        if let Some(u) = unit.and_then(parse_sentry_unit) {
+            m = m.unit(u);
+        }
+        for (k, v) in attrs {
+            if !k.is_empty() {
+                m = m.attribute((*k).to_owned(), scrub_home_path(v));
+            }
+        }
+        m.capture();
+        true
+    }
+
+    fn record_usage_gauge(
+        &self,
+        name: &str,
+        value: f64,
+        unit: Option<&str>,
+        attrs: &[(&str, &str)],
+    ) -> bool {
+        if !self.prefs.product_usage.load(Ordering::Acquire) || name.is_empty() || !value.is_finite()
+        {
+            return false;
+        }
+        let mut m = sentry::metrics::gauge(name.to_owned(), value);
+        if let Some(u) = unit.and_then(parse_sentry_unit) {
+            m = m.unit(u);
+        }
+        for (k, v) in attrs {
+            if !k.is_empty() {
+                m = m.attribute((*k).to_owned(), scrub_home_path(v));
+            }
+        }
+        m.capture();
+        true
+    }
+
+    fn flush(&self, timeout_ms: u64) -> bool {
+        let guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref client_guard) = *guard {
+            return client_guard.flush(Some(Duration::from_millis(timeout_ms)));
+        }
+        true
+    }
+
+    fn shutdown(&self, end_session: bool) {
+        if end_session {
+            self.end_session_if_active(None);
+        } else {
+            self.prefs.session_active.store(false, Ordering::Release);
+        }
+        self.prefs.store(TelemetryPreferences::all_disabled());
+        let taken = self.guard.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(client_guard) = taken {
+            let _ = client_guard.flush(Some(Duration::from_millis(SHUTDOWN_TIMEOUT_MS)));
+            drop(client_guard);
+        }
+    }
 }
 
 /// In-memory recording backend useful for tests and local telemetry diagnostics.
@@ -963,6 +1558,18 @@ impl TelemetryManager {
         }
         let scrubbed = scrub_home_path(message);
         self.backend.capture_error(logger, &scrubbed)
+    }
+
+    pub fn capture_panic(&self, detail: &str) -> bool {
+        if detail.is_empty() {
+            return false;
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.initialized || !inner.prefs.crash_reports {
+            return false;
+        }
+        let scrubbed = scrub_home_path(detail);
+        self.backend.capture_panic(&scrubbed)
     }
 
     pub fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
@@ -1598,7 +2205,7 @@ impl CrashReportStore {
                     .store
                     .write_report_with_backtrace("rust::panic", &detail, &bt);
                 if let Some(t) = &ctx.telemetry {
-                    let _ = t.capture_error("rust::panic", &detail);
+                    let _ = t.capture_panic(&detail);
                     let _ = t.flush(DEFAULT_FLUSH_TIMEOUT_MS);
                 }
             }
@@ -2252,6 +2859,149 @@ mod tests {
         let removed = store.clear_reports().unwrap();
         assert_eq!(removed, 4); // txt + dmp + sidecar json + standalone json
         assert!(store.list_reports(20).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sentry_backend_enforces_category_gates_scrubbing_and_envelopes() {
+        let _env_lock = test_support::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _g1 = test_support::ScopedEnvVar::set("MERCURY_DISABLE_SENTRY", None);
+        let _g2 = test_support::ScopedEnvVar::set("DO_NOT_TRACK", None);
+        let _g3 = test_support::ScopedEnvVar::set("MERCURY_SENTRY_DSN", None);
+
+        #[derive(Default)]
+        struct CaptureTransport {
+            envelopes: Arc<Mutex<Vec<sentry::Envelope>>>,
+        }
+        impl sentry::Transport for CaptureTransport {
+            fn send_envelope(&self, envelope: sentry::Envelope) {
+                self.envelopes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(envelope);
+            }
+        }
+        struct CaptureFactory {
+            envelopes: Arc<Mutex<Vec<sentry::Envelope>>>,
+        }
+        impl sentry::TransportFactory for CaptureFactory {
+            fn create_transport(
+                &self,
+                _options: &sentry::ClientOptions,
+            ) -> Arc<dyn sentry::Transport> {
+                Arc::new(CaptureTransport {
+                    envelopes: Arc::clone(&self.envelopes),
+                })
+            }
+        }
+
+        let captured: Arc<Mutex<Vec<sentry::Envelope>>> = Arc::new(Mutex::new(Vec::new()));
+        let backend = Arc::new(SentryTelemetryBackend::with_transport_factory(Arc::new(
+            CaptureFactory {
+                envelopes: Arc::clone(&captured),
+            },
+        )));
+        let mgr = TelemetryManager::new(backend);
+        let dir = temp_test_dir("sentry_sdk");
+        let db_dir = dir.join("db");
+
+        let started = mgr.init(TelemetryConfig {
+            dsn: EDITOR_DEFAULT_DSN.to_owned(),
+            release: "mercury-editor@1.2.3-dev.abc".to_owned(),
+            environment: String::new(),
+            app_name: "mercury_editor".to_owned(),
+            component: "editor".to_owned(),
+            database_path: db_dir.clone(),
+            preferences: TelemetryPreferences::all_disabled(),
+            ..Default::default()
+        });
+        assert!(!started);
+        assert!(!db_dir.exists());
+
+        // Enable all 4 categories at current policy version.
+        mgr.apply_settings_preferences(
+            TelemetryPreferences {
+                crash_reports: true,
+                session_health: true,
+                performance_traces: true,
+                product_usage: true,
+            },
+            CURRENT_PRIVACY_POLICY_VERSION,
+        );
+        assert!(mgr.is_initialized());
+        assert!(db_dir.join("installation_id").is_file());
+
+        let home = current_home_dir_string();
+        let leaked = if home.len() > 1 {
+            format!("boom at {home}/secret_project/main.mmap")
+        } else {
+            "boom at /tmp/main.mmap".to_owned()
+        };
+        mgr.add_breadcrumb("editor", &leaked);
+        assert!(mgr.capture_error("editor", &leaked));
+
+        if let Some(tx) = mgr.start_transaction("editor.map.open", "map.load") {
+            tx.set_tag("view_2d", "false");
+            tx.set_data("node_count", json!(42));
+            tx.set_status(SpanStatus::Ok);
+            tx.finish();
+        }
+        assert!(mgr.record_usage_count(
+            "mercury.editor.map.saved",
+            1,
+            &[("scope", "test")]
+        ));
+        assert!(mgr.flush(1000));
+        mgr.shutdown();
+
+        let envs = captured.lock().unwrap();
+        let mut saw_error = false;
+        let mut saw_transaction = false;
+        let mut saw_session = false;
+        let mut saw_metric = false;
+
+        for env in envs.iter() {
+            for item in env.items() {
+                match item {
+                    sentry::protocol::EnvelopeItem::Event(ev) => {
+                        saw_error = true;
+                        assert!(ev.user.is_none(), "crash/error event must never carry user");
+                        assert_eq!(ev.environment.as_deref(), Some("development"));
+                        assert_eq!(ev.release.as_deref(), Some("mercury-editor@1.2.3-dev.abc"));
+                        assert_eq!(ev.server_name.as_deref(), Some("mercury-editor"));
+                        if home.len() > 1 {
+                            let msg = ev.message.as_deref().unwrap_or("");
+                            assert!(
+                                !msg.contains(&home),
+                                "home directory leaked into event message: {msg}"
+                            );
+                            assert!(msg.contains('~'), "expected ~ placeholder in {msg}");
+                        }
+                    }
+                    sentry::protocol::EnvelopeItem::Transaction(tx) => {
+                        saw_transaction = true;
+                        assert_eq!(tx.name.as_deref(), Some("editor.map.open"));
+                    }
+                    sentry::protocol::EnvelopeItem::SessionUpdate(sess) => {
+                        saw_session = true;
+                        assert!(sess.distinct_id.is_some());
+                    }
+                    sentry::protocol::EnvelopeItem::ItemContainer(
+                        sentry::protocol::ItemContainer::Metrics(_),
+                    ) => {
+                        saw_metric = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_error, "expected captured error event envelope");
+        assert!(saw_transaction, "expected captured transaction envelope");
+        assert!(saw_session, "expected captured release-health session envelope");
+        assert!(saw_metric, "expected captured product-usage metric envelope");
 
         let _ = fs::remove_dir_all(&dir);
     }

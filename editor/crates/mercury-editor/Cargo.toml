@@ -26,6 +26,7 @@ mercury-scene.workspace = true
 mercury-schema.workspace = true
 mercury-vcs.workspace = true
 rmp-serde.workspace = true
+sentry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true

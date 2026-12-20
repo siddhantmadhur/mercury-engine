@@ -159,6 +159,9 @@ struct RuntimeMailbox {
     project_root: Option<(u64, String, Option<String>)>,
     project_root_applied_seq: u64,
 
+    telemetry_crash_reports: Option<(u64, bool)>,
+    telemetry_applied_seq: u64,
+
     surfaces: HashMap<SurfaceKind, (u32, u32, f64)>,
     surfaces_applied: HashMap<SurfaceKind, (u32, u32, f64)>,
 
@@ -207,6 +210,11 @@ impl RuntimeMailbox {
         }
         if let Some((seq, _, _)) = &self.project_root
             && *seq != self.project_root_applied_seq
+        {
+            return true;
+        }
+        if let Some((seq, _)) = self.telemetry_crash_reports
+            && seq != self.telemetry_applied_seq
         {
             return true;
         }
@@ -394,6 +402,14 @@ impl RuntimeWorker {
     }
 
     // -------------------------------------------------- Non-blocking mailbox --
+
+    pub fn set_telemetry_crash_reports(&self, enabled: bool) {
+        let mut mb = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = mb.bump_seq();
+        mb.telemetry_crash_reports = Some((seq, enabled));
+        self.shared.has_pending.store(true, Ordering::Release);
+        self.shared.wake.notify_one();
+    }
 
     pub fn set_project_root(&self, root: String, cooked_profile: Option<String>) {
         let mut mb = self.shared.mailbox.lock().unwrap_or_else(|e| e.into_inner());
@@ -813,6 +829,7 @@ fn worker_thread_main(config: SupervisorConfig, shared: Arc<SharedWorkerState>) 
     loop {
         // 1. Wait until mailbox has work or async model settle poll is due.
         let (
+            telemetry_crash_reports,
             proj_root,
             surface_resizes,
             cooked_map,
@@ -863,6 +880,7 @@ fn worker_thread_main(config: SupervisorConfig, shared: Arc<SharedWorkerState>) 
                 }
                 (
                     None,
+                    None,
                     Vec::new(),
                     None,
                     BTreeMap::new(),
@@ -881,6 +899,16 @@ fn worker_thread_main(config: SupervisorConfig, shared: Arc<SharedWorkerState>) 
                 )
             } else {
                 shared.in_flight.store(true, Ordering::Release);
+
+                let telemetry_crash_reports = if let Some((seq, enabled)) =
+                    mb.telemetry_crash_reports
+                    && seq != mb.telemetry_applied_seq
+                {
+                    mb.telemetry_applied_seq = seq;
+                    Some(enabled)
+                } else {
+                    None
+                };
 
                 let proj_root = if let Some((seq, ref root, ref profile)) = mb.project_root
                     && seq != mb.project_root_applied_seq
@@ -967,6 +995,7 @@ fn worker_thread_main(config: SupervisorConfig, shared: Arc<SharedWorkerState>) 
                 shared.has_pending.store(still_pending, Ordering::Release);
 
                 (
+                    telemetry_crash_reports,
                     proj_root,
                     surface_resizes,
                     cooked_map,
@@ -992,6 +1021,15 @@ fn worker_thread_main(config: SupervisorConfig, shared: Arc<SharedWorkerState>) 
         }
 
         // 2. Execute state sync & render requests in deterministic dependency order.
+        if let Some(enabled) = telemetry_crash_reports
+            && let Err(err) = sup.set_telemetry(enabled)
+        {
+            shared.push_log(
+                ConsoleLevel::Warning,
+                format!("Runtime worker SetTelemetry({enabled}) failed: {err}"),
+            );
+        }
+
         if let Some((root, profile)) = proj_root {
             match sup.set_project_root(&root, profile.as_deref()) {
                 Ok(_) => {

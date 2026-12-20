@@ -16,7 +16,6 @@ mercury-cook.workspace = true
 mercury-mpack.workspace = true
 mercury-mtext.workspace = true
 mercury-schema.workspace = true
-sentry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

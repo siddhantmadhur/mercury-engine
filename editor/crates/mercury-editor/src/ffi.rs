@@ -3047,4 +3047,12 @@ impl MercuryEngine {
     pub fn set_review_edits(&mut self, enabled: bool) {
         self.lock().set_review_edits(enabled);
     }
+
+    pub fn record_panel_opened(&self, panel: &str, mode: &str) {
+        self.lock().record_panel_opened(panel, mode);
+    }
+
+    pub fn record_tool_opened(&self, tool: &str) {
+        self.lock().record_tool_opened(tool);
+    }
 }

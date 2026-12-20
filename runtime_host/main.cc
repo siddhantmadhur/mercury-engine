@@ -3,11 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include <csignal>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
+#include "debugger/crash_reporter.h"
+#include "debugger/sentry_reporting.h"
 #include "introspection/introspection.h"
 #include "ipc_transport.h"
+#include "version.h"
 #include "worker_session.h"
 
 #if !defined(_WIN32)
@@ -69,6 +73,34 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
   std::signal(SIGPIPE, SIG_IGN);
 #endif
+
+  Mercury::CrashReporter::Install("mercury_runtime_host",
+                                  MERCURY_VERSION_STRING);
+
+  Mercury::Sentry::ScopedSession sentry_guard;
+  if (!Mercury::Sentry::IsDisabledByEnv()) {
+    bool crash_reports = false;
+    if (const char* raw = std::getenv("MERCURY_RUNTIME_HOST_CRASH_REPORTS")) {
+      const std::string val(raw);
+      crash_reports =
+          (val == "1" || val == "true" || val == "yes" || val == "on");
+    }
+    Mercury::Sentry::Config sentry_cfg;
+    sentry_cfg.dsn = std::string(Mercury::Sentry::kEditorDefaultDsn);
+    sentry_cfg.release =
+        std::string("mercury-editor@") + MERCURY_VERSION_STRING;
+    sentry_cfg.environment =
+        Mercury::Sentry::ResolveEnvironment({}, MERCURY_VERSION_STRING);
+    sentry_cfg.app_name = "mercury_runtime_host";
+    sentry_cfg.component = "runtime_host";
+    sentry_cfg.database_path =
+        Mercury::CrashReporter::CrashDirectory().parent_path() / "sentry" /
+        "runtime_host";
+    // Only enable crash_reports in runtime_host (never session_health) so the
+    // editor's release-health sessions are not double-counted.
+    sentry_cfg.preferences.crash_reports = crash_reports;
+    Mercury::Sentry::Init(sentry_cfg);
+  }
 
   IpcClient client;
   std::string error;

@@ -17,6 +17,13 @@ on:
         required: false
         default: ""
         type: string
+    secrets:
+      SENTRY_AUTH_TOKEN:
+        description: "Optional Sentry auth token for debug-symbol (dSYM) upload"
+        required: false
+      SENTRY_ORG:
+        description: "Optional Sentry organization slug for debug-symbol upload"
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -67,6 +74,24 @@ jobs:
         env:
           MERCURY_RELEASE_TAG: ${{ inputs.tag }}
         run: bash scripts/package_macos.sh --no-cache --output dist "${MERCURY_RELEASE_TAG}"
+
+      - name: Upload Sentry debug symbols (optional)
+        if: ${{ secrets.SENTRY_AUTH_TOKEN != '' && secrets.SENTRY_ORG != '' }}
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+        run: |
+          brew install getsentry/tools/sentry-cli
+          mkdir -p build/release/dsyms/editor build/release/dsyms/games
+          dsymutil build/release/bin/mercury_editor -o build/release/dsyms/editor/mercury_editor.dSYM || true
+          dsymutil build/release/bin/mercury_runtime_host -o build/release/dsyms/editor/mercury_runtime_host.dSYM || true
+          dsymutil build/release/bin/mercury_player -o build/release/dsyms/games/mercury_player.dSYM || true
+          sentry-cli debug-files upload --include-sources \
+            --org "${SENTRY_ORG}" --project "mercury-editor" \
+            build/release/dsyms/editor build/release/bin/mercury_editor build/release/bin/mercury_runtime_host
+          sentry-cli debug-files upload --include-sources \
+            --org "${SENTRY_ORG}" --project "mercury-games" \
+            build/release/dsyms/games build/release/bin/mercury_player
 
       - name: Upload macOS dist artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

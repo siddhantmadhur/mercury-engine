@@ -30,6 +30,7 @@ jobs:
     with:
       tag: ${{ inputs.tag || github.ref_name }}
       artifact_name: macos-dist
+    secrets: inherit
 
   release:
     name: release

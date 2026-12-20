@@ -128,6 +128,7 @@ pub struct EditorStore {
     pub crashes_window: Option<WindowHandle<gpui_component::Root>>,
     pub trust_window: Option<WindowHandle<gpui_component::Root>>,
     pub migration_window: Option<WindowHandle<gpui_component::Root>>,
+    pub privacy_window: Option<WindowHandle<gpui_component::Root>>,
 }
 
 impl EditorStore {
@@ -246,6 +247,7 @@ impl EditorStore {
             crashes_window: None,
             trust_window: None,
             migration_window: None,
+            privacy_window: None,
         };
 
         // Adaptive deadline-paced frame loop: high-rate (~400Hz ceiling,
@@ -299,14 +301,43 @@ impl EditorStore {
         self.engine.set_modal_dialog(title);
     }
 
+    pub fn record_panel_opened(&self, panel: &str, mode: &str) {
+        self.engine.record_panel_opened(panel, mode);
+    }
+
+    pub fn record_tool_opened(&self, tool: &str) {
+        self.engine.record_tool_opened(tool);
+    }
+
     pub fn toggle_panel(&mut self, panel: DockPanelId, cx: &mut Context<Self>) {
-        match panel {
-            DockPanelId::Hierarchy => self.panels.hierarchy = !self.panels.hierarchy,
-            DockPanelId::Vcs => self.panels.vcs = !self.panels.vcs,
-            DockPanelId::Inspector => self.panels.inspector = !self.panels.inspector,
-            DockPanelId::Activity => self.panels.activity = !self.panels.activity,
-            DockPanelId::Project => self.panels.project = !self.panels.project,
-            DockPanelId::Console => self.panels.console = !self.panels.console,
+        let (opened, name) = match panel {
+            DockPanelId::Hierarchy => {
+                self.panels.hierarchy = !self.panels.hierarchy;
+                (self.panels.hierarchy, "hierarchy")
+            }
+            DockPanelId::Vcs => {
+                self.panels.vcs = !self.panels.vcs;
+                (self.panels.vcs, "vcs")
+            }
+            DockPanelId::Inspector => {
+                self.panels.inspector = !self.panels.inspector;
+                (self.panels.inspector, "inspector")
+            }
+            DockPanelId::Activity => {
+                self.panels.activity = !self.panels.activity;
+                (self.panels.activity, "activity")
+            }
+            DockPanelId::Project => {
+                self.panels.project = !self.panels.project;
+                (self.panels.project, "project")
+            }
+            DockPanelId::Console => {
+                self.panels.console = !self.panels.console;
+                (self.panels.console, "console")
+            }
+        };
+        if opened {
+            self.engine.record_panel_opened(name, "docked");
         }
         self.layout_rev = self.layout_rev.wrapping_add(1);
         self.chrome_rev = self.chrome_rev.wrapping_add(1);

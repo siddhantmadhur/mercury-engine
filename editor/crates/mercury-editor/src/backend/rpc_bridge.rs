@@ -21,9 +21,9 @@ use mercury_build::{
 use mercury_cook::tier2::uss::cook_uss;
 use mercury_cook::tier2::uxml::cook_uxml;
 use mercury_rpc::backend::{
-    BuildPlayHost, ConsoleEntryData, ConsoleLevel as RpcConsoleLevel, ConsolePage as RpcConsolePage,
-    ConsoleSource as RpcConsoleSource, CoreUiHost, ProjectSnapshot, SceneRuntimeHost, ToolFuture,
-    ToolImage, ToolOutput,
+    BuildPlayHost, CallContext, ConsoleEntryData, ConsoleLevel as RpcConsoleLevel,
+    ConsolePage as RpcConsolePage, ConsoleSource as RpcConsoleSource, CoreUiHost, ProjectSnapshot,
+    RpcHost, SceneRuntimeHost, ToolFuture, ToolImage, ToolOutput,
 };
 use mercury_rpc::tools::assets::inspect_asset_local;
 use mercury_rpc::tools::build_play::handle_play_logs_from_console;
@@ -48,6 +48,55 @@ use crate::backend::runtime_bridge::{
     ipc_bounds_to_node_world_bounds,
 };
 use crate::backend::runtime_worker::RuntimeWorker;
+use crate::backend::telemetry::{SpanStatus, TelemetryManager};
+
+struct InstrumentedRpcHost {
+    inner: Arc<RpcToolRouter>,
+    telemetry: Arc<TelemetryManager>,
+}
+
+impl RpcHost for InstrumentedRpcHost {
+    fn invoke<'a>(
+        &'a self,
+        ctx: CallContext,
+        tool: &'a str,
+        args_json: &'a str,
+    ) -> ToolFuture<'a> {
+        let inner = Arc::clone(&self.inner);
+        let telemetry = Arc::clone(&self.telemetry);
+        let tool_name = tool.to_owned();
+        let args = args_json.to_owned();
+        Box::pin(async move {
+            let tx = telemetry.start_transaction(&tool_name, "rpc.tool");
+            let out = inner.invoke(ctx, &tool_name, &args).await;
+            let ok_str = if out.ok { "true" } else { "false" };
+            if let Some(tx) = tx {
+                tx.set_tag("tool", &tool_name);
+                tx.set_tag("ok", ok_str);
+                tx.set_status(if out.ok {
+                    SpanStatus::Ok
+                } else {
+                    SpanStatus::Error
+                });
+                tx.finish();
+            }
+            telemetry.record_usage_count(
+                "mercury.editor.rpc.tool",
+                1,
+                &[("tool", &tool_name), ("ok", ok_str)],
+            );
+            out
+        })
+    }
+
+    fn undo_depth(&self) -> usize {
+        self.inner.undo_depth()
+    }
+
+    fn project_root(&self) -> Option<PathBuf> {
+        self.inner.project_root()
+    }
+}
 
 /// Owns the background Tokio runtime and the active `mercury_rpc::RpcServer`.
 pub struct RpcRuntime {
@@ -128,6 +177,14 @@ impl RpcRuntime {
                 .with_build_play(build_host)
                 .with_scene(scene_host),
         );
+        let telemetry = {
+            let g = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(&g.telemetry)
+        };
+        let host: Arc<dyn RpcHost> = Arc::new(InstrumentedRpcHost {
+            inner: router,
+            telemetry,
+        });
 
         let bind_port = if ephemeral {
             0
@@ -142,7 +199,7 @@ impl RpcRuntime {
         cfg.project_root = proj_root;
         cfg.instances_dir = instances_dir().ok();
 
-        match self.rt.block_on(RpcServer::start(cfg, router)) {
+        match self.rt.block_on(RpcServer::start(cfg, host)) {
             Ok(srv) => {
                 let url = srv.endpoint().to_string();
                 let consent = srv.consent().clone();
