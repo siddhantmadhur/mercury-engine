@@ -180,8 +180,6 @@ target_include_directories(mercury PUBLIC
         "${MERCURY_GENERATED_DIR}"
         "${MERCURY_GENERATED_DIR}/mercury")
 target_include_directories(mercury PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/contrib/zlib"
         "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib")
 target_compile_definitions(mercury PUBLIC
@@ -222,11 +220,8 @@ target_link_libraries(mercury PUBLIC
         mercury_jolt
         mercury_meshoptimizer
         mercury_miniaudio
-        mercury_stb
         mercury_nanosvg
-        tinyxml2
         mercury_yoga
-        assimp
         zlibstatic
         mercury_zstd
         glfw
@@ -236,13 +231,9 @@ if (NOT EMSCRIPTEN)
     target_link_libraries(mercury PUBLIC Threads::Threads)
 endif ()
 
-# toml++ stays private: no public engine header includes it, so SDK installs
-# and consumers never see it.
-target_link_libraries(mercury PRIVATE mercury_tomlplusplus)
-
-# JSON for the introspection API (mercury/introspection): same arrangement —
-# built only inside the engine's implementation files, so the SDK surface
-# keeps plain std::string results.
+# JSON for the introspection API (mercury/introspection) and hot-reload state
+# snapshots: built only inside the engine's implementation files, so the SDK
+# surface keeps plain std::string results.
 target_link_libraries(mercury PRIVATE nlohmann_json::nlohmann_json)
 
 if (NOT EMSCRIPTEN AND TARGET embree)
@@ -410,10 +401,6 @@ elseif (APPLE)
 endif ()
 
 if (NOT EMSCRIPTEN)
-    add_executable(mercury_model_info tools/model_info.cc)
-    target_link_libraries(mercury_model_info PRIVATE
-            mercury nlohmann_json::nlohmann_json)
-
     add_subdirectory(tools/model_cook)
 
     set(MERCURY_RUNTIME_HOST_CORE_SOURCES
@@ -437,6 +424,7 @@ if (NOT EMSCRIPTEN)
             "${CMAKE_CURRENT_SOURCE_DIR}/runtime_host")
     target_link_libraries(mercury_runtime_host PRIVATE
             mercury
+            mercury_stb
             nlohmann_json::nlohmann_json)
     if (APPLE)
         target_link_libraries(mercury_runtime_host PRIVATE
@@ -535,23 +523,21 @@ if (MERCURY_BUILD_TESTS)
             tests/introspection_test.cc
             tests/map_test.cc
             tests/memory_safety_test.cc
-            tests/model_cache_test.cc
             tests/model_preloader_test.cc
             tests/mpack_test.cc
+            tests/mpack_test_writer.cc
             tests/mtext_test.cc
-            tests/obj_material_test.cc
-            tests/parallel_load_test.cc
             tests/physics_constraints_test.cc
             tests/player_args_test.cc
             tests/primitives_test.cc
             tests/process_test.cc
             tests/project_layout_test.cc
-            tests/project_migration_test.cc
             tests/project_settings_test.cc
             tests/reflection_test.cc
             tests/render_settings_test.cc
             tests/sentry_reporting_test.cc
             tests/sparse_set_test.cc
+            tests/test_cook_helper.h
             tests/test_paths.h
             tests/test_scripts.h
             tests/ui_test.cc
@@ -562,8 +548,24 @@ if (MERCURY_BUILD_TESTS)
             tests/engine_sdk_dir_test.cc
             tests/event_bus_test.cc
             tests/system_registry_test.cc)
-    # The introspection tests read the schema JSON back with nlohmann/json.
-    target_link_libraries(mercury_test PRIVATE nlohmann_json::nlohmann_json)
+    # The introspection tests read the schema JSON back with nlohmann/json,
+    # and fixture tests synthesize PNGs via stb_image_write privately.
+    target_link_libraries(mercury_test PRIVATE
+            mercury_stb
+            nlohmann_json::nlohmann_json)
+    target_include_directories(mercury_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/contrib/zlib"
+            "${CMAKE_CURRENT_BINARY_DIR}/third_party/assimp/contrib/zlib")
+    if (TARGET mercury-cook)
+        add_dependencies(mercury_test mercury-cook)
+        target_compile_definitions(mercury_test PRIVATE
+                MERCURY_COOK_BIN="${MERCURY_COOK_EXECUTABLE}")
+    endif ()
+    if (TARGET mercury_model_cook)
+        add_dependencies(mercury_test mercury_model_cook)
+        target_compile_definitions(mercury_test PRIVATE
+                MERCURY_MODEL_COOK_BIN="$<TARGET_FILE:mercury_model_cook>")
+    endif ()
     if (NOT EMSCRIPTEN AND NOT WIN32)
         set_target_properties(mercury_test PROPERTIES ENABLE_EXPORTS ON)
         function(mercury_add_hot_reload_test_mod TARGET VERSION)
@@ -614,6 +616,7 @@ if (MERCURY_BUILD_TESTS)
         target_include_directories(runtime_host_test PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/runtime_host")
         target_link_libraries(runtime_host_test PRIVATE
+                mercury_stb
                 nlohmann_json::nlohmann_json)
         if (APPLE)
             target_link_libraries(runtime_host_test PRIVATE
@@ -625,11 +628,32 @@ if (MERCURY_BUILD_TESTS)
         target_compile_definitions(runtime_host_test PRIVATE
                 MERCURY_RUNTIME_HOST_BIN="$<TARGET_FILE:mercury_runtime_host>")
         add_dependencies(runtime_host_test mercury_runtime_host)
+        if (TARGET mercury-cook)
+            add_dependencies(runtime_host_test mercury-cook)
+            target_compile_definitions(runtime_host_test PRIVATE
+                    MERCURY_COOK_BIN="${MERCURY_COOK_EXECUTABLE}")
+        endif ()
+        if (TARGET mercury_model_cook)
+            add_dependencies(runtime_host_test mercury_model_cook)
+            target_compile_definitions(runtime_host_test PRIVATE
+                    MERCURY_MODEL_COOK_BIN="$<TARGET_FILE:mercury_model_cook>")
+        endif ()
     endif ()
 
     mercury_add_test(example_projects_test
             tests/example_projects_test.cc
+            tests/test_cook_helper.h
             tests/test_paths.h)
+    if (TARGET mercury-cook)
+        add_dependencies(example_projects_test mercury-cook)
+        target_compile_definitions(example_projects_test PRIVATE
+                MERCURY_COOK_BIN="${MERCURY_COOK_EXECUTABLE}")
+    endif ()
+    if (TARGET mercury_model_cook)
+        add_dependencies(example_projects_test mercury_model_cook)
+        target_compile_definitions(example_projects_test PRIVATE
+                MERCURY_MODEL_COOK_BIN="$<TARGET_FILE:mercury_model_cook>")
+    endif ()
     if (MERCURY_BUILD_EXAMPLES)
         add_dependencies(example_projects_test
                 cpp_hello
@@ -647,7 +671,18 @@ if (MERCURY_BUILD_TESTS)
 
     mercury_add_test(renderer_smoke_test CUSTOM_DISCOVER
             tests/renderer_smoke_test.cc
+            tests/test_cook_helper.h
             tests/test_paths.h)
+    if (TARGET mercury-cook)
+        add_dependencies(renderer_smoke_test mercury-cook)
+        target_compile_definitions(renderer_smoke_test PRIVATE
+                MERCURY_COOK_BIN="${MERCURY_COOK_EXECUTABLE}")
+    endif ()
+    if (TARGET mercury_model_cook)
+        add_dependencies(renderer_smoke_test mercury_model_cook)
+        target_compile_definitions(renderer_smoke_test PRIVATE
+                MERCURY_MODEL_COOK_BIN="$<TARGET_FILE:mercury_model_cook>")
+    endif ()
     if (UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
         # Software lavapipe spawns multiple JIT threads per process; cap thread
         # count and give each test a 2-slot cost so parallel CTest does not
@@ -702,6 +737,9 @@ if (MERCURY_BUILD_TESTS)
     if (TARGET mercury_model_cook)
         add_dependencies(check mercury_model_cook)
     endif ()
+    if (TARGET mercury_model_cook_test)
+        add_dependencies(check mercury_model_cook_test)
+    endif ()
     if (TARGET mercury-cook)
         add_dependencies(check mercury-cook)
     endif ()
@@ -754,14 +792,10 @@ if (NOT EMSCRIPTEN)
 endif ()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics/Jolt/"
         DESTINATION sdk/include/Jolt COMPONENT sdk)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include/"
-        DESTINATION sdk/include COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src/entt/"
         DESTINATION sdk/include/entt COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm/glm/"
         DESTINATION sdk/include/glm COMPONENT sdk)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/"
-        DESTINATION sdk/include/stb COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/flatbuffers/include/flatbuffers/"
         DESTINATION sdk/include/flatbuffers COMPONENT sdk)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/generated/fbs/"
@@ -796,9 +830,7 @@ if (EMSCRIPTEN)
             libmercury_jolt.a
             libmercury_meshoptimizer.a
             libmercury_miniaudio.a
-            libtinyxml2.a
             libmercury_yoga.a
-            libassimp.a
             libzlibstatic.a
             libmercury_zstd.a
             libbgfx.a
@@ -822,9 +854,7 @@ else ()
             "${_MERCURY_LIB_PRE}mercury_jolt${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}mercury_meshoptimizer${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}mercury_miniaudio${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}tinyxml2${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}mercury_yoga${_MERCURY_LIB_SUF}"
-            "${_MERCURY_LIB_PRE}assimp${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}zlibstatic${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}mercury_zstd${_MERCURY_LIB_SUF}"
             "${_MERCURY_LIB_PRE}glfw3${_MERCURY_LIB_SUF}"
@@ -928,10 +958,8 @@ set(MERCURY_DEV_SDK_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/mercury"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JoltPhysics"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/assimp/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/flatbuffers/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/generated/fbs"
         "${MERCURY_GENERATED_DIR}"

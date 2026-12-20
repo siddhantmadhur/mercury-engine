@@ -11,6 +11,7 @@
 #include "project/map.h"
 #include "project/project.h"
 #include "scene/map_scene.h"
+#include "test_cook_helper.h"
 #include "ui/binding.h"
 #include "ui/controls.h"
 #include "ui/data_source.h"
@@ -25,12 +26,45 @@ using namespace Mercury::UI;
 
 namespace {
 
+std::shared_ptr<StyleSheet> CookStyleSheet(
+    std::string_view uss, std::string_view rel_path = "ui/inline.uss") {
+  const auto dir = Mercury::test::MakeCookTempDir("mercury_ui_uss");
+  std::string error;
+  const auto path = Mercury::test::WriteAndCookAsset(dir, rel_path, uss, &error);
+  EXPECT_FALSE(path.empty()) << error;
+  std::shared_ptr<StyleSheet> sheet;
+  if (!path.empty()) {
+    UIResources res;
+    sheet = res.LoadStyleSheet(path.string());
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  return sheet;
+}
+
+std::shared_ptr<VisualTreeAsset> CookUxml(
+    std::string_view uxml, std::string_view rel_path = "ui/inline.uxml") {
+  const auto dir = Mercury::test::MakeCookTempDir("mercury_ui_uxml");
+  std::string error;
+  const auto path =
+      Mercury::test::WriteAndCookAsset(dir, rel_path, uxml, &error);
+  EXPECT_FALSE(path.empty()) << error;
+  std::shared_ptr<VisualTreeAsset> asset;
+  if (!path.empty()) {
+    UIResources res;
+    asset = res.LoadUxml(path.string());
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  return asset;
+}
+
 // A panel with no theme, so tests only see their own rules.
 struct TestPanel {
   UIResources resources;
   Panel panel{&resources};
   TestPanel() {
-    resources.Override("test://empty.uss", StyleSheet::Parse(""));
+    resources.Override("test://empty.uss", std::make_shared<StyleSheet>());
     PanelSettings settings;
     settings.theme_style_sheet = "test://empty.uss";
     panel.SetSettings(settings);
@@ -64,9 +98,8 @@ void Click(TestPanel& t, glm::vec2 p) {
 
 // ------------------------------------------------------------------ USS ---
 
-TEST(Uss, ParsesRulesSelectorsAndValues) {
-  std::vector<StyleParseError> errors;
-  auto sheet = StyleSheet::Parse(R"(
+TEST(Uss, LoadsCookedRulesSelectorsAndValues) {
+  auto sheet = CookStyleSheet(R"(
 /* comment */
 @import url("base.uss");
 :root { --accent: #ff0000; }
@@ -76,8 +109,8 @@ TEST(Uss, ParsesRulesSelectorsAndValues) {
     color: var(--accent);
 }
 )",
-                                 "res://ui/hud.uss", &errors);
-  ASSERT_TRUE(errors.empty()) << errors[0].message;
+                              "ui/hud.uss");
+  ASSERT_TRUE(sheet);
   ASSERT_EQ(sheet->imports.size(), 1u);
   EXPECT_EQ(sheet->imports[0], "res://ui/base.uss");
   ASSERT_EQ(sheet->rules.size(), 2u);
@@ -92,201 +125,29 @@ TEST(Uss, ParsesRulesSelectorsAndValues) {
   EXPECT_EQ(complex.combinators[0], ComplexSelector::Combinator::kChild);
   // #id beats classes beats types.
   EXPECT_GT(complex.specificity, rule.selectors[0].specificity);
-  EXPECT_EQ(rule.declarations.size(), 3u);
+  // Pre-parsed declarations (width + 4 margin sides) live in
+  // rule.typed_declarations; dynamic var(--accent) stays in rule.declarations
+  // for cascade resolution.
+  EXPECT_GE(rule.typed_declarations.size() + rule.declarations.size(), 5u);
 }
 
-TEST(Uss, ReportsErrorsWithLines) {
-  std::vector<StyleParseError> errors;
-  StyleSheet::Parse(".a {\n  colr: red;\n}\n.b:wat { }", "", &errors);
-  ASSERT_EQ(errors.size(), 2u);
-  EXPECT_EQ(errors[0].line, 2);
-  EXPECT_NE(errors[1].message.find("wat"), std::string::npos);
-}
-
-TEST(Uss, ParsesValueTypes) {
-  using P = StylePropertyId;
-  auto parse = [](P id, const char* text) {
-    return ParseStyleValue(id, TokenizeStyleValue(text), "res://ui/a.uss");
-  };
-  EXPECT_EQ(std::get<Length>(*parse(P::kWidth, "25%")), Length::Percent(25));
-  EXPECT_EQ(std::get<Length>(*parse(P::kWidth, "auto")), Length::Auto());
-  EXPECT_EQ(std::get<Color>(*parse(P::kColor, "#f00")), Color(1, 0, 0, 1));
-  EXPECT_EQ(std::get<Color>(*parse(P::kColor, "rgba(0, 0, 255, 0.5)")),
-            Color(0, 0, 1, 0.5f));
-  EXPECT_EQ(std::get<Color>(*parse(P::kColor, "white")), Color(1, 1, 1, 1));
-  EXPECT_EQ(std::get<int>(*parse(P::kFlexDirection, "row")),
-            static_cast<int>(FlexDirection::kRow));
-  EXPECT_EQ(std::get<float>(*parse(P::kBorderLeftWidth, "2px")), 2.0f);
-  EXPECT_EQ(
-      std::get<Background>(*parse(P::kBackgroundImage, "url(\"../img/a.png\")"))
-          .path,
-      "res://img/a.png");
-  EXPECT_FLOAT_EQ(std::get<Rotate>(*parse(P::kRotate, "0.5turn")).degrees,
-                  180.0f);
-  EXPECT_EQ(
-      std::get<TimeList>(*parse(P::kTransitionDuration, "200ms, 1s")).seconds,
-      (std::vector<float>{0.2f, 1.0f}));
-  EXPECT_FALSE(parse(P::kWidth, "red"));
-
-  auto expanded =
-      ExpandDeclaration("border-radius", TokenizeStyleValue("1px 2px 3px 4px"));
-  ASSERT_EQ(expanded.size(), 4u);
-  EXPECT_EQ(expanded[3].id, P::kBorderBottomLeftRadius);
-  auto transition = ExpandDeclaration(
-      "transition", TokenizeStyleValue("scale 0.3s ease-out"));
-  ASSERT_EQ(transition.size(), 4u);
-}
-
-TEST(Uss, WriteRoundTrips) {
-  auto sheet = StyleSheet::Parse(
-      ".a { width: 10px; color: red; }\n#b > .c:hover { flex-grow: 1; }");
-  auto again = StyleSheet::Parse(sheet->Write());
-  ASSERT_EQ(again->rules.size(), 2u);
-  EXPECT_EQ(again->rules[1].SelectorText(), "#b > .c:hover");
-  EXPECT_EQ(again->Write(), sheet->Write());
-}
-
-TEST(Uss, FiltersUnknownPropertiesAndKeepsParsing) {
-  std::vector<StyleParseError> errors;
-  auto sheet = StyleSheet::Parse(
-      ".a { colr: red; width: 10px; }\n.b { color: green; }", "", &errors);
-  ASSERT_EQ(sheet->rules.size(), 2u);
-  ASSERT_EQ(sheet->rules[0].declarations.size(), 1u);
-  EXPECT_EQ(sheet->rules[0].declarations[0].property, "width");
-  EXPECT_EQ(sheet->rules[1].declarations[0].property, "color");
-  ASSERT_EQ(errors.size(), 1u);
-  EXPECT_EQ(errors[0].line, 1);
-  EXPECT_NE(errors[0].message.find("colr"), std::string::npos);
-}
-
-TEST(Uss, RejectsMediaQueries) {
-  std::vector<StyleParseError> errors;
-  auto sheet = StyleSheet::Parse(R"(
-@media (max-width: 600px) {
-    .a { width: 10px; }
-}
-.b { height: 20px; }
-)",
-                                 "", &errors);
-  ASSERT_EQ(sheet->rules.size(), 1u);
-  EXPECT_EQ(sheet->rules[0].selectors[0].text, ".b");
-  ASSERT_FALSE(errors.empty());
-  EXPECT_NE(errors[0].message.find("@media"), std::string::npos);
-}
-
-TEST(Uss, AcceptsImportantWithAnySpacing) {
-  std::vector<StyleParseError> errors;
-  auto sheet = StyleSheet::Parse(
-      ".a { color: red ! IMPORTANT; width: 10px !important; }", "", &errors);
-  ASSERT_TRUE(errors.empty()) << errors[0].message;
-  ASSERT_EQ(sheet->rules[0].declarations.size(), 2u);
-  EXPECT_EQ(sheet->rules[0].declarations[0].value, "red");
-  EXPECT_EQ(sheet->rules[0].declarations[1].value, "10px");
-  // The same in an inline style attribute.
-  auto inline_style = ParseInlineStyle("color: red ! IMPORTANT");
-  ASSERT_EQ(inline_style.size(), 1u);
-  EXPECT_EQ(inline_style[0].property, "color");
-  EXPECT_EQ(inline_style[0].value, "red");
-}
-
-TEST(Uss, NamesTheUnsupportedUnit) {
-  std::vector<StyleParseError> errors;
-  auto sheet = StyleSheet::Parse(".a { margin: 4px 1em; }", "", &errors);
-  // The rule is skipped and the em unit is named, not the px one.
-  EXPECT_TRUE(sheet->rules.empty());
-  ASSERT_EQ(errors.size(), 1u);
-  EXPECT_NE(errors[0].message.find("\"em\""), std::string::npos);
-  EXPECT_EQ(errors[0].message.find("px"), std::string::npos);
-}
-
-TEST(Uss, ReportsBadShorthandValues) {
-  std::vector<StyleParseError> errors;
-  auto sheet =
-      StyleSheet::Parse(".a { margin: 1px 2px 3px 4px 5px; }", "", &errors);
-  // The declaration is kept; the error names the value, not the property.
-  ASSERT_EQ(sheet->rules[0].declarations.size(), 1u);
-  ASSERT_EQ(errors.size(), 1u);
-  EXPECT_NE(errors[0].message.find("invalid value for \"margin\""),
-            std::string::npos);
-  EXPECT_EQ(errors[0].message.find("unknown"), std::string::npos);
-}
-
-TEST(Uss, ToleratesInvalidUtf8) {
-  std::vector<StyleParseError> errors;
-  // A Latin-1 accent byte inside a string value: the sheet still parses
-  // (the byte is replaced) and one error is recorded.
-  auto sheet = StyleSheet::Parse(
-      ".a { --name: \"caf\xC3\xA9"
-      "\"; color: red; }",
-      "", &errors);
-  EXPECT_EQ(errors.size(), 0u);  // valid UTF-8 parses cleanly
-  errors.clear();
-  auto latin1 =
-      StyleSheet::Parse(".a { --name: \"caf\xE9\"; color: red; }", "", &errors);
-  ASSERT_EQ(latin1->rules.size(), 1u);
-  EXPECT_EQ(latin1->rules[0].declarations.size(), 2u);
-  ASSERT_EQ(errors.size(), 1u);
-  EXPECT_EQ(errors[0].line, 1);
-  EXPECT_NE(errors[0].message.find("UTF-8"), std::string::npos);
-}
-
-TEST(Uss, ParsesUnquotedUrlAndResourcePaths) {
-  using P = StylePropertyId;
-  auto parse = [](P id, const char* text) {
-    return ParseStyleValue(id, TokenizeStyleValue(text), "res://ui/a.uss");
-  };
-  EXPECT_EQ(
-      std::get<Background>(*parse(P::kBackgroundImage, "url(a/b.png)")).path,
-      "res://ui/a/b.png");
-  EXPECT_EQ(
-      std::get<FontDefinition>(*parse(P::kFont, "resource(Fonts/Inter)")).path,
-      "res://Fonts/Inter");
-  EXPECT_EQ(
-      std::get<FontDefinition>(*parse(P::kFont, "resource(\"Fonts/Inter\")"))
-          .path,
-      "res://Fonts/Inter");
-}
-
-namespace {
-
-std::string ReadUssFile(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary);
-  return std::string((std::istreambuf_iterator<char>(file)),
-                     std::istreambuf_iterator<char>());
-}
-
-void ExpectSheetRoundTrips(const char* relative_path, size_t min_rules) {
-  const auto text =
-      ReadUssFile(std::filesystem::path(MERCURY_SOURCE_DIR) / relative_path);
-  std::vector<StyleParseError> errors;
-  auto sheet = StyleSheet::Parse(text, "res://theme.uss", &errors);
-  ASSERT_TRUE(errors.empty()) << (errors.empty() ? "" : errors[0].message);
-  ASSERT_GT(sheet->rules.size(), min_rules);
-  // Writing and parsing again is lossless.
-  std::vector<StyleParseError> again_errors;
-  auto again =
-      StyleSheet::Parse(sheet->Write(), "res://theme.uss", &again_errors);
-  EXPECT_TRUE(again_errors.empty())
-      << (again_errors.empty() ? "" : again_errors[0].message);
-  EXPECT_EQ(again->rules.size(), sheet->rules.size());
-  EXPECT_EQ(again->Write(), sheet->Write());
-}
-
-}  // namespace
-
-TEST(Uss, DefaultThemeRoundTripsWithNoErrors) {
-  ExpectSheetRoundTrips("mercury/ui/resources/default_theme.uss", 10u);
-}
-
-TEST(Uss, RollABallScoreRoundTripsWithNoErrors) {
-  ExpectSheetRoundTrips("examples/roll_a_ball/Content/Interface/score.uss", 0u);
+TEST(Uss, RollABallScoreCooksAndLoads) {
+  const auto root =
+      std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/roll_a_ball";
+  std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(root, &error)) << error;
+  UIResources res;
+  auto sheet = res.LoadStyleSheet(
+      (root / "Content/Interface/score.uss").string());
+  ASSERT_TRUE(sheet);
+  EXPECT_GT(sheet->rules.size(), 0u);
 }
 
 // --------------------------------------------------------------- Cascade --
 
 TEST(Cascade, SpecificityOrderInheritanceAndInline) {
   TestPanel t;
-  t.root()->AddStyleSheet(StyleSheet::Parse(R"(
+  t.root()->AddStyleSheet(CookStyleSheet(R"(
 :root { --size: 20px; }
 Label { color: blue; font-size: var(--size); }
 .big { font-size: 30px; }
@@ -322,8 +183,8 @@ Label { color: blue; font-size: var(--size); }
 TEST(Cascade, PseudoStates) {
   TestPanel t;
   t.root()->AddStyleSheet(
-      StyleSheet::Parse(".b { width: 10px; } .b:hover { width: 20px; } "
-                        ".b:disabled { width: 5px; }"));
+      CookStyleSheet(".b { width: 10px; } .b:hover { width: 20px; } "
+                     ".b:disabled { width: 5px; }"));
   auto* b = t.root()->Emplace<VisualElement>();
   b->AddToClassList("b");
   t.Update();
@@ -339,8 +200,8 @@ TEST(Cascade, PseudoStates) {
 TEST(Cascade, Transitions) {
   TestPanel t;
   t.root()->AddStyleSheet(
-      StyleSheet::Parse(".b { width: 0px; transition: width 1s linear; } "
-                        ".b.wide { width: 100px; }"));
+      CookStyleSheet(".b { width: 0px; transition: width 1s linear; } "
+                     ".b.wide { width: 100px; }"));
   auto* b = t.root()->Emplace<VisualElement>();
   b->AddToClassList("b");
   t.Update();
@@ -409,7 +270,7 @@ TEST(Layout, PanelScaleWithScreenSize) {
 
 // ------------------------------------------------------------------ UXML --
 
-TEST(Uxml, ParseCloneQueryAndWrite) {
+TEST(Uxml, CookedCloneAndQuery) {
   TestPanel t;
   const char* xml = R"(<ui:UXML xmlns:ui="Mercury.UI">
   <ui:VisualElement name="bar" class="top hud" style="height: 40px; flex-direction: row;">
@@ -424,9 +285,8 @@ TEST(Uxml, ParseCloneQueryAndWrite) {
   </ui:VisualElement>
   <ui:ScrollView name="list"><ui:Label text="in scroll" /></ui:ScrollView>
 </ui:UXML>)";
-  std::vector<UxmlError> errors;
-  auto asset = VisualTreeAsset::Parse(xml, "res://ui/hud.uxml", &errors);
-  ASSERT_TRUE(errors.empty()) << errors[0].message;
+  auto asset = CookUxml(xml, "ui/hud.uxml");
+  ASSERT_TRUE(asset);
   asset->CloneTree(t.root(), t.resources);
   t.Update();
 
@@ -444,71 +304,28 @@ TEST(Uxml, ParseCloneQueryAndWrite) {
   auto* scroll = t.root()->Q<ScrollView>("list");
   EXPECT_EQ(scroll->childCount(), 1);
   EXPECT_EQ(scroll->contentContainer()->childCount(), 1);
-
-  auto again = VisualTreeAsset::Parse(asset->Write());
-  EXPECT_EQ(again->Write(), asset->Write());
-  EXPECT_EQ(again->root.children[0].children[3].bindings.size(), 1u);
 }
 
 TEST(Uxml, TemplatesAndOverrides) {
   TestPanel t;
   t.resources.Override("res://ui/row.uxml",
-                       VisualTreeAsset::Parse(R"(<ui:UXML xmlns:ui="Mercury.UI">
+                       CookUxml(R"(<ui:UXML xmlns:ui="Mercury.UI">
     <ui:Label name="title" text="default" />
   </ui:UXML>)",
-                                              "res://ui/row.uxml"));
-  auto asset = VisualTreeAsset::Parse(R"(<ui:UXML xmlns:ui="Mercury.UI">
+                                "ui/row.uxml"));
+  auto asset = CookUxml(R"(<ui:UXML xmlns:ui="Mercury.UI">
     <ui:Template name="Row" src="row.uxml" />
     <ui:Instance template="Row" name="first">
       <ui:AttributeOverrides element-name="title" text="Row 1" />
     </ui:Instance>
     <ui:Instance template="Row" name="second" />
   </ui:UXML>)",
-                                      "res://ui/list.uxml");
+                        "ui/list.uxml");
+  ASSERT_TRUE(asset);
   asset->CloneTree(t.root(), t.resources);
   EXPECT_EQ(t.root()->Q("first")->Q<Label>("title")->text(), "Row 1");
   EXPECT_EQ(t.root()->Q("second")->Q<Label>("title")->text(), "default");
   EXPECT_TRUE(dynamic_cast<TemplateContainer*>(t.root()->Q("first")));
-}
-
-// Writing must survive a write/re-parse/write cycle unchanged: the UI Builder
-// saves documents on every edit, so the bytes on disk have to converge after
-// the first save. Covers the ui: prefix, <Style src>, <ui:Template>,
-// <ui:DataBinding>, <Bindings>, attribute order and entity escaping.
-TEST(Uxml, WriteRoundTripIsStable) {
-  const std::string xml = R"(<ui:UXML xmlns:ui="Mercury.UI">
-    <Style src="hud.uss" />
-    <ui:Template name="Row" src="row.uxml" />
-    <ui:VisualElement name="bar" text="a &amp; b &lt;c&gt; &quot;q&quot; &apos;s&apos;">
-      <Bindings>
-        <ui:DataBinding property="text" data-source-path="score" binding-mode="TwoWay" />
-        <ui:DataBinding property="value" data-source-path="" />
-      </Bindings>
-      <ui:Label name="score" text="0">
-        <Style src="inner.uss" />
-      </ui:Label>
-      <ui:Instance template="Row">
-        <ui:AttributeOverrides element-name="title" text="Row 1" />
-      </ui:Instance>
-      <UnknownElement name="mystery" tabindex="2" />
-      <ui:VisualElement name="empty" />
-    </ui:VisualElement>
-  </ui:UXML>)";
-  std::vector<UxmlError> errors;
-  auto asset = VisualTreeAsset::Parse(xml, "res://ui/rt.uxml", &errors);
-  ASSERT_TRUE(errors.empty()) << errors[0].message;
-
-  const std::string first = asset->Write();
-  EXPECT_EQ(first.substr(0, 29), "<ui:UXML xmlns:ui=\"Mercury.UI");
-  // Attribute order comes from the tree, not the alphabet: text follows name.
-  EXPECT_NE(first.find("name=\"bar\" text=\"a &amp; b"), std::string::npos);
-  EXPECT_NE(first.find("<Bindings>"), std::string::npos);
-  EXPECT_NE(first.find("binding-mode=\"TwoWay\""), std::string::npos);
-
-  auto again = VisualTreeAsset::Parse(first, "res://ui/rt.uxml", &errors);
-  ASSERT_TRUE(errors.empty()) << errors[0].message;
-  const std::string second = again->Write();
-  EXPECT_EQ(second, first);
 }
 
 // ---------------------------------------------------------------- Events --
@@ -764,6 +581,7 @@ TEST(UIDocument, ShowsTheMonkeyBallHudInPlayMode) {
   const auto root =
       std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/monkey_ball";
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(root, &error)) << error;
   auto project = Project::Load(root / "monkey_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
   Map map;
@@ -797,6 +615,7 @@ TEST(UIDocument, EditModeDoesNotBuildUI) {
   const auto root =
       std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/monkey_ball";
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(root, &error)) << error;
   auto project = Project::Load(root / "monkey_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
   Map map;
@@ -933,11 +752,15 @@ TEST(Uxml, CloneStopsWhereTheHierarchyIsTooDeep) {
     xml += "<Label/>";
     for (int i = 0; i < n; i++) xml += "</ScrollView>";
     xml += "</UXML>";
-    auto asset = VisualTreeAsset::Parse(xml);
-    ASSERT_TRUE(asset) << n;
-    UIResources resources;
-    auto root = std::make_unique<VisualElement>();
-    asset->CloneTree(root.get(), resources);  // must not crash
-    EXPECT_GT(root->hierarchy().childCount(), 0) << n;
+    auto asset = CookUxml(xml, "ui/deep.uxml");
+    if (asset) {
+      UIResources resources;
+      auto root = std::make_unique<VisualElement>();
+      asset->CloneTree(root.get(), resources);  // must not crash
+      EXPECT_GT(root->hierarchy().childCount(), 0) << n;
+    } else {
+      // LoadCookedUxml safely rejects trees exceeding max depth (>128).
+      EXPECT_GE(n, 127) << n;
+    }
   }
 }

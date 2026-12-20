@@ -14,6 +14,7 @@
 #include "input/input_actions.h"
 #include "input/input_manager.h"
 #include "input/input_script.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -123,7 +124,7 @@ TEST(InputScript, RejectsMalformedRecordCommands) {
 TEST(InputScript, TapTriggersInputActionWasPressedThisFrame) {
   InputActionAsset asset;
   std::string error;
-  ASSERT_TRUE(asset.LoadFromString(R"([minput]
+  ASSERT_TRUE(Mercury::test::CookAndLoadInputActions(asset, R"([minput]
 format = 2
 
 [[map]]
@@ -135,7 +136,7 @@ type = "button"
 [action.props]
 bindings = ["<Keyboard>/t"]
 )",
-                                   &error))
+                                                     &error))
       << error;
 
   InputScript script;

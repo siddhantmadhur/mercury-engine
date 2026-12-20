@@ -83,18 +83,9 @@ std::shared_ptr<StyleSheet> UIResources::LoadStyleSheet(std::string_view path) {
       sheet->path = std::string(path);
     }
   } else {
-    std::string text;
-    if (!ReadText(resolved, text)) {
-      Error("could not read style sheet " + std::string(path));
-      sheet = std::make_shared<StyleSheet>();
-      sheet->path = std::string(path);
-    } else {
-      std::vector<StyleParseError> errors;
-      sheet = StyleSheet::Parse(text, std::string(path), &errors);
-      for (const auto& e : errors) {
-        Error(std::format("{}:{}: {}", path, e.line, e.message));
-      }
-    }
+    Error("cooked style sheet (.uss.mbin) not found for " + std::string(path));
+    sheet = std::make_shared<StyleSheet>();
+    sheet->path = std::string(path);
   }
   sheets_.emplace(std::string(path), sheet);
   return sheet;
@@ -117,16 +108,7 @@ std::shared_ptr<VisualTreeAsset> UIResources::LoadUxml(std::string_view path) {
       tree->path = std::string(path);
     }
   } else {
-    std::string text;
-    if (!ReadText(resolved, text)) {
-      Error("could not read UXML " + std::string(path));
-    } else {
-      std::vector<UxmlError> errors;
-      tree = VisualTreeAsset::Parse(text, std::string(path), &errors);
-      for (const auto& e : errors) {
-        Error(std::format("{}:{}: {}", path, e.line, e.message));
-      }
-    }
+    Error("cooked UXML (.uxml.mbin) not found for " + std::string(path));
   }
   trees_.emplace(std::string(path), tree);
   return tree;

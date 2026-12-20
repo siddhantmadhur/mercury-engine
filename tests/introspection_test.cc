@@ -2,19 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Tests for the introspection API: the schema JSON, did-you-mean
-// suggestions, project validation (typo fixtures, missing res:// files,
-// the roll_a_ball example) and asset inspection.
+// Tests for the runtime introspection API: schema JSON, did-you-mean
+// suggestions, asset inspection, runtime scene dump, PrefabCache, and
+// CopyFileAtomic. (Project source validation lives in Rust mercury-cook.)
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
-
-#include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
 
 #include "components/components.h"
 #include "introspection/introspection.h"
@@ -27,6 +27,7 @@
 #include "properties/transform.h"
 #include "scene/map_scene.h"
 #include "scripting/type_registry.h"
+#include "test_cook_helper.h"
 #include "test_paths.h"
 #include "test_scripts.h"
 
@@ -34,8 +35,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// A native script (MERCURY_SCRIPT) with a reflected field, so the runtime
-// dump has to read a script component through TypeRegistry accessors.
 class DumpProbe : public Mercury::Behaviour {
  public:
   void Reflect(Mercury::Reflector& r) override { r.Field("speed", speed); }
@@ -43,37 +42,21 @@ class DumpProbe : public Mercury::Behaviour {
 };
 MERCURY_TEST_BEHAVIOUR(DumpProbe);
 
-// A throwaway project: a .mproj in a per-test temp folder, so fixtures can
-// be written beside it and found through res:// paths.
 std::shared_ptr<Mercury::Project> MakeProject(const fs::path& dir) {
-  // Start from a clean folder: the temp dir survives between runs, and a
-  // stale fixture would make the tests order-dependent.
   std::error_code ec;
   fs::remove_all(dir, ec);
   fs::create_directories(dir);
   auto project = Mercury::Project::Create(dir / "test.mproj", "Test");
+  (void)project->Save();
   return project;
 }
 
 void WriteFile(const fs::path& path, const std::string& text) {
   fs::create_directories(path.parent_path());
-  std::ofstream out(path);
-  out << text;
+  std::ofstream out(path, std::ios::binary);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
-bool HasDiagnostic(const Mercury::introspection::ValidationReport& report,
-                   const std::string& needle) {
-  for (const auto& diagnostic : report.diagnostics) {
-    if (diagnostic.message.find(needle) != std::string::npos ||
-        diagnostic.suggestion.find(needle) != std::string::npos) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// A minimal 16-bit PCM WAV, so the audio inspector has something to read
-// without a binary fixture.
 std::string MakeWav(int frames, int channels, int sample_rate) {
   const int bytes = frames * channels * 2;
   std::string data;
@@ -130,7 +113,6 @@ TEST(SuggestTest, IsCaseInsensitive) {
 }
 
 TEST(SuggestTest, HandlesTransposition) {
-  // "hsot" -> "shot" is one adjacent transposition.
   const auto suggestions = Mercury::introspection::Suggest("hsot", {"shot"});
   ASSERT_FALSE(suggestions.empty());
   EXPECT_EQ(suggestions.front(), "shot");
@@ -147,7 +129,7 @@ TEST(SuggestTest, ReturnsNothingForUnrelatedWords) {
 TEST(SuggestTest, RespectsMax) {
   const auto suggestions = Mercury::introspection::Suggest(
       "mas", {"mass", "masss", "mastic", "maxed", "unrelated"}, 2);
-  EXPECT_LE(suggestions.size(), 2);
+  EXPECT_LE(suggestions.size(), 2u);
 }
 
 TEST(EngineSchemaTest, ListsComponentsAndAssetTypes) {
@@ -182,210 +164,21 @@ TEST(EngineSchemaTest, ListsComponentsAndAssetTypes) {
       asset_types.begin(), asset_types.end(),
       [](const nlohmann::json& a) { return a["name"] == "Material"; });
   ASSERT_NE(material, asset_types.end()) << json;
-  EXPECT_GT((*material)["fields"].size(), 0);
+  EXPECT_GT((*material)["fields"].size(), 0u);
 }
 
-class ValidateTest : public ::testing::Test {
+class InspectAssetTest : public ::testing::Test {
  protected:
   void SetUp() override {
     project_ = MakeProject(fs::path(testing::TempDir()) /
-                           "mercury_introspection_validate");
-    WriteFile(project_->GetRoot() / "maps" / "main.mmap", R"([mmap]
-format = 2
-
-[[ext_resource]]
-id = "1"
-path = "res://assets/tex.png"
-type = "Texture"
-
-[[component]]
-node = "."
-type = "Transform"
-
-[[component]]
-node = "."
-type = "Rigidbdy"
-
-[[component]]
-node = "."
-type = "Rigidbody"
-[component.props]
-masss = 2.0
-motion_type = "kinemtaic"
-
-[[component]]
-node = "."
-type = "MeshRenderer"
-[component.props]
-material = { ext = "1" }
-model = { res = "res://assets/missing.png" }
-
-[[node]]
-name = "Root"
-)");
-    WriteFile(project_->GetRoot() / "assets" / "tex.png", "not really a png");
+                           "mercury_introspection_inspect");
   }
 
   std::shared_ptr<Mercury::Project> project_;
 };
 
-TEST_F(ValidateTest, TypoFixturesGetSuggestions) {
-  const auto report = Mercury::introspection::ValidateProject(*project_);
-  EXPECT_TRUE(HasDiagnostic(report, "Rigidbody")) << report.ToText();
-  EXPECT_TRUE(HasDiagnostic(report, "mass")) << report.ToText();
-  EXPECT_TRUE(HasDiagnostic(report, "kinematic")) << report.ToText();
-  // Unknown component types may be unloaded scripts, so they are warnings;
-  // an unknown field or enum value on a registered component is a typo the
-  // loader silently drops, so it is an error.
-  for (const auto& diagnostic : report.diagnostics) {
-    if (diagnostic.message.find("Rigidbdy") != std::string::npos) {
-      EXPECT_EQ(diagnostic.severity, "warning");
-      EXPECT_EQ(diagnostic.file, "res://maps/main.mmap");
-      EXPECT_GT(diagnostic.line, 0);
-    }
-    if (diagnostic.message.find("masss") != std::string::npos ||
-        diagnostic.message.find("kinemtaic") != std::string::npos) {
-      EXPECT_EQ(diagnostic.severity, "error");
-      EXPECT_EQ(diagnostic.file, "res://maps/main.mmap");
-      EXPECT_GT(diagnostic.line, 0);
-    }
-  }
-}
-
-TEST_F(ValidateTest, MissingResReferenceIsAnError) {
-  const auto report = Mercury::introspection::ValidateProject(*project_);
-  EXPECT_TRUE(report.HasErrors());
-  bool found = false;
-  for (const auto& diagnostic : report.diagnostics) {
-    if (diagnostic.severity != "error") continue;
-    // The [ext_resource] entry and the direct res value are both reported.
-    if (diagnostic.message.find("res://assets/missing.png") !=
-        std::string::npos) {
-      found = true;
-      EXPECT_EQ(diagnostic.file, "res://maps/main.mmap");
-      EXPECT_GT(diagnostic.line, 0);
-    }
-  }
-  EXPECT_TRUE(found) << report.ToText();
-}
-
-TEST_F(ValidateTest, ReportJsonAndTextCarryTheFindings) {
-  const auto report = Mercury::introspection::ValidateProject(*project_);
-  const auto json = nlohmann::json::parse(report.ToJson());
-  EXPECT_EQ(json["has_errors"], report.HasErrors());
-  EXPECT_EQ(json["diagnostics"].size(), report.diagnostics.size());
-  const std::string text = report.ToText();
-  EXPECT_NE(text.find("res://maps/main.mmap"), std::string::npos);
-  EXPECT_NE(text.find("Did you mean"), std::string::npos);
-}
-
-TEST(ValidateCleanTest, AWellFormedProjectHasNoDiagnostics) {
-  auto project =
-      MakeProject(fs::path(testing::TempDir()) / "mercury_introspection_clean");
-  WriteFile(project->GetRoot() / "maps" / "main.mmap", R"([mmap]
-format = 2
-
-[[component]]
-node = "."
-type = "Rigidbody"
-[component.props]
-mass = 2.0
-motion_type = "dynamic"
-
-[[node]]
-name = "Root"
-)");
-  WriteFile(project->GetRoot() / "assets" / "thing.masset", R"([masset]
-format = 2
-type = "PhysicsMaterial"
-[masset.props]
-friction = 0.5
-)");
-  const auto report = Mercury::introspection::ValidateProject(*project);
-  EXPECT_FALSE(report.HasErrors()) << report.ToText();
-  EXPECT_TRUE(report.diagnostics.empty()) << report.ToText();
-}
-
-TEST(ValidateStrictKeysTest, EveryFormatReportsUnknownAndMisplacedKeys) {
-  auto project =
-      MakeProject(fs::path(testing::TempDir()) / "mercury_strict_keys");
-  // A settings key in the wrong table (format 2 keeps values in props).
-  WriteFile(project->GetRoot() / "strict.mproj", R"([project]
-format = 2
-[project.props]
-name = "Strict"
-main_map = "res://maps/main.mmap"
-
-[[physics]]
-tick_rate = 30
-)");
-  // A node key no loader reads.
-  WriteFile(project->GetRoot() / "maps" / "main.mmap", R"([mmap]
-format = 2
-
-[[component]]
-node = "."
-type = "Transform"
-
-[[node]]
-name = "Root"
-colour = "red"
-)");
-  // The .manim mistake from #558: `type` in [parameter.props].
-  WriteFile(project->GetRoot() / "anim" / "player.manim", R"([manimator]
-format = 2
-
-[[parameter]]
-name = "attack"
-[parameter.props]
-type = "trigger"
-
-[[layer]]
-name = "Base"
-
-[[state]]
-layer = "Base"
-name = "Idle"
-[state.props]
-clip = "Idle"
-)");
-  // A .minput property on the section line.
-  WriteFile(project->GetRoot() / "input" / "actions.minput", R"([minput]
-format = 2
-
-[[action]]
-name = "Player/Jump"
-bindings = ["<Keyboard>/space"]
-)");
-  // An unknown import setting.
-  WriteFile(project->GetRoot() / "models" / "hero.obj.mimport", R"([mimport]
-format = 2
-conventions = "unity"
-)");
-
-  const auto report = Mercury::introspection::ValidateProject(*project);
-  EXPECT_TRUE(report.HasErrors());
-  const std::string text = report.ToText();
-  EXPECT_NE(text.find("belongs in [physics.props]"), std::string::npos) << text;
-  EXPECT_NE(text.find("unknown key \"colour\""), std::string::npos) << text;
-  EXPECT_NE(text.find("belongs on the [[parameter]] section line"),
-            std::string::npos)
-      << text;
-  EXPECT_NE(text.find("belongs in [action.props]"), std::string::npos) << text;
-  EXPECT_NE(text.find("unknown key \"conventions\""), std::string::npos)
-      << text;
-  for (const auto& diagnostic : report.diagnostics) {
-    if (diagnostic.message.find("belongs") != std::string::npos ||
-        diagnostic.message.find("unknown key") != std::string::npos) {
-      EXPECT_GT(diagnostic.line, 0) << diagnostic.message;
-    }
-  }
-}
-
-TEST(ValidateStrictKeysTest, InspectAssetDescribesAnAnimatorController) {
-  auto project =
-      MakeProject(fs::path(testing::TempDir()) / "mercury_inspect_manim");
-  WriteFile(project->GetRoot() / "anim" / "player.manim", R"([manimator]
+TEST_F(InspectAssetTest, AnimatorControllerInspection) {
+  WriteFile(project_->GetRoot() / "anim" / "player.manim", R"([manimator]
 format = 2
 
 [[parameter]]
@@ -416,10 +209,12 @@ to = "Move"
 duration = 0.2
 conditions = [["speed", "greater", 0.1]]
 )");
-  std::string json_text;
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(project_->GetRoot(), &error, true))
+      << error;
+  std::string json_text;
   ASSERT_TRUE(Mercury::introspection::InspectAsset(
-      *project, "res://anim/player.manim", &json_text, &error))
+      *project_, "res://anim/player.manim", &json_text, &error))
       << error;
   const auto json = nlohmann::json::parse(json_text);
   EXPECT_EQ(json["type"], "AnimatorController");
@@ -432,87 +227,15 @@ conditions = [["speed", "greater", 0.1]]
   EXPECT_EQ(json["layers"][0]["states"][0]["clip"], "Armature|Run");
   ASSERT_EQ(json["layers"][0]["transitions"].size(), 1u);
   EXPECT_EQ(json["layers"][0]["transitions"][0]["from"], -1);
-  EXPECT_TRUE(json["warnings"].is_array());
 }
-
-TEST(ValidateExampleTest, RollABallHasNoErrors) {
-  const auto project =
-      Mercury::Project::Load(fs::path(MERCURY_SOURCE_DIR) / "examples" /
-                             "roll_a_ball" / "roll_a_ball.mproj");
-  ASSERT_TRUE(project);
-  const auto report = Mercury::introspection::ValidateProject(*project);
-  EXPECT_FALSE(report.HasErrors()) << report.ToText();
-  // Script components (GameManager, PlayerController, ...) are known only
-  // through the project's schema, which a fresh checkout has not written
-  // yet: they show up as warnings until the editor plays the project.
-  EXPECT_TRUE(HasDiagnostic(report, "is not registered")) << report.ToText();
-}
-
-// ValidateProject may load a project's scripts.mschema — but only into a
-// registry that has no script types yet. An editor's or game's registry is
-// theirs; loading a schema would even drop their schema-loaded entries
-// (LoadSchema starts with ClearSchemaScripts).
-TEST(ValidateSideEffectTest, LeavesARegistryWithScriptsAlone) {
-  auto project = MakeProject(fs::path(testing::TempDir()) /
-                             "mercury_introspection_sideeffect");
-  // A project schema declaring a script component the test registry does
-  // not have.
-  WriteFile(project->GetRoot() / ".mercury" / "scripts.mschema", R"([mschema]
-format = 2
-
-[[script]]
-name = "SchemaScript"
-
-[[field]]
-script = "SchemaScript"
-name = "speed"
-[field.props]
-default = 60.0
-)");
-  WriteFile(project->GetRoot() / "maps" / "main.mmap", R"([mmap]
-format = 2
-
-[[component]]
-node = "."
-type = "SchemaScript"
-
-[[node]]
-name = "Root"
-)");
-  auto& registry = Mercury::TypeRegistry::Instance();
-  Mercury::ComponentInfo fake;
-  fake.name = "IntrospectionFakeScript";
-  fake.description = "registered before ValidateProject";
-  fake.is_script = true;
-  registry.RegisterComponent(fake);
-
-  const auto report = Mercury::introspection::ValidateProject(*project);
-
-  // The registry is unchanged: the fake script survived, and the schema's
-  // component was not added behind the caller's back.
-  const Mercury::ComponentInfo* kept =
-      registry.FindComponent("IntrospectionFakeScript");
-  ASSERT_NE(kept, nullptr);
-  EXPECT_EQ(kept->description, "registered before ValidateProject");
-  EXPECT_EQ(registry.FindComponent("SchemaScript"), nullptr);
-  // The schema's component still reports as unknown, with no suggestion.
-  EXPECT_TRUE(HasDiagnostic(report, "SchemaScript")) << report.ToText();
-}
-
-class InspectAssetTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    project_ = MakeProject(fs::path(testing::TempDir()) /
-                           "mercury_introspection_inspect");
-  }
-
-  std::shared_ptr<Mercury::Project> project_;
-};
 
 TEST_F(InspectAssetTest, ModelBoundsNodesAndClips) {
   WriteFile(project_->GetRoot() / "models" / "triangle.obj",
             "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-  std::string json, error;
+  std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(project_->GetRoot(), &error, true))
+      << error;
+  std::string json;
   ASSERT_TRUE(Mercury::introspection::InspectAsset(
       *project_, "res://models/triangle.obj", &json, &error))
       << error;
@@ -521,7 +244,7 @@ TEST_F(InspectAssetTest, ModelBoundsNodesAndClips) {
   EXPECT_TRUE(document.contains("note"));
   EXPECT_EQ(document["bounds"]["min"], (std::vector<double>{0.0, 0.0, 0.0}));
   EXPECT_EQ(document["bounds"]["max"], (std::vector<double>{1.0, 1.0, 0.0}));
-  ASSERT_GT(document["nodes"].size(), 0);
+  ASSERT_GT(document["nodes"].size(), 0u);
   EXPECT_FALSE(document["nodes"][0]["name"].get<std::string>().empty());
 }
 
@@ -531,7 +254,10 @@ TEST_F(InspectAssetTest, TextureDimensionsAndFormat) {
   ASSERT_TRUE(fs::exists(texture)) << texture;
   fs::create_directories(project_->GetRoot() / "assets");
   fs::copy(texture, project_->GetRoot() / "assets" / "button.png");
-  std::string json, error;
+  std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(project_->GetRoot(), &error, true))
+      << error;
+  std::string json;
   ASSERT_TRUE(Mercury::introspection::InspectAsset(
       *project_, "res://assets/button.png", &json, &error))
       << error;
@@ -544,7 +270,7 @@ TEST_F(InspectAssetTest, TextureDimensionsAndFormat) {
 
 TEST_F(InspectAssetTest, AudioClipDurationChannelsAndRate) {
   WriteFile(project_->GetRoot() / "audio" / "blip.wav",
-            MakeWav(48000, 2, 48000));  // exactly one second
+            MakeWav(48000, 2, 48000));
   std::string json, error;
   ASSERT_TRUE(Mercury::introspection::InspectAsset(
       *project_, "res://audio/blip.wav", &json, &error))
@@ -563,7 +289,10 @@ type = "Material"
 [masset.props]
 color = { color = [0.95, 0.95, 0.95, 1.0] }
 )");
-  std::string json, error;
+  std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(project_->GetRoot(), &error, true))
+      << error;
+  std::string json;
   ASSERT_TRUE(Mercury::introspection::InspectAsset(
       *project_, "res://assets/mat.masset", &json, &error))
       << error;
@@ -596,33 +325,20 @@ TEST(RuntimeDumpTest, DumpsWorldTransformRigidbodyAndScriptFields) {
   auto project = MakeProject(Mercury::test::CacheDir() / "runtime_dump");
   Mercury::RegisterBuiltinTypes();
   Mercury::Map map;
-  std::string error;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
-format = 2
+  auto* ball_node = map.AddNode(map.GetRoot(), "Ball");
+  ball_node->tag = "ball";
+  ball_node->layer = 3;
+  {
+    Mercury::ComponentData rb{"Rigidbody", {}};
+    rb.properties.Set("mass", 2.0);
+    ball_node->components.push_back(std::move(rb));
+  }
+  {
+    Mercury::ComponentData probe{"DumpProbe", {}};
+    probe.properties.Set("speed", 12.5);
+    ball_node->components.push_back(std::move(probe));
+  }
 
-[[component]]
-node = "Ball"
-type = "Rigidbody"
-[component.props]
-mass = 2.0
-
-[[component]]
-node = "Ball"
-type = "DumpProbe"
-[component.props]
-speed = 12.5
-
-[[node]]
-name = "Root"
-
-[[node]]
-name = "Ball"
-parent = "."
-tag = "ball"
-layer = 3
-)",
-                                 &error))
-      << error;
   Mercury::MapScene scene(project, Mercury::MapScene::Mode::kPlay);
   scene.Instantiate(map);
   Mercury::GameObject ball = scene.Find("Ball");
@@ -631,6 +347,7 @@ layer = 3
   ball.GetTransform()->SetRotate({0.0f, 90.0f, 0.0f});
   ball.GetTransform()->SetScale({2.0f, 2.0f, 2.0f});
 
+  std::string error;
   const std::string dumped =
       Mercury::introspection::DumpSceneJson(scene, {"Ball", "Missing"}, &error);
   ASSERT_TRUE(error.empty()) << error;
@@ -654,70 +371,17 @@ TEST(RuntimeDumpTest, NoNodesMeansEveryNode) {
   auto project = MakeProject(Mercury::test::CacheDir() / "runtime_dump_all");
   Mercury::RegisterBuiltinTypes();
   Mercury::Map map;
-  std::string error;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
-format = 2
-
-[[node]]
-name = "Root"
-
-[[node]]
-name = "Child"
-parent = "."
-)",
-                                 &error))
-      << error;
+  map.AddNode(map.GetRoot(), "Child");
   Mercury::MapScene scene(project, Mercury::MapScene::Mode::kPlay);
   scene.Instantiate(map);
+  std::string error;
   const auto document = nlohmann::json::parse(
       Mercury::introspection::DumpSceneJson(scene, {}, &error));
   ASSERT_TRUE(error.empty()) << error;
   EXPECT_EQ(document["nodes"].size(), 2u);
 }
 
-// Regression for #572: ValidateProject surfaces invalid .manim transition
-// condition operators and lengths.
-TEST(ValidateProjectTest, ReportsInvalidAnimatorConditionOperators) {
-  auto project =
-      MakeProject(Mercury::test::CacheDir() / "validate_bad_manim_cond");
-  WriteFile(project->GetRoot() / "anim" / "bad.manim", R"([manimator]
-format = 2
-
-[[parameter]]
-name = "Speed"
-type = "float"
-
-[[layer]]
-name = "Base"
-
-[[state]]
-layer = "Base"
-name = "Idle"
-default = true
-[state.props]
-clip = "Idle"
-
-[[transition]]
-layer = "Base"
-from = "Idle"
-to = "Idle"
-[transition.props]
-conditions = [["Speed", ">", 0.5]]
-)");
-  const auto report = Mercury::introspection::ValidateProject(*project);
-  bool found = false;
-  for (const auto& d : report.diagnostics) {
-    if (d.message.find("unknown operator") != std::string::npos) {
-      found = true;
-      EXPECT_GT(d.line, 0);
-    }
-  }
-  EXPECT_TRUE(found);
-}
-
-// Regression for #430: ClearSchemaScripts also removes schema-loaded asset
-// types, and ValidateProject does not mutate TypeRegistry::Instance().
-TEST(TypeRegistryIsolationTest, ClearSchemaScriptsAndValidateProjectIsolated) {
+TEST(TypeRegistryIsolationTest, ClearSchemaScriptsRemovesSchemaAssets) {
   Mercury::TypeRegistry reg = Mercury::TypeRegistry::CloneBuiltins();
   Mercury::AssetTypeInfo schema_asset;
   schema_asset.name = "LeakedSchemaAsset";
@@ -727,29 +391,8 @@ TEST(TypeRegistryIsolationTest, ClearSchemaScriptsAndValidateProjectIsolated) {
   ASSERT_NE(reg.FindAssetType("LeakedSchemaAsset"), nullptr);
   reg.ClearSchemaScripts();
   EXPECT_EQ(reg.FindAssetType("LeakedSchemaAsset"), nullptr);
-
-  auto project =
-      MakeProject(Mercury::test::CacheDir() / "validate_registry_isolated");
-  WriteFile(project->GetRoot() / ".mercury" / "scripts.mschema", R"([mschema]
-format = 2
-
-[[script]]
-name = "ProjectOnlyScript"
-
-[[asset]]
-name = "ProjectOnlyAsset"
-)");
-  Mercury::TypeRegistry::Instance().ClearSchemaScripts();
-  (void)Mercury::introspection::ValidateProject(*project);
-  EXPECT_EQ(
-      Mercury::TypeRegistry::Instance().FindComponent("ProjectOnlyScript"),
-      nullptr);
-  EXPECT_EQ(Mercury::TypeRegistry::Instance().FindAssetType("ProjectOnlyAsset"),
-            nullptr);
 }
 
-// Regression for #543: PrefabCache retries loading a prefab once it exists
-// instead of caching a load failure forever.
 TEST(PrefabCacheTest, RetriesAfterInitialLoadFailure) {
   auto project =
       MakeProject(Mercury::test::CacheDir() / "prefab_cache_retry_test");
@@ -761,14 +404,15 @@ format = 2
 [[node]]
 name = "Enemy"
 )");
+  std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(project->GetRoot(), &error, true))
+      << error;
   const Mercury::Map* loaded = cache.Get("res://prefabs/enemy.mprefab");
   ASSERT_NE(loaded, nullptr);
   ASSERT_NE(loaded->GetRoot(), nullptr);
   EXPECT_EQ(loaded->GetRoot()->name, "Enemy");
 }
 
-// Regression for #515: os::CopyFileAtomic replaces symlinks at dest instead
-// of overwriting the symlink target.
 TEST(CopyFileAtomicTest, ReplacesSymlinkWithoutOverwritingTarget) {
 #if !defined(_WIN32)
   const fs::path dir = Mercury::test::CacheDir() / "copy_file_atomic_symlink";
@@ -788,43 +432,4 @@ TEST(CopyFileAtomicTest, ReplacesSymlinkWithoutOverwritingTarget) {
   EXPECT_EQ(Mercury::os::ReadText(link).value_or(""), "NEW_PAYLOAD");
   fs::remove_all(dir, ec);
 #endif
-}
-
-// Regression for #510: Model texture / MTL references must stay contained
-// within allowed_root (project root) and never read files outside it.
-TEST(ModelContainmentTest, RejectsExternalTextureAndMtlTraversal) {
-  const fs::path base = Mercury::test::CacheDir() / "model_containment_test";
-  std::error_code ec;
-  fs::remove_all(base, ec);
-  const fs::path proj = base / "proj";
-  fs::create_directories(proj / "assets");
-
-  // Put a real 1x1 PNG and MTL outside the project root.
-  const unsigned char kTinyPng[] = {
-      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
-      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
-      0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
-      0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
-      0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82};
-  {
-    std::ofstream png(base / "secret.png", std::ios::binary);
-    png.write(reinterpret_cast<const char*>(kTinyPng), sizeof(kTinyPng));
-  }
-  WriteFile(proj / "assets" / "m.mtl",
-            "newmtl Mat\nKd 1 1 1\nmap_Kd ../../secret.png\n");
-  WriteFile(proj / "assets" / "m.obj",
-            "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Mat\nf 1 2 3\n");
-
-  Mercury::ModelImportSettings settings;
-  settings.allowed_root = proj;
-  std::string error;
-  auto model = Mercury::Model::Load((proj / "assets" / "m.obj").string(),
-                                    settings, &error);
-  ASSERT_NE(model, nullptr) << error;
-  for (const auto& mat : model->Materials()) {
-    EXPECT_EQ(mat.texture, nullptr)
-        << "texture outside project root must not be loaded";
-  }
-  fs::remove_all(base, ec);
 }

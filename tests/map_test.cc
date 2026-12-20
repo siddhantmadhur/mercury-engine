@@ -15,84 +15,52 @@
 #include "project/asset_database.h"
 #include "project/project.h"
 #include "scene/map_scene.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
 namespace {
 
-std::string ReadFile(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary);
-  std::stringstream buffer;
-  buffer << file.rdbuf();
-  return buffer.str();
-}
-
 const std::filesystem::path kPong =
     std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/pong";
+const std::filesystem::path kRollABall =
+    std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/roll_a_ball";
+const std::filesystem::path kMonkeyBall =
+    std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/monkey_ball";
 
 }  // namespace
 
-// Every map and prefab in the repo must be a fixed point of load -> save:
-// the files were written by SaveToString, so re-saving them reproduces them
-// byte for byte. Renumber files that fail here (write the engine's own
-// SaveToString output) instead of changing the writer.
-TEST(Map, EveryRepoMapRoundTripsByteForByte) {
-  const std::filesystem::path root = MERCURY_SOURCE_DIR;
+TEST(Map, EveryRepoExampleCooksAndLoads) {
+  const std::filesystem::path examples_dir =
+      std::filesystem::path(MERCURY_SOURCE_DIR) / "examples";
   int checked = 0;
-  for (auto it =
-           std::filesystem::recursive_directory_iterator(root / "examples");
-       it != std::filesystem::recursive_directory_iterator(); ++it) {
-    if (!it->is_regular_file()) continue;
-    const std::string ext = it->path().extension().string();
-    if (ext != ".mmap" && ext != ".mprefab") continue;
-    SCOPED_TRACE(it->path().string());
-    const std::string original = ReadFile(it->path());
-    ASSERT_FALSE(original.empty());
-    Map map;
+  for (const char* name : {"cpp_hello", "roll_a_ball", "pong", "breakout",
+                           "space_invaders", "monkey_ball"}) {
+    const auto proj_dir = examples_dir / name;
     std::string error;
-    ASSERT_TRUE(map.LoadFromString(original, &error)) << error;
-    EXPECT_EQ(map.SaveToString(), original);
-    checked++;
+    ASSERT_TRUE(Mercury::test::CookProject(proj_dir, &error))
+        << name << ": " << error;
+    for (auto it = std::filesystem::recursive_directory_iterator(proj_dir);
+         it != std::filesystem::recursive_directory_iterator(); ++it) {
+      if (!it->is_regular_file()) continue;
+      if (it->path().string().find(".mercury") != std::string::npos) continue;
+      const std::string ext = it->path().extension().string();
+      if (ext != ".mmap" && ext != ".mprefab") continue;
+      SCOPED_TRACE(it->path().string());
+      Map map;
+      ASSERT_TRUE(map.Load(it->path(), &error)) << error;
+      ASSERT_NE(map.GetRoot(), nullptr);
+      checked++;
+    }
   }
   EXPECT_GE(checked, 6) << "expected the six example maps";
 }
 
-TEST(Map, PongMapRoundTripsByteForByte) {
-  const auto path = kPong / "Content/Maps/main.mmap";
-  const std::string original = ReadFile(path);
-  Map map;
-  std::string error;
-  ASSERT_TRUE(map.LoadFromString(original, &error)) << error;
-  EXPECT_EQ(map.SaveToString(), original);
-}
-
-TEST(Map, RollABallMapRoundTripsByteForByte) {
-  const auto path = std::filesystem::path(MERCURY_SOURCE_DIR) /
-                    "examples/roll_a_ball/Content/Maps/main.mmap";
-  const std::string original = ReadFile(path);
-  ASSERT_FALSE(original.empty());
-  Map map;
-  std::string error;
-  ASSERT_TRUE(map.LoadFromString(original, &error)) << error;
-  EXPECT_EQ(map.SaveToString(), original);
-}
-
-TEST(Map, MonkeyBallMapRoundTripsByteForByte) {
-  const auto path = std::filesystem::path(MERCURY_SOURCE_DIR) /
-                    "examples/monkey_ball/Content/Maps/main.mmap";
-  const std::string original = ReadFile(path);
-  ASSERT_FALSE(original.empty());
-  Map map;
-  std::string error;
-  ASSERT_TRUE(map.LoadFromString(original, &error)) << error;
-  EXPECT_EQ(map.SaveToString(), original);
-}
-
 TEST(Project, ReadsGravity) {
   std::string error;
-  auto project = Project::Load(std::filesystem::path(MERCURY_SOURCE_DIR) /
-                                   "examples/roll_a_ball/roll_a_ball.mproj",
-                               &error);
+  ASSERT_TRUE(Mercury::test::CookProject(kRollABall, &error)) << error;
+  ASSERT_TRUE(Mercury::test::CookProject(kPong, &error)) << error;
+  auto project = Project::Load(kRollABall / "roll_a_ball.mproj", &error);
   ASSERT_TRUE(project) << error;
   EXPECT_FLOAT_EQ(project->GetGravity().y, -9.81f);
   // Projects without a [physics] section get Earth gravity too.
@@ -102,8 +70,9 @@ TEST(Project, ReadsGravity) {
 }
 
 TEST(Map, PongMapStructure) {
-  Map map;
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(kPong, &error)) << error;
+  Map map;
   ASSERT_TRUE(map.Load(kPong / "Content/Maps/main.mmap", &error)) << error;
   EXPECT_EQ(map.GetRoot()->name, "Pong");
   auto ball = map.FindNode("Ball");
@@ -119,23 +88,13 @@ TEST(Map, PongMapStructure) {
   EXPECT_EQ(left->parent, map.FindNode("Walls"));
 }
 
-TEST(Map, RejectsBrokenFiles) {
+TEST(Map, RejectsCorruptCookedBuffers) {
   Map map;
   std::string error;
-  EXPECT_FALSE(map.LoadFromString("[[node]]\nname = \"A\"\n", &error));
-  EXPECT_FALSE(
-      map.LoadFromString("[mmap]\nformat = 2\n\n[[node]]\n"
-                         "name = \"A\"\n\n[[node]]\n"
-                         "name = \"B\"\nparent = \"X\"\n",
-                         &error));
-  EXPECT_NE(error.find("parent"), std::string::npos);
-  EXPECT_FALSE(
-      map.LoadFromString("[mmap]\nformat = 2\n\n[[node]]\n"
-                         "name = \"A\"\n\n[[component]]\n"
-                         "node = \".\"\ntype = \"T\"\n\n"
-                         "[component.props]\nm = { ext = \"9\" }\n",
-                         &error));
-  EXPECT_NE(error.find("not declared"), std::string::npos);
+  const std::vector<uint8_t> garbage = {'N', 'O', 'P', 'E', 1, 2, 3, 4};
+  EXPECT_FALSE(map.LoadCooked(garbage, &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_FALSE(map.Load("/nonexistent/does_not_exist.mmap", &error));
 }
 
 TEST(Map, EditingKeepsNamesUniqueAndUpdatesNodePaths) {
@@ -175,16 +134,24 @@ TEST(Map, EditingKeepsNamesUniqueAndUpdatesNodePaths) {
   EXPECT_EQ(map.FindNode("Edges"), nullptr);
   EXPECT_FALSE(map.RemoveNode(map.GetRoot()));
 
-  // A saved and reloaded copy has the same structure.
-  Map reloaded;
+  // A saved, cooked, and reloaded copy has the same structure.
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_map_edit_test_" + std::to_string(std::random_device{}()));
   std::string error;
-  ASSERT_TRUE(reloaded.LoadFromString(map.SaveToString(), &error)) << error;
-  EXPECT_EQ(reloaded.SaveToString(), map.SaveToString());
+  const auto saved_path = Mercury::test::WriteAndCookAsset(
+      dir, "maps/edited.mmap", map.SaveToString(), &error);
+  ASSERT_FALSE(saved_path.empty()) << error;
+  Map reloaded;
+  ASSERT_TRUE(reloaded.Load(saved_path, &error)) << error;
   EXPECT_EQ(reloaded.NodeCount(), map.NodeCount());
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 TEST(Project, ResolvesResPaths) {
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(kPong, &error)) << error;
   auto project = Project::Load(kPong / "pong.mproj", &error);
   ASSERT_TRUE(project) << error;
   EXPECT_EQ(project->GetName(), "Pong");
@@ -198,17 +165,16 @@ TEST(Project, ResolvesResPaths) {
 
 TEST(Project, ResolveStaysInsideProject) {
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(kPong, &error)) << error;
   auto project = Project::Load(kPong / "pong.mproj", &error);
   ASSERT_TRUE(project) << error;
   EXPECT_FALSE(project->Resolve("res://maps/main.mmap").empty());
-  // New files inside the project are fine, existing or not.
   EXPECT_FALSE(project->Resolve("res://maps/not_yet_saved.mmap").empty());
   EXPECT_TRUE(project->Resolve("res://../../../../etc/passwd").empty());
   EXPECT_TRUE(project->Resolve("../../../etc/passwd").empty());
   EXPECT_TRUE(project->Resolve("res:///etc/passwd").empty());
   EXPECT_TRUE(project->Resolve("/etc/passwd").empty());
   EXPECT_TRUE(project->Resolve("").empty());
-  // An absolute path that points back inside the project is accepted.
   EXPECT_FALSE(
       project->Resolve((project->GetRoot() / "maps/main.mmap").string())
           .empty());
@@ -216,38 +182,16 @@ TEST(Project, ResolveStaysInsideProject) {
 
 TEST(MapScene, CurrentCameraSetsSkyboxPath) {
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(kPong, &error)) << error;
   auto project = Project::Load(kPong / "pong.mproj", &error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
-format = 2
-
-[[component]]
-node = "Camera"
-type = "Transform"
-
-[[component]]
-node = "Camera"
-type = "Camera"
-
-[component.props]
-skybox = { ext = "1" }
-
-[[ext_resource]]
-id = "1"
-path = "res://assets/sky.png"
-type = "Texture"
-
-[[node]]
-name = "Root"
-
-[[node]]
-name = "Camera"
-parent = "."
-)",
-                                 &error))
-      << error;
+  auto* cam = map.AddNode(map.GetRoot(), "Camera");
+  cam->components.push_back({"Transform", {}});
+  ComponentData cam_comp{"Camera", {}};
+  cam_comp.properties.Set("skybox", mtext::Resource{"res://assets/sky.png"});
+  cam->components.push_back(std::move(cam_comp));
 
   MapScene scene(project, MapScene::Mode::kEdit);
   scene.Instantiate(map);
@@ -278,6 +222,7 @@ TEST(AssetDatabase, ReloadLeavesEarlierSnapshotsUntouched) {
   };
   write("first");
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, /*force=*/true)) << error;
   auto project = Project::Load(dir / "t.mproj", &error);
   ASSERT_TRUE(project) << error;
   AssetDatabase assets(project);
@@ -288,6 +233,7 @@ TEST(AssetDatabase, ReloadLeavesEarlierSnapshotsUntouched) {
   EXPECT_EQ(*before->properties.Get("value")->ToString(), "first");
 
   write("second");
+  ASSERT_TRUE(Mercury::test::CookProject(dir, &error, /*force=*/true)) << error;
   fs::last_write_time(
       dir / "assets/a.masset",
       fs::last_write_time(dir / "assets/a.masset") + std::chrono::seconds(5));
@@ -308,20 +254,5 @@ TEST(AssetDatabase, ReloadLeavesEarlierSnapshotsUntouched) {
   if (!ec) {
     EXPECT_TRUE(project->Resolve("res://assets/dangling.masset").empty());
   }
-  fs::remove_all(dir);
-}
-
-TEST(Map, RejectsExcessivelyDeepNodeTree) {
-  std::string toml = "[mmap]\nformat = 2\n\n[[node]]\nname = \"Root\"\n";
-  std::string parent = ".";
-  for (int i = 0; i < 140; ++i) {
-    const std::string name = "n" + std::to_string(i);
-    toml +=
-        "\n[[node]]\nname = \"" + name + "\"\nparent = \"" + parent + "\"\n";
-    parent = (parent == ".") ? name : (parent + "/" + name);
-  }
-  Map map;
-  std::string error;
-  EXPECT_FALSE(map.LoadFromString(toml, &error));
-  EXPECT_NE(error.find("deep"), std::string::npos) << error;
+  fs::remove_all(dir, ec);
 }

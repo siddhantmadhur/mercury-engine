@@ -16,13 +16,12 @@
 #include <vector>
 
 #include "glm/vec4.hpp"
-#include "stb/stb_image.h"
 
 namespace Mercury {
 
-// stbi_load() through os::ReadBytes, so images can come from a mounted .mpack.
-// Free the result with stbi_image_free().
-stbi_uc* LoadImageFile(const std::string& path, int* width, int* height,
+// Loads an SVG (rasterized via nanosvg) or cooked KTX2 texture into newly
+// malloc'd RGBA8 pixels. Free the result with std::free().
+uint8_t* LoadImageFile(const std::string& path, int* width, int* height,
                        int* channels, int desired_channels);
 
 // GPU texture formats supported by cooked KTX2 blobs.
@@ -71,7 +70,7 @@ class Texture2D {
   static std::shared_ptr<Texture2D> LoadCookedKtx2File(
       const std::string& file_path, std::string* error = nullptr);
 
-  const stbi_uc* GetData() const { return raw_data; }
+  const uint8_t* GetData() const { return raw_data; }
   int GetWidth() const { return x; }
   int GetHeight() const { return y; }
 
@@ -105,7 +104,7 @@ class Texture2D {
   void ClearDirty() { dirty_ = false; }
 
  private:
-  stbi_uc* raw_data = nullptr;
+  uint8_t* raw_data = nullptr;
   // Zero until an image loads, so a failed load reads as an empty texture.
   int x = 0, y = 0, channels = 0;
   std::string path_;

@@ -1002,7 +1002,7 @@ int Application::Run() {
 void Application::CursorImageDeleter::operator()(
     GLFWimage* image) const noexcept {
   if (!image) return;
-  if (image->pixels) stbi_image_free(image->pixels);
+  if (image->pixels) std::free(image->pixels);
   delete image;
 }
 

@@ -15,13 +15,17 @@
 #include <iterator>
 #include <random>
 
+#include "mpack_test_writer.h"
 #include "os/filesystem.h"
 #include "pack/mpack_crypto.h"
 #include "project/asset_database.h"
 #include "project/map.h"
 #include "project/project.h"
 #include "properties/model.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb/stb_image_write.h"
+#undef STB_IMAGE_WRITE_IMPLEMENTATION
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -429,17 +433,16 @@ TEST_F(MPackTest, MountServesPathsUnderItsPrefixAndFallsBackToDisk) {
 TEST_F(MPackTest, LoadsAProjectFromAPack) {
   const auto source =
       std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/monkey_ball";
+  std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(source, &error)) << error;
+  const auto cooked_root = source / ".mercury/cooked/desktop";
   mpack::Writer writer;
   for (const auto& entry :
-       std::filesystem::recursive_directory_iterator(source)) {
-    const auto rel = entry.path().lexically_relative(source);
-    if (!entry.is_regular_file() || rel.begin()->string().starts_with('.') ||
-        *rel.begin() == "scripts") {
-      continue;
-    }
+       std::filesystem::recursive_directory_iterator(cooked_root)) {
+    if (!entry.is_regular_file()) continue;
+    const auto rel = entry.path().lexically_relative(cooked_root);
     writer.Add(rel.generic_string(), entry.path());
   }
-  std::string error;
   ASSERT_TRUE(
       writer.Write(dir_, "game", mpack::kDefaultMaxArchiveBytes, &error))
       << error;
@@ -461,24 +464,41 @@ TEST_F(MPackTest, LoadsAProjectFromAPack) {
   EXPECT_TRUE(assets.Load("res://Content/Assets/player.masset"));
 }
 
-// A shipped game has no loose files: a model's textures, spelled with
-// Windows separators and the wrong case as OBJ files often are, must still be
-// found in the pack.
+// A shipped game has no loose files: cooked models and their textures load
+// cleanly from a mounted .mpk archive.
 TEST_F(MPackTest, ModelFindsItsTexturesInAPack) {
+  const auto src_proj = dir_ / "src_model_proj";
+  std::filesystem::create_directories(src_proj / "models/box/textures");
+  {
+    std::ofstream mproj(src_proj / "test.mproj");
+    mproj << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n";
+  }
   const uint8_t pixels[4 * 4 * 4] = {};
-  ASSERT_TRUE(stbi_write_png((dir_ / "stone.png").string().c_str(), 4, 4, 4,
-                             pixels, 16));
-  mpack::Writer writer;
-  writer.AddBytes(
-      "models/box/box.obj",
-      Bytes("mtllib box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\n"
-            "vt 0 1\nusemtl Stone\nf 1/1 2/2 3/3\nusemtl Brick\nf 1/1 2/2 "
-            "3/3\n"));
-  writer.AddBytes("models/box/box.mtl",
-                  Bytes("newmtl Stone\nKd 1 1 1\nmap_Kd textures\\Stone.PNG\n"
-                        "newmtl Brick\nKd 1 1 1\nmap_Kd textures/stone.png\n"));
-  writer.Add("models/box/textures/stone.png", dir_ / "stone.png");
+  ASSERT_TRUE(stbi_write_png(
+      (src_proj / "models/box/textures/stone.png").string().c_str(), 4, 4, 4,
+      pixels, 16));
+  {
+    std::ofstream obj(src_proj / "models/box/box.obj");
+    obj << "mtllib box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\n"
+           "vt 0 1\nusemtl Stone\nf 1/1 2/2 3/3\nusemtl Brick\nf 1/1 2/2 "
+           "3/3\n";
+  }
+  {
+    std::ofstream mtl(src_proj / "models/box/box.mtl");
+    mtl << "newmtl Stone\nKd 1 1 1\nmap_Kd textures\\Stone.PNG\n"
+           "newmtl Brick\nKd 1 1 1\nmap_Kd textures/stone.png\n";
+  }
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(src_proj, &error, true)) << error;
+
+  const auto cooked_root = src_proj / ".mercury/cooked/desktop";
+  mpack::Writer writer;
+  for (const auto& entry :
+       std::filesystem::recursive_directory_iterator(cooked_root)) {
+    if (!entry.is_regular_file()) continue;
+    writer.Add(entry.path().lexically_relative(cooked_root).generic_string(),
+               entry.path());
+  }
   ASSERT_TRUE(
       writer.Write(dir_, "game", mpack::kDefaultMaxArchiveBytes, &error))
       << error;
@@ -487,8 +507,6 @@ TEST_F(MPackTest, ModelFindsItsTexturesInAPack) {
 
   const std::filesystem::path root = dir_ / "shipped";
   os::Mount(root, reader);
-  EXPECT_EQ(os::ListDirectory(root / "models/box/textures"),
-            std::vector<std::string>{"stone.png"});
   auto model = Model::Load((root / "models/box/box.obj").string(),
                            ModelImportSettings{}, &error);
   ASSERT_TRUE(model) << error;
@@ -503,13 +521,32 @@ TEST_F(MPackTest, ModelFindsItsTexturesInAPack) {
 }
 
 TEST_F(MPackTest, ModelAppliesImportSettingsFromAPack) {
-  mpack::Writer writer;
-  writer.AddBytes("models/box/box.obj",
-                  Bytes("v 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n"));
-  writer.AddBytes("models/box/box.obj.mimport",
-                  Bytes("[mimport]\nformat = 2\n[mimport.props]\n"
-                        "scale = 0.01\nuse_file_scale = false\n"));
+  const auto src_proj = dir_ / "src_scale_proj";
+  std::filesystem::create_directories(src_proj / "models/box");
+  {
+    std::ofstream mproj(src_proj / "test.mproj");
+    mproj << "[project]\nformat = 2\n\n[project.props]\nname = \"Test\"\n";
+  }
+  {
+    std::ofstream obj(src_proj / "models/box/box.obj");
+    obj << "v 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n";
+  }
+  {
+    std::ofstream mimp(src_proj / "models/box/box.obj.mimport");
+    mimp << "[mimport]\nformat = 2\n[mimport.props]\n"
+            "scale = 0.01\nuse_file_scale = false\n";
+  }
   std::string error;
+  ASSERT_TRUE(Mercury::test::CookProject(src_proj, &error, true)) << error;
+
+  const auto cooked_root = src_proj / ".mercury/cooked/desktop";
+  mpack::Writer writer;
+  for (const auto& entry :
+       std::filesystem::recursive_directory_iterator(cooked_root)) {
+    if (!entry.is_regular_file()) continue;
+    writer.Add(entry.path().lexically_relative(cooked_root).generic_string(),
+               entry.path());
+  }
   ASSERT_TRUE(
       writer.Write(dir_, "game", mpack::kDefaultMaxArchiveBytes, &error))
       << error;
@@ -519,12 +556,7 @@ TEST_F(MPackTest, ModelAppliesImportSettingsFromAPack) {
   const std::filesystem::path root = dir_ / "shipped";
   os::Mount(root, reader);
   const std::string model_path = (root / "models/box/box.obj").string();
-  const ModelImportSettings settings =
-      ModelImportSettings::ForFile(model_path, ModelImportSettings{});
-  EXPECT_FLOAT_EQ(settings.scale, 0.01f);
-  EXPECT_FALSE(settings.use_file_scale);
-
-  auto model = Model::Load(model_path, settings, &error);
+  auto model = Model::Load(model_path, ModelImportSettings{}, &error);
   ASSERT_TRUE(model) << error;
   EXPECT_NEAR(model->BoundsMax().x, 1.0f, 1e-4f);
   EXPECT_NEAR(model->BoundsMax().y, 1.0f, 1e-4f);

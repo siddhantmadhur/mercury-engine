@@ -13,6 +13,7 @@
 #include "project/project.h"
 #include "scene/map_scene.h"
 #include "scripting/reflection.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -20,6 +21,15 @@ namespace {
 
 const std::filesystem::path kRollABall =
     std::filesystem::path(MERCURY_SOURCE_DIR) / "examples/roll_a_ball";
+
+std::shared_ptr<Project> LoadRollABall(std::string* error) {
+  static bool cooked = false;
+  if (!cooked) {
+    if (!Mercury::test::CookProject(kRollABall, error)) return nullptr;
+    cooked = true;
+  }
+  return Project::Load(kRollABall / "roll_a_ball.mproj", error);
+}
 
 }  // namespace
 
@@ -128,13 +138,13 @@ TEST(PhysicsConstraints, LegacyAllowedDofsMigration) {
 
 TEST(PhysicsConstraints, CapsuleDoesNotRollOrTip) {
   std::string error;
-  auto project = Project::Load(kRollABall / "roll_a_ball.mproj", &error);
+  auto project = LoadRollABall(&error);
   ASSERT_TRUE(project) << error;
 
   // Setup a capsule collider with locked rotation X, Y, Z
   // This ensures the capsule can move straight without rolling or tipping over.
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -200,12 +210,12 @@ parent = "."
 
 TEST(PhysicsConstraints, CapsuleYawAllowedWhenOnlyXZLocked) {
   std::string error;
-  auto project = Project::Load(kRollABall / "roll_a_ball.mproj", &error);
+  auto project = LoadRollABall(&error);
   ASSERT_TRUE(project) << error;
 
   // Lock X and Z rotation (stays upright, but can turn/yaw around Y)
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -272,12 +282,12 @@ parent = "."
 
 TEST(PhysicsConstraints, AllLockedAxesDoNotCrash) {
   std::string error;
-  auto project = Project::Load(kRollABall / "roll_a_ball.mproj", &error);
+  auto project = LoadRollABall(&error);
   ASSERT_TRUE(project) << error;
 
   // Body with all 6 axes locked
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]
@@ -335,11 +345,11 @@ parent = "."
 // on the thread that steps the physics.
 TEST(PhysicsConstraints, CollisionCallbacksRunOnTheSteppingThread) {
   std::string error;
-  auto project = Project::Load(kRollABall / "roll_a_ball.mproj", &error);
+  auto project = LoadRollABall(&error);
   ASSERT_TRUE(project) << error;
 
   Map map;
-  ASSERT_TRUE(map.LoadFromString(R"([mmap]
+  ASSERT_TRUE(Mercury::test::CookAndLoadMap(map, R"([mmap]
 format = 2
 
 [[component]]

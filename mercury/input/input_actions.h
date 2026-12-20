@@ -157,7 +157,6 @@ class InputAction {
 class InputActionAsset {
  public:
   bool Load(const std::filesystem::path& file, std::string* error = nullptr);
-  bool LoadFromString(std::string_view source, std::string* error = nullptr);
   // Zero-copy load from a cooked FlatBuffers CookedInputActions ("MINP").
   bool LoadCooked(std::span<const uint8_t> data, std::string* error = nullptr);
   static std::unique_ptr<InputActionAsset> FromCooked(
@@ -217,8 +216,6 @@ struct InputActionsDesc {
   bool operator==(const InputActionsDesc&) const = default;
 };
 
-bool ParseInputActions(std::string_view source, InputActionsDesc* out,
-                       std::string* error = nullptr);
 bool ParseCookedInputActions(std::span<const uint8_t> data,
                              InputActionsDesc* out,
                              std::string* error = nullptr);

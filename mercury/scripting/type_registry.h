@@ -199,8 +199,6 @@ class TypeRegistry {
    *   tooltip = "Who gets the point"
    */
   bool SaveSchema(const std::filesystem::path& path) const;
-  bool LoadSchema(const std::filesystem::path& path,
-                  std::string* error = nullptr);
 
  private:
   std::vector<ComponentInfo> components_;

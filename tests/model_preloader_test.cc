@@ -17,6 +17,7 @@
 #include "project/project.h"
 #include "scene/map_scene.h"
 #include "scripting/type_registry.h"
+#include "test_cook_helper.h"
 
 using namespace Mercury;
 
@@ -57,6 +58,7 @@ class PreloadProject {
     map += "[[node]]\nname = \"Cube\"\nparent = \".\"\n";
     std::ofstream(dir / "maps/a.mmap") << map;
     std::string error;
+    EXPECT_TRUE(Mercury::test::CookProject(dir, &error, true)) << error;
     project = Project::Load(dir / "test.mproj", &error);
     EXPECT_TRUE(project) << error;
     EXPECT_TRUE(this->map.Load(dir / "maps/a.mmap", &error)) << error;

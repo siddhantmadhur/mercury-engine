@@ -481,16 +481,11 @@ bool InputActionAsset::Load(const std::filesystem::path& file,
     }
     return true;
   }
-  auto text = os::ReadText(file);
-  if (!text) {
-    if (error) *error = "could not open " + file.string();
-    return false;
+  if (error) {
+    *error = file.string() +
+             ": cooked input actions (.minput.mbin) not found; run mercury-cook";
   }
-  if (!LoadFromString(*text, error)) {
-    if (error) *error = file.string() + ": " + *error;
-    return false;
-  }
-  return true;
+  return false;
 }
 
 bool InputActionAsset::LoadCooked(std::span<const uint8_t> data,
@@ -602,24 +597,6 @@ bool ParseCookedInputActions(std::span<const uint8_t> data,
   return true;
 }
 
-bool InputActionAsset::LoadFromString(std::string_view source,
-                                      std::string* error) {
-  InputActionsDesc desc;
-  if (!ParseInputActions(source, &desc, error)) return false;
-  actions_.clear();
-  for (const auto& action_desc : desc.actions) {
-    auto action =
-        std::make_unique<InputAction>(action_desc.map, action_desc.name,
-                                      action_desc.type, action_desc.vector2);
-    for (const auto& path : action_desc.bindings) action->AddBinding(path);
-    for (const auto& c : action_desc.composites) {
-      action->AddComposite2D(c.up, c.down, c.left, c.right);
-    }
-    actions_.push_back(std::move(action));
-  }
-  return true;
-}
-
 InputAction* InputActionAsset::Find(std::string_view name) {
   const auto slash = name.find('/');
   for (auto& action : actions_) {
@@ -705,88 +682,6 @@ mtext::Document ToDocument(const InputActionsDesc& desc) {
 }
 
 }  // namespace
-
-bool ParseInputActions(std::string_view source, InputActionsDesc* out,
-                       std::string* error) {
-  mtext::Document document;
-  mtext::ParseError parse_error;
-  if (!mtext::Parse(source, document, &parse_error)) {
-    if (error) *error = parse_error.ToString();
-    return false;
-  }
-  *out = {};
-  for (auto& section : document.sections) {
-    const mtext::KeySpec* spec = nullptr;
-    if (section.tag == "minput") {
-      spec = &kMinputKeys;
-    } else if (section.tag == "map") {
-      spec = &kInputMapKeys;
-    } else if (section.tag == "action") {
-      spec = &kInputActionKeys;
-    }
-    if (!spec) continue;
-    for (const mtext::KeyIssue& issue : mtext::CheckKeys(section, *spec)) {
-      PDebug::warn("input actions: {}", issue.Message());
-    }
-    mtext::AcceptMisplacedKeys(section, *spec);
-  }
-  auto add_map = [&](const std::string& map) {
-    if (std::find(out->maps.begin(), out->maps.end(), map) == out->maps.end()) {
-      out->maps.push_back(map);
-    }
-  };
-  auto strings = [](const mtext::Variant* value) {
-    std::vector<std::string> result;
-    if (!value) return result;
-    if (auto text = value->ToString()) {
-      result.push_back(*text);
-    } else if (auto array = value->Get<mtext::Array>()) {
-      for (const auto& item : *array) {
-        if (auto text = item.ToString()) result.push_back(*text);
-      }
-    }
-    return result;
-  };
-  for (const auto& section : document.sections) {
-    if (section.tag == "minput") {
-      out->header = section.attributes.GetString("header");
-      out->class_name = section.attributes.GetString("class");
-      continue;
-    }
-    if (section.tag == "map") {
-      add_map(section.attributes.GetString("name"));
-      continue;
-    }
-    if (section.tag != "action") continue;
-    InputActionDesc action;
-    const std::string full = section.attributes.GetString("name");
-    const auto slash = full.find('/');
-    action.map = slash == std::string::npos ? "" : full.substr(0, slash);
-    action.name = slash == std::string::npos ? full : full.substr(slash + 1);
-    const std::string type_name =
-        Lower(section.attributes.GetString("type", "button"));
-    if (type_name == "value") action.type = InputAction::Type::kValue;
-    if (type_name == "passthrough")
-      action.type = InputAction::Type::kPassThrough;
-    action.vector2 =
-        Lower(section.attributes.GetString("control")) == "vector2";
-    action.bindings = strings(section.properties.Get("bindings"));
-    if (auto composites = section.properties.Get("composites")) {
-      if (auto list = composites->Get<mtext::Array>()) {
-        for (const auto& item : *list) {
-          auto parts = item.Get<mtext::Array>();
-          if (!parts || parts->size() < 5) continue;
-          action.composites.push_back(
-              {strings(&(*parts)[1]), strings(&(*parts)[2]),
-               strings(&(*parts)[3]), strings(&(*parts)[4])});
-        }
-      }
-    }
-    add_map(action.map);
-    out->actions.push_back(std::move(action));
-  }
-  return true;
-}
 
 std::string SerializeInputActions(const InputActionsDesc& desc) {
   return mtext::Write(ToDocument(desc));
