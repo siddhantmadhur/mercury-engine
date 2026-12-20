@@ -27,7 +27,9 @@ use mercury_build::{
     launch_editor_update_and_relaunch, launch_update_check, new_map_text, plan_project_migration,
     set_project_trust, updater_state_snapshot,
 };
-use mercury_cook::{CookOptions, TargetProfile, cook_project_dir};
+use mercury_cook::{
+    CookOptions, TargetProfile, cook_project_dir, ensure_cooked_assets_for_res_paths,
+};
 use mercury_mtext::{Color, Value};
 use mercury_rpc::{ActivityJournal, ConsentBroker, RpcClientScope as RpcConsentScope};
 use mercury_runtime_ipc::{
@@ -106,6 +108,8 @@ struct CookCompletion {
     cooked: usize,
     skipped: usize,
     elapsed_ms: f64,
+    quiet_when_noop: bool,
+    failed: Vec<(String, String)>,
     error: Option<String>,
 }
 
@@ -499,6 +503,7 @@ impl EngineCore {
                 let mut opts = CookOptions::new(root.clone(), TargetProfile::Desktop);
                 opts.model_cook_bin = model_cook_bin;
                 opts.quiet = true;
+                opts.continue_on_error = true;
                 let event = match cook_project_dir(&opts) {
                     Ok(report) => CookCompletion {
                         generation: cook_gen,
@@ -506,6 +511,8 @@ impl EngineCore {
                         cooked: report.cooked,
                         skipped: report.skipped,
                         elapsed_ms: report.elapsed_ms,
+                        quiet_when_noop,
+                        failed: report.failed_assets,
                         error: None,
                     },
                     Err(err) => CookCompletion {
@@ -514,6 +521,8 @@ impl EngineCore {
                         cooked: 0,
                         skipped: 0,
                         elapsed_ms: 0.0,
+                        quiet_when_noop,
+                        failed: Vec::new(),
                         error: Some(err.to_string()),
                     },
                 };
@@ -688,23 +697,48 @@ impl EngineCore {
             if let Some(err) = ev.error {
                 self.console
                     .warn(format!("Background project cook failed: {err}"));
-            } else if ev.cooked > 0 {
-                self.console.info(format!(
-                    "Cooked {} asset(s) ({} up-to-date) in {:.0}ms.",
-                    ev.cooked, ev.skipped, ev.elapsed_ms
-                ));
-                if let Some(ref rt) = self.runtime {
-                    rt.set_project_root(ev.project_root.to_string_lossy().into_owned(), None);
+            } else {
+                if !ev.failed.is_empty() {
+                    let preview: Vec<String> = ev
+                        .failed
+                        .iter()
+                        .take(3)
+                        .map(|(p, e)| format!("{p} ({e})"))
+                        .collect();
+                    let extra = if ev.failed.len() > 3 {
+                        format!(" (+{} more)", ev.failed.len() - 3)
+                    } else {
+                        String::new()
+                    };
+                    self.console.warn(format!(
+                        "Skipped {} asset(s) that failed to cook: {}{extra}",
+                        ev.failed.len(),
+                        preview.join(", ")
+                    ));
                 }
-                // Force full scene reload + fresh camera/render now that all models,
-                // textures, and materials exist in `.mercury/cooked/desktop/`.
-                self.scene_synced_rev = 0;
-                self.scene_synced_path.clear();
-                self.camera_dirty = true;
-                self.render_requested = true;
-                self.preview_requested = true;
-                self.asset_preview_rev = self.asset_preview_rev.wrapping_add(1);
-                self.last_activity_time = frame_start;
+                if ev.cooked > 0 {
+                    self.console.info(format!(
+                        "Cooked {} asset(s) ({} up-to-date) in {:.0}ms.",
+                        ev.cooked, ev.skipped, ev.elapsed_ms
+                    ));
+                    if let Some(ref rt) = self.runtime {
+                        rt.set_project_root(ev.project_root.to_string_lossy().into_owned(), None);
+                    }
+                    // Force full scene reload + fresh camera/render now that all models,
+                    // textures, and materials exist in `.mercury/cooked/desktop/`.
+                    self.scene_synced_rev = 0;
+                    self.scene_synced_path.clear();
+                    self.camera_dirty = true;
+                    self.render_requested = true;
+                    self.preview_requested = true;
+                    self.asset_preview_rev = self.asset_preview_rev.wrapping_add(1);
+                    self.last_activity_time = frame_start;
+                } else if !ev.quiet_when_noop {
+                    self.console.info(format!(
+                        "Project assets up-to-date ({} cached) in {:.0}ms.",
+                        ev.skipped, ev.elapsed_ms
+                    ));
+                }
             }
         }
         let sub_ms = t_sub.elapsed().as_secs_f64() * 1000.0;
@@ -1315,6 +1349,23 @@ impl EngineCore {
         };
         match self.scene.open_map(&root, res_path) {
             Ok(()) => {
+                // Pre-cook the active map's directly referenced materials & external
+                // textures so the first viewport frame displays them immediately without
+                // waiting for the full background project cook.
+                let ext_paths: Vec<String> = self
+                    .scene
+                    .map()
+                    .ext_resources()
+                    .into_iter()
+                    .map(|r| r.path)
+                    .collect();
+                if !ext_paths.is_empty() {
+                    let _ = ensure_cooked_assets_for_res_paths(
+                        &root,
+                        TargetProfile::Desktop,
+                        &ext_paths,
+                    );
+                }
                 self.cached_node_bounds.clear();
                 self.scene_synced_rev = 0;
                 self.scene_synced_path.clear();
@@ -1584,6 +1635,22 @@ impl EngineCore {
         }
         if asset.save(&abs).is_err() {
             return false;
+        }
+        // Immediately cook any external texture newly referenced by this material
+        // so `ReloadCookedAsset` finds the `.ktx2` without waiting for background cook.
+        if let Some(root) = self.project_root().map(Path::to_path_buf) {
+            let newly_cooked = ensure_cooked_assets_for_res_paths(
+                &root,
+                TargetProfile::Desktop,
+                std::slice::from_ref(&res_path),
+            );
+            if let Some(ref rt) = self.runtime {
+                for (cooked_res, bytes) in newly_cooked {
+                    if cooked_res != res_path {
+                        rt.reload_cooked_asset(cooked_res, bytes);
+                    }
+                }
+            }
         }
         if let Some(ref rt) = self.runtime {
             let cooked = asset.cook_to_fbs();
@@ -4067,6 +4134,89 @@ mod tests {
             assert!(frame.frame_id > 0);
             assert!(!frame.bgra.is_empty());
         }
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn open_uncooked_project_with_external_texture_and_ignored_dir_cooks_immediately() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("TexProj");
+        fs::create_dir_all(root.join("Content/Maps")).unwrap();
+        fs::create_dir_all(root.join("Content/Assets")).unwrap();
+        fs::create_dir_all(root.join("textures/prototype")).unwrap();
+        fs::create_dir_all(root.join("private/raw_pack")).unwrap();
+
+        let mproj = root.join("texproj.mproj");
+        fs::write(
+            &mproj,
+            "[project]\nformat = 2\n[project.props]\nname = \"TexProj\"\nmain_map = \"res://Content/Maps/main.mmap\"\n",
+        )
+        .unwrap();
+        fs::write(root.join(".gitignore"), ".mercury/\nprivate/\nBuilds/\n").unwrap();
+        fs::write(root.join("private/raw_pack/corrupt.png"), b"broken png").unwrap();
+
+        // Write a vivid green 8x8 PNG into root `textures/prototype/green.png`
+        let img = image::RgbaImage::from_fn(8, 8, |_, _| image::Rgba([15, 240, 20, 255]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        fs::write(root.join("textures/prototype/green.png"), &png_bytes).unwrap();
+
+        fs::write(
+            root.join("Content/Assets/floor.masset"),
+            "[masset]\nformat = 2\ntype = \"Material\"\n[masset.props]\ncolor = { color = [1.0, 1.0, 1.0, 1.0] }\ntexture = { res = \"res://textures/prototype/green.png\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Content/Maps/main.mmap"),
+            "[mmap]\nformat = 2\n[[ext_resource]]\nid = \"1\"\npath = \"res://Content/Assets/floor.masset\"\ntype = \"Material\"\n[[node]]\nname = \"Root\"\n[[node]]\nname = \"Ground\"\nparent = \".\"\n[[component]]\nnode = \"Ground\"\ntype = \"Transform\"\n[[component]]\nnode = \"Ground\"\ntype = \"MeshRenderer\"\n[component.props]\nmesh = \"cube\"\nmaterial = { ext = \"1\" }\n",
+        )
+        .unwrap();
+
+        let mut core = EngineCore::new(None, None);
+        assert!(core.open_project(mproj.to_str().unwrap()));
+
+        // Map's material AND external texture MUST be cooked immediately during open_project
+        // (even before background cook completes!).
+        assert!(
+            root.join(".mercury/cooked/desktop/Content/Assets/floor.masset.mbin")
+                .is_file(),
+            "expected active map's material to be pre-cooked immediately"
+        );
+        assert!(
+            root.join(".mercury/cooked/desktop/textures/prototype/green.png.ktx2")
+                .is_file(),
+            "expected active map's external texture to be pre-cooked immediately"
+        );
+
+        // Wait for background cook to finish cleanly (skipping private/).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.cook_in_progress && Instant::now() < deadline {
+            core.step_frame();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!core.cook_in_progress, "background cook did not finish");
+        assert!(root.join(".mercury/cooked/desktop/manifest.json").is_file());
+        assert!(!root.join(".mercury/cooked/desktop/private").exists());
+
+        // Re-running background cook with quiet_when_noop=false when everything is cached
+        // MUST log a completion message instead of leaving Console hanging.
+        core.start_background_cook(false);
+        let deadline2 = Instant::now() + Duration::from_secs(10);
+        while core.cook_in_progress && Instant::now() < deadline2 {
+            core.step_frame();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!core.cook_in_progress);
+        let entries = core.console_lines();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.text.contains("Project assets up-to-date")),
+            "expected completion log when 0 assets needed recooking"
+        );
 
         core.shutdown();
     }

@@ -10,6 +10,7 @@
 #define MERCURYENGINE_TEXTURE2D_H
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -22,7 +23,8 @@ namespace Mercury {
 // Loads an SVG (rasterized via nanosvg) or cooked KTX2 texture into newly
 // malloc'd RGBA8 pixels. Free the result with std::free().
 uint8_t* LoadImageFile(const std::string& path, int* width, int* height,
-                       int* channels, int desired_channels);
+                       int* channels, int desired_channels,
+                       const std::filesystem::path& project_root = {});
 
 // GPU texture formats supported by cooked KTX2 blobs.
 enum class CookedTextureFormat : uint8_t {
@@ -68,7 +70,8 @@ class Texture2D {
   static std::shared_ptr<Texture2D> LoadCookedKtx2(
       std::span<const uint8_t> data, std::string* error = nullptr);
   static std::shared_ptr<Texture2D> LoadCookedKtx2File(
-      const std::string& file_path, std::string* error = nullptr);
+      const std::string& file_path, std::string* error = nullptr,
+      const std::filesystem::path& project_root = {});
 
   const uint8_t* GetData() const { return raw_data; }
   int GetWidth() const { return x; }

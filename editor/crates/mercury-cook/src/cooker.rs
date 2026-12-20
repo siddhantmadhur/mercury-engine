@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use mercury_fbs::fnv1a_64;
@@ -34,6 +34,8 @@ const SKIP_DIRS: &[&str] = &[
     ".idea",
     "build",
     "Build",
+    "builds",
+    "Builds",
     "target",
     "node_modules",
     "Source",
@@ -56,6 +58,11 @@ pub struct CookOptions {
     pub force_recook: bool,
     /// Suppress non-error progress output.
     pub quiet: bool,
+    /// Skip files and directories matched by `<project>/.gitignore` and `<project>/.mercuryignore`.
+    pub respect_gitignore: bool,
+    /// When true, record individual asset cook failures in `CookReport::failed_assets`
+    /// and keep cooking the rest of the project (plus persist `manifest.json`).
+    pub continue_on_error: bool,
 }
 
 impl CookOptions {
@@ -67,6 +74,8 @@ impl CookOptions {
             model_cook_bin: None,
             force_recook: false,
             quiet: false,
+            respect_gitignore: true,
+            continue_on_error: false,
         }
     }
 
@@ -92,6 +101,8 @@ pub struct CookReport {
     pub removed: usize,
     pub elapsed_ms: f64,
     pub cooked_paths: Vec<String>,
+    /// Per-asset failures collected when `CookOptions::continue_on_error` is true.
+    pub failed_assets: Vec<(String, String)>,
     pub manifest: CookManifest,
 }
 
@@ -160,7 +171,159 @@ fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.') || SKIP_DIRS.contains(&name)
 }
 
-fn discover_assets(project_root: &Path) -> Result<Vec<DiscoveredAsset>> {
+#[derive(Debug, Clone)]
+struct IgnoreRule {
+    pattern: String,
+    dir_only: bool,
+    anchored: bool,
+    negated: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+struct IgnoreRules {
+    rules: Vec<IgnoreRule>,
+}
+
+fn glob_match_segments(pat: &[u8], text: &[u8], cross_slash: bool) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+
+    while ti < text.len() {
+        if pi < pat.len() && pat[pi] == b'*' {
+            if pi + 1 < pat.len() && pat[pi + 1] == b'*' {
+                // `**` matches across slashes
+                let mut next_pi = pi + 2;
+                if next_pi < pat.len() && pat[next_pi] == b'/' {
+                    next_pi += 1;
+                }
+                for k in ti..=text.len() {
+                    if glob_match_segments(&pat[next_pi..], &text[k..], cross_slash) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < pat.len()
+            && (pat[pi] == b'?' && (cross_slash || text[ti] != b'/') || pat[pi] == text[ti])
+        {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            if !cross_slash && text[star_ti] == b'/' {
+                return false;
+            }
+            star_ti += 1;
+            ti = star_ti;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+impl IgnoreRules {
+    fn load(project_root: &Path) -> Self {
+        let mut out = Self::default();
+        for name in [".gitignore", ".mercuryignore"] {
+            let path = project_root.join(name);
+            if let Ok(text) = fs::read_to_string(&path) {
+                out.parse_text(&text);
+            }
+        }
+        out
+    }
+
+    fn parse_text(&mut self, text: &str) {
+        for raw_line in text.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (negated, rest) = if let Some(r) = trimmed.strip_prefix('!') {
+                (true, r)
+            } else {
+                (false, trimmed)
+            };
+            let rest = rest.trim_start_matches("./");
+            let (dir_only, rest) = if let Some(r) = rest.strip_suffix('/') {
+                (true, r)
+            } else {
+                (false, rest)
+            };
+            let (leading_slash, rest) = if let Some(r) = rest.strip_prefix('/') {
+                (true, r)
+            } else {
+                (false, rest)
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let anchored = leading_slash || rest.contains('/');
+            self.rules.push(IgnoreRule {
+                pattern: rest.replace('\\', "/"),
+                dir_only,
+                anchored,
+                negated,
+            });
+        }
+    }
+
+    fn is_ignored(&self, rel_path: &str, is_dir: bool) -> bool {
+        if self.rules.is_empty() || rel_path.is_empty() {
+            return false;
+        }
+        let basename = rel_path.rsplit('/').next().unwrap_or(rel_path);
+        let mut ignored = false;
+        for rule in &self.rules {
+            if rule.dir_only && !is_dir {
+                continue;
+            }
+            let matched = if rule.anchored {
+                glob_match_segments(rule.pattern.as_bytes(), rel_path.as_bytes(), false)
+            } else {
+                glob_match_segments(rule.pattern.as_bytes(), basename.as_bytes(), false)
+            };
+            if matched {
+                ignored = !rule.negated;
+            }
+        }
+        ignored
+    }
+
+    fn can_prune_dir(&self, rel_path: &str) -> bool {
+        // Per gitignore semantics, files inside an excluded directory cannot be
+        // re-included, so pruning any ignored directory is exact and avoids
+        // traversing massive ignored trees (e.g. `private/`, `Builds/`).
+        self.is_ignored(rel_path, true)
+    }
+}
+
+fn rel_path_string(project_root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(project_root).ok()?;
+    Some(normalize_rel_path(
+        &rel.components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    ))
+}
+
+fn discover_assets(project_root: &Path, respect_gitignore: bool) -> Result<Vec<DiscoveredAsset>> {
+    let ignore = if respect_gitignore {
+        IgnoreRules::load(project_root)
+    } else {
+        IgnoreRules::default()
+    };
     let mut assets = Vec::new();
     let walker = WalkDir::new(project_root)
         .follow_links(false)
@@ -171,7 +334,15 @@ fn discover_assets(project_root: &Path) -> Result<Vec<DiscoveredAsset>> {
             }
             if e.file_type().is_dir() {
                 let name = e.file_name().to_string_lossy();
-                return !should_skip_dir(&name);
+                if should_skip_dir(&name) {
+                    return false;
+                }
+                if respect_gitignore
+                    && let Some(rel) = rel_path_string(project_root, e.path())
+                    && ignore.can_prune_dir(&rel)
+                {
+                    return false;
+                }
             }
             true
         });
@@ -198,6 +369,24 @@ fn discover_assets(project_root: &Path) -> Result<Vec<DiscoveredAsset>> {
                 .collect::<Vec<_>>()
                 .join("/"),
         );
+        if respect_gitignore {
+            // Check file and every ancestor directory against ignore rules.
+            let mut ancestor_ignored = false;
+            let mut cur = String::new();
+            let parts: Vec<&str> = rel_str.split('/').collect();
+            for part in &parts[..parts.len().saturating_sub(1)] {
+                if !cur.is_empty() {
+                    cur.push('/');
+                }
+                cur.push_str(part);
+                if ignore.is_ignored(&cur, true) {
+                    ancestor_ignored = true;
+                }
+            }
+            if ancestor_ignored || ignore.is_ignored(&rel_str, false) {
+                continue;
+            }
+        }
         let res_path = to_res_path(&rel_str);
         assets.push(DiscoveredAsset {
             abs_path: path.to_path_buf(),
@@ -312,7 +501,7 @@ pub fn cook_project_dir(options: &CookOptions) -> Result<CookReport> {
         CookManifest::load_or_default(&manifest_path, options.profile)
     };
 
-    let discovered = discover_assets(project_root)?;
+    let discovered = discover_assets(project_root, options.respect_gitignore)?;
     let live_res_paths: BTreeSet<String> = discovered.iter().map(|a| a.res_path.clone()).collect();
 
     // Prune stale entries for deleted source assets.
@@ -331,10 +520,28 @@ pub fn cook_project_dir(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
+    struct PendingCook {
+        asset: DiscoveredAsset,
+        source_bytes: Vec<u8>,
+        source_blake3: String,
+        import_settings_hash: String,
+    }
+
+    struct CookedItem {
+        asset: DiscoveredAsset,
+        source_blake3: String,
+        import_settings_hash: String,
+        cooked_rel: String,
+        dependencies: Vec<String>,
+        audio_meta: Option<crate::manifest::AudioMetadata>,
+        texture_meta: Option<crate::manifest::TextureMetadata>,
+        cooked_size: u64,
+    }
+
     let mut dep_hash_cache: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut cooked = 0usize;
     let mut skipped = 0usize;
-    let mut cooked_paths = Vec::new();
+    let mut pending_fast: Vec<PendingCook> = Vec::new();
+    let mut pending_models: Vec<PendingCook> = Vec::new();
 
     for asset in &discovered {
         let source_bytes = fs::read(&asset.abs_path).map_err(|source| CookError::Io {
@@ -361,6 +568,31 @@ pub fn cook_project_dir(options: &CookOptions) -> Result<CookReport> {
             continue;
         }
 
+        let item = PendingCook {
+            asset: asset.clone(),
+            source_bytes,
+            source_blake3,
+            import_settings_hash,
+        };
+        if asset.kind == AssetKind::Model {
+            pending_models.push(item);
+        } else {
+            pending_fast.push(item);
+        }
+    }
+
+    // Cook Tier 1/2/Textures/Audio/Fonts/SVGs first (fast, in-process), then
+    // 3D Models (subprocesses), parallelized across available CPU cores.
+    let mut all_pending = pending_fast;
+    all_pending.extend(pending_models);
+
+    let cook_one = |item: PendingCook| -> Result<CookedItem> {
+        let PendingCook {
+            asset,
+            source_bytes,
+            source_blake3,
+            import_settings_hash,
+        } = item;
         let cooked_rel = asset.kind.cooked_rel_path(&asset.rel_path);
         let cooked_abs = cache_dir.join(&cooked_rel);
         let mut dependencies: Vec<String> = Vec::new();
@@ -468,38 +700,131 @@ pub fn cook_project_dir(options: &CookOptions) -> Result<CookReport> {
             }
         }
 
+        Ok(CookedItem {
+            asset,
+            source_blake3,
+            import_settings_hash,
+            cooked_rel,
+            dependencies,
+            audio_meta,
+            texture_meta,
+            cooked_size,
+        })
+    };
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(all_pending.len().max(1));
+
+    let slots: Vec<Mutex<Option<PendingCook>>> = all_pending
+        .into_iter()
+        .map(|item| Mutex::new(Some(item)))
+        .collect();
+    let next_idx = AtomicUsize::new(0);
+    let abort_flag = AtomicBool::new(false);
+    let results: Mutex<Vec<CookedItem>> = Mutex::new(Vec::new());
+    let first_err: Mutex<Option<CookError>> = Mutex::new(None);
+    let failed_assets: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+    if worker_count <= 1 {
+        for slot in &slots {
+            let Some(item) = slot.lock().unwrap().take() else {
+                continue;
+            };
+            let res_path = item.asset.res_path.clone();
+            match cook_one(item) {
+                Ok(cooked_item) => results.lock().unwrap().push(cooked_item),
+                Err(err) => {
+                    if options.continue_on_error {
+                        failed_assets.lock().unwrap().push((res_path, err.to_string()));
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| loop {
+                    if abort_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= slots.len() {
+                        break;
+                    }
+                    let Some(item) = slots[idx].lock().unwrap().take() else {
+                        continue;
+                    };
+                    let res_path = item.asset.res_path.clone();
+                    match cook_one(item) {
+                        Ok(cooked_item) => {
+                            results.lock().unwrap().push(cooked_item);
+                        }
+                        Err(err) => {
+                            if options.continue_on_error {
+                                failed_assets.lock().unwrap().push((res_path, err.to_string()));
+                            } else {
+                                let mut slot_err = first_err.lock().unwrap();
+                                if slot_err.is_none() {
+                                    *slot_err = Some(err);
+                                }
+                                abort_flag.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(err) = first_err.into_inner().unwrap() {
+            return Err(err);
+        }
+    }
+
+    let mut cooked_items = results.into_inner().unwrap();
+    cooked_items.sort_by(|a, b| a.asset.rel_path.cmp(&b.asset.rel_path));
+    let mut failed_list = failed_assets.into_inner().unwrap();
+    failed_list.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut cooked = 0usize;
+    let mut cooked_paths = Vec::with_capacity(cooked_items.len());
+
+    for item in cooked_items {
         // Only track dependency hashes that directly affect the cooked output bytes
         // (e.g. prefabs embedded into .mmap/.mprefab, .mtl files embedded into .obj).
         // For references like .masset -> texture or .uxml -> .uss, the cooked output
         // stores only the ResourceRef path, so we keep `dependencies` for the graph
         // while `dependency_hashes` tracks build-time embedded inputs that require recooking!
-        let embedded_deps: &[String] = match asset.kind {
-            AssetKind::Map | AssetKind::Prefab | AssetKind::Model => &dependencies,
+        let embedded_deps: &[String] = match item.asset.kind {
+            AssetKind::Map | AssetKind::Prefab | AssetKind::Model => &item.dependencies,
             _ => &[],
         };
         let dependency_hashes =
             compute_dependency_hashes(project_root, embedded_deps, &mut dep_hash_cache);
 
         let entry = ManifestEntry {
-            source_path: asset.res_path.clone(),
-            relative_path: asset.rel_path.clone(),
-            path_hash: fnv1a_64(asset.rel_path.as_bytes()),
-            res_path_hash: fnv1a_64(asset.res_path.as_bytes()),
-            cooked_path: cooked_rel.clone(),
-            kind: asset.kind,
-            source_blake3,
-            import_settings_hash,
+            source_path: item.asset.res_path.clone(),
+            relative_path: item.asset.rel_path.clone(),
+            path_hash: fnv1a_64(item.asset.rel_path.as_bytes()),
+            res_path_hash: fnv1a_64(item.asset.res_path.as_bytes()),
+            cooked_path: item.cooked_rel.clone(),
+            kind: item.asset.kind,
+            source_blake3: item.source_blake3,
+            import_settings_hash: item.import_settings_hash,
             cooker_version: COOKER_VERSION,
             target_profile: options.profile,
-            dependencies,
+            dependencies: item.dependencies,
             dependency_hashes,
-            cooked_size,
-            audio_meta,
-            texture_meta,
+            cooked_size: item.cooked_size,
+            audio_meta: item.audio_meta,
+            texture_meta: item.texture_meta,
         };
-        manifest.entries.insert(asset.res_path.clone(), entry);
+        manifest.entries.insert(item.asset.res_path, entry);
         cooked += 1;
-        cooked_paths.push(cooked_rel);
+        cooked_paths.push(item.cooked_rel);
     }
 
     if !manifest_existed || cooked > 0 || removed > 0 || options.force_recook {
@@ -517,8 +842,135 @@ pub fn cook_project_dir(options: &CookOptions) -> Result<CookReport> {
         removed,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         cooked_paths,
+        failed_assets: failed_list,
         manifest,
     })
+}
+
+fn is_output_fresh(source: &Path, cooked: &Path) -> bool {
+    let (Ok(sm), Ok(dm)) = (fs::metadata(source), fs::metadata(cooked)) else {
+        return false;
+    };
+    if dm.len() == 0 {
+        return false;
+    }
+    let mimport = crate::manifest::mimport_path_for(source);
+    if let Ok(im) = fs::metadata(&mimport)
+        && let (Ok(it), Ok(dt)) = (im.modified(), dm.modified())
+        && it > dt
+    {
+        return false;
+    }
+    match (sm.modified(), dm.modified()) {
+        (Ok(st), Ok(dt)) => st <= dt,
+        _ => false,
+    }
+}
+
+/// Fast targeted cook for a specific set of `res://...` materials (`.masset`) and external
+/// textures (`.png`, `.jpg`, `.jpeg`, `.tga`, `.bmp`, `.webp`) referenced by the active map
+/// or inspector edit.
+///
+/// Any `.masset` in `res_paths` is cooked to `.mbin` if missing/stale, and all texture
+/// `res://...` dependencies it references are also cooked to `.ktx2` if missing/stale.
+/// Returns the list of `(res_path, cooked_bytes)` pairs newly cooked on this call.
+pub fn ensure_cooked_assets_for_res_paths(
+    project_root: &Path,
+    profile: TargetProfile,
+    res_paths: &[String],
+) -> Vec<(String, Vec<u8>)> {
+    let cache_dir = project_root
+        .join(".mercury")
+        .join("cooked")
+        .join(profile.as_str());
+
+    let mut visited = BTreeSet::new();
+    let mut queue: Vec<String> = res_paths.to_vec();
+    let mut to_cook_textures: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut newly_cooked: Vec<(String, Vec<u8>)> = Vec::new();
+
+    while let Some(res) = queue.pop() {
+        let rel = strip_res_prefix(&res);
+        if rel.is_empty() || rel.split('/').any(|p| p == "..") {
+            continue;
+        }
+        let canonical_res = to_res_path(&rel);
+        if !visited.insert(canonical_res.clone()) {
+            continue;
+        }
+        let src_abs = project_root.join(&rel);
+        if !src_abs.is_file() {
+            continue;
+        }
+        let Some(kind) = AssetKind::from_path(&src_abs) else {
+            continue;
+        };
+        let cooked_abs = cache_dir.join(kind.cooked_rel_path(&rel));
+
+        match kind {
+            AssetKind::Asset => {
+                let Ok(text) = fs::read_to_string(&src_abs) else {
+                    continue;
+                };
+                let Ok(out) = cook_asset(&text, &canonical_res, &src_abs) else {
+                    continue;
+                };
+                for dep in out.dependencies {
+                    queue.push(dep);
+                }
+                if !is_output_fresh(&src_abs, &cooked_abs)
+                    && write_bytes_atomic(&cooked_abs, &out.bytes).is_ok()
+                {
+                    newly_cooked.push((canonical_res, out.bytes));
+                }
+            }
+            AssetKind::Texture => {
+                if !is_output_fresh(&src_abs, &cooked_abs) {
+                    to_cook_textures.push((canonical_res, src_abs, cooked_abs));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !to_cook_textures.is_empty() {
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(to_cook_textures.len());
+        let next_idx = AtomicUsize::new(0);
+        let tex_out: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+
+        if worker_count <= 1 {
+            for (res, src_abs, cooked_abs) in &to_cook_textures {
+                if let Ok(out) = cook_texture(src_abs)
+                    && write_bytes_atomic(cooked_abs, &out.bytes).is_ok()
+                {
+                    tex_out.lock().unwrap().push((res.clone(), out.bytes));
+                }
+            }
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= to_cook_textures.len() {
+                            break;
+                        }
+                        let (res, src_abs, cooked_abs) = &to_cook_textures[idx];
+                        if let Ok(out) = cook_texture(src_abs)
+                            && write_bytes_atomic(cooked_abs, &out.bytes).is_ok()
+                        {
+                            tex_out.lock().unwrap().push((res.clone(), out.bytes));
+                        }
+                    });
+                }
+            });
+        }
+        newly_cooked.extend(tex_out.into_inner().unwrap());
+    }
+
+    newly_cooked
 }
 
 /// Packs all cooked assets recorded in `<cache_dir>/manifest.json` into `<out_dir>/<pack_name>.mpk`
@@ -569,7 +1021,15 @@ struct FileStamp {
     modified: Option<SystemTime>,
 }
 
-fn snapshot_project_stamps(project_root: &Path) -> BTreeMap<PathBuf, FileStamp> {
+fn snapshot_project_stamps(
+    project_root: &Path,
+    respect_gitignore: bool,
+) -> BTreeMap<PathBuf, FileStamp> {
+    let ignore = if respect_gitignore {
+        IgnoreRules::load(project_root)
+    } else {
+        IgnoreRules::default()
+    };
     let mut map = BTreeMap::new();
     let walker = WalkDir::new(project_root)
         .follow_links(false)
@@ -579,7 +1039,15 @@ fn snapshot_project_stamps(project_root: &Path) -> BTreeMap<PathBuf, FileStamp> 
                 return true;
             }
             if e.file_type().is_dir() {
-                return !should_skip_dir(&e.file_name().to_string_lossy());
+                if should_skip_dir(&e.file_name().to_string_lossy()) {
+                    return false;
+                }
+                if respect_gitignore
+                    && let Some(rel) = rel_path_string(project_root, e.path())
+                    && ignore.can_prune_dir(&rel)
+                {
+                    return false;
+                }
             }
             true
         });
@@ -593,6 +1061,12 @@ fn snapshot_project_stamps(project_root: &Path) -> BTreeMap<PathBuf, FileStamp> 
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("mimport"));
         if AssetKind::from_path(path).is_none() && !is_mimport {
+            continue;
+        }
+        if respect_gitignore
+            && let Some(rel) = rel_path_string(project_root, path)
+            && ignore.is_ignored(&rel, false)
+        {
             continue;
         }
         if let Ok(meta) = entry.metadata() {
@@ -624,13 +1098,13 @@ where
     let initial = cook_project_dir(options);
     on_cook(initial);
 
-    let mut prev = snapshot_project_stamps(&options.project_dir);
+    let mut prev = snapshot_project_stamps(&options.project_dir, options.respect_gitignore);
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(poll_interval);
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let next = snapshot_project_stamps(&options.project_dir);
+        let next = snapshot_project_stamps(&options.project_dir, options.respect_gitignore);
         if next != prev {
             prev = next;
             let report = cook_project_dir(options);

@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -311,6 +312,8 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             source,
         })?;
     }
+    static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -319,7 +322,10 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("cooked");
-    let tmp_path = parent.join(format!(".{file_name}.{}.{stamp}.tmp", std::process::id()));
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{stamp}.{seq}.tmp",
+        std::process::id()
+    ));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp_path)?;

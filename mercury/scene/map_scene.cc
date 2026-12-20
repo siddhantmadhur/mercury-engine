@@ -2767,7 +2767,8 @@ std::shared_ptr<ImageData> MapScene::GetImage(std::string_view res_path,
       it != images_.end() && it->second != nullptr) {
     return it->second;
   }
-  auto image = ImageData::Load(project_->Resolve(res_path).string());
+  auto image =
+      ImageData::Load(project_->Resolve(res_path).string(), project_->GetRoot());
   if (!image) {
     PDebug::warn("Could not load image {}", res_path);
     return nullptr;
@@ -3077,6 +3078,7 @@ size_t MapScene::ReloadImageAsset(std::string_view res_path,
   }
 
   size_t updated = 0;
+  std::unordered_set<kEntityId> updated_entities;
   for (kEntityId entity : entities_) {
     if (!GetRegistry().valid(entity)) continue;
     auto* mesh = object_manager_->GetProperty<RenderMesh>(entity);
@@ -3107,6 +3109,51 @@ size_t MapScene::ReloadImageAsset(std::string_view res_path,
     if (changed) {
       mesh->revision++;
       updated++;
+      updated_entities.insert(entity);
+    }
+  }
+
+  // If the texture was previously missing (uncooked when the scene loaded),
+  // RenderMaterial pointers were null so the pointer-swap pass above could not
+  // match them. Rebuild any MeshRenderer / SpriteRenderer whose MaterialAsset
+  // references `res_path`.
+  auto material_uses_image = [&](const std::string& mat_path) -> bool {
+    if (mat_path.empty()) return false;
+    const auto mat = assets_->LoadAs<MaterialAsset>(mat_path);
+    return mat.texture.path == res_path || mat.emission_map.path == res_path ||
+           mat.normal_map.path == res_path || mat.orm_map.path == res_path;
+  };
+  for (kEntityId entity : entities_) {
+    if (!GetRegistry().valid(entity) || updated_entities.contains(entity)) {
+      continue;
+    }
+    if (auto* mr = object_manager_->GetProperty<MeshRenderer>(entity)) {
+      bool matches = material_uses_image(mr->material.path);
+      if (!matches) {
+        for (const auto& mat_ref : mr->materials) {
+          if (material_uses_image(mat_ref.path)) {
+            matches = true;
+            break;
+          }
+        }
+      }
+      if (matches) {
+        RebuildMeshRenderer(*this, entity, *mr);
+        updated++;
+      }
+      continue;
+    }
+    if (auto* sprite = object_manager_->GetProperty<SpriteRenderer>(entity)) {
+      if (!material_uses_image(sprite->material.path)) continue;
+      if (auto* mesh = object_manager_->GetProperty<RenderMesh>(entity);
+          mesh && !mesh->materials.empty()) {
+        const auto mat = assets_->LoadAs<MaterialAsset>(sprite->material.path);
+        RenderMaterial& surface = mesh->materials[0];
+        surface.texture =
+            mat.texture.IsSet() ? GetImage(mat.texture.path) : nullptr;
+        mesh->revision++;
+        updated++;
+      }
     }
   }
   return updated;

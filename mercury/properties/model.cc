@@ -45,9 +45,11 @@ std::shared_ptr<ImageData> ImageData::FromPixels(int width, int height,
   return image;
 }
 
-std::shared_ptr<ImageData> ImageData::Load(const std::string& path) {
+std::shared_ptr<ImageData> ImageData::Load(
+    const std::string& path, const std::filesystem::path& project_root) {
   int width = 0, height = 0, channels = 0;
-  uint8_t* data = LoadImageFile(path, &width, &height, &channels, 4);
+  uint8_t* data = LoadImageFile(path, &width, &height, &channels, 4,
+                                project_root);
   if (!data || width <= 0 || height <= 0) {
     if (data) std::free(data);
     return nullptr;
@@ -239,7 +241,7 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
   }
   if (auto cooked = cooked::TryReadCookedBytes(path, "MMDL",
                                                settings.allowed_root)) {
-    auto model = LoadCooked(*cooked, error);
+    auto model = LoadCooked(*cooked, error, settings.allowed_root, fs::path(path));
     if (model) {
       if (progress) progress->store(1.0f);
       return model;
@@ -253,7 +255,9 @@ std::shared_ptr<Model> Model::Load(const std::string& path,
 }
 
 std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
-                                         std::string* error) {
+                                         std::string* error,
+                                         const fs::path& project_root,
+                                         const fs::path& model_path) {
   auto fail = [&](std::string msg) -> std::shared_ptr<Model> {
     if (error) *error = std::move(msg);
     return nullptr;
@@ -388,9 +392,43 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       return embedded[static_cast<size_t>(idx)];
     }
     if (!reference.empty()) {
-      if (auto img = ImageData::Load(reference)) {
-        img->srgb = is_color;
-        return img;
+      auto try_load_ext = [&](const fs::path& candidate)
+          -> std::shared_ptr<ImageData> {
+        if (candidate.empty()) return nullptr;
+        if (!project_root.empty() &&
+            !os::IsPathContainedIn(candidate, project_root)) {
+          return nullptr;
+        }
+        if (auto img = ImageData::Load(candidate.string(), project_root)) {
+          img->srgb = is_color;
+          return img;
+        }
+        return nullptr;
+      };
+
+      constexpr std::string_view kResPrefix = "res://";
+      if (reference.starts_with(kResPrefix)) {
+        if (!project_root.empty()) {
+          const fs::path rel(reference.substr(kResPrefix.size()));
+          if (auto img = try_load_ext((project_root / rel).lexically_normal())) {
+            return img;
+          }
+        }
+      } else {
+        const fs::path ref_path(reference);
+        if (!ref_path.is_absolute()) {
+          if (!model_path.empty()) {
+            const fs::path by_model =
+                (model_path.parent_path() / ref_path).lexically_normal();
+            if (auto img = try_load_ext(by_model)) return img;
+          }
+          if (!project_root.empty()) {
+            const fs::path by_root =
+                (project_root / ref_path).lexically_normal();
+            if (auto img = try_load_ext(by_root)) return img;
+          }
+        }
+        if (auto img = try_load_ext(ref_path)) return img;
       }
     }
     return nullptr;

@@ -119,14 +119,10 @@ fn main() -> ExitCode {
         }
     };
 
-    let options = CookOptions {
-        project_dir: cli.project,
-        profile: cli.profile,
-        cache_dir: None,
-        model_cook_bin: cli.model_cook,
-        force_recook: cli.force,
-        quiet: cli.quiet,
-    };
+    let mut options = CookOptions::new(cli.project, cli.profile);
+    options.model_cook_bin = cli.model_cook;
+    options.force_recook = cli.force;
+    options.quiet = cli.quiet;
 
     if cli.watch {
         let stop = Arc::new(AtomicBool::new(false));

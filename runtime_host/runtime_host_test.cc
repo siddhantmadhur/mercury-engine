@@ -1618,6 +1618,325 @@ TEST(RuntimeHostIpcTest, UncookedModelDoesNotPoisonCacheAfterCookReload) {
   CloseEventFds(events);
 }
 
+TEST(RuntimeHostIpcTest, ExternalTexturesLoadAndRenderAfterUncookedAutoCook) {
+  TempDir tmp;
+  std::filesystem::create_directories(tmp.path / "textures");
+  std::filesystem::create_directories(tmp.path / "Content" / "Textures");
+  std::filesystem::create_directories(tmp.path / "Content" / "Assets");
+  std::filesystem::create_directories(tmp.path / "models");
+  std::filesystem::create_directories(tmp.path / "private" / "huge_pack");
+  std::filesystem::create_directories(tmp.path / "Builds" / "app");
+
+  {
+    std::ofstream f(tmp.path / "tex_test.mproj");
+    f << "[project]\nformat = 2\n[project.props]\nname = \"TexTest\"\n";
+  }
+  {
+    // Gitignore private/ (simulating WrenchingSpace's 91k-file raw asset folder)
+    std::ofstream f(tmp.path / ".gitignore");
+    f << ".mercury/\nprivate/\nBuilds/\n";
+  }
+  {
+    // Put intentionally corrupt PNGs in ignored dirs to prove mercury-cook
+    // skips them and never stalls or fails before reaching textures/.
+    std::ofstream f1(tmp.path / "private" / "huge_pack" / "corrupt.png",
+                     std::ios::binary);
+    f1 << "not a valid png";
+    std::ofstream f2(tmp.path / "Builds" / "app" / "junk.png",
+                     std::ios::binary);
+    f2 << "not a valid png";
+  }
+
+  auto write_solid_png = [](const std::filesystem::path& p, uint8_t r,
+                            uint8_t g, uint8_t b) {
+    constexpr int kW = 16;
+    constexpr int kH = 16;
+    std::vector<uint8_t> rgba(kW * kH * 4);
+    for (int i = 0; i < kW * kH; ++i) {
+      rgba[i * 4 + 0] = r;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = b;
+      rgba[i * 4 + 3] = 255;
+    }
+    ASSERT_NE(stbi_write_png(p.string().c_str(), kW, kH, 4, rgba.data(),
+                             kW * 4),
+              0)
+        << "failed to write " << p;
+  };
+
+  // Vivid external PNG textures in BOTH root `textures/` and `Content/Textures/`.
+  write_solid_png(tmp.path / "textures" / "vivid_green.png", 15, 240, 20);
+  write_solid_png(tmp.path / "Content" / "Textures" / "vivid_blue.png", 20, 35,
+                  245);
+  write_solid_png(tmp.path / "textures" / "vivid_red.png", 245, 20, 15);
+
+  // Materials with pure white tint so rendered color MUST come from textures.
+  {
+    std::ofstream f(tmp.path / "Content" / "Assets" / "mat_green.masset");
+    f << "[masset]\nformat = 2\ntype = \"Material\"\n[masset.props]\n"
+      << "color = { color = [1.0, 1.0, 1.0, 1.0] }\n"
+      << "roughness = 0.7\n"
+      << "unlit = true\n"
+      << "texture = { res = \"res://textures/vivid_green.png\" }\n";
+  }
+  {
+    std::ofstream f(tmp.path / "Content" / "Assets" / "mat_blue.masset");
+    f << "[masset]\nformat = 2\ntype = \"Material\"\n[masset.props]\n"
+      << "color = { color = [1.0, 1.0, 1.0, 1.0] }\n"
+      << "roughness = 0.7\n"
+      << "unlit = true\n"
+      << "texture = { res = \"res://Content/Textures/vivid_blue.png\" }\n";
+  }
+
+  // OBJ model referencing external texture ../textures/vivid_red.png.
+  {
+    std::ofstream f(tmp.path / "models" / "red_box.mtl");
+    f << "newmtl RedMat\nKd 1.0 1.0 1.0\nmap_Kd ../textures/vivid_red.png\n";
+  }
+  {
+    std::ofstream f(tmp.path / "models" / "red_box.obj");
+    f << "mtllib red_box.mtl\nusemtl RedMat\n"
+      << "v -1.0 -1.0  1.0\nv  1.0 -1.0  1.0\nv  1.0  1.0  1.0\nv -1.0  1.0  1.0\n"
+      << "v -1.0 -1.0 -1.0\nv  1.0 -1.0 -1.0\nv  1.0  1.0 -1.0\nv -1.0  1.0 -1.0\n"
+      << "vt 0.0 0.0\nvt 1.0 0.0\nvt 1.0 1.0\nvt 0.0 1.0\n"
+      << "f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n"
+      << "f 6/1 5/2 8/3\nf 6/1 8/3 7/4\n"
+      << "f 2/1 6/2 7/3\nf 2/1 7/3 3/4\n"
+      << "f 5/1 1/2 4/3\nf 5/1 4/3 8/4\n"
+      << "f 4/1 3/2 7/3\nf 4/1 7/3 8/4\n"
+      << "f 5/1 6/2 2/3\nf 5/1 2/3 1/4\n";
+  }
+
+  // Build CookedMap with 3 side-by-side objects:
+  //   Left  (x=-3): cube with mat_green (res://textures/vivid_green.png)
+  //   Mid   (x= 0): cube with mat_blue  (res://Content/Textures/vivid_blue.png)
+  //   Right (x=+3): OBJ model with external texture ../textures/vivid_red.png
+  flatbuffers::FlatBufferBuilder fbb(2048);
+  auto make_cube_node = [&](uint64_t uid, const char* name, float x,
+                            const char* mat_res) {
+    mtext::PropertyList tr_props;
+    tr_props.Set("position", glm::vec3(x, 0.0f, 0.0f));
+    tr_props.Set("scale", glm::vec3(2.0f, 2.0f, 2.0f));
+    mtext::PropertyList mr_props;
+    mr_props.Set("mesh", std::string("cube"));
+    mr_props.Set("material", mtext::Resource{mat_res});
+    mr_props.Set("visible", true);
+    std::vector<flatbuffers::Offset<Fbs::CookedComponent>> comps;
+    comps.push_back(Fbs::CreateCookedComponent(
+        fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
+        cooked::PropertyListToFbs(fbb, tr_props)));
+    comps.push_back(Fbs::CreateCookedComponent(
+        fbb, fbb.CreateString("MeshRenderer"), cooked::Fnv1a64("MeshRenderer"),
+        cooked::PropertyListToFbs(fbb, mr_props)));
+    return Fbs::CreateCookedNode(fbb, 0, uid, fbb.CreateString(name),
+                                 fbb.CreateString("Default"), 0, true,
+                                 fbb.CreateVector(comps), 0, false);
+  };
+
+  mtext::PropertyList model_tr;
+  model_tr.Set("position", glm::vec3(3.0f, 0.0f, 0.0f));
+  mtext::PropertyList model_mr;
+  model_mr.Set("mesh", std::string("model"));
+  model_mr.Set("model", mtext::Resource{"res://models/red_box.obj"});
+  model_mr.Set("visible", true);
+  std::vector<flatbuffers::Offset<Fbs::CookedComponent>> model_comps;
+  model_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
+      cooked::PropertyListToFbs(fbb, model_tr)));
+  model_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("MeshRenderer"), cooked::Fnv1a64("MeshRenderer"),
+      cooked::PropertyListToFbs(fbb, model_mr)));
+
+  mtext::PropertyList sun_tr;
+  sun_tr.Set("position", glm::vec3(0.0f, 8.0f, 8.0f));
+  sun_tr.Set("rotation", glm::vec3(-35.0f, 0.0f, 0.0f));
+  mtext::PropertyList sun_light;
+  sun_light.Set("intensity", 2.0);
+  sun_light.Set("ambient", mtext::Color{glm::vec4(0.8f, 0.8f, 0.8f, 1.0f)});
+  std::vector<flatbuffers::Offset<Fbs::CookedComponent>> sun_comps;
+  sun_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("Transform"), cooked::Fnv1a64("Transform"),
+      cooked::PropertyListToFbs(fbb, sun_tr)));
+  sun_comps.push_back(Fbs::CreateCookedComponent(
+      fbb, fbb.CreateString("DirectionalLight"),
+      cooked::Fnv1a64("DirectionalLight"),
+      cooked::PropertyListToFbs(fbb, sun_light)));
+
+  std::vector<flatbuffers::Offset<Fbs::CookedNode>> nodes;
+  nodes.push_back(Fbs::CreateCookedNodeDirect(fbb, -1, 1, "World", "", 0, true,
+                                              nullptr, 0, false));
+  nodes.push_back(
+      make_cube_node(2, "GreenCube", -3.0f, "res://Content/Assets/mat_green.masset"));
+  nodes.push_back(
+      make_cube_node(3, "BlueCube", 0.0f, "res://Content/Assets/mat_blue.masset"));
+  nodes.push_back(Fbs::CreateCookedNode(
+      fbb, 0, 4, fbb.CreateString("RedModel"), fbb.CreateString("Default"), 0,
+      true, fbb.CreateVector(model_comps), 0, false));
+  nodes.push_back(Fbs::CreateCookedNode(
+      fbb, 0, 5, fbb.CreateString("Sun"), fbb.CreateString("Default"), 0, true,
+      fbb.CreateVector(sun_comps), 0, false));
+
+  auto root = Fbs::CreateCookedMapDirect(fbb, 2, "1.0.0", false, &nodes, nullptr);
+  Fbs::FinishCookedMapBuffer(fbb, root);
+  std::vector<uint8_t> map_bytes(fbb.GetBufferPointer(),
+                                 fbb.GetBufferPointer() + fbb.GetSize());
+
+  RealIpcHarness ipc;
+  std::string err;
+  ASSERT_TRUE(ipc.Start(err)) << err;
+  json resp;
+  std::vector<RealIpcHarness::ReceivedFrame> events;
+
+  ASSERT_TRUE(ipc.Call("Handshake",
+                       json{{"protocol_version", 1},
+                            {"editor_pid", static_cast<uint32_t>(getpid())},
+                            {"transport", "shm"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false));
+
+  // 1. Open UNCOOKED project first (simulating editor opening before auto-cook).
+  ASSERT_TRUE(ipc.Call("SetProjectRoot",
+                       json{{"project_root", tmp.path.string()},
+                            {"cooked_profile", "desktop"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  ASSERT_TRUE(ipc.Call("LoadCookedMap",
+                       json{{"flatbuf_bytes", MakeBinary(map_bytes)},
+                            {"map_path", "res://world.mmap"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  auto capture_pixels = [&](std::vector<uint8_t>& out_rgba, int& out_w,
+                            int& out_h) {
+    ASSERT_TRUE(ipc.Call(
+        "CaptureViewport",
+        json{{"width", 300},
+             {"height", 120},
+             {"format", "png"},
+             {"camera_override",
+              json{{"position", json::array({0.0f, 0.0f, 8.5f})},
+                   {"target", json::array({0.0f, 0.0f, 0.0f})},
+                   {"fov", 45.0f},
+                   {"render_mode", "lit"},
+                   {"lighting_enabled", true},
+                   {"skybox_enabled", false},
+                   {"background", json::array({0.05f, 0.05f, 0.05f, 1.0f})}}}},
+        resp, events));
+    ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+    std::vector<uint8_t> png_bytes;
+    ASSERT_TRUE(ExtractBinary(resp["result"]["png_bytes"], png_bytes));
+    int c = 0;
+    stbi_uc* px = stbi_load_from_memory(
+        png_bytes.data(), static_cast<int>(png_bytes.size()), &out_w, &out_h,
+        &c, 4);
+    ASSERT_NE(px, nullptr);
+    out_rgba.assign(px, px + static_cast<size_t>(out_w) * out_h * 4);
+    stbi_image_free(px);
+  };
+
+  // Capture before cooking: scene renders, external textures not yet cooked.
+  std::vector<uint8_t> pre_rgba;
+  int pre_w = 0, pre_h = 0;
+  capture_pixels(pre_rgba, pre_w, pre_h);
+
+  // 2. Run mercury-cook (must skip private/ & Builds/ and cook textures/ + Content/Textures/).
+  std::string cook_err;
+  ASSERT_TRUE(Mercury::test::CookProject(tmp.path, &cook_err, true))
+      << cook_err;
+  EXPECT_TRUE(std::filesystem::is_regular_file(
+      tmp.path / ".mercury/cooked/desktop/textures/vivid_green.png.ktx2"));
+  EXPECT_TRUE(std::filesystem::is_regular_file(
+      tmp.path / ".mercury/cooked/desktop/Content/Textures/vivid_blue.png.ktx2"));
+  EXPECT_TRUE(std::filesystem::is_regular_file(
+      tmp.path / ".mercury/cooked/desktop/textures/vivid_red.png.ktx2"));
+  EXPECT_FALSE(std::filesystem::exists(
+      tmp.path / ".mercury/cooked/desktop/private"));
+  EXPECT_FALSE(std::filesystem::exists(
+      tmp.path / ".mercury/cooked/desktop/Builds"));
+
+  // 3. Re-apply SetProjectRoot + LoadCookedMap (exact editor post-cook refresh).
+  ASSERT_TRUE(ipc.Call("SetProjectRoot",
+                       json{{"project_root", tmp.path.string()},
+                            {"cooked_profile", "desktop"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  ASSERT_TRUE(ipc.Call("LoadCookedMap",
+                       json{{"flatbuf_bytes", MakeBinary(map_bytes)},
+                            {"map_path", "res://world.mmap"}},
+                       resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+
+  std::vector<uint8_t> post_rgba;
+  int w = 0, h = 0;
+  capture_pixels(post_rgba, w, h);
+
+  int green_pixels = 0;
+  int blue_pixels = 0;
+  int red_pixels = 0;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+      const int r = post_rgba[i + 0];
+      const int g = post_rgba[i + 1];
+      const int b = post_rgba[i + 2];
+      if (g > r + 45 && g > b + 45) ++green_pixels;
+      if (b > r + 45 && b > g + 45) ++blue_pixels;
+      if (r > g + 45 && r > b + 45) ++red_pixels;
+    }
+  }
+  std::printf(
+      "[ExternalTextures E2E] green_px=%d blue_px=%d red_px=%d (image %dx%d)\n",
+      green_pixels, blue_pixels, red_pixels, w, h);
+  EXPECT_GT(green_pixels, 150)
+      << "External texture res://textures/vivid_green.png did not appear!";
+  EXPECT_GT(blue_pixels, 150)
+      << "External texture res://Content/Textures/vivid_blue.png did not appear!";
+  EXPECT_GT(red_pixels, 150)
+      << "External OBJ texture ../textures/vivid_red.png did not appear!";
+
+  // 4. Verify ReloadCookedAsset hot-swaps an external texture into live meshes!
+  std::vector<uint8_t> green_ktx2;
+  {
+    std::ifstream kf(
+        tmp.path / ".mercury/cooked/desktop/textures/vivid_green.png.ktx2",
+        std::ios::binary);
+    ASSERT_TRUE(kf.good());
+    green_ktx2.assign(std::istreambuf_iterator<char>(kf),
+                      std::istreambuf_iterator<char>());
+  }
+  ASSERT_FALSE(green_ktx2.empty());
+  // Swap blue texture with green KTX2 via ReloadCookedAsset:
+  ASSERT_TRUE(ipc.Call(
+      "ReloadCookedAsset",
+      json{{"res_path", "res://Content/Textures/vivid_blue.png"},
+           {"data", MakeBinary(green_ktx2)}},
+      resp, events));
+  ASSERT_TRUE(resp.value("ok", false)) << resp.dump();
+  EXPECT_EQ(resp["result"]["kind"], "TextureKtx2");
+  EXPECT_GE(resp["result"]["reloaded_count"].get<uint64_t>(), 1u);
+
+  std::vector<uint8_t> swapped_rgba;
+  capture_pixels(swapped_rgba, w, h);
+  int swapped_green = 0;
+  int swapped_blue = 0;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+      const int r = swapped_rgba[i + 0];
+      const int g = swapped_rgba[i + 1];
+      const int b = swapped_rgba[i + 2];
+      if (g > r + 45 && g > b + 45) ++swapped_green;
+      if (b > r + 45 && b > g + 45) ++swapped_blue;
+    }
+  }
+  EXPECT_GT(swapped_green, green_pixels + 100);
+  EXPECT_LT(swapped_blue, 20);
+
+  ASSERT_TRUE(ipc.Call("Shutdown", json::object(), resp, events));
+  ASSERT_TRUE(resp.value("ok", false));
+  CloseEventFds(events);
+}
+
 #endif  // !defined(_WIN32)
 
 }  // namespace

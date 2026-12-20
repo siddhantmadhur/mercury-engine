@@ -1101,14 +1101,9 @@ impl PlaySession {
         let console = self.console.clone();
 
         let handle = thread::spawn(move || {
-            let opts = CookOptions {
-                project_dir: root,
-                profile: TargetProfile::Desktop,
-                cache_dir: None,
-                model_cook_bin: None,
-                force_recook: false,
-                quiet: true,
-            };
+            let mut opts = CookOptions::new(root, TargetProfile::Desktop);
+            opts.quiet = true;
+            opts.continue_on_error = true;
             let mut is_first = true;
             let _ = watch_project_dir(&opts, Duration::from_millis(250), stop_bg, |res| {
                 if is_first {

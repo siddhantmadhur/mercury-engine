@@ -550,7 +550,8 @@ bool HostRenderer::RenderAssetPreview(const std::string& res_path,
     std::shared_ptr<ImageData> img = scene_ptr_->GetImage(res_path, true);
     if (!img) {
       const std::filesystem::path resolved = project->Resolve(res_path);
-      if (auto tex = Texture2D::LoadCookedKtx2File(resolved.string())) {
+      if (auto tex = Texture2D::LoadCookedKtx2File(resolved.string(), nullptr,
+                                                   project->GetRoot())) {
         const auto mip0 = tex->GetMipData(0);
         if (tex->GetWidth() > 0 && tex->GetHeight() > 0 &&
             mip0.size() >= static_cast<size_t>(tex->GetWidth()) *

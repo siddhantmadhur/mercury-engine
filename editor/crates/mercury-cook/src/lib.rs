@@ -20,8 +20,8 @@ pub mod tier2;
 pub mod tier3;
 
 pub use cooker::{
-    CookOptions, CookReport, PackCookedOptions, cook_project_dir, pack_cooked_dir,
-    parse_encrypt_key_hex, watch_project_dir,
+    CookOptions, CookReport, PackCookedOptions, cook_project_dir,
+    ensure_cooked_assets_for_res_paths, pack_cooked_dir, parse_encrypt_key_hex, watch_project_dir,
 };
 pub use error::{CookError, Result};
 pub use manifest::{

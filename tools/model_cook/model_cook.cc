@@ -1576,9 +1576,21 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
       [&](const TextureSlotData& slot)
       -> flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> {
     const int32_t emb_idx = register_image(slot);
-    if (slot.reference.empty() && emb_idx < 0) return 0;
-    const auto ref_off =
-        slot.reference.empty() ? 0 : make_res_ref(slot.reference);
+    std::string ref = slot.reference;
+    if (slot.image && !slot.image->from_embedded_or_synthesized &&
+        !slot.image->source.empty() && !options.allowed_root.empty()) {
+      std::error_code ec;
+      const fs::path src = fs::weakly_canonical(slot.image->source, ec);
+      const fs::path root = fs::weakly_canonical(options.allowed_root, ec);
+      if (!ec) {
+        const fs::path rel = src.lexically_relative(root);
+        if (!rel.empty() && *rel.begin() != "..") {
+          ref = "res://" + NormalizeResourcePath(rel.generic_string());
+        }
+      }
+    }
+    if (ref.empty() && emb_idx < 0) return 0;
+    const auto ref_off = ref.empty() ? 0 : make_res_ref(ref);
     return Mercury::Fbs::CreateCookedTextureSlot(
         fbb, ref_off, ToFbsTexUse(slot.use), slot.bump_scale, emb_idx);
   };

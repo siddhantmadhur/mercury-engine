@@ -1312,14 +1312,9 @@ fn integration_cook_all_six_real_example_projects() {
         );
         let cache_dir = tmp.path().join(proj_name).join("desktop");
 
-        let opts = CookOptions {
-            project_dir: proj_dir.clone(),
-            profile: TargetProfile::Desktop,
-            cache_dir: Some(cache_dir.clone()),
-            model_cook_bin: None,
-            force_recook: false,
-            quiet: true,
-        };
+        let mut opts = CookOptions::new(&proj_dir, TargetProfile::Desktop);
+        opts.cache_dir = Some(cache_dir.clone());
+        opts.quiet = true;
 
         // Pass 1: Cold cook
         let report1 = cook_project_dir(&opts)
@@ -1408,4 +1403,118 @@ fn integration_cook_all_six_real_example_projects() {
         grand_total_assets >= 40,
         "expected >= 40 total cooked assets across all 6 examples, got {grand_total_assets}"
     );
+}
+
+fn make_test_png(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba([(x * 32) as u8, (y * 32) as u8, 128, 255])
+    });
+    let mut png_bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut png_bytes);
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .unwrap();
+    png_bytes
+}
+
+#[test]
+fn cook_respects_gitignore_skips_builds_and_cooks_root_textures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("proj");
+    fs::create_dir_all(proj.join("textures/prototype")).unwrap();
+    fs::create_dir_all(proj.join("Content/Textures")).unwrap();
+    fs::create_dir_all(proj.join("Content/Assets")).unwrap();
+    fs::create_dir_all(proj.join("private/raw_pack")).unwrap();
+    fs::create_dir_all(proj.join("Builds/macos")).unwrap();
+
+    fs::write(
+        proj.join("demo.mproj"),
+        "[project]\nformat = 2\n[project.props]\nname = \"IgnoreDemo\"\n",
+    )
+    .unwrap();
+    fs::write(proj.join(".gitignore"), ".mercury/\nprivate/\nBuilds/\n").unwrap();
+
+    // Corrupt files in ignored dirs MUST be skipped without failing cook!
+    fs::write(proj.join("private/raw_pack/broken.png"), b"not a png").unwrap();
+    fs::write(proj.join("Builds/macos/junk.png"), b"not a png").unwrap();
+
+    let png = make_test_png(4, 4);
+    fs::write(proj.join("textures/prototype/dark_grid.png"), &png).unwrap();
+    fs::write(proj.join("Content/Textures/wall.png"), &png).unwrap();
+    fs::write(
+        proj.join("Content/Assets/floor.masset"),
+        "[masset]\nformat = 2\ntype = \"Material\"\n[masset.props]\ntexture = { res = \"res://textures/prototype/dark_grid.png\" }\n",
+    )
+    .unwrap();
+
+    let opts = CookOptions::new(&proj, TargetProfile::Desktop);
+    let report = cook_project_dir(&opts).unwrap();
+    assert_eq!(report.total_assets, 4); // mproj + 2 textures + 1 masset
+    assert_eq!(report.cooked, 4);
+    assert!(report.failed_assets.is_empty());
+    assert!(report.cache_dir.join("textures/prototype/dark_grid.png.ktx2").is_file());
+    assert!(report.cache_dir.join("Content/Textures/wall.png.ktx2").is_file());
+    assert!(!report.cache_dir.join("private").exists());
+    assert!(!report.cache_dir.join("Builds").exists());
+}
+
+#[test]
+fn cook_continue_on_error_still_cooks_valid_textures_and_writes_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("proj");
+    fs::create_dir_all(proj.join("textures")).unwrap();
+    fs::write(
+        proj.join("demo.mproj"),
+        "[project]\nformat = 2\n[project.props]\nname = \"ResilientDemo\"\n",
+    )
+    .unwrap();
+    fs::write(proj.join("textures/a_corrupt.png"), b"corrupt image bytes").unwrap();
+    fs::write(proj.join("textures/z_valid.png"), make_test_png(4, 4)).unwrap();
+
+    let mut opts = CookOptions::new(&proj, TargetProfile::Desktop);
+    opts.continue_on_error = true;
+    let report = cook_project_dir(&opts).unwrap();
+    assert_eq!(report.cooked, 2); // demo.mproj + z_valid.png
+    assert_eq!(report.failed_assets.len(), 1);
+    assert_eq!(report.failed_assets[0].0, "res://textures/a_corrupt.png");
+    assert!(report.cache_dir.join("textures/z_valid.png.ktx2").is_file());
+    assert!(report.cache_dir.join("manifest.json").is_file());
+}
+
+#[test]
+fn ensure_cooked_assets_for_res_paths_cooks_material_and_transitive_texture() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("proj");
+    fs::create_dir_all(proj.join("textures/prototype")).unwrap();
+    fs::create_dir_all(proj.join("Content/Assets")).unwrap();
+
+    fs::write(proj.join("textures/prototype/dark_grid.png"), make_test_png(4, 4)).unwrap();
+    fs::write(
+        proj.join("Content/Assets/proto_floor.masset"),
+        "[masset]\nformat = 2\ntype = \"Material\"\n[masset.props]\ntexture = { res = \"res://textures/prototype/dark_grid.png\" }\n",
+    )
+    .unwrap();
+
+    let cooked = mercury_cook::ensure_cooked_assets_for_res_paths(
+        &proj,
+        TargetProfile::Desktop,
+        &["res://Content/Assets/proto_floor.masset".to_owned()],
+    );
+    assert_eq!(cooked.len(), 2);
+    assert!(
+        proj.join(".mercury/cooked/desktop/Content/Assets/proto_floor.masset.mbin")
+            .is_file()
+    );
+    assert!(
+        proj.join(".mercury/cooked/desktop/textures/prototype/dark_grid.png.ktx2")
+            .is_file()
+    );
+
+    // Calling again immediately when fresh cooks 0 files
+    let cooked_again = mercury_cook::ensure_cooked_assets_for_res_paths(
+        &proj,
+        TargetProfile::Desktop,
+        &["res://Content/Assets/proto_floor.masset".to_owned()],
+    );
+    assert!(cooked_again.is_empty());
 }

@@ -658,7 +658,10 @@ bool HostMapScene::ReloadCookedAsset(const std::string& res_path,
 
   // 2. CookedModel ("MMDL")
   if (cooked::HasFlatBufferIdentifier(data, "MMDL")) {
-    auto model = Model::LoadCooked(data, &out_error);
+    const fs::path proj_root = GetProject() ? GetProject()->GetRoot() : fs::path{};
+    const fs::path model_file =
+        GetProject() ? GetProject()->Resolve(res_path) : fs::path{};
+    auto model = Model::LoadCooked(data, &out_error, proj_root, model_file);
     if (!model) {
       if (out_error.empty()) out_error = "Model::LoadCooked failed";
       return false;
