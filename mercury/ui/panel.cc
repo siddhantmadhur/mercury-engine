@@ -347,7 +347,11 @@ void Panel::RestyleAll() {
 
 void Panel::OnElementDetached(VisualElement* element) {
   std::erase(hover_chain_, element);
-  if (hovered_ == element) hovered_ = nullptr;
+  if (hovered_ == element) {
+    hovered_ = nullptr;
+    pointer_over_ui_ = false;
+    UpdateActiveCursor();
+  }
   if (capture_ == element) capture_ = nullptr;
   for (auto& target : press_target_) {
     if (target == element) target = nullptr;
@@ -534,6 +538,15 @@ void Panel::UpdateHover(glm::vec2 point, bool inside, KeyModifiers mods) {
     Dispatch(over, hit, true);
   }
   pointer_over_ui_ = hovered_ != nullptr;
+  UpdateActiveCursor();
+}
+
+void Panel::UpdateActiveCursor() {
+  const CursorStyle next =
+      hovered_ ? hovered_->resolvedStyle().cursor : CursorStyle::kAuto;
+  if (next == active_cursor_) return;
+  active_cursor_ = next;
+  if (onCursorChanged) onCursorChanged(active_cursor_);
 }
 
 void Panel::HandleNavigationKey(const UIInputEvent& input) {
@@ -761,6 +774,7 @@ void Panel::Update(double dt_seconds, glm::vec2 target_size, float dpi_scale) {
               : resources_->LoadStyleSheet(settings_.theme_style_sheet);
       if (theme) resources_->CollectSheets(theme, sheets);
       ResolveStyles(root_.get(), *resources_, sheets, true);
+      UpdateActiveCursor();
     }
     bool animating = false;
     for (auto& [element, alive] : CollectElements(root_.get())) {

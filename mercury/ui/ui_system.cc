@@ -5,10 +5,47 @@
 #include "ui_system.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 #include "input/input_manager.h"
 
 namespace Mercury::UI {
+
+namespace {
+
+std::unordered_map<const UISystem*, CursorStyle>& AppliedUiCursors() {
+  static std::unordered_map<const UISystem*, CursorStyle> map;
+  return map;
+}
+
+StandardCursor CursorStyleToStandardCursor(CursorStyle style) {
+  switch (style) {
+    case CursorStyle::kAuto:
+    case CursorStyle::kDefault:
+      return StandardCursor::Arrow;
+    case CursorStyle::kPointer:
+      return StandardCursor::PointingHand;
+    case CursorStyle::kText:
+      return StandardCursor::IBeam;
+    case CursorStyle::kCrosshair:
+      return StandardCursor::Crosshair;
+    case CursorStyle::kMove:
+      return StandardCursor::ResizeAll;
+    case CursorStyle::kEwResize:
+      return StandardCursor::ResizeEW;
+    case CursorStyle::kNsResize:
+      return StandardCursor::ResizeNS;
+    case CursorStyle::kNwseResize:
+      return StandardCursor::ResizeNWSE;
+    case CursorStyle::kNeswResize:
+      return StandardCursor::ResizeNESW;
+    case CursorStyle::kNotAllowed:
+      return StandardCursor::NotAllowed;
+  }
+  return StandardCursor::Arrow;
+}
+
+}  // namespace
 
 UISystem::UISystem() = default;
 
@@ -67,6 +104,7 @@ void UISystem::RemoveDocument(VisualElement* root) {
 }
 
 void UISystem::Clear() {
+  AppliedUiCursors().erase(this);
   documents_.clear();
   panels_.clear();
   panel_list_.clear();
@@ -181,6 +219,31 @@ void UISystem::ProcessInput(const InputManager& input) {
                                 key_events.events.end());
     }
     panel->DispatchInput(panel_frame);
+  }
+
+  CursorStyle desired = CursorStyle::kAuto;
+  if (frame.pointer_inside && frame.mouse_available) {
+    for (Panel* panel : panels) {
+      if (!panel_alive(panel)) continue;
+      if (panel->IsPointerOverUI()) {
+        desired = panel->activeCursor();
+        break;
+      }
+    }
+  }
+  auto& applied = AppliedUiCursors();
+  const auto it = applied.find(this);
+  const CursorStyle previous =
+      it == applied.end() ? CursorStyle::kAuto : it->second;
+  if (desired != previous) {
+    if (desired == CursorStyle::kAuto) {
+      applied.erase(this);
+      const_cast<InputManager&>(input).ResetCursor();
+    } else {
+      applied[this] = desired;
+      const_cast<InputManager&>(input).SetStandardCursor(
+          CursorStyleToStandardCursor(desired));
+    }
   }
 }
 

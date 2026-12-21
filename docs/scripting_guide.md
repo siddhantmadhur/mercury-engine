@@ -141,11 +141,18 @@ void OnStart() override {
   auto* root = GetDocument()->rootVisualElement();
   root->SetDataSource(AsDataSource());  // binds Reflect & ReflectData fields
   if (auto* btn = root->Q<Mercury::UI::Button>("pause")) {
+    btn->SetCursor(Mercury::UI::CursorStyle::kPointer);
     btn->RegisterCallback<Mercury::UI::ClickEvent>(
         [this](Mercury::UI::ClickEvent&) { TogglePause(); });
   }
 }
 ```
+
+USS supports the inherited `cursor:` property (`auto`, `default`, `pointer`, `text`, `crosshair`,
+`move`, `ew-resize`, `ns-resize`, `nwse-resize`, `nesw-resize`, `not-allowed`), automatically
+updating the native OS cursor on hover and restoring it on leave. Gameplay scripts can also set
+cursors directly through `InputManager::SetStandardCursor(StandardCursor)`,
+`SetCustomCursor(const ImageData&, int hot_x, int hot_y)`, and `ResetCursor()`.
 
 ## Scene Systems, Hooks, and Storage {#cpp_systems}
 

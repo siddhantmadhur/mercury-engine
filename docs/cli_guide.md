@@ -87,7 +87,7 @@ Command groups:
 | Scenes and maps | `scene`, `map`, `prefab`, `spatial` |
 | Assets, UI, and input | `assets`, `ui`, `input`, `animator`, `settings` |
 | Scripts and builds | `script`, `build`, `validate`, `api`, `guides` |
-| Playtesting | `play` (`start`, `stop`, `input`, `dump`, `capture`, `record`, `inspect`) |
+| Playtesting | `play` (`start`, `stop`, `input`, `dump`, `capture`, `record`, `inspect`) — scripted `capture`, `dump`, and `dump_input` paths stay strictly inside the project root (use `.mercury/tmp/` for transient outputs); `assert_gamepad` exits non-zero on mismatch |
 | Debugging | `capture`, `console`, `panel`, `profile`, `crashes`, `light-probes` |
 | Project inspection & batching | `project` (`structure`, `schema`), `resources`, `batch`, `jobs`, `checkpoint` |
 

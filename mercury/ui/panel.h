@@ -109,6 +109,7 @@ class Panel {
   // Whether the last pointer position is over an element that blocks input.
   bool IsPointerOverUI() const { return pointer_over_ui_; }
   VisualElement* hoveredElement() const { return hovered_; }
+  CursorStyle activeCursor() const { return active_cursor_; }
 
   FocusController& focusController() { return focus_; }
   VisualElement* focusedElement() const { return focus_.focusedElement(); }
@@ -122,6 +123,9 @@ class Panel {
                 bool skip_disabled = false);
 
   UIClipboard clipboard;
+  // Invoked whenever the hovered element's resolved cursor changes (and with
+  // CursorStyle::kAuto when the pointer leaves all UI elements).
+  std::function<void(CursorStyle)> onCursorChanged;
 
   // Forces a restyle of everything (e.g. after a sheet was edited).
   void RestyleAll();
@@ -140,6 +144,7 @@ class Panel {
   void UpdateLayout();
   void Repaint();
   void UpdateHover(glm::vec2 point, bool inside, KeyModifiers mods);
+  void UpdateActiveCursor();
   template <typename E>
   void FillPointer(E& event, glm::vec2 point, int button, KeyModifiers mods);
   void HandleNavigationKey(const UIInputEvent& event);
@@ -166,6 +171,7 @@ class Panel {
   glm::vec2 pointer_{-1.0f};
   bool pointer_known_ = false;
   bool pointer_over_ui_ = false;
+  CursorStyle active_cursor_ = CursorStyle::kAuto;
   int pressed_buttons_ = 0;
   VisualElement* hovered_ = nullptr;
   std::vector<VisualElement*> hover_chain_;  // hovered and its ancestors

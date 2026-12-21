@@ -8,6 +8,7 @@
 
 #ifndef MERCURYENGINE_INPUT_MANAGER_H
 #define MERCURYENGINE_INPUT_MANAGER_H
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -19,9 +20,27 @@
 
 namespace Mercury {
 
+struct ImageData;
+
 using Key = int;
 
 enum class MouseButton { kLeft, kRight, kMiddle };
+
+/**
+ * @brief Standard OS hardware cursor shapes.
+ */
+enum class StandardCursor {
+  Arrow,
+  IBeam,
+  Crosshair,
+  PointingHand,
+  ResizeEW,
+  ResizeNS,
+  ResizeNWSE,
+  ResizeNESW,
+  ResizeAll,
+  NotAllowed,
+};
 
 /**
  * @brief The state of the first connected gamepad (SDL/Xbox layout)
@@ -55,6 +74,7 @@ struct InputEvent {
 class InputManager {
  public:
   InputManager();
+  ~InputManager();
   void Initialize(GLFWwindow* window);
   bool IsPressed(Key k);
   bool IsPressed(MouseButton btn);
@@ -75,6 +95,19 @@ class InputManager {
   void SetCursorVisible(bool visible);
   bool IsCursorVisible() const { return cursor_visible_; }
 
+  // Native OS hardware cursor shapes & custom RGBA cursors.
+  void SetStandardCursor(StandardCursor cursor);
+  void SetCustomCursor(const ImageData& image, int hot_x, int hot_y);
+  void ResetCursor();
+  void DestroyCursors();
+  StandardCursor GetCurrentStandardCursor() const {
+    return current_standard_cursor_;
+  }
+  bool HasCustomCursor() const { return custom_cursor_active_; }
+  static int StandardCursorToGlfwShape(StandardCursor cursor);
+  static const char* StandardCursorCssName(StandardCursor cursor);
+  void SetStandardCursorHook(std::function<void(StandardCursor)> hook);
+
   // Reads the first gamepad; the application calls this once per frame.
   void PollGamepads();
   const GamepadState& GetGamepad() const { return gamepad_; }
@@ -93,6 +126,8 @@ class InputManager {
   bool IsPhysicalGamepadIgnored() const { return ignore_physical_gamepad_; }
   static int GamepadButtonFromName(std::string_view name);
   static int GamepadAxisFromName(std::string_view name);
+  static const char* GamepadButtonName(int button);
+  static const char* GamepadAxisName(int axis);
   // Synthesizes a GLFW/SDL gamepad mapping line for known controllers whose
   // firmware version bytes outpace bundled GLFW mappings (e.g. Xbox Series
   // BLE fw 0x0509+ on macOS). Returns empty string if no mapping matches.
@@ -210,6 +245,12 @@ class InputManager {
   bool external_ui_wants_keyboard_ = false;
   GLFWwindow* window_ = nullptr;
   std::function<void(bool locked, bool visible)> cursor_lock_hook_;
+  std::function<void(StandardCursor)> standard_cursor_hook_;
+  std::array<GLFWcursor*, 10> standard_cursors_ = {};
+  GLFWcursor* custom_cursor_ = nullptr;
+  StandardCursor current_standard_cursor_ = StandardCursor::Arrow;
+  bool custom_cursor_active_ = false;
+  bool cursor_applied_ = false;
   glm::vec2 frame_mouse_delta_ = glm::vec2(0.0f);
   glm::vec2 frame_scroll_ = glm::vec2(0.0f);
   bool have_mouse_position_ = false;
