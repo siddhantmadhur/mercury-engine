@@ -251,6 +251,7 @@ jobs:
             libxcb1-dev \
             libwayland-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
             wayland-protocols \
             libfreetype-dev \
             libfontconfig1-dev \

@@ -84,16 +84,17 @@ jobs:
             echo "Skipping Sentry debug-symbol upload (SENTRY_AUTH_TOKEN or SENTRY_ORG not set)."
             exit 0
           fi
-          brew install getsentry/tools/sentry-cli
+          mkdir -p "${HOME}/.local/bin"
+          export SENTRY_INSTALL_DIR="${HOME}/.local/bin"
+          curl -fsSL https://cli.sentry.dev/install | bash -s -- --no-modify-path --no-completions --no-agent-skills
+          export PATH="${SENTRY_INSTALL_DIR}:${PATH}"
           mkdir -p build/release/dsyms/editor build/release/dsyms/games
           dsymutil build/release/bin/mercury_editor -o build/release/dsyms/editor/mercury_editor.dSYM || true
           dsymutil build/release/bin/mercury_runtime_host -o build/release/dsyms/editor/mercury_runtime_host.dSYM || true
           dsymutil build/release/bin/mercury_player -o build/release/dsyms/games/mercury_player.dSYM || true
-          sentry-cli debug-files upload --include-sources \
-            --org "${SENTRY_ORG}" --project "mercury-editor" \
+          SENTRY_PROJECT="mercury-editor" sentry debug-files upload --include-sources \
             build/release/dsyms/editor build/release/bin/mercury_editor build/release/bin/mercury_runtime_host
-          sentry-cli debug-files upload --include-sources \
-            --org "${SENTRY_ORG}" --project "mercury-games" \
+          SENTRY_PROJECT="mercury-games" sentry debug-files upload --include-sources \
             build/release/dsyms/games build/release/bin/mercury_player
 
       - name: Upload macOS dist artifacts
@@ -176,6 +177,7 @@ jobs:
             libxcb1-dev \
             libwayland-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
             wayland-protocols \
             libfreetype-dev \
             libfontconfig1-dev \
@@ -238,12 +240,10 @@ jobs:
             exit 0
           fi
           mkdir -p "${HOME}/.local/bin"
-          export INSTALL_DIR="${HOME}/.local/bin"
-          curl -sSL https://sentry.io/get-cli/ | bash
-          export PATH="${INSTALL_DIR}:${PATH}"
-          sentry-cli debug-files upload --include-sources \
-            --org "${SENTRY_ORG}" --project "mercury-editor" \
+          export SENTRY_INSTALL_DIR="${HOME}/.local/bin"
+          curl -fsSL https://cli.sentry.dev/install | bash -s -- --no-modify-path --no-completions --no-agent-skills
+          export PATH="${SENTRY_INSTALL_DIR}:${PATH}"
+          SENTRY_PROJECT="mercury-editor" sentry debug-files upload --include-sources \
             build/relwithdebinfo/bin/mercury_editor build/relwithdebinfo/bin/mercury_runtime_host
-          sentry-cli debug-files upload --include-sources \
-            --org "${SENTRY_ORG}" --project "mercury-games" \
+          SENTRY_PROJECT="mercury-games" sentry debug-files upload --include-sources \
             build/relwithdebinfo/bin/mercury_player

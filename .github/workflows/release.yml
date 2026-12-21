@@ -72,9 +72,9 @@ jobs:
           VERSION="${RAW_TAG#release/}"
           VERSION="${VERSION#v}"
           mkdir -p "${HOME}/.local/bin"
-          export INSTALL_DIR="${HOME}/.local/bin"
-          curl -sSL https://sentry.io/get-cli/ | bash
-          export PATH="${INSTALL_DIR}:${PATH}"
+          export SENTRY_INSTALL_DIR="${HOME}/.local/bin"
+          curl -fsSL https://cli.sentry.dev/install | bash -s -- --no-modify-path --no-completions --no-agent-skills
+          export PATH="${SENTRY_INSTALL_DIR}:${PATH}"
           for entry in \
             "mercury:mercury-cli@${VERSION}" \
             "mercury-editor:mercury-editor@${VERSION}" \
@@ -82,10 +82,10 @@ jobs:
             PROJECT="${entry%%:*}"
             RELEASE="${entry#*:}"
             echo "Registering Sentry release ${RELEASE} (project: ${PROJECT})"
-            sentry-cli releases new --org "${SENTRY_ORG}" --project "${PROJECT}" "${RELEASE}"
-            sentry-cli releases set-commits --org "${SENTRY_ORG}" --auto --ignore-missing "${RELEASE}"
-            sentry-cli releases finalize --org "${SENTRY_ORG}" "${RELEASE}"
-            sentry-cli releases deploys "${RELEASE}" new --org "${SENTRY_ORG}" -e "production"
+            sentry release create "${SENTRY_ORG}/${RELEASE}" --project "${PROJECT}"
+            sentry release set-commits "${SENTRY_ORG}/${RELEASE}" --auto
+            sentry release finalize "${SENTRY_ORG}/${RELEASE}"
+            sentry release deploy "${SENTRY_ORG}/${RELEASE}" "production"
           done
 
   docs:
