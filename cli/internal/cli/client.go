@@ -19,6 +19,7 @@ import (
 	"git.smadhur.dev/mercury/cli/internal/catalogue"
 	"git.smadhur.dev/mercury/cli/internal/discovery"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -85,12 +86,15 @@ func (a *App) resolveClientName() string {
 
 func (a *App) authContext(parent context.Context, inst discovery.Instance, d time.Duration) (context.Context, context.CancelFunc) {
 	ctx := parent
-	pairs := make([]string, 0, 4)
+	pairs := make([]string, 0, 8)
 	if inst.Token != "" {
 		pairs = append(pairs, "authorization", "Bearer "+inst.Token)
 	}
 	if clientName := a.resolveClientName(); clientName != "" {
 		pairs = append(pairs, "x-mercury-client", clientName)
+	}
+	for k, v := range telemetry.TraceHeaders(parent) {
+		pairs = append(pairs, k, v)
 	}
 	if len(pairs) > 0 {
 		ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs(pairs...))
@@ -134,6 +138,11 @@ func (a *App) invokeTool(parent context.Context, tool string, args any) (*rpcv1.
 func (a *App) invokeToolWithBackground(parent context.Context, tool string, args any, background bool) (*rpcv1.InvokeToolResponse, error) {
 	client, inst, cleanup, err := a.connect()
 	if err != nil {
+		if !telemetry.ShouldIgnoreError(err) {
+			telemetry.LogWarn(parent, "rpc", fmt.Sprintf("connect to editor for %s failed: %v", tool, err), map[string]string{
+				"tool": tool,
+			})
+		}
 		return nil, err
 	}
 	defer cleanup()
@@ -173,6 +182,11 @@ func (a *App) invokeToolWithBackground(parent context.Context, tool string, args
 		Background: background,
 	})
 	if err != nil {
+		if !telemetry.ShouldIgnoreError(err) {
+			telemetry.LogError(parent, "rpc", fmt.Sprintf("RPC InvokeTool(%s) failed: %v", tool, err), map[string]string{
+				"tool": tool,
+			})
+		}
 		return nil, err
 	}
 	if !resp.GetOk() {

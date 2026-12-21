@@ -339,6 +339,11 @@ Examples:
 					StatusFn:        statusFn,
 				})
 				if uErr != nil {
+					if !telemetry.ShouldIgnoreError(uErr) {
+						telemetry.LogError(cmd.Context(), "update", fmt.Sprintf("sdk install failed: %v", uErr), map[string]string{
+							"component": "sdk",
+						})
+					}
 					return uErr
 				}
 				if app.JSON {
@@ -354,6 +359,11 @@ Examples:
 				return fmt.Errorf("specify a version (e.g. `mercury sdk install 1.0-rc.3`), --from-build <dir>, or --from-archive <path-or-url> (or run in a terminal for interactive selection)")
 			}
 			if err != nil {
+				if !telemetry.ShouldIgnoreError(err) {
+					telemetry.LogError(cmd.Context(), "update", fmt.Sprintf("sdk install failed: %v", err), map[string]string{
+						"component": "sdk",
+					})
+				}
 				return err
 			}
 			if app.JSON {
@@ -805,6 +815,16 @@ package, and install Mercury directly from local sources.`,
 				})
 			}
 			if err != nil {
+				if !telemetry.ShouldIgnoreError(err) {
+					mode := "remote"
+					if localMode {
+						mode = "local"
+					}
+					telemetry.LogError(cmd.Context(), "update", fmt.Sprintf("mercury update (%s) failed: %v", mode, err), map[string]string{
+						"component": component,
+						"mode":      mode,
+					})
+				}
 				return err
 			}
 			if app.JSON {
@@ -1041,6 +1061,7 @@ func newTelemetryCmd(app *App) *cobra.Command {
 					Prompted:      true,
 					PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
 					AgentFeedback: prev.AgentFeedback,
+					DID:           prev.DID,
 				}
 				st.SetPreferences(telemetry.AllEnabled())
 				if err := telemetry.SaveConsent("", st); err != nil {

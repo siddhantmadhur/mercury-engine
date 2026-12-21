@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"git.smadhur.dev/mercury/cli/internal/bench"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -47,6 +48,7 @@ Examples:
 			if len(args) == 1 {
 				projectPath = args[0]
 			}
+			nativeCpp := detectNativeCppProject(projectPath)
 			var mapList []string
 			if mapsFlag != "" {
 				for _, m := range strings.Split(mapsFlag, ",") {
@@ -74,8 +76,18 @@ Examples:
 				Stdout:        outStream,
 			})
 			if err != nil {
+				outcome := "failed"
+				if telemetry.ShouldIgnoreError(err) {
+					outcome = "cancelled"
+				} else {
+					telemetry.LogError(cmd.Context(), "bench", fmt.Sprintf("mercury bench failed: %v", err), map[string]string{
+						"stage": "bench",
+					})
+				}
+				telemetry.RecordBenchRun(cmd.Context(), outcome, nativeCpp)
 				return err
 			}
+			telemetry.RecordBenchRun(cmd.Context(), "ok", nativeCpp)
 			if app.JSON {
 				return app.writeJSON(res)
 			}

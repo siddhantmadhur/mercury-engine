@@ -7,8 +7,13 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +21,9 @@ import (
 
 	"git.smadhur.dev/mercury/cli/internal/prompt"
 	"github.com/getsentry/sentry-go"
+	"github.com/getsentry/sentry-go/attribute"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type mockTransport struct {
@@ -662,7 +670,7 @@ func TestAgentFeedbackConsentRulesAndFreshRead(t *testing.T) {
 	if _, err := LoadConsent(cfgDir); err != nil {
 		t.Fatal(err)
 	}
-	offBytes := []byte(`{"prompted":true,"enabled":false,"policy_version":3,"agent_feedback":false}`)
+	offBytes := []byte(fmt.Sprintf(`{"prompted":true,"enabled":false,"policy_version":%d,"agent_feedback":false}`, CurrentPrivacyPolicyVersion))
 	if err := os.WriteFile(ConsentPath(cfgDir), offBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -678,4 +686,394 @@ func TestAgentFeedbackConsentRulesAndFreshRead(t *testing.T) {
 	if AgentFeedbackAllowed(cfgDir) {
 		t.Fatal("DO_NOT_TRACK=1 must block agent feedback")
 	}
+}
+
+func collectMetrics(events []*sentry.Event) []sentry.Metric {
+	var out []sentry.Metric
+	for _, ev := range events {
+		out = append(out, ev.Metrics...)
+	}
+	return out
+}
+
+func collectLogs(events []*sentry.Event) []sentry.Log {
+	var out []sentry.Log
+	for _, ev := range events {
+		out = append(out, ev.Logs...)
+	}
+	return out
+}
+
+func TestCaptureErrorFingerprintSignalsAndExpectedToolErrors(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		DSN:               DefaultSentryDSN,
+		Preferences:       AllEnabled(),
+		PreferencesLoaded: true,
+		ConsentLoaded:     true,
+		TracesSampleRate:  1.0,
+		Transport:         tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
+	}
+	SetCommand("mercury editor build")
+
+	// Signal interrupt, SIGTERM, and gRPC Canceled must be ignored before SDK init.
+	for _, ignored := range []error{
+		errors.New("cmake exited: signal: interrupt"),
+		errors.New("child process killed: signal: terminated"),
+		errors.New("subprocess exited with SIGTERM"),
+		status.Error(codes.Canceled, "client canceled"),
+	} {
+		if id := CaptureError(ignored, map[string]string{"error_kind": "cli_error"}); id != nil {
+			t.Fatalf("expected cancellation %v to be ignored, got event %v", ignored, *id)
+		}
+	}
+	if SDKInitialized() {
+		t.Fatal("ignored signal cancellations must not trigger lazy SDK init")
+	}
+
+	// Expected agent/user ToolErrors must emit mercury.cli.tool_error counters
+	// rather than unhandled Sentry crash exceptions.
+	expectedCases := []struct {
+		err  error
+		want string
+	}{
+		{errors.New("play session is not running (play_not_ready)"), "play_not_ready"},
+		{errors.New("C++ compile failed with 2 errors"), "compile_error"},
+		{errors.New("unknown key 'gravity_scale' on RigidBody"), "unknown_key"},
+		{errors.New("missing symbol MyCustomBehaviour"), "missing_symbol"},
+		{errors.New("schema validation failed: missing required field 'path'"), "schema_validation"},
+		{errors.New("no running Mercury Editor found (start Mercury Editor or pass --endpoint)"), "editor_not_found"},
+	}
+	for _, tc := range expectedCases {
+		if id := CaptureError(tc.err, map[string]string{"error_kind": "tool_error"}); id != nil {
+			t.Fatalf("expected tool error %q to emit metric instead of exception, got event %v", tc.err, *id)
+		}
+	}
+
+	// Two distinct unexpected CLI errors on the same command must produce
+	// explicit, distinct fingerprints.
+	id1 := CaptureError(errors.New("manifest checksum mismatch for release"), map[string]string{"error_kind": "cli_error"})
+	id2 := CaptureError(errors.New("archive extraction truncated unexpectedly"), map[string]string{"error_kind": "cli_error"})
+	if id1 == nil || id2 == nil {
+		t.Fatalf("expected non-nil event IDs for unexpected errors: id1=%v id2=%v", id1, id2)
+	}
+	Flush(time.Second)
+
+	events := tr.Events()
+	var excEvents []*sentry.Event
+	for _, ev := range events {
+		if len(ev.Exception) > 0 {
+			excEvents = append(excEvents, ev)
+		}
+	}
+	if len(excEvents) != 2 {
+		t.Fatalf("expected exactly 2 exception events (expected tool errors excluded), got %d", len(excEvents))
+	}
+	fp1 := excEvents[0].Fingerprint
+	fp2 := excEvents[1].Fingerprint
+	if len(fp1) != 4 || fp1[0] != "mercury-cli" || fp1[1] != "mercury editor build" || fp1[2] != "cli_error" {
+		t.Fatalf("unexpected fingerprint 1: %v", fp1)
+	}
+	if len(fp2) != 4 || fp2[0] != "mercury-cli" || fp2[1] != "mercury editor build" || fp2[2] != "cli_error" {
+		t.Fatalf("unexpected fingerprint 2: %v", fp2)
+	}
+	if fp1[3] == fp2[3] {
+		t.Fatalf("distinct errors collapsed to same fingerprint: %v vs %v", fp1, fp2)
+	}
+
+	// Verify all 6 expected ToolError categories were emitted as mercury.cli.tool_error metrics.
+	metrics := collectMetrics(events)
+	seenCategories := map[string]bool{}
+	for _, m := range metrics {
+		if m.Name != "mercury.cli.tool_error" {
+			continue
+		}
+		if m.Attributes["command"].AsString() != "mercury editor build" {
+			t.Errorf("unexpected command attr on tool_error: %q", m.Attributes["command"].AsString())
+		}
+		if m.Attributes["platform"].AsString() != NormalizedPlatform() ||
+			m.Attributes["os.name"].AsString() != NormalizedOSName() ||
+			m.Attributes["device.arch"].AsString() != NormalizedArch() {
+			t.Errorf("missing normalized platform attrs on tool_error: %+v", m.Attributes)
+		}
+		seenCategories[m.Attributes["error_category"].AsString()] = true
+	}
+	for _, tc := range expectedCases {
+		if !seenCategories[tc.want] {
+			t.Errorf("missing mercury.cli.tool_error metric for category %q (seen: %+v)", tc.want, seenCategories)
+		}
+	}
+}
+
+func TestHardenedPathScrubbingTmpAndProjectRoot(t *testing.T) {
+	defer Shutdown()
+	projRoot := filepath.Join(t.TempDir(), "SuperSecretGame")
+	SetProjectRoot(projRoot)
+
+	input := fmt.Sprintf(
+		"open %s/Content/Maps/main.mmap failed; cache=/private/tmp/mercury-run-42/out.bin tmp=/tmp/build_99/a.o home=/Users/alice/docs auth=Bearer eyJhbGciOiJIUzI1NiJ9.payload res://tmp/keep.png",
+		projRoot,
+	)
+	got := ScrubString(input, "", "/Users/alice")
+	for _, forbidden := range []string{"SuperSecretGame", "/private/tmp", "/tmp/build_99", "/Users/alice", "eyJhbGciOiJIUzI1NiJ9"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("ScrubString leaked %q in %q", forbidden, got)
+		}
+	}
+	for _, required := range []string{"<project>/Content/Maps/main.mmap", "cache=<tmp>", "tmp=<tmp>", "home=~/docs", "Bearer [REDACTED]", "res://tmp/keep.png"} {
+		if !strings.Contains(got, required) {
+			t.Errorf("ScrubString missing %q in %q", required, got)
+		}
+	}
+}
+
+func TestMCPTransactionSkipPerToolTracingLogsAndCounters(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+	t.Setenv("CI", "true")
+
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		DSN:               DefaultSentryDSN,
+		Preferences:       AllEnabled(),
+		PreferencesLoaded: true,
+		ConsentLoaded:     true,
+		TracesSampleRate:  1.0,
+		Transport:         tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
+	}
+
+	// Long-lived `mercury mcp` must NOT start a cli.command latency transaction.
+	mcpCtx, finishMCP := StartCommandTransaction(context.Background(), "mercury mcp")
+	finishMCP(nil)
+	if sentry.SpanFromContext(mcpCtx) != nil {
+		t.Fatal("mercury mcp must not create a cli.command transaction")
+	}
+
+	// Normal command transaction propagates trace context, headers, logs, and metrics.
+	txCtx, finishCmd := StartCommandTransaction(context.Background(), "mercury test")
+	cmdSpan := sentry.SpanFromContext(txCtx)
+	if cmdSpan == nil {
+		t.Fatal("expected active cli.command transaction in txCtx")
+	}
+	headers := TraceHeaders(txCtx)
+	if headers["sentry-trace"] == "" || headers["baggage"] == "" {
+		t.Fatalf("expected non-empty sentry-trace and baggage headers, got %+v", headers)
+	}
+	RecordCommandUsage(txCtx, "mercury test", true, false)
+	RecordSessionOutcome(txCtx, "ok")
+	RecordTestRun(txCtx, "ok", true)
+	RecordBenchRun(txCtx, "failed", false)
+	LogWarn(txCtx, "cmake", "cmake configure failed at /private/tmp/build-1/CMakeLists.txt --token=sec999", map[string]string{
+		"dir": "/tmp/secret-dir/out",
+	})
+	// Info logs must be dropped by BeforeSendLog.
+	sentry.NewLogger(txCtx).Info().WithCtx(txCtx).Emit("noisy info log that must be dropped")
+	finishCmd(nil)
+
+	// Per-tool MCP transaction & counter.
+	toolCtx, finishTool := StartMCPToolTransaction(context.Background(), "capture_viewport", "claude-code/1.0", "search")
+	if h := TraceHeaders(toolCtx); h["sentry-trace"] == "" {
+		t.Fatalf("expected sentry-trace header inside mcp.tool tx, got %+v", h)
+	}
+	RecordMCPToolCall(toolCtx, "capture_viewport", false, "play_not_ready", "claude-code/1.0", "search")
+	finishTool(false, "play_not_ready")
+
+	Flush(time.Second)
+	events := tr.Events()
+
+	var cmdTx, mcpTx *sentry.Event
+	for _, ev := range events {
+		if ev.Type != "transaction" {
+			continue
+		}
+		switch ev.Transaction {
+		case "mercury mcp":
+			t.Fatal("mercury mcp must never emit a cli.command transaction")
+		case "mercury test":
+			cmdTx = ev
+		case "mcp.capture_viewport":
+			mcpTx = ev
+		}
+	}
+	if cmdTx == nil {
+		t.Fatal("expected cli.command transaction for mercury test")
+	}
+	if cmdTx.Tags["platform"] != NormalizedPlatform() || cmdTx.Tags["os.name"] != NormalizedOSName() || cmdTx.Tags["device.arch"] != NormalizedArch() {
+		t.Errorf("missing normalized platform tags on cmdTx: %+v", cmdTx.Tags)
+	}
+	if mcpTx == nil {
+		t.Fatal("expected mcp.tool transaction for capture_viewport")
+	}
+	if mcpTx.Tags["client"] != "claude-code" || mcpTx.Tags["mode"] != "search" || mcpTx.Tags["ok"] != "false" || mcpTx.Tags["error_category"] != "play_not_ready" {
+		t.Errorf("unexpected mcp.tool tags: %+v", mcpTx.Tags)
+	}
+
+	// Check logs: only warn/error allowed, correlated to cmdSpan.TraceID, scrubbed.
+	logs := collectLogs(events)
+	if len(logs) != 1 {
+		t.Fatalf("expected exactly 1 scrubbed warn log (info dropped), got %d: %+v", len(logs), logs)
+	}
+	lg := logs[0]
+	if lg.TraceID != cmdSpan.TraceID {
+		t.Errorf("log TraceID=%s, want cmdSpan TraceID=%s", lg.TraceID, cmdSpan.TraceID)
+	}
+	if strings.Contains(lg.Body, "/private/tmp") || strings.Contains(lg.Body, "sec999") {
+		t.Errorf("log body not scrubbed: %q", lg.Body)
+	}
+	if strings.Contains(lg.Attributes["dir"].AsString(), "/tmp/secret-dir") {
+		t.Errorf("log attribute not scrubbed: %q", lg.Attributes["dir"].AsString())
+	}
+
+	// Check metrics: command.used (with caller=ci & trace correlation), session, test.run, bench.run, mcp.tool.
+	metricsByName := map[string]sentry.Metric{}
+	for _, m := range collectMetrics(events) {
+		metricsByName[m.Name] = m
+	}
+	if m, ok := metricsByName["mercury.cli.command.used"]; !ok {
+		t.Error("missing mercury.cli.command.used metric")
+	} else {
+		if m.Attributes["caller"].AsString() != "ci" {
+			t.Errorf("expected caller=ci, got %q", m.Attributes["caller"].AsString())
+		}
+		if m.Attributes["platform"].AsString() != NormalizedPlatform() || m.Attributes["os.name"].AsString() != NormalizedOSName() || m.Attributes["device.arch"].AsString() != NormalizedArch() {
+			t.Errorf("missing normalized platform attrs on command.used: %+v", m.Attributes)
+		}
+		if m.TraceID != cmdSpan.TraceID {
+			t.Errorf("command.used TraceID=%s, want %s", m.TraceID, cmdSpan.TraceID)
+		}
+	}
+	if m, ok := metricsByName["mercury.cli.session"]; !ok {
+		t.Error("missing mercury.cli.session metric")
+	} else if m.TraceID != cmdSpan.TraceID || m.Attributes["os.name"].AsString() != NormalizedOSName() {
+		t.Errorf("unexpected mercury.cli.session metric: %+v", m)
+	}
+	if m, ok := metricsByName["mercury.cli.test.run"]; !ok {
+		t.Error("missing mercury.cli.test.run metric")
+	} else if m.Attributes["outcome"].AsString() != "ok" || !m.Attributes["native_cpp"].AsBool() {
+		t.Errorf("unexpected mercury.cli.test.run attrs: %+v", m.Attributes)
+	}
+	if m, ok := metricsByName["mercury.cli.bench.run"]; !ok {
+		t.Error("missing mercury.cli.bench.run metric")
+	} else if m.Attributes["outcome"].AsString() != "failed" || m.Attributes["native_cpp"].AsBool() {
+		t.Errorf("unexpected mercury.cli.bench.run attrs: %+v", m.Attributes)
+	}
+	if m, ok := metricsByName["mercury.mcp.tool"]; !ok {
+		t.Error("missing mercury.mcp.tool metric")
+	} else if m.Attributes["tool"].AsString() != "capture_viewport" ||
+		m.Attributes["ok"].AsBool() ||
+		m.Attributes["error_category"].AsString() != "play_not_ready" ||
+		m.Attributes["client"].AsString() != "claude-code" ||
+		m.Attributes["mode"].AsString() != "search" {
+		t.Errorf("unexpected mercury.mcp.tool attrs: %+v", m.Attributes)
+	}
+
+	// Verify LogError is strictly blocked when DO_NOT_TRACK=1 or CrashReports=false.
+	t.Setenv("DO_NOT_TRACK", "1")
+	LogError(txCtx, "rpc", "must be blocked by DO_NOT_TRACK", nil)
+	Flush(time.Second)
+	if len(collectLogs(tr.Events())) != 1 {
+		t.Fatalf("DO_NOT_TRACK=1 failed to block structured Sentry log")
+	}
+}
+
+func TestAnonymousInstallDIDAndPolicyV5(t *testing.T) {
+	defer Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_ENABLE_SENTRY", "0")
+	t.Setenv("MERCURY_TELEMETRY", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", DefaultSentryDSN)
+
+	if CurrentPrivacyPolicyVersion != 5 {
+		t.Fatalf("expected CurrentPrivacyPolicyVersion=5, got %d", CurrentPrivacyPolicyVersion)
+	}
+
+	// Declining telemetry must NOT persist a DID.
+	declinedDir := t.TempDir()
+	var stderr bytes.Buffer
+	declined := PromptConsent(declinedDir, strings.NewReader("n\nn\n"), &stderr)
+	if declined.DID != "" {
+		t.Fatalf("declined consent must not persist DID, got %q", declined.DID)
+	}
+
+	// Opting in persists a random UUIDv4 DID and preserves it across subsequent saves.
+	optInDir := t.TempDir()
+	st := PromptConsent(optInDir, strings.NewReader("y\nn\n"), &stderr)
+	if len(st.DID) != 36 || strings.Count(st.DID, "-") != 4 {
+		t.Fatalf("expected UUIDv4 DID on opt-in, got %q", st.DID)
+	}
+	origDID := st.DID
+	st.ProductUsage = false
+	if err := SaveConsent(optInDir, st); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadConsentFresh(optInDir)
+	if err != nil || reloaded.DID != origDID {
+		t.Fatalf("expected DID %q to persist across SaveConsent, got %q (err=%v)", origDID, reloaded.DID, err)
+	}
+
+	// Init attaches ONLY User{ID: SHA-256("mercury-cli-did-v1:" + did)} on scope.
+	tr := &mockTransport{}
+	ok, err := Init(Options{
+		ConfigDir: optInDir,
+		DSN:       DefaultSentryDSN,
+		Transport: tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("Init failed: ok=%v err=%v", ok, err)
+	}
+	CaptureError(errors.New("unexpected backend storage failure"), nil)
+	Flush(time.Second)
+
+	sum := sha256.Sum256([]byte("mercury-cli-did-v1:" + origDID))
+	wantHash := hex.EncodeToString(sum[:])
+	if got := HashedInstallID(origDID); got != wantHash {
+		t.Fatalf("HashedInstallID = %q, want %q", got, wantHash)
+	}
+
+	events := tr.Events()
+	if len(events) == 0 {
+		t.Fatal("expected captured error event")
+	}
+	u := events[0].User
+	if u.ID != wantHash {
+		t.Fatalf("event User.ID = %q, want %q", u.ID, wantHash)
+	}
+	if u.Email != "" || u.Username != "" || u.IPAddress != "" || u.Name != "" || len(u.Data) != 0 {
+		t.Fatalf("event User must contain ONLY ID, got %+v", u)
+	}
+
+	// scrubEvent strips any accidental PII fields while preserving User.ID.
+	ev := sentry.NewEvent()
+	ev.User = sentry.User{
+		ID:        wantHash,
+		Email:     "alice@example.com",
+		Username:  "alice",
+		IPAddress: "1.2.3.4",
+		Name:      "Alice",
+		Data:      map[string]string{"foo": "bar"},
+	}
+	scrubEvent(ev, nil)
+	if ev.User.ID != wantHash || ev.User.Email != "" || ev.User.Username != "" || ev.User.IPAddress != "" || ev.User.Name != "" || ev.User.Data != nil {
+		t.Fatalf("scrubEvent did not strip non-ID User fields: %+v", ev.User)
+	}
+
+	// Sanity check platform normalizer helpers match runtime.
+	if NormalizedPlatform() != runtime.GOOS+"/"+runtime.GOARCH {
+		t.Fatalf("NormalizedPlatform() = %q", NormalizedPlatform())
+	}
+	_ = attribute.String("k", "v")
 }
