@@ -292,6 +292,11 @@ struct SubscriberSlot {
     tx: SyncSender<ConsoleEntry>,
 }
 
+/// Optional callback invoked synchronously (outside the console mutex)
+/// whenever a new line is appended, enabling trace-correlated warn/error
+/// forwarding to opt-in Sentry Logs.
+pub type LogListener = Arc<dyn Fn(&ConsoleLine) + Send + Sync>;
+
 struct ConsoleInner {
     max_lines: usize,
     lines: VecDeque<ConsoleLine>,
@@ -300,6 +305,7 @@ struct ConsoleInner {
     next_seq: u64,
     next_subscriber_id: u64,
     subscribers: Vec<SubscriberSlot>,
+    log_listener: Option<LogListener>,
 }
 
 struct ConsoleShared {
@@ -348,6 +354,7 @@ impl Console {
                     next_seq: 0,
                     next_subscriber_id: 1,
                     subscribers: Vec::new(),
+                    log_listener: None,
                 }),
                 wakeup: Condvar::new(),
             }),
@@ -357,6 +364,13 @@ impl Console {
     /// Appends a line with the given severity and source, returning its sequence number.
     pub fn add(&self, level: ConsoleLevel, source: ConsoleSource, text: impl Into<String>) -> u64 {
         self.add_with_category(level, source, None, text)
+    }
+
+    /// Registers (or clears) a synchronous log listener invoked after each line
+    /// is recorded (outside the console lock).
+    pub fn set_log_listener(&self, listener: Option<LogListener>) {
+        let mut guard = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.log_listener = listener;
     }
 
     /// Appends a line with an optional category/subsystem tag, returning its sequence number.
@@ -377,26 +391,36 @@ impl Console {
             script_location,
         };
 
-        let mut guard = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let seq = guard.next_seq;
-        guard.next_seq = guard.next_seq.saturating_add(1);
-        guard.lines.push_back(line.clone());
-        while guard.lines.len() > guard.max_lines {
-            guard.lines.pop_front();
-        }
-        guard.revision = guard.revision.saturating_add(1);
+        let (seq, listener) = {
+            let mut guard = self.shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = guard.next_seq;
+            guard.next_seq = guard.next_seq.saturating_add(1);
+            guard.lines.push_back(line.clone());
+            while guard.lines.len() > guard.max_lines {
+                guard.lines.pop_front();
+            }
+            guard.revision = guard.revision.saturating_add(1);
 
-        let entry = ConsoleEntry { seq, line };
-        guard.subscribers.retain(|sub| {
-            if entry.line.level < sub.min_level {
-                return true;
-            }
-            match sub.tx.try_send(entry.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => true,
-                Err(TrySendError::Disconnected(_)) => false,
-            }
-        });
-        self.shared.wakeup.notify_all();
+            let entry = ConsoleEntry {
+                seq,
+                line: line.clone(),
+            };
+            guard.subscribers.retain(|sub| {
+                if entry.line.level < sub.min_level {
+                    return true;
+                }
+                match sub.tx.try_send(entry.clone()) {
+                    Ok(()) | Err(TrySendError::Full(_)) => true,
+                    Err(TrySendError::Disconnected(_)) => false,
+                }
+            });
+            let listener = guard.log_listener.clone();
+            self.shared.wakeup.notify_all();
+            (seq, listener)
+        };
+        if let Some(cb) = listener {
+            cb(&line);
+        }
         seq
     }
 

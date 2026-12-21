@@ -23,6 +23,11 @@ enum TextureWrapMode : ubyte {
   MirroredRepeat = 2,
 }
 
+enum TextureFilterMode : ubyte {
+  Linear = 0,
+  Nearest = 1,
+}
+
 // Vertex layouts supported inside vertex_blob.
 // ModelVertex96 matches Mercury::ModelVertex (96 bytes):
 //   position(3f), normal(3f), uv(2f), color(4f), joints(4u32),
@@ -99,6 +104,7 @@ table CookedModelMaterial {
   normal_tex: CookedTextureSlot;
   opacity_tex: CookedTextureSlot;
   orm_tex: CookedTextureSlot;
+  texture_filter: TextureFilterMode = Linear;
 }
 
 table CookedModelMesh {

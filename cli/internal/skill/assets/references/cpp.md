@@ -127,6 +127,8 @@ root->Q<Label>("score")->SetText("Score: 10");
 - Runtime-writable render fields: `SpriteRenderer` and `MeshRenderer` `color` and `visible`, plus `SpriteRenderer.sorting_order` (`-16384..16383`). Changing alpha on an opaque `MeshRenderer` material does not enable transparency.
 - `Mercury::Random::Range(int min, int max)` excludes `max`; `Range(float min, float max)` includes `max`.
 
+- `InputManager` hardware cursor API: `SetStandardCursor(Mercury::StandardCursor::PointingHand)` (supports `Arrow`, `IBeam`, `Crosshair`, `PointingHand`, `ResizeEW`, `ResizeNS`, `ResizeNWSE`, `ResizeNESW`, `ResizeAll`, `NotAllowed`), `SetCustomCursor(image_data, hot_x, hot_y)`, and `ResetCursor()`. In UI Toolkit, elements also support USS `cursor:` (`auto`, `default`, `pointer`, `text`, `crosshair`, `move`, `ew-resize`, `ns-resize`, `nwse-resize`, `nesw-resize`, `not-allowed`) and `VisualElement::SetCursor(CursorStyle)` with automatic hover dispatch and restore on leave.
+
 ## Headless Runner & Input Scripts
 
 Run any compiled game executable (or `mercury_player`) directly:
@@ -146,11 +148,13 @@ One command per line: `<frame> <command> ...`
 - `mouse <left|right|middle> <down|up>`, `look <dx> <dy>`
 - `wait map` (pause script until `IsLoadingMap()` is false)
 - `dump <file.json> [path; path; ...]`
+- `dump_input <file.json>` (writes connected gamepads, active button states, axis values, held keys/mouse, and active input actions as JSON)
+- `assert_gamepad button <name> <pressed|released|down|up>` / `assert_gamepad axis <name> [<op>] <value> [tolerance]` (logs a clear diagnostic and exits non-zero on mismatch)
 - `capture <file.png>`
 - `record start <file.mp4> [w h [fps]]`, `record clip <file.mp4> <frames> [w h [fps]]`, `record stop`
 - `log <text...>`, `quit`
 
-`dump`, `capture` and `record` output paths must stay inside the project root. Relative paths resolve against the project root (not the working directory), and `res://` paths are accepted. An absolute path outside the project, or a `..` path that leaves it, is refused and logged as `... skipped: path <p> escapes the project root`; no file is written.
+`dump`, `dump_input`, `capture` and `record` output paths must stay strictly inside the project root. Relative paths resolve against the project root (not the working directory), and `res://` paths are accepted. Use `.mercury/tmp/` inside the project root for transient script artifacts (e.g. `.mercury/tmp/shot.png`, `.mercury/tmp/input.json`). An absolute path outside the project, a symlink escape, or a `..` path that leaves it is refused and logged as `... skipped: path <p> escapes the project root`; no file is written.
 
 One-shot environment variables without a script:
 - `MERCURY_CAPTURE=<file.png>`, `MERCURY_CAPTURE_FRAME=<app_frame>`, `MERCURY_CAPTURE_QUIT=1`

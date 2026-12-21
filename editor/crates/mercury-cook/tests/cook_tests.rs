@@ -628,8 +628,8 @@ fn tier2_uss_selectors_specificity_and_pseudos() {
 }
 
 #[test]
-fn tier2_uss_all_74_style_properties() {
-    // Verify EVERY SINGLE StylePropertyId (0..=73) maps from its USS name and parses a valid typed value!
+fn tier2_uss_all_75_style_properties() {
+    // Verify EVERY SINGLE StylePropertyId (0..=74) maps from its USS name and parses a valid typed value!
     let cases: &[(StylePropertyId, &str, &str)] = &[
         (StylePropertyId::Width, "width", "120px"),
         (StylePropertyId::Height, "height", "50%"),
@@ -705,9 +705,10 @@ fn tier2_uss_all_74_style_properties() {
         (StylePropertyId::TransitionDuration, "transition-duration", "250ms, 0.5s"),
         (StylePropertyId::TransitionTimingFunction, "transition-timing-function", "ease-out, ease-out-back"),
         (StylePropertyId::TransitionDelay, "transition-delay", "0s, 100ms"),
+        (StylePropertyId::Cursor, "cursor", "pointer"),
     ];
 
-    assert_eq!(cases.len(), 74, "must cover all 74 StylePropertyId variants");
+    assert_eq!(cases.len(), 75, "must cover all 75 StylePropertyId variants");
     let mut seen_ids = std::collections::BTreeSet::new();
     for &(expected_id, name, val_text) in cases {
         assert!(seen_ids.insert(expected_id.0), "duplicate property id {expected_id:?}");
@@ -737,7 +738,46 @@ fn tier2_uss_all_74_style_properties() {
         if expected_id == StylePropertyId::Opacity {
             assert_eq!(parsed, TypedStyleValue::Float(0.75));
         }
+        if expected_id == StylePropertyId::Cursor {
+            assert_eq!(parsed, TypedStyleValue::Enum(2));
+        }
     }
+
+    // Verify all 11 USS cursor keywords map 1:1 to C++ CursorStyle enum values and cook to MUSS.
+    let cursor_keywords = [
+        "auto",
+        "default",
+        "pointer",
+        "text",
+        "crosshair",
+        "move",
+        "ew-resize",
+        "ns-resize",
+        "nwse-resize",
+        "nesw-resize",
+        "not-allowed",
+    ];
+    for (idx, kw) in cursor_keywords.iter().enumerate() {
+        let toks = tokenize_value(kw);
+        assert_eq!(
+            parse_style_value(StylePropertyId::Cursor, &toks, "res://ui/hud.uss"),
+            Some(TypedStyleValue::Enum(idx as i32)),
+            "cursor keyword mismatch for {kw}"
+        );
+    }
+    let cooked = cook_uss(
+        ".btn:hover { cursor: pointer; }",
+        "res://ui/btn.uss",
+        Path::new("ui/btn.uss"),
+    )
+    .expect("cook_uss cursor rule");
+    let sheet = root_as_cooked_style_sheet(&cooked.bytes).unwrap();
+    let decls = sheet.rules().unwrap().get(0).declarations().unwrap();
+    assert_eq!(decls.len(), 1);
+    let d = decls.get(0);
+    assert_eq!(d.property_id(), StylePropertyId::Cursor);
+    assert_eq!(d.value_type(), StyleValue::StyleEnumValue);
+    assert_eq!(d.value_as_style_enum_value().unwrap().v(), 2);
 }
 
 #[test]
@@ -1561,4 +1601,66 @@ fn ensure_cooked_assets_for_res_paths_cooks_material_and_transitive_texture() {
         &["res://Content/Assets/proto_floor.masset".to_owned()],
     );
     assert!(cooked_again.is_empty());
+}
+
+#[test]
+fn cook_material_preserves_texture_filter_and_model_verifies_nearest_filter() {
+    let masset = r#"
+[masset]
+format = 2
+type = "Material"
+[masset.props]
+texture = { res = "res://Sprites/hero.png" }
+texture_filter = "nearest"
+unlit = true
+"#;
+    let cooked = cook_asset(
+        masset,
+        "res://Assets/pixel_sprite.masset",
+        Path::new("pixel_sprite.masset"),
+    )
+    .expect("cook nearest Material asset");
+    assert!(cooked_asset_buffer_has_identifier(&cooked.bytes));
+    let asset = root_as_cooked_asset(&cooked.bytes).expect("valid CookedAsset");
+    let props = asset.properties().expect("Material properties");
+    let filter_prop = (0..props.len())
+        .map(|i| props.get(i))
+        .find(|p| p.key() == Some("texture_filter"))
+        .expect("texture_filter property cooked");
+    assert_eq!(
+        filter_prop
+            .value_as_string_value()
+            .and_then(|s| s.v()),
+        Some("nearest")
+    );
+
+    // Also verify a CookedModel whose material specifies TextureFilterMode::Nearest
+    // round-trips cleanly through mercury_fbs verification.
+    let mut fbb = mercury_fbs::flatbuffers::FlatBufferBuilder::new();
+    let mat_name = fbb.create_string("PixelMat");
+    let mat = mercury_fbs::CookedModelMaterial::create(
+        &mut fbb,
+        &mercury_fbs::CookedModelMaterialArgs {
+            name: Some(mat_name),
+            texture_filter: mercury_fbs::TextureFilterMode::Nearest,
+            ..Default::default()
+        },
+    );
+    let mats = fbb.create_vector(&[mat]);
+    let model = mercury_fbs::CookedModel::create(
+        &mut fbb,
+        &mercury_fbs::CookedModelArgs {
+            format_version: 1,
+            materials: Some(mats),
+            ..Default::default()
+        },
+    );
+    mercury_fbs::finish_cooked_model_buffer(&mut fbb, model);
+    let mmdl = fbb.finished_data();
+    assert!(mercury_fbs::cooked_model_buffer_has_identifier(mmdl));
+    let parsed = mercury_fbs::root_as_cooked_model(mmdl).expect("valid MMDL");
+    assert_eq!(
+        parsed.materials().unwrap().get(0).texture_filter(),
+        mercury_fbs::TextureFilterMode::Nearest
+    );
 }

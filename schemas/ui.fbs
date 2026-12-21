@@ -87,6 +87,7 @@ enum StylePropertyId : ubyte {
   TransitionDuration = 71,
   TransitionTimingFunction = 72,
   TransitionDelay = 73,
+  Cursor = 74,
 }
 
 enum LengthUnit : ubyte {

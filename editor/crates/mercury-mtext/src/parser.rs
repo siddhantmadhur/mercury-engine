@@ -201,6 +201,19 @@ fn raw_to_value(
                     "empty table value; values are tagged inline tables like { nil = true }",
                 ));
             }
+            if table.len() == 2
+                && table
+                    .keys()
+                    .all(|k| matches!(k.get_ref().as_str(), "src" | "dst"))
+                && table.keys().any(|k| k.get_ref() == "src")
+                && table.keys().any(|k| k.get_ref() == "dst")
+            {
+                let mut map = BTreeMap::new();
+                for (k, v) in table {
+                    map.insert(k.get_ref().clone(), raw_to_value(source, v, depth + 1)?);
+                }
+                return Ok(Value::Table(map));
+            }
             if table.len() != 1 {
                 return Err(error_at_offset(
                     source,

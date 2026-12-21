@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <unordered_set>
 #include <vector>
 
@@ -252,6 +255,7 @@ bool WorkerSession::HandleHandshake(uint64_t req_id, const json& params,
 #endif
 
   skip_frame_checksum_ = params.value("skip_frame_checksum", false);
+  SyncTelemetryRenderTags();
 
   json result{
       {"protocol_version", uint64_t{1}},
@@ -259,6 +263,9 @@ bool WorkerSession::HandleHandshake(uint64_t req_id, const json& params,
       {"worker_pid", CurrentPid()},
       {"transport", active_transport_},
       {"skip_frame_checksum", skip_frame_checksum_},
+      {"render_backend", CurrentRenderBackend()},
+      {"render_pipeline", CurrentRenderPipeline()},
+      {"surface_path", CurrentSurfacePath()},
   };
   return SendMsg(MakeOkResponse(req_id, std::move(result)), out_error);
 }
@@ -353,7 +360,12 @@ bool WorkerSession::HandleResizeSurface(uint64_t req_id, const json& params,
     }
 
     if (!ports_ok) {
+      Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kError,
+                                  "runtime_host.surface", mach_send_err);
       return SendMsg(MakeErrorResponse(req_id, mach_send_err), out_error);
+    }
+    if (surface_name == "main_viewport") {
+      SyncTelemetryRenderTags();
     }
 
     if (!SendEvent("SurfaceAllocated",
@@ -386,7 +398,12 @@ bool WorkerSession::HandleResizeSurface(uint64_t req_id, const json& params,
 
   std::string alloc_err;
   if (!state.shm_ring.Allocate(req_width, req_height, alloc_err)) {
+    Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kError,
+                                "runtime_host.surface", alloc_err);
     return SendMsg(MakeErrorResponse(req_id, alloc_err), out_error);
+  }
+  if (surface_name == "main_viewport") {
+    SyncTelemetryRenderTags();
   }
 
   state.width = state.shm_ring.Width();
@@ -636,6 +653,9 @@ bool WorkerSession::HandleSetProjectRoot(uint64_t req_id, const json& params,
   std::string err;
   if (!renderer_.Scene().SetProjectRoot(project_root, cooked_profile, proj_name,
                                         has_mproj, err)) {
+    Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kWarn,
+                                "runtime_host.scene",
+                                "SetProjectRoot failed: " + err);
     return SendMsg(MakeErrorResponse(req_id, err), out_error);
   }
 
@@ -646,6 +666,7 @@ bool WorkerSession::HandleSetProjectRoot(uint64_t req_id, const json& params,
   crash_project_name_ = proj_name;
   Mercury::CrashReporter::SetContext(crash_project_name_, crash_map_path_);
   Mercury::CrashReporter::RecordBreadcrumb("Runtime host set project root");
+  SyncTelemetryRenderTags();
 
   return SendMsg(
       MakeOkResponse(
@@ -678,6 +699,9 @@ bool WorkerSession::HandleLoadCookedMap(uint64_t req_id, const json& params,
   uint64_t root_uid = 0;
   if (!renderer_.Scene().LoadCookedMap(bytes, map_path, node_count, root_uid,
                                        err)) {
+    Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kWarn,
+                                "runtime_host.scene",
+                                "LoadCookedMap failed: " + err);
     return SendMsg(MakeErrorResponse(req_id, err), out_error);
   }
 
@@ -840,6 +864,9 @@ bool WorkerSession::HandleRenderFrame(uint64_t req_id, const json& params,
   if (!RenderAndPublishSurface(surface_name, meta, render_err, send_ok,
                                out_error, skip_checksum)) {
     if (!send_ok) return false;
+    Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kWarn,
+                                "runtime_host.render",
+                                "RenderFrame failed: " + render_err);
     return SendMsg(MakeErrorResponse(req_id, render_err), out_error);
   }
 
@@ -1304,11 +1331,69 @@ bool WorkerSession::HandleSetTelemetry(uint64_t req_id, const json& params,
   Mercury::Sentry::TelemetryPreferences prefs{};
   prefs.crash_reports = crash_reports;
   Mercury::Sentry::SetPreferences(prefs);
+  SyncTelemetryRenderTags();
   return SendMsg(
       MakeOkResponse(req_id, json{{"ok", true},
                                   {"crash_reports",
                                    Mercury::Sentry::CrashReportsEnabled()}}),
       out_error);
+}
+
+std::string WorkerSession::CurrentRenderBackend() const {
+  if (const char* sw = std::getenv("MERCURY_RUNTIME_HOST_SOFTWARE");
+      sw && sw[0] != '\0' && std::strcmp(sw, "0") != 0) {
+    return "software";
+  }
+  if (const char* env_backend = std::getenv("MERCURY_BGFX_BACKEND");
+      env_backend && env_backend[0] != '\0') {
+    std::string b(env_backend);
+    std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    if (b == "metal") return "metal";
+    if (b == "vulkan" || b == "vk") return "vulkan";
+    if (b == "dx12" || b == "d3d12" || b == "direct3d12") return "dx12";
+    if (b == "dx11" || b == "d3d11" || b == "direct3d11") return "dx11";
+    if (b == "opengl" || b == "gl") return "opengl";
+    if (b == "noop" || b == "software") return "software";
+  }
+#if defined(__APPLE__)
+  return "metal";
+#elif defined(_WIN32)
+  return "dx12";
+#elif defined(__linux__)
+  return "vulkan";
+#else
+  return "unknown";
+#endif
+}
+
+std::string WorkerSession::CurrentRenderPipeline() const {
+  const RenderSettings settings = renderer_.Scene().GetRenderSettings();
+  return settings.pipeline == RenderPipelineType::kForwardPlus ? "forward_plus"
+                                                               : "deferred";
+}
+
+std::string WorkerSession::CurrentSurfacePath() const {
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+  auto it = surfaces_.find("main_viewport");
+  if (it != surfaces_.end() && it->second.generation > 0) {
+    return (active_transport_ == "iosurface" &&
+            it->second.uses_gpu_metal_surface)
+               ? "iosurface_zero_copy"
+               : "cpu_readback";
+  }
+  if (active_transport_ == "iosurface") {
+    return "iosurface_zero_copy";
+  }
+#endif
+  return "cpu_readback";
+}
+
+void WorkerSession::SyncTelemetryRenderTags() const {
+  Mercury::Sentry::SetTag("render_backend", CurrentRenderBackend());
+  Mercury::Sentry::SetTag("render_pipeline", CurrentRenderPipeline());
+  Mercury::Sentry::SetTag("surface_path", CurrentSurfacePath());
 }
 
 }  // namespace Mercury::runtime_host

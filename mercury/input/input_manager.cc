@@ -8,6 +8,10 @@
 
 #include "input_manager.h"
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -19,6 +23,7 @@
 
 #include "debugger/debugger.h"
 #include "math/time.h"
+#include "properties/model.h"
 
 namespace Mercury {
 namespace {
@@ -118,10 +123,17 @@ std::string InputManager::BuildGamepadMappingForGuid(
 
 InputManager::InputManager() {}
 
+InputManager::~InputManager() { DestroyCursors(); }
+
 void InputManager::Initialize(GLFWwindow* window) {
   window_ = window;
-  // Apply a cursor mode requested before the window existed.
+  // Apply a cursor mode or shape requested before the window existed.
   if (cursor_locked_ || !cursor_visible_) SetCursorLocked(cursor_locked_);
+  if (window_ && !custom_cursor_active_ &&
+      current_standard_cursor_ != StandardCursor::Arrow) {
+    cursor_applied_ = false;
+    SetStandardCursor(current_standard_cursor_);
+  }
 }
 
 Key InputManager::KeyFromName(std::string_view name) {
@@ -295,6 +307,198 @@ void InputManager::SetCursorVisible(bool visible) {
 void InputManager::SetCursorLockHook(
     std::function<void(bool locked, bool visible)> hook) {
   cursor_lock_hook_ = std::move(hook);
+}
+
+void InputManager::SetStandardCursorHook(
+    std::function<void(StandardCursor)> hook) {
+  standard_cursor_hook_ = std::move(hook);
+}
+
+int InputManager::StandardCursorToGlfwShape(StandardCursor cursor) {
+  switch (cursor) {
+    case StandardCursor::Arrow:
+      return GLFW_ARROW_CURSOR;
+    case StandardCursor::IBeam:
+      return GLFW_IBEAM_CURSOR;
+    case StandardCursor::Crosshair:
+      return GLFW_CROSSHAIR_CURSOR;
+    case StandardCursor::PointingHand:
+      return GLFW_POINTING_HAND_CURSOR;
+    case StandardCursor::ResizeEW:
+      return GLFW_RESIZE_EW_CURSOR;
+    case StandardCursor::ResizeNS:
+      return GLFW_RESIZE_NS_CURSOR;
+    case StandardCursor::ResizeNWSE:
+      return GLFW_RESIZE_NWSE_CURSOR;
+    case StandardCursor::ResizeNESW:
+      return GLFW_RESIZE_NESW_CURSOR;
+    case StandardCursor::ResizeAll:
+      return GLFW_RESIZE_ALL_CURSOR;
+    case StandardCursor::NotAllowed:
+      return GLFW_NOT_ALLOWED_CURSOR;
+  }
+  return GLFW_ARROW_CURSOR;
+}
+
+const char* InputManager::StandardCursorCssName(StandardCursor cursor) {
+  switch (cursor) {
+    case StandardCursor::Arrow:
+      return "default";
+    case StandardCursor::IBeam:
+      return "text";
+    case StandardCursor::Crosshair:
+      return "crosshair";
+    case StandardCursor::PointingHand:
+      return "pointer";
+    case StandardCursor::ResizeEW:
+      return "ew-resize";
+    case StandardCursor::ResizeNS:
+      return "ns-resize";
+    case StandardCursor::ResizeNWSE:
+      return "nwse-resize";
+    case StandardCursor::ResizeNESW:
+      return "nesw-resize";
+    case StandardCursor::ResizeAll:
+      return "move";
+    case StandardCursor::NotAllowed:
+      return "not-allowed";
+  }
+  return "default";
+}
+
+void InputManager::SetStandardCursor(StandardCursor cursor) {
+  if (!custom_cursor_active_ && cursor_applied_ &&
+      current_standard_cursor_ == cursor) {
+    return;
+  }
+  current_standard_cursor_ = cursor;
+  custom_cursor_active_ = false;
+  cursor_applied_ = true;
+  if (standard_cursor_hook_) {
+    standard_cursor_hook_(cursor);
+  }
+#if defined(__EMSCRIPTEN__)
+  const char* css = StandardCursorCssName(cursor);
+  EM_ASM(
+      {
+        if (typeof Module != = 'undefined' && Module.canvas &&
+                               Module.canvas.style) {
+          Module.canvas.style.cursor = UTF8ToString($0);
+        }
+      },
+      css);
+#else
+  if (!window_) return;
+  const size_t idx = static_cast<size_t>(cursor);
+  GLFWcursor* handle = nullptr;
+  if (idx < standard_cursors_.size()) {
+    if (!standard_cursors_[idx]) {
+      standard_cursors_[idx] =
+          glfwCreateStandardCursor(StandardCursorToGlfwShape(cursor));
+    }
+    handle = standard_cursors_[idx];
+  }
+  glfwSetCursor(window_, handle);
+  if (custom_cursor_) {
+    glfwDestroyCursor(custom_cursor_);
+    custom_cursor_ = nullptr;
+  }
+#endif
+}
+
+void InputManager::SetCustomCursor(const ImageData& image, int hot_x,
+                                   int hot_y) {
+  if (image.width <= 0 || image.height <= 0) {
+    PDebug::warn("Input: SetCustomCursor requires positive image dimensions");
+    return;
+  }
+  const size_t required_bytes =
+      static_cast<size_t>(image.width) * static_cast<size_t>(image.height) * 4;
+  if (image.pixels.size() < required_bytes) {
+    PDebug::warn(
+        "Input: SetCustomCursor image buffer too small ({} < {} bytes)",
+        image.pixels.size(), required_bytes);
+    return;
+  }
+  hot_x = std::clamp(hot_x, 0, image.width - 1);
+  hot_y = std::clamp(hot_y, 0, image.height - 1);
+
+#if defined(__EMSCRIPTEN__)
+  custom_cursor_active_ = true;
+  cursor_applied_ = true;
+#else
+  if (!window_) {
+    custom_cursor_active_ = true;
+    cursor_applied_ = true;
+    return;
+  }
+  std::vector<unsigned char> rgba(image.pixels.begin(),
+                                  image.pixels.begin() + required_bytes);
+  GLFWimage glfw_image{};
+  glfw_image.width = image.width;
+  glfw_image.height = image.height;
+  glfw_image.pixels = rgba.data();
+  GLFWcursor* created = glfwCreateCursor(&glfw_image, hot_x, hot_y);
+  if (!created) {
+    PDebug::warn("Input: glfwCreateCursor failed ({}x{}, hot={}, {})",
+                 image.width, image.height, hot_x, hot_y);
+    return;
+  }
+  glfwSetCursor(window_, created);
+  if (custom_cursor_) {
+    glfwDestroyCursor(custom_cursor_);
+  }
+  custom_cursor_ = created;
+  custom_cursor_active_ = true;
+  cursor_applied_ = true;
+#endif
+}
+
+void InputManager::ResetCursor() {
+  current_standard_cursor_ = StandardCursor::Arrow;
+  custom_cursor_active_ = false;
+  cursor_applied_ = false;
+  if (standard_cursor_hook_) {
+    standard_cursor_hook_(StandardCursor::Arrow);
+  }
+#if defined(__EMSCRIPTEN__)
+  EM_ASM({
+    if (typeof Module != = 'undefined' && Module.canvas &&
+                           Module.canvas.style) {
+      Module.canvas.style.cursor = 'default';
+    }
+  });
+#else
+  if (window_) {
+    glfwSetCursor(window_, nullptr);
+  }
+  if (custom_cursor_) {
+    glfwDestroyCursor(custom_cursor_);
+    custom_cursor_ = nullptr;
+  }
+#endif
+}
+
+void InputManager::DestroyCursors() {
+#if !defined(__EMSCRIPTEN__)
+  if (window_) {
+    glfwSetCursor(window_, nullptr);
+  }
+  if (custom_cursor_) {
+    glfwDestroyCursor(custom_cursor_);
+    custom_cursor_ = nullptr;
+  }
+  for (GLFWcursor*& handle : standard_cursors_) {
+    if (handle) {
+      glfwDestroyCursor(handle);
+      handle = nullptr;
+    }
+  }
+#endif
+  window_ = nullptr;
+  custom_cursor_active_ = false;
+  cursor_applied_ = false;
+  current_standard_cursor_ = StandardCursor::Arrow;
 }
 
 void InputManager::SetClipboardHooks(
@@ -723,6 +927,62 @@ int InputManager::GamepadAxisFromName(std::string_view name) {
   };
   auto it = kAxes.find(lower);
   return it == kAxes.end() ? -1 : it->second;
+}
+
+const char* InputManager::GamepadButtonName(int button) {
+  switch (button) {
+    case GLFW_GAMEPAD_BUTTON_A:
+      return "a";
+    case GLFW_GAMEPAD_BUTTON_B:
+      return "b";
+    case GLFW_GAMEPAD_BUTTON_X:
+      return "x";
+    case GLFW_GAMEPAD_BUTTON_Y:
+      return "y";
+    case GLFW_GAMEPAD_BUTTON_LEFT_BUMPER:
+      return "lb";
+    case GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER:
+      return "rb";
+    case GLFW_GAMEPAD_BUTTON_BACK:
+      return "back";
+    case GLFW_GAMEPAD_BUTTON_START:
+      return "start";
+    case GLFW_GAMEPAD_BUTTON_GUIDE:
+      return "guide";
+    case GLFW_GAMEPAD_BUTTON_LEFT_THUMB:
+      return "lstick";
+    case GLFW_GAMEPAD_BUTTON_RIGHT_THUMB:
+      return "rstick";
+    case GLFW_GAMEPAD_BUTTON_DPAD_UP:
+      return "up";
+    case GLFW_GAMEPAD_BUTTON_DPAD_RIGHT:
+      return "right";
+    case GLFW_GAMEPAD_BUTTON_DPAD_DOWN:
+      return "down";
+    case GLFW_GAMEPAD_BUTTON_DPAD_LEFT:
+      return "left";
+    default:
+      return "unknown";
+  }
+}
+
+const char* InputManager::GamepadAxisName(int axis) {
+  switch (axis) {
+    case GLFW_GAMEPAD_AXIS_LEFT_X:
+      return "lx";
+    case GLFW_GAMEPAD_AXIS_LEFT_Y:
+      return "ly";
+    case GLFW_GAMEPAD_AXIS_RIGHT_X:
+      return "rx";
+    case GLFW_GAMEPAD_AXIS_RIGHT_Y:
+      return "ry";
+    case GLFW_GAMEPAD_AXIS_LEFT_TRIGGER:
+      return "lt";
+    case GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER:
+      return "rt";
+    default:
+      return "unknown";
+  }
 }
 
 std::string InputManager::KeyName(Key k) {

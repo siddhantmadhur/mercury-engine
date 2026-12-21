@@ -260,6 +260,19 @@ void Application::StepFrame() {
                       const std::vector<std::string>& nodes) {
     pending_dumps_.push_back(PendingDump{file, nodes});
   };
+  hooks.dump_input = [this](const std::string& file) {
+    pending_input_dumps_.push_back(file);
+  };
+  hooks.assert_gamepad = [this](uint64_t frame,
+                                const InputScript::GamepadAssertion&,
+                                bool passed, const std::string& diagnostic) {
+    if (!passed) {
+      PDebug::error("Input script assert_gamepad failed at frame {}: {}", frame,
+                    diagnostic);
+      if (exit_code_ == 0) exit_code_ = 1;
+      quit_after_frame_ = true;
+    }
+  };
   hooks.quit = [this] { quit_after_frame_ = true; };
   hooks.map_loading = [this] { return IsMapLoading(); };
   hooks.set_paused = [this](bool p) { SetPaused(p); };
@@ -786,39 +799,67 @@ void Application::PollLiveInput() {
 }
 
 void Application::WritePendingDumps() {
-  if (pending_dumps_.empty()) return;
+  if (pending_dumps_.empty() && pending_input_dumps_.empty()) return;
   const std::vector<PendingDump> dumps = std::move(pending_dumps_);
   pending_dumps_.clear();
+  const std::vector<std::string> input_dumps = std::move(pending_input_dumps_);
+  pending_input_dumps_.clear();
   auto* scene = dynamic_cast<MapScene*>(game_scene_.get());
-  if (!scene) {
-    PDebug::error("Dump skipped: the active scene is not a map scene");
-    return;
+  const auto project = scene ? scene->GetProject() : nullptr;
+
+  if (!dumps.empty()) {
+    if (!scene) {
+      PDebug::error("Dump skipped: the active scene is not a map scene");
+    } else {
+      for (const PendingDump& dump : dumps) {
+        if (!project) {
+          PDebug::error("Dump skipped: no project to resolve {} against",
+                        dump.file);
+          continue;
+        }
+        const fs::path file = project->Resolve(dump.file);
+        if (file.empty()) {
+          PDebug::error("Dump skipped: path {} escapes the project root",
+                        dump.file);
+          continue;
+        }
+        std::string error;
+        const std::string json =
+            introspection::DumpSceneJson(*scene, dump.nodes, &error);
+        if (!error.empty()) {
+          PDebug::error("Dump to {}: {}", file.string(), error);
+          continue;
+        }
+        if (!os::WriteFileAtomic(file, json)) {
+          PDebug::error("Could not write dump to {}", file.string());
+          continue;
+        }
+        PDebug::info("Saved runtime dump to {}", file.string());
+      }
+    }
   }
-  const auto project = scene->GetProject();
-  for (const PendingDump& dump : dumps) {
+
+  for (const std::string& dump_file : input_dumps) {
     if (!project) {
-      PDebug::error("Dump skipped: no project to resolve {} against",
-                    dump.file);
+      PDebug::error("Input dump skipped: no project to resolve {} against",
+                    dump_file);
       continue;
     }
-    const fs::path file = project->Resolve(dump.file);
+    const fs::path file = project->Resolve(dump_file);
     if (file.empty()) {
-      PDebug::error("Dump skipped: path {} escapes the project root",
-                    dump.file);
+      PDebug::error("Input dump skipped: path {} escapes the project root",
+                    dump_file);
       continue;
     }
-    std::string error;
-    const std::string json =
-        introspection::DumpSceneJson(*scene, dump.nodes, &error);
-    if (!error.empty()) {
-      PDebug::error("Dump to {}: {}", file.string(), error);
-      continue;
-    }
+    const uint64_t dump_frame =
+        script_frame_ > 0 ? (script_frame_ - 1) : frame_index_;
+    const std::string json = InputScript::BuildInputDumpJson(
+        input_manager_, scene ? scene->GetInputActions() : nullptr, dump_frame);
     if (!os::WriteFileAtomic(file, json)) {
-      PDebug::error("Could not write dump to {}", file.string());
+      PDebug::error("Could not write input dump to {}", file.string());
       continue;
     }
-    PDebug::info("Saved runtime dump to {}", file.string());
+    PDebug::info("Saved input dump to {}", file.string());
   }
 }
 
@@ -995,7 +1036,7 @@ int Application::Run() {
     StepFrame();
   }
   in_run_loop_ = false;
-  return 0;
+  return exit_code_;
 #endif
 }
 
@@ -1013,12 +1054,15 @@ Application::~Application() {
   // already be gone by the time ~GameScene runs.
   game_scene_.reset();
   if (!headless_) {
+    input_manager_.DestroyCursors();
     if (cursor_) {
       glfwDestroyCursor(cursor_);
       cursor_ = nullptr;
     }
     if (window_) glfwDestroyWindow(window_);
     glfwTerminate();
+  } else {
+    input_manager_.DestroyCursors();
   }
   current_cursor.reset();
 }

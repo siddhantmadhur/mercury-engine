@@ -123,6 +123,7 @@ class Application : public RenderHost {
    */
   void Quit() const;
   bool ShouldQuit() const { return !game_scene_ || game_scene_->ShouldQuit(); }
+  int GetExitCode() const { return exit_code_; }
 
   /**
    * Changes the scene context being displayed. NOT thread-safe!
@@ -231,11 +232,13 @@ class Application : public RenderHost {
   uint64_t script_frame_ = 0;
   bool quit_after_frame_ = false;
   int quit_wait_frames_ = 0;
+  int exit_code_ = 0;
   struct PendingDump {
     std::string file;
     std::vector<std::string> nodes;
   };
   std::vector<PendingDump> pending_dumps_;
+  std::vector<std::string> pending_input_dumps_;
 
   // Live input from the RPC play_input tool. PlaySession launches the game
   // with MERCURY_INPUT_STDIN=1 and writes one command per line to its stdin.

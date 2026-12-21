@@ -649,3 +649,75 @@ async fn trait_backed_build_play_scene_and_legacy_fallback_routing() {
 
     srv2.stop().await;
 }
+
+#[tokio::test]
+async fn play_start_and_build_scripts_schema_and_validation() {
+    let play_spec = mercury_rpc::find_tool("play_start").expect("play_start in catalogue");
+    let play_schema: JsonValue =
+        serde_json::from_str(&play_spec.input_schema_json).expect("valid schema");
+    assert!(play_schema["properties"].get("wait").is_some());
+    assert!(play_schema["properties"].get("timeout_s").is_some());
+    assert!(play_schema["properties"].get("skip_pre_build").is_some());
+    assert_eq!(play_schema["properties"]["timeout_s"]["default"], 120);
+    assert!(!play_spec.long_running);
+
+    let build_spec = mercury_rpc::find_tool("build_scripts").expect("build_scripts in catalogue");
+    let build_schema: JsonValue =
+        serde_json::from_str(&build_spec.input_schema_json).expect("valid schema");
+    assert!(build_schema["properties"].get("skip_pre_build").is_some());
+
+    let core = Arc::new(DefaultCoreUiHost::new());
+    let router = Arc::new(
+        RpcToolRouter::new(core).with_build_play(Arc::new(MockBuildPlay)),
+    );
+    let srv = RpcServer::start(ServerConfig::new("tok"), router)
+        .await
+        .unwrap();
+    let mut client = dial(srv.endpoint()).await;
+
+    // Invalid wait type rejected before host runs.
+    let (ok, err) = invoke_json(&mut client, "tok", "play_start", json!({"wait": "yes"})).await;
+    assert!(!ok);
+    assert!(err["error"].as_str().unwrap().contains("wait"));
+
+    // Invalid timeout_s rejected.
+    let (ok, err) = invoke_json(&mut client, "tok", "play_start", json!({"timeout_s": 0})).await;
+    assert!(!ok);
+    assert!(err["error"].as_str().unwrap().contains("timeout_s"));
+
+    // Invalid skip_pre_build on build_scripts rejected.
+    let (ok, err) = invoke_json(
+        &mut client,
+        "tok",
+        "build_scripts",
+        json!({"skip_pre_build": 1}),
+    )
+    .await;
+    assert!(!ok);
+    assert!(err["error"].as_str().unwrap().contains("skip_pre_build"));
+
+    // Valid play_start and build_scripts arguments reach BuildPlayHost.
+    let (ok, res) = invoke_json(
+        &mut client,
+        "tok",
+        "play_start",
+        json!({"paused": true, "wait": true, "timeout_s": 90, "skip_pre_build": true}),
+    )
+    .await;
+    assert!(ok, "play_start failed: {res}");
+    assert_eq!(res["args"]["wait"], true);
+    assert_eq!(res["args"]["timeout_s"], 90);
+    assert_eq!(res["args"]["skip_pre_build"], true);
+
+    let (ok, res) = invoke_json(
+        &mut client,
+        "tok",
+        "build_scripts",
+        json!({"skip_pre_build": true}),
+    )
+    .await;
+    assert!(ok, "build_scripts failed: {res}");
+    assert_eq!(res["args"]["skip_pre_build"], true);
+
+    srv.stop().await;
+}

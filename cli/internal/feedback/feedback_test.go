@@ -344,3 +344,95 @@ func TestDeduplicationAndDailyCap(t *testing.T) {
 		t.Fatalf("expected daily_limit on 11th report, got res=%+v err=%v", rCap, err)
 	}
 }
+
+func TestFuzzyParaphrasedDeduplicationAndRecentSummaries(t *testing.T) {
+	ResetRateLimitState()
+	cfgDir := t.TempDir()
+	optInFeedback(t, cfgDir)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	dsn := dsnForServer(t, srv)
+
+	curTime := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return curTime }
+
+	// 1. Original report is accepted.
+	r1, err := Send(context.Background(), Report{
+		Category: "missing_capability",
+		Tool:     "inspect_asset",
+		Summary:  "Missing tool to inspect shader uniforms on a material",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || !r1.Sent {
+		t.Fatalf("initial send failed: res=%+v err=%v", r1, err)
+	}
+
+	// 2. LLM-paraphrased duplicate in same category within 7 days is blocked,
+	// even if tool name is omitted or differs, and surfaces duplicate_of + recent_reports.
+	curTime = curTime.Add(24 * time.Hour)
+	rParaphrase, err := Send(context.Background(), Report{
+		Category: "missing_capability",
+		Summary:  "No tool available to inspect material shader uniforms",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || rParaphrase.Sent || rParaphrase.Reason != "duplicate" {
+		t.Fatalf("expected paraphrased duplicate to be skipped, got res=%+v err=%v", rParaphrase, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("paraphrased duplicate must not hit server, hits=%d", hits.Load())
+	}
+	if rParaphrase.DuplicateOf == nil || rParaphrase.DuplicateOf.Summary != "Missing tool to inspect shader uniforms on a material" {
+		t.Fatalf("expected DuplicateOf to point to original summary, got %+v", rParaphrase.DuplicateOf)
+	}
+	if len(rParaphrase.RecentReports) != 1 || rParaphrase.RecentReports[0].Summary != rParaphrase.DuplicateOf.Summary {
+		t.Fatalf("expected RecentReports to surface compact recent summary, got %+v", rParaphrase.RecentReports)
+	}
+
+	// 3. Another paraphrased pair with snake_case vs spaces.
+	rPlay1, err := Send(context.Background(), Report{
+		Category: "bug",
+		Tool:     "play_start",
+		Summary:  "play_start times out before play mode is ready",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || !rPlay1.Sent {
+		t.Fatalf("play_start report failed: res=%+v err=%v", rPlay1, err)
+	}
+	rPlay2, err := Send(context.Background(), Report{
+		Category: "bug",
+		Summary:  "play start command times out while waiting for play mode ready",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || rPlay2.Sent || rPlay2.Reason != "duplicate" {
+		t.Fatalf("expected snake_case/paraphrased duplicate to be skipped, got res=%+v err=%v", rPlay2, err)
+	}
+
+	// 4. Same summary in a DIFFERENT category is allowed.
+	rDiffCat, err := Send(context.Background(), Report{
+		Category: "docs",
+		Summary:  "No tool available to inspect material shader uniforms",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || !rDiffCat.Sent {
+		t.Fatalf("same summary in different category should be allowed: res=%+v err=%v", rDiffCat, err)
+	}
+
+	// 5. Distinct issue in the SAME category is allowed (no false positive).
+	rDistinct, err := Send(context.Background(), Report{
+		Category: "missing_capability",
+		Summary:  "Add batch audio import command for wav and ogg files",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || !rDistinct.Sent {
+		t.Fatalf("distinct summary in same category should be allowed: res=%+v err=%v", rDistinct, err)
+	}
+
+	// 6. After 7 days, the paraphrased report is allowed again.
+	curTime = curTime.Add(7 * 24 * time.Hour)
+	rExpired, err := Send(context.Background(), Report{
+		Category: "missing_capability",
+		Summary:  "No tool available to inspect material shader uniforms",
+	}, Options{ConfigDir: cfgDir, DSN: dsn, Now: nowFn})
+	if err != nil || !rExpired.Sent {
+		t.Fatalf("expected paraphrased report after 7-day window to succeed, got res=%+v err=%v", rExpired, err)
+	}
+}

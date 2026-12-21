@@ -2008,6 +2008,7 @@ bool MapScene::AttachRuntimeModel(GameObject object,
     dst.additive = src.additive;
     dst.wrap_s = src.wrap_s;
     dst.wrap_t = src.wrap_t;
+    dst.texture_filter = src.texture_filter;
     mesh.materials.push_back(std::move(dst));
   }
   if (mesh.materials.empty()) mesh.materials.emplace_back();
@@ -2986,6 +2987,7 @@ RenderMaterial MapScene::MakeRenderMaterial(const MaterialAsset& material,
   result.layers.translucency = material.translucency;
   result.double_sided = material.cull == CullMode::kOff;
   result.unlit = material.unlit;
+  result.texture_filter = material.texture_filter;
   return result;
 }
 
@@ -3029,6 +3031,8 @@ size_t MapScene::ReloadMaterialReferences(std::string_view res_path) {
         surface.offset = mat.offset;
         surface.texture =
             mat.texture.IsSet() ? GetImage(mat.texture.path) : nullptr;
+        surface.texture_filter =
+            sprite->ResolveTextureFilter(mat.texture_filter);
         mesh->revision++;
         updated++;
       }
@@ -3151,6 +3155,8 @@ size_t MapScene::ReloadImageAsset(std::string_view res_path,
         RenderMaterial& surface = mesh->materials[0];
         surface.texture =
             mat.texture.IsSet() ? GetImage(mat.texture.path) : nullptr;
+        surface.texture_filter =
+            sprite->ResolveTextureFilter(mat.texture_filter);
         mesh->revision++;
         updated++;
       }

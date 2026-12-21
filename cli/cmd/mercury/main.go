@@ -62,40 +62,49 @@ func run() int {
 		Preferences:       consent.EffectivePreferences(),
 		PreferencesLoaded: true,
 		ConsentLoaded:     true,
+		DID:               consent.DID,
 	})
 	defer telemetry.Flush(telemetry.DefaultFlushTimeout)
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	txCtx := ctx
+	var finishTx func(error)
+
 	defer func() {
 		if r := recover(); r != nil {
-			telemetry.RecordSessionOutcome("panic")
+			telemetry.RecordSessionOutcome(txCtx, "panic")
 			telemetry.Recover(r)
 			panic(r)
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	var finishTx func(error)
 	var app *cli.App
 	app = &cli.App{
-		OnCommandStart: func(commandPath string) {
+		OnCommandStartContext: func(cmdCtx context.Context, commandPath string) context.Context {
 			telemetry.SetCommand(commandPath)
-			_, finishTx = telemetry.StartCommandTransaction(ctx, commandPath)
-			telemetry.RecordCommandUsage(commandPath, app.JSON, app.Interactive)
+			// Do not wrap the long-lived `mercury mcp` server process in a
+			// cli.command latency transaction; mcpserver emits per-tool traces.
+			if commandPath != "mercury mcp" {
+				txCtx, finishTx = telemetry.StartCommandTransaction(cmdCtx, commandPath)
+			} else {
+				txCtx = cmdCtx
+			}
+			telemetry.RecordCommandUsage(txCtx, commandPath, app.JSON, app.Interactive)
+			return txCtx
 		},
 	}
 	cmd := cli.NewRootCmd(app)
-	executedCmd, err := cmd.ExecuteContextC(ctx)
-	if finishTx != nil {
-		finishTx(err)
-	}
+	executedCmd, err := cmd.ExecuteContextC(txCtx)
 	if err != nil {
 		tags := map[string]string{
 			"error_kind": "cli_error",
 		}
+		cmdPath := ""
 		if executedCmd != nil {
-			tags["command"] = executedCmd.CommandPath()
+			cmdPath = executedCmd.CommandPath()
+			tags["command"] = cmdPath
 		}
 
 		var toolErr *cli.ToolError
@@ -109,13 +118,35 @@ func run() int {
 		}
 
 		if !cli.IsUsageError(err) {
-			telemetry.RecordSessionOutcome("error")
-			telemetry.CaptureError(err, tags)
+			if !telemetry.ShouldIgnoreError(err) && isCMakeOrBuildFailure(cmdPath, err) {
+				telemetry.LogError(txCtx, "cmake", fmt.Sprintf("%s failed: %v", cmdPath, err), map[string]string{
+					"command": cmdPath,
+				})
+			}
+			telemetry.RecordSessionOutcome(txCtx, "error")
+			telemetry.CaptureErrorContext(txCtx, err, tags)
 		} else {
-			telemetry.RecordSessionOutcome("ok")
+			telemetry.RecordSessionOutcome(txCtx, "ok")
+		}
+		if finishTx != nil {
+			finishTx(err)
 		}
 		return 1
 	}
-	telemetry.RecordSessionOutcome("ok")
+	telemetry.RecordSessionOutcome(txCtx, "ok")
+	if finishTx != nil {
+		finishTx(nil)
+	}
 	return 0
+}
+
+func isCMakeOrBuildFailure(commandPath string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if commandPath == "mercury build" || commandPath == "mercury editor build" {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "cmake")
 }

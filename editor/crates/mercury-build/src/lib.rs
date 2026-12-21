@@ -23,8 +23,9 @@ pub use cmake_build::{
     cache_source_or_sdk_changed, clean_incomplete_configure, clean_stale_configure,
     configure_arguments, dump_script_schema, emscripten_toolchain_file, is_debug_build,
     is_project_build_busy, needs_configure, project_cmake_dir, project_executable,
-    read_cmake_cache_value, release_project_build, run_command_streaming, same_normalized_path,
-    sdk_cmake_dir, try_acquire_project_build, web_configure_arguments, web_sdk_cmake_dir,
+    read_cmake_cache_value, release_project_build, run_command_streaming, run_extra_asset_copies,
+    run_pre_build_commands, same_normalized_path, sdk_cmake_dir, try_acquire_project_build,
+    web_configure_arguments, web_sdk_cmake_dir,
 };
 pub use fs_util::{
     EDITOR_BUILD_MARKER, EngineSdkPaths, copy_file_atomic, engine_sdk_dir,
@@ -41,15 +42,17 @@ pub use migration::{
 };
 pub use pack_dependencies::{PackDependencyResult, collect_referenced_project_files};
 pub use play_session::{
-    AssertionSpec, HotReloadScriptRequest, InspectRuntimeEntityRequest, LiveOverridesAction,
-    LogEntry, LogLevel, LogPage, LogSource, PlayLogBuffer, PlayRecordRequest, PlaySession,
-    PlayStartOptions, PlayState, PlayStepRequest, ProfileSimRequest, TestGameplayRequest,
+    AssertionSpec, BuildStage, HotReloadScriptRequest, InspectRuntimeEntityRequest,
+    LiveOverridesAction, LogEntry, LogLevel, LogPage, LogSource, PendingPlayIpc, PlayLogBuffer,
+    PlayRecordRequest, PlaySession, PlayStartOptions, PlayState, PlayStepRequest,
+    PreparedInspectRun, ProfileSimRequest, TestGameplayRequest, classify_build_failure_stage,
     evaluate_assertion, resolve_json_path, validate_live_input_line,
 };
 pub use project::{
-    LATEST_PROJECT_LAYOUT_VERSION, LAYOUT_V1, LAYOUT_V2, LEGACY_PROJECT_LAYOUT_VERSION,
-    PROJECT_CACHE_DIR, PROJECT_EXTENSION, ProjectFile, ProjectLayout, RES_PREFIX, USER_PREFIX,
-    is_res_path, is_supported_project_layout_version, is_user_path, project_layout_version_summary,
+    AssetCopySpec, LATEST_PROJECT_LAYOUT_VERSION, LAYOUT_V1, LAYOUT_V2,
+    LEGACY_PROJECT_LAYOUT_VERSION, PRE_BUILD_COMMAND_KEYS, PROJECT_CACHE_DIR, PROJECT_EXTENSION,
+    ProjectFile, ProjectLayout, RES_PREFIX, USER_PREFIX, is_res_path,
+    is_supported_project_layout_version, is_user_path, project_layout_version_summary,
 };
 pub use release_build::{
     BuildConfigSnapshot, MacOSOptions, PackOutcome, PackageMetadata, ReleaseBuild,

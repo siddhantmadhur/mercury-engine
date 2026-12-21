@@ -80,7 +80,7 @@ pub fn resolve_relative_path(base: &str, path: &str) -> String {
     format!("{prefix}{}{joined}", if abs_dir { "/" } else { "" })
 }
 
-/// Maps a lowercase USS longhand property name to its `StylePropertyId` (all 74 properties).
+/// Maps a lowercase USS longhand property name to its `StylePropertyId` (all 75 properties).
 pub fn find_style_property(name: &str) -> Option<StylePropertyId> {
     use StylePropertyId as P;
     match name {
@@ -158,6 +158,7 @@ pub fn find_style_property(name: &str) -> Option<StylePropertyId> {
         "transition-duration" => Some(P::TransitionDuration),
         "transition-timing-function" => Some(P::TransitionTimingFunction),
         "transition-delay" => Some(P::TransitionDelay),
+        "cursor" => Some(P::Cursor),
         _ => None,
     }
 }
@@ -218,6 +219,19 @@ const FONT_STYLE_KW: &[&str] = &["normal", "bold", "italic", "bold-and-italic"];
 const WHITE_SPACE_KW: &[&str] = &["normal", "nowrap", "pre", "pre-wrap"];
 const TEXT_OVERFLOW_KW: &[&str] = &["clip", "ellipsis"];
 const SCALE_MODE_KW: &[&str] = &["stretch-to-fill", "scale-and-crop", "scale-to-fit"];
+const CURSOR_KW: &[&str] = &[
+    "auto",
+    "default",
+    "pointer",
+    "text",
+    "crosshair",
+    "move",
+    "ew-resize",
+    "ns-resize",
+    "nwse-resize",
+    "nesw-resize",
+    "not-allowed",
+];
 
 fn property_domain(id: StylePropertyId) -> ValueDomain {
     use StylePropertyId as P;
@@ -286,6 +300,7 @@ fn property_domain(id: StylePropertyId) -> ValueDomain {
         P::Display => ValueDomain::Enum(DISPLAY_KW),
         P::Visibility => ValueDomain::Enum(VISIBILITY_KW),
         P::Overflow => ValueDomain::Enum(OVERFLOW_KW),
+        P::Cursor => ValueDomain::Enum(CURSOR_KW),
 
         P::BackgroundImage => ValueDomain::Background,
         P::Font => ValueDomain::Font,

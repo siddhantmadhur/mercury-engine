@@ -6,11 +6,33 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"git.smadhur.dev/mercury/cli/internal/gametest"
+	"git.smadhur.dev/mercury/cli/internal/projectbuild"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"github.com/spf13/cobra"
 )
+
+func detectNativeCppProject(projectPath string) bool {
+	mprojPath, err := projectbuild.ResolveProjectFile(projectPath)
+	if err != nil {
+		return false
+	}
+	cfg, err := projectbuild.ParseProjectFile(mprojPath)
+	if err != nil {
+		return false
+	}
+	if cfg.Target != "" {
+		return true
+	}
+	if st, err := os.Stat(filepath.Join(cfg.Root, "CMakeLists.txt")); err == nil && !st.IsDir() {
+		return true
+	}
+	return false
+}
 
 func newTestCmd(app *App) *cobra.Command {
 	var (
@@ -37,6 +59,7 @@ Exits non-zero if any test or assertion fails.`,
 			if len(args) == 1 {
 				projectPath = args[0]
 			}
+			nativeCpp := detectNativeCppProject(projectPath)
 			report, err := gametest.Run(cmd.Context(), gametest.RunOptions{
 				ProjectPath: projectPath,
 				Filter:      filter,
@@ -50,7 +73,21 @@ Exits non-zero if any test or assertion fails.`,
 				Stderr:      app.Stderr,
 			})
 			if err != nil {
+				outcome := "failed"
+				if telemetry.ShouldIgnoreError(err) {
+					outcome = "cancelled"
+				} else {
+					telemetry.LogError(cmd.Context(), "cmake", fmt.Sprintf("mercury test failed: %v", err), map[string]string{
+						"stage": "test",
+					})
+				}
+				telemetry.RecordTestRun(cmd.Context(), outcome, nativeCpp)
 				return err
+			}
+			if report.Passed {
+				telemetry.RecordTestRun(cmd.Context(), "ok", nativeCpp)
+			} else {
+				telemetry.RecordTestRun(cmd.Context(), "failed", nativeCpp)
 			}
 			if app.JSON {
 				if err := app.writeJSON(report); err != nil {

@@ -46,6 +46,12 @@ const (
 	DailyLimit           = 10
 	DefaultUploadTimeout = 5 * time.Second
 
+	// FuzzyDedupThreshold is the minimum Jaccard similarity on normalized
+	// stopword-filtered summary tokens to treat two same-category reports
+	// within DedupWindow as paraphrased duplicates.
+	FuzzyDedupThreshold = 0.55
+	minFuzzyDedupTokens = 3
+
 	RecordFilename = "feedback.jsonl"
 )
 
@@ -126,17 +132,28 @@ type Record struct {
 	DedupKey      string    `json:"dedup_key"`
 }
 
+// RecentSummary is a compact summary of a recently submitted feedback report,
+// surfaced in `mercury feedback status` and duplicate/hint responses.
+type RecentSummary struct {
+	SentAt   time.Time `json:"sent_at"`
+	Category string    `json:"category"`
+	Tool     string    `json:"tool,omitempty"`
+	Summary  string    `json:"summary"`
+}
+
 // Result describes the outcome of Send.
 type Result struct {
-	Sent           bool     `json:"sent"`
-	DryRun         bool     `json:"dry_run,omitempty"`
-	EventID        string   `json:"event_id,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
-	HTTPStatus     int      `json:"http_status,omitempty"`
-	RetryAfterSecs int      `json:"retry_after_secs,omitempty"`
-	EnvelopeURL    string   `json:"envelope_url,omitempty"`
-	Payload        *Payload `json:"payload,omitempty"`
-	Report         *Report  `json:"report,omitempty"`
+	Sent           bool            `json:"sent"`
+	DryRun         bool            `json:"dry_run,omitempty"`
+	EventID        string          `json:"event_id,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	HTTPStatus     int             `json:"http_status,omitempty"`
+	RetryAfterSecs int             `json:"retry_after_secs,omitempty"`
+	EnvelopeURL    string          `json:"envelope_url,omitempty"`
+	Payload        *Payload        `json:"payload,omitempty"`
+	Report         *Report         `json:"report,omitempty"`
+	DuplicateOf    *RecentSummary  `json:"duplicate_of,omitempty"`
+	RecentReports  []RecentSummary `json:"recent_reports,omitempty"`
 }
 
 var (
@@ -282,35 +299,61 @@ func Send(ctx context.Context, report Report, opts Options) (Result, error) {
 	}
 
 	dedupKey := buildDedupKey(cleaned.Category, cleaned.Tool, cleaned.Summary)
+	candidateTokens := summaryTokenSet(cleaned.Summary)
 
-	// Enforce 7-day deduplication and 10/day cap using local feedback.jsonl.
+	// Enforce 7-day deduplication (exact + fuzzy Jaccard token overlap for
+	// matching category) and 10/day cap using local feedback.jsonl.
 	records, err := ListRecords(opts.ConfigDir)
 	if err != nil {
 		return Result{Sent: false, Reason: "record_read_error"}, err
 	}
 	dailyCount := 0
-	for _, rec := range records {
+	var matchedDup *Record
+	for i := range records {
+		rec := records[i]
 		age := now.Sub(rec.SentAt)
 		if age >= 0 && age < 24*time.Hour {
 			dailyCount++
+		}
+		if age < 0 || age >= DedupWindow {
+			continue
 		}
 		recKey := rec.DedupKey
 		if recKey == "" {
 			recKey = buildDedupKey(rec.Category, rec.Tool, rec.Summary)
 		}
-		if recKey == dedupKey && age >= 0 && age < DedupWindow {
-			return Result{
-				Sent:   false,
-				Reason: "duplicate",
-				Report: &cleaned,
-			}, nil
+		if recKey == dedupKey {
+			cp := rec
+			matchedDup = &cp
+			break
 		}
+		if strings.EqualFold(strings.TrimSpace(rec.Category), cleaned.Category) &&
+			isFuzzySummaryDuplicate(candidateTokens, summaryTokenSet(rec.Summary)) {
+			cp := rec
+			matchedDup = &cp
+			break
+		}
+	}
+	if matchedDup != nil {
+		return Result{
+			Sent:   false,
+			Reason: "duplicate",
+			Report: &cleaned,
+			DuplicateOf: &RecentSummary{
+				SentAt:   matchedDup.SentAt,
+				Category: matchedDup.Category,
+				Tool:     matchedDup.Tool,
+				Summary:  matchedDup.Summary,
+			},
+			RecentReports: RecentSummaries(records, now, DedupWindow, 5),
+		}, nil
 	}
 	if dailyCount >= DailyLimit {
 		return Result{
-			Sent:   false,
-			Reason: "daily_limit",
-			Report: &cleaned,
+			Sent:          false,
+			Reason:        "daily_limit",
+			Report:        &cleaned,
+			RecentReports: RecentSummaries(records, now, 24*time.Hour, 5),
 		}, nil
 	}
 
@@ -783,6 +826,128 @@ func normalizeSummary(s string) string {
 		b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// RecentSummaries returns up to limit most recent records (newest first). When
+// maxAge > 0, only records within [0, maxAge) of now are included.
+func RecentSummaries(records []Record, now time.Time, maxAge time.Duration, limit int) []RecentSummary {
+	if len(records) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	out := make([]RecentSummary, 0, min(limit, len(records)))
+	for i := len(records) - 1; i >= 0 && len(out) < limit; i-- {
+		rec := records[i]
+		if maxAge > 0 {
+			age := now.Sub(rec.SentAt)
+			if age < 0 || age >= maxAge {
+				continue
+			}
+		}
+		out = append(out, RecentSummary{
+			SentAt:   rec.SentAt,
+			Category: rec.Category,
+			Tool:     rec.Tool,
+			Summary:  rec.Summary,
+		})
+	}
+	return out
+}
+
+var summaryStopwords = map[string]struct{}{
+	"a": {}, "an": {}, "and": {}, "are": {}, "as": {}, "at": {},
+	"be": {}, "been": {}, "being": {}, "but": {}, "by": {},
+	"can": {}, "cannot": {}, "cant": {}, "could": {},
+	"did": {}, "do": {}, "does": {}, "dont": {},
+	"for": {}, "from": {}, "had": {}, "has": {}, "have": {}, "how": {},
+	"i": {}, "if": {}, "in": {}, "into": {}, "is": {}, "it": {}, "its": {},
+	"just": {}, "may": {}, "me": {}, "more": {}, "my": {},
+	"no": {}, "not": {}, "of": {}, "on": {}, "only": {}, "or": {}, "our": {}, "out": {}, "over": {},
+	"should": {}, "so": {}, "some": {}, "such": {},
+	"than": {}, "that": {}, "the": {}, "their": {}, "them": {}, "then": {}, "there": {},
+	"these": {}, "they": {}, "this": {}, "to": {}, "too": {},
+	"up": {}, "us": {}, "use": {}, "using": {},
+	"very": {}, "was": {}, "we": {}, "were": {}, "what": {}, "when": {}, "where": {},
+	"which": {}, "while": {}, "who": {}, "why": {}, "will": {}, "with": {}, "without": {},
+	"would": {}, "you": {}, "your": {},
+}
+
+func normalizeSummaryToken(tok string) string {
+	// Light plural normalization on longer tokens (e.g. uniforms -> uniform,
+	// sprites -> sprite, shaders -> shader) without mangling short words or
+	// words ending in "ss"/"us"/"is".
+	if len(tok) >= 5 && strings.HasSuffix(tok, "s") &&
+		!strings.HasSuffix(tok, "ss") &&
+		!strings.HasSuffix(tok, "us") &&
+		!strings.HasSuffix(tok, "is") {
+		tok = tok[:len(tok)-1]
+	}
+	return tok
+}
+
+func summaryTokenSet(s string) map[string]struct{} {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "" {
+		return nil
+	}
+	tokens := make(map[string]struct{})
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		tok := cur.String()
+		cur.Reset()
+		if _, isStop := summaryStopwords[tok]; isStop {
+			return
+		}
+		tok = normalizeSummaryToken(tok)
+		if _, isStop := summaryStopwords[tok]; isStop {
+			return
+		}
+		tokens[tok] = struct{}{}
+	}
+	for _, r := range lower {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return tokens
+}
+
+// SummaryJaccardSimilarity returns the Jaccard similarity over normalized,
+// stopword-filtered summary tokens in [0.0, 1.0].
+func SummaryJaccardSimilarity(a, b string) float64 {
+	return jaccardSimilarity(summaryTokenSet(a), summaryTokenSet(b))
+}
+
+func jaccardSimilarity(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for tok := range a {
+		if _, ok := b[tok]; ok {
+			inter++
+		}
+	}
+	union := len(a) + len(b) - inter
+	if union == 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}
+
+func isFuzzySummaryDuplicate(a, b map[string]struct{}) bool {
+	if len(a) < minFuzzyDedupTokens || len(b) < minFuzzyDedupTokens {
+		return false
+	}
+	return jaccardSimilarity(a, b) >= FuzzyDedupThreshold
 }
 
 func truncateRunes(s string, max int) string {

@@ -198,6 +198,8 @@ pub mod mercury {
         pub use self::style_translate_value_generated::*;
         mod style_value_generated;
         pub use self::style_value_generated::*;
+        mod texture_filter_mode_generated;
+        pub use self::texture_filter_mode_generated::*;
         mod texture_wrap_mode_generated;
         pub use self::texture_wrap_mode_generated::*;
         mod uxml_binding_mode_generated;

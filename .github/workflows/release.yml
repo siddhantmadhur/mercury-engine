@@ -59,6 +59,35 @@ jobs:
           MERCURY_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: bash scripts/create_github_release.sh --tag "${MERCURY_RELEASE_TAG}" dist
 
+      - name: Register Sentry releases and associate commits (optional)
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN}" ] || [ -z "${SENTRY_ORG}" ]; then
+            echo "Skipping Sentry release registration (SENTRY_AUTH_TOKEN or SENTRY_ORG not set)."
+            exit 0
+          fi
+          VERSION="${RAW_TAG#release/}"
+          VERSION="${VERSION#v}"
+          mkdir -p "${HOME}/.local/bin"
+          export INSTALL_DIR="${HOME}/.local/bin"
+          curl -sSL https://sentry.io/get-cli/ | bash
+          export PATH="${INSTALL_DIR}:${PATH}"
+          for entry in \
+            "mercury:mercury-cli@${VERSION}" \
+            "mercury-editor:mercury-editor@${VERSION}" \
+            "mercury-games:mercury-player@${VERSION}"; do
+            PROJECT="${entry%%:*}"
+            RELEASE="${entry#*:}"
+            echo "Registering Sentry release ${RELEASE} (project: ${PROJECT})"
+            sentry-cli releases new --org "${SENTRY_ORG}" --project "${PROJECT}" "${RELEASE}"
+            sentry-cli releases set-commits --org "${SENTRY_ORG}" --auto --ignore-missing "${RELEASE}"
+            sentry-cli releases finalize --org "${SENTRY_ORG}" "${RELEASE}"
+            sentry-cli releases deploys "${RELEASE}" new --org "${SENTRY_ORG}" -e "production"
+          done
+
   docs:
     name: docs
     runs-on: ubuntu-latest

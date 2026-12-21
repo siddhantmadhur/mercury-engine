@@ -20,6 +20,21 @@ pub const PROJECT_CACHE_DIR: &str = ".mercury";
 pub const LEGACY_PROJECT_LAYOUT_VERSION: i32 = 1;
 pub const LATEST_PROJECT_LAYOUT_VERSION: i32 = 2;
 
+/// Keys under `[build.props]` that store argv-array pre-build commands.
+pub const PRE_BUILD_COMMAND_KEYS: &[&str] = &[
+    "pre_build_commands",
+    "pre_build_commands_macos",
+    "pre_build_commands_linux",
+    "pre_build_commands_windows",
+];
+
+/// One `[build.props] extra_asset_copies` entry (`{ src = "...", dst = "..." }` or `"src:dst"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetCopySpec {
+    pub src: String,
+    pub dst: String,
+}
+
 pub fn is_res_path(path: &str) -> bool {
     path.starts_with(RES_PREFIX)
 }
@@ -297,6 +312,10 @@ impl ProjectFile {
                 Self::is_valid_build_library,
                 "expected a library or CMake target name without leading '-' or CMake metacharacters",
             )?;
+            for key in PRE_BUILD_COMMAND_KEYS {
+                validate_pre_build_commands_list(&file, build, key)?;
+            }
+            validate_extra_asset_copies(&file, build)?;
         }
 
         let root = file.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -632,6 +651,113 @@ impl ProjectFile {
         )
     }
 
+    /// Returns `[build.props] pre_build_commands` (the platform-agnostic default list).
+    pub fn pre_build_commands(&self) -> Vec<Vec<String>> {
+        read_validated_pre_build_commands(&self.document, "pre_build_commands").unwrap_or_default()
+    }
+
+    /// Returns an OS-specific override (`pre_build_commands_macos`, `_linux`, `_windows`)
+    /// if that key is explicitly set in `[build.props]`.
+    pub fn pre_build_commands_for_os(&self, os: &str) -> Option<Vec<Vec<String>>> {
+        let key = match os {
+            "macos" => "pre_build_commands_macos",
+            "linux" => "pre_build_commands_linux",
+            "windows" => "pre_build_commands_windows",
+            _ => return None,
+        };
+        read_validated_pre_build_commands(&self.document, key)
+    }
+
+    /// Returns the effective pre-build commands for `os` (`"macos"`, `"linux"`, or `"windows"`):
+    /// uses `pre_build_commands_<os>` if present, otherwise falls back to `pre_build_commands`.
+    pub fn effective_pre_build_commands_for_os(&self, os: &str) -> Vec<Vec<String>> {
+        if let Some(os_cmds) = self.pre_build_commands_for_os(os) {
+            os_cmds
+        } else {
+            self.pre_build_commands()
+        }
+    }
+
+    /// Returns the effective pre-build commands for the current host OS.
+    pub fn effective_pre_build_commands(&self) -> Vec<Vec<String>> {
+        let os = if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(target_os = "windows") {
+            "windows"
+        } else {
+            "linux"
+        };
+        self.effective_pre_build_commands_for_os(os)
+    }
+
+    /// Sets `[build.props] pre_build_commands` (validating each argv array).
+    pub fn set_pre_build_commands(&mut self, commands: &[Vec<String>]) -> bool {
+        for argv in commands {
+            if !Self::is_valid_pre_build_argv(argv) {
+                return false;
+            }
+        }
+        let sec = self.get_or_add_section("build");
+        if commands.is_empty() {
+            sec.properties.remove("pre_build_commands");
+            return true;
+        }
+        let arr = commands
+            .iter()
+            .map(|argv| Value::Array(argv.iter().cloned().map(Value::String).collect()))
+            .collect();
+        sec.properties.set("pre_build_commands", Value::Array(arr));
+        true
+    }
+
+    /// Returns validated `[build.props] extra_asset_copies` entries.
+    pub fn extra_asset_copies(&self) -> Vec<AssetCopySpec> {
+        let mut out = Vec::new();
+        let Some(sec) = self.document.find("build") else {
+            return out;
+        };
+        let Some(arr) = sec
+            .properties
+            .get("extra_asset_copies")
+            .and_then(Value::as_array)
+        else {
+            return out;
+        };
+        for item in arr {
+            if let Ok(spec) = Self::parse_asset_copy_value(item) {
+                out.push(spec);
+            }
+        }
+        out
+    }
+
+    /// Sets `[build.props] extra_asset_copies` as `{ src = "...", dst = "..." }` tables.
+    pub fn set_extra_asset_copies(&mut self, copies: &[AssetCopySpec]) -> bool {
+        for spec in copies {
+            if !Self::is_valid_asset_copy_rel_path(&spec.src)
+                || !Self::is_valid_asset_copy_rel_path(&spec.dst)
+            {
+                return false;
+            }
+        }
+        let sec = self.get_or_add_section("build");
+        if copies.is_empty() {
+            sec.properties.remove("extra_asset_copies");
+            return true;
+        }
+        let arr = copies
+            .iter()
+            .map(|spec| {
+                let mut map = std::collections::BTreeMap::new();
+                map.insert("src".to_string(), Value::String(spec.src.clone()));
+                map.insert("dst".to_string(), Value::String(spec.dst.clone()));
+                Value::Table(map)
+            })
+            .collect();
+        sec.properties.set("extra_asset_copies", Value::Array(arr));
+        true
+    }
+
     pub fn render_pipeline(&self) -> String {
         let Some(sec) = self.document.find("render") else {
             return "deferred".to_string();
@@ -893,6 +1019,104 @@ impl ProjectFile {
         }
         !(has_colon && has_slash)
     }
+
+    /// Validates a single pre-build command argv array (non-empty, non-empty program, no NUL/newline in program).
+    pub fn is_valid_pre_build_argv(argv: &[String]) -> bool {
+        let Some((program, rest)) = argv.split_first() else {
+            return false;
+        };
+        if program.is_empty() || program.contains(['\0', '\r', '\n']) {
+            return false;
+        }
+        rest.iter().all(|arg| !arg.contains('\0'))
+    }
+
+    /// Validates a project-relative path for `extra_asset_copies` (rejects absolute paths,
+    /// Windows drive prefixes, `..` traversal, NUL/newlines, and bare `.`).
+    pub fn is_valid_asset_copy_rel_path(path: &str) -> bool {
+        if path.is_empty() || path.len() > 512 || path.contains(['\0', '\r', '\n']) {
+            return false;
+        }
+        if path.starts_with('/') || path.starts_with('\\') {
+            return false;
+        }
+        let bytes = path.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return false;
+        }
+        let mut has_normal = false;
+        for part in path.split(['/', '\\']) {
+            if part == ".." {
+                return false;
+            }
+            if !part.is_empty() && part != "." {
+                has_normal = true;
+            }
+        }
+        has_normal
+    }
+
+    /// Parses one `extra_asset_copies` item from `{ src = "...", dst = "..." }` or `"src:dst"`.
+    pub fn parse_asset_copy_value(value: &Value) -> Result<AssetCopySpec, String> {
+        match value {
+            Value::Table(map) => {
+                for key in map.keys() {
+                    if key != "src" && key != "dst" {
+                        return Err(format!("unknown key \"{key}\" (expected only src and dst)"));
+                    }
+                }
+                let Some(src) = map.get("src").and_then(Value::as_str) else {
+                    return Err("src must be a string".to_string());
+                };
+                let Some(dst) = map.get("dst").and_then(Value::as_str) else {
+                    return Err("dst must be a string".to_string());
+                };
+                if !Self::is_valid_asset_copy_rel_path(src) {
+                    return Err(format!(
+                        "invalid src path \"{src}\" (must be a project-relative path without '..' or absolute prefix)"
+                    ));
+                }
+                if !Self::is_valid_asset_copy_rel_path(dst) {
+                    return Err(format!(
+                        "invalid dst path \"{dst}\" (must be a project-relative path without '..' or absolute prefix)"
+                    ));
+                }
+                Ok(AssetCopySpec {
+                    src: src.to_string(),
+                    dst: dst.to_string(),
+                })
+            }
+            Value::String(s) => {
+                let Some((src, dst)) = s.split_once(':') else {
+                    return Err(format!(
+                        "invalid copy spec \"{s}\" (expected \"src:dst\" or {{ src = \"...\", dst = \"...\" }})"
+                    ));
+                };
+                if dst.contains(':') {
+                    return Err(format!(
+                        "invalid copy spec \"{s}\" (must contain a single ':' separating project-relative src and dst)"
+                    ));
+                }
+                if !Self::is_valid_asset_copy_rel_path(src) {
+                    return Err(format!(
+                        "invalid src path \"{src}\" (must be a project-relative path without '..' or absolute prefix)"
+                    ));
+                }
+                if !Self::is_valid_asset_copy_rel_path(dst) {
+                    return Err(format!(
+                        "invalid dst path \"{dst}\" (must be a project-relative path without '..' or absolute prefix)"
+                    ));
+                }
+                Ok(AssetCopySpec {
+                    src: src.to_string(),
+                    dst: dst.to_string(),
+                })
+            }
+            _ => Err(
+                "expected { src = \"...\", dst = \"...\" } table or \"src:dst\" string".to_string(),
+            ),
+        }
+    }
 }
 
 fn slugify_identifier_part(text: &str, fallback: &str) -> String {
@@ -993,4 +1217,90 @@ fn write_validated_build_list(
         .collect();
     section.properties.set(key, Value::Array(arr));
     true
+}
+
+fn validate_pre_build_commands_list(file: &Path, build: &Section, key: &str) -> Result<(), String> {
+    let Some(value) = build.properties.get(key) else {
+        return Ok(());
+    };
+    let Some(arr) = value.as_array() else {
+        return Err(format!(
+            "{}: [build] {key} must be an array of non-empty argv string arrays",
+            file.display()
+        ));
+    };
+    for (idx, entry) in arr.iter().enumerate() {
+        let Some(argv_vals) = entry.as_array() else {
+            return Err(format!(
+                "{}: [build] {key}[{idx}] must be a non-empty array of strings",
+                file.display()
+            ));
+        };
+        if argv_vals.is_empty() {
+            return Err(format!(
+                "{}: [build] {key}[{idx}] must not be empty",
+                file.display()
+            ));
+        }
+        let mut argv = Vec::with_capacity(argv_vals.len());
+        for arg in argv_vals {
+            let Some(s) = arg.as_str() else {
+                return Err(format!(
+                    "{}: [build] {key}[{idx}] must contain only strings",
+                    file.display()
+                ));
+            };
+            argv.push(s.to_string());
+        }
+        if !ProjectFile::is_valid_pre_build_argv(&argv) {
+            return Err(format!(
+                "{}: invalid [build] {key}[{idx}] (program must be non-empty without NUL/newlines)",
+                file.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_validated_pre_build_commands(doc: &Document, key: &str) -> Option<Vec<Vec<String>>> {
+    let sec = doc.find("build")?;
+    let val = sec.properties.get(key)?;
+    let arr = val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(argv_vals) = entry.as_array() else {
+            continue;
+        };
+        let argv: Option<Vec<String>> = argv_vals
+            .iter()
+            .map(|v| v.as_str().map(String::from))
+            .collect();
+        if let Some(argv) = argv
+            && ProjectFile::is_valid_pre_build_argv(&argv)
+        {
+            out.push(argv);
+        }
+    }
+    Some(out)
+}
+
+fn validate_extra_asset_copies(file: &Path, build: &Section) -> Result<(), String> {
+    let Some(value) = build.properties.get("extra_asset_copies") else {
+        return Ok(());
+    };
+    let Some(arr) = value.as_array() else {
+        return Err(format!(
+            "{}: [build] extra_asset_copies must be an array",
+            file.display()
+        ));
+    };
+    for (idx, item) in arr.iter().enumerate() {
+        if let Err(err) = ProjectFile::parse_asset_copy_value(item) {
+            return Err(format!(
+                "{}: invalid [build] extra_asset_copies[{idx}]: {err}",
+                file.display()
+            ));
+        }
+    }
+    Ok(())
 }

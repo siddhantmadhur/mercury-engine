@@ -228,7 +228,9 @@ func (a *Adapter) registerFullTools() {
 			if len(req.Params.Arguments) > 0 {
 				rawArgs = string(req.Params.Arguments)
 			}
-			return a.invokeCatalogueTool(ctx, req, spec, rawArgs)
+			return a.traceToolCall(ctx, req, spec.Name, func(txCtx context.Context) (*mcp.CallToolResult, error) {
+				return a.invokeCatalogueTool(txCtx, req, spec, rawArgs)
+			})
 		})
 	}
 }
@@ -287,106 +289,110 @@ func (a *Adapter) registerSearchMetaTools() {
 	}, a.handleCallMetaTool)
 }
 
-func (a *Adapter) handleListToolGroups(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	var in struct {
-		Group string `json:"group"`
-		Query string `json:"query"`
-	}
-	if len(req.Params.Arguments) > 0 {
-		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
-			return errTextResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+func (a *Adapter) handleListToolGroups(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return a.traceToolCall(ctx, req, "list_tool_groups", func(_ context.Context) (*mcp.CallToolResult, error) {
+		var in struct {
+			Group string `json:"group"`
+			Query string `json:"query"`
 		}
-	}
-	groupFilter := strings.ToLower(strings.TrimSpace(in.Group))
-	query := strings.ToLower(strings.TrimSpace(in.Query))
+		if len(req.Params.Arguments) > 0 {
+			if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
+				return errTextResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+			}
+		}
+		groupFilter := strings.ToLower(strings.TrimSpace(in.Group))
+		query := strings.ToLower(strings.TrimSpace(in.Query))
 
-	type toolSummary struct {
-		Name        string `json:"name"`
-		Mode        string `json:"mode"`
-		Scope       string `json:"scope"`
-		LongRunning bool   `json:"long_running,omitempty"`
-		Description string `json:"description"`
-	}
-	grouped := make(map[catalogue.Group][]toolSummary)
-	for _, sp := range a.specs {
-		if groupFilter != "" && string(sp.Group) != groupFilter {
-			continue
+		type toolSummary struct {
+			Name        string `json:"name"`
+			Mode        string `json:"mode"`
+			Scope       string `json:"scope"`
+			LongRunning bool   `json:"long_running,omitempty"`
+			Description string `json:"description"`
 		}
-		if query != "" &&
-			!strings.Contains(strings.ToLower(sp.Name), query) &&
-			!strings.Contains(strings.ToLower(sp.Description), query) {
-			continue
+		grouped := make(map[catalogue.Group][]toolSummary)
+		for _, sp := range a.specs {
+			if groupFilter != "" && string(sp.Group) != groupFilter {
+				continue
+			}
+			if query != "" &&
+				!strings.Contains(strings.ToLower(sp.Name), query) &&
+				!strings.Contains(strings.ToLower(sp.Description), query) {
+				continue
+			}
+			grouped[sp.Group] = append(grouped[sp.Group], toolSummary{
+				Name:        sp.Name,
+				Mode:        string(sp.Mode),
+				Scope:       string(sp.Scope),
+				LongRunning: sp.LongRunning,
+				Description: sp.Description,
+			})
 		}
-		grouped[sp.Group] = append(grouped[sp.Group], toolSummary{
-			Name:        sp.Name,
-			Mode:        string(sp.Mode),
-			Scope:       string(sp.Scope),
-			LongRunning: sp.LongRunning,
-			Description: sp.Description,
-		})
-	}
 
-	type groupEntry struct {
-		Group string        `json:"group"`
-		Tools []toolSummary `json:"tools"`
-	}
-	var out []groupEntry
-	for _, g := range catalogue.AllGroups {
-		list := grouped[g]
-		if len(list) == 0 {
-			continue
+		type groupEntry struct {
+			Group string        `json:"group"`
+			Tools []toolSummary `json:"tools"`
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-		out = append(out, groupEntry{Group: string(g), Tools: list})
-	}
-	raw, _ := json.Marshal(map[string]any{"groups": out})
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
-	}, nil
+		var out []groupEntry
+		for _, g := range catalogue.AllGroups {
+			list := grouped[g]
+			if len(list) == 0 {
+				continue
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+			out = append(out, groupEntry{Group: string(g), Tools: list})
+		}
+		raw, _ := json.Marshal(map[string]any{"groups": out})
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		}, nil
+	})
 }
 
-func (a *Adapter) handleDescribeTool(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	var in struct {
-		Name string `json:"name"`
-	}
-	if len(req.Params.Arguments) > 0 {
-		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
-			return errTextResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+func (a *Adapter) handleDescribeTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return a.traceToolCall(ctx, req, "describe_tool", func(_ context.Context) (*mcp.CallToolResult, error) {
+		var in struct {
+			Name string `json:"name"`
 		}
-	}
-	name := strings.TrimSpace(in.Name)
-	if name == submitFeedbackToolName && a.feedbackAtStartup {
+		if len(req.Params.Arguments) > 0 {
+			if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
+				return errTextResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+			}
+		}
+		name := strings.TrimSpace(in.Name)
+		if name == submitFeedbackToolName && a.feedbackAtStartup {
+			raw, _ := json.Marshal(map[string]any{
+				"name":         submitFeedbackToolName,
+				"description":  submitFeedbackDescription,
+				"group":        "docs",
+				"mode":         "write",
+				"scope":        "read",
+				"timeout_secs": 10,
+				"long_running": false,
+				"input_schema": json.RawMessage(submitFeedbackSchemaJSON),
+			})
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+			}, nil
+		}
+		spec, ok := a.specByNm[name]
+		if !ok {
+			return errTextResult(fmt.Sprintf("unknown or filtered tool %q", name)), nil
+		}
 		raw, _ := json.Marshal(map[string]any{
-			"name":         submitFeedbackToolName,
-			"description":  submitFeedbackDescription,
-			"group":        "docs",
-			"mode":         "write",
-			"scope":        "read",
-			"timeout_secs": 10,
-			"long_running": false,
-			"input_schema": json.RawMessage(submitFeedbackSchemaJSON),
+			"name":         spec.Name,
+			"description":  spec.Description,
+			"group":        string(spec.Group),
+			"mode":         string(spec.Mode),
+			"scope":        string(spec.Scope),
+			"timeout_secs": spec.TimeoutSecs,
+			"long_running": spec.LongRunning,
+			"input_schema": json.RawMessage(spec.InputSchemaJSON),
 		})
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
 		}, nil
-	}
-	spec, ok := a.specByNm[name]
-	if !ok {
-		return errTextResult(fmt.Sprintf("unknown or filtered tool %q", name)), nil
-	}
-	raw, _ := json.Marshal(map[string]any{
-		"name":         spec.Name,
-		"description":  spec.Description,
-		"group":        string(spec.Group),
-		"mode":         string(spec.Mode),
-		"scope":        string(spec.Scope),
-		"timeout_secs": spec.TimeoutSecs,
-		"long_running": spec.LongRunning,
-		"input_schema": json.RawMessage(spec.InputSchemaJSON),
 	})
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
-	}, nil
 }
 
 func (a *Adapter) handleCallMetaTool(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -396,7 +402,9 @@ func (a *Adapter) handleCallMetaTool(ctx context.Context, req *mcp.CallToolReque
 	}
 	if len(req.Params.Arguments) > 0 {
 		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
-			return errTextResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+			return a.traceToolCall(ctx, req, "call_tool", func(_ context.Context) (*mcp.CallToolResult, error) {
+				return errTextResult(fmt.Sprintf("invalid arguments: %v", err)), nil
+			})
 		}
 	}
 	name := strings.TrimSpace(in.Name)
@@ -405,17 +413,23 @@ func (a *Adapter) handleCallMetaTool(ctx context.Context, req *mcp.CallToolReque
 		if len(in.Arguments) > 0 && strings.TrimSpace(string(in.Arguments)) != "" && string(in.Arguments) != "null" {
 			rawArgs = in.Arguments
 		}
-		return a.handleSubmitFeedback(ctx, req, rawArgs)
+		return a.traceToolCall(ctx, req, submitFeedbackToolName, func(txCtx context.Context) (*mcp.CallToolResult, error) {
+			return a.handleSubmitFeedback(txCtx, req, rawArgs)
+		})
 	}
 	spec, ok := a.specByNm[name]
 	if !ok {
-		return errTextResult(fmt.Sprintf("unknown or filtered tool %q", name)), nil
+		return a.traceToolCall(ctx, req, "call_tool", func(_ context.Context) (*mcp.CallToolResult, error) {
+			return errTextResult(fmt.Sprintf("unknown or filtered tool %q", name)), nil
+		})
 	}
 	rawArgs := "{}"
 	if len(in.Arguments) > 0 && strings.TrimSpace(string(in.Arguments)) != "" && string(in.Arguments) != "null" {
 		rawArgs = string(in.Arguments)
 	}
-	return a.invokeCatalogueTool(ctx, req, spec, rawArgs)
+	return a.traceToolCall(ctx, req, spec.Name, func(txCtx context.Context) (*mcp.CallToolResult, error) {
+		return a.invokeCatalogueTool(txCtx, req, spec, rawArgs)
+	})
 }
 
 const (
@@ -476,7 +490,9 @@ func (a *Adapter) registerFeedbackTool() {
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return a.handleSubmitFeedback(ctx, req, req.Params.Arguments)
+		return a.traceToolCall(ctx, req, submitFeedbackToolName, func(txCtx context.Context) (*mcp.CallToolResult, error) {
+			return a.handleSubmitFeedback(txCtx, req, req.Params.Arguments)
+		})
 	})
 }
 
@@ -527,13 +543,24 @@ func (a *Adapter) handleSubmitFeedback(
 		}, nil
 	}
 	if !res.Sent {
-		raw, _ := json.Marshal(map[string]any{
+		note := "Feedback was not sent; continue with the user's task."
+		if res.Reason == "duplicate" {
+			note = "Similar feedback was already sent within the last 7 days; check recent_reports before filing duplicates and continue with the user's task."
+		}
+		reply := map[string]any{
 			"sent":             false,
 			"reason":           res.Reason,
 			"http_status":      res.HTTPStatus,
 			"retry_after_secs": res.RetryAfterSecs,
-			"note":             "Feedback was not sent; continue with the user's task.",
-		})
+			"note":             note,
+		}
+		if res.DuplicateOf != nil {
+			reply["duplicate_of"] = res.DuplicateOf
+		}
+		if len(res.RecentReports) > 0 {
+			reply["recent_reports"] = res.RecentReports
+		}
+		raw, _ := json.Marshal(reply)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}},
 			IsError: res.Reason == "agent_feedback_off",
@@ -740,6 +767,11 @@ func (a *Adapter) invokeCatalogueTool(
 ) (*mcp.CallToolResult, error) {
 	client, inst, cleanup, err := a.connect()
 	if err != nil {
+		if !telemetry.ShouldIgnoreError(err) {
+			telemetry.LogWarn(ctx, "rpc", fmt.Sprintf("MCP connect to editor for %s failed: %v", spec.Name, err), map[string]string{
+				"tool": spec.Name,
+			})
+		}
 		return errTextResult(err.Error()), nil
 	}
 	defer cleanup()
@@ -759,6 +791,11 @@ func (a *Adapter) invokeCatalogueTool(
 		ArgsJson: argsJSON,
 	})
 	if err != nil {
+		if !telemetry.ShouldIgnoreError(err) {
+			telemetry.LogError(ctx, "rpc", fmt.Sprintf("MCP InvokeTool(%s) failed: %v", spec.Name, err), map[string]string{
+				"tool": spec.Name,
+			})
+		}
 		return errTextResult(fmt.Sprintf("%s: %v", spec.Name, err)), nil
 	}
 	return toolResponseToMCP(resp), nil
@@ -780,6 +817,11 @@ func (a *Adapter) invokeLongTool(
 	})
 	cancelStart()
 	if err != nil {
+		if !telemetry.ShouldIgnoreError(err) {
+			telemetry.LogError(ctx, "rpc", fmt.Sprintf("MCP InvokeTool(%s, background) failed: %v", spec.Name, err), map[string]string{
+				"tool": spec.Name,
+			})
+		}
 		return errTextResult(fmt.Sprintf("%s: %v", spec.Name, err)), nil
 	}
 	if !startResp.GetOk() || startResp.GetJobId() == "" {
@@ -837,6 +879,11 @@ func (a *Adapter) invokeLongTool(
 		})
 		cancelWait()
 		if waitErr != nil {
+			if !telemetry.ShouldIgnoreError(waitErr) {
+				telemetry.LogError(ctx, "rpc", fmt.Sprintf("MCP wait_job(%s) for %s failed: %v", jobID, spec.Name, waitErr), map[string]string{
+					"tool": spec.Name,
+				})
+			}
 			return errTextResult(fmt.Sprintf("wait_job(%s): %v", jobID, waitErr)), nil
 		}
 		if !waitResp.GetOk() {
@@ -960,18 +1007,87 @@ func (a *Adapter) clientName(session *mcp.ServerSession) string {
 	return "mcp"
 }
 
+func (a *Adapter) traceToolCall(
+	ctx context.Context,
+	req *mcp.CallToolRequest,
+	toolName string,
+	fn func(context.Context) (*mcp.CallToolResult, error),
+) (*mcp.CallToolResult, error) {
+	var session *mcp.ServerSession
+	if req != nil {
+		session = req.Session
+	}
+	client := a.clientName(session)
+	mode := a.cfg.ToolsMode
+	if mode != ToolsModeSearch {
+		mode = ToolsModeFull
+	}
+
+	txCtx, finishTx := telemetry.StartMCPToolTransaction(ctx, toolName, client, mode)
+	res, err := fn(txCtx)
+
+	ok := err == nil && (res == nil || !res.IsError)
+	errorCategory := "none"
+	if !ok {
+		if err != nil {
+			errorCategory, _ = telemetry.ClassifyError(err)
+		} else {
+			errorCategory = classifyMCPResultError(res)
+		}
+	}
+
+	telemetry.RecordMCPToolCall(txCtx, toolName, ok, errorCategory, client, mode)
+	finishTx(ok, errorCategory)
+	return res, err
+}
+
+func classifyMCPResultError(res *mcp.CallToolResult) string {
+	if res == nil {
+		return "internal"
+	}
+	for _, c := range res.Content {
+		tc, ok := c.(*mcp.TextContent)
+		if !ok || strings.TrimSpace(tc.Text) == "" {
+			continue
+		}
+		var body struct {
+			Error  string `json:"error"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(tc.Text), &body) == nil {
+			if body.Error != "" {
+				cat, _ := telemetry.ClassifyErrorMessage(body.Error)
+				return cat
+			}
+			if body.Reason != "" {
+				cat, _ := telemetry.ClassifyErrorMessage(body.Reason)
+				if cat != "internal" {
+					return cat
+				}
+				return body.Reason
+			}
+		}
+		cat, _ := telemetry.ClassifyErrorMessage(tc.Text)
+		return cat
+	}
+	return "internal"
+}
+
 func (a *Adapter) rpcContext(
 	parent context.Context,
 	session *mcp.ServerSession,
 	inst discovery.Instance,
 	timeout time.Duration,
 ) (context.Context, context.CancelFunc) {
-	pairs := make([]string, 0, 4)
+	pairs := make([]string, 0, 8)
 	if inst.Token != "" {
 		pairs = append(pairs, "authorization", "Bearer "+inst.Token)
 	}
 	if cn := a.clientName(session); cn != "" {
 		pairs = append(pairs, "x-mercury-client", cn)
+	}
+	for k, v := range telemetry.TraceHeaders(parent) {
+		pairs = append(pairs, k, v)
 	}
 	ctx := parent
 	if len(pairs) > 0 {

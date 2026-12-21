@@ -74,8 +74,8 @@ use crate::backend::settings::{
 };
 use crate::backend::telemetry::{
     CURRENT_PRIVACY_POLICY_VERSION, CrashReportStore, EDITOR_DEFAULT_DSN, PRIVACY_POLICY_URL,
-    SentryTelemetryBackend, SpanStatus, TelemetryConfig, TelemetryManager, TelemetrySpanHandle,
-    is_valid_dsn,
+    SentryTelemetryBackend, SpanStatus, TelemetryConfig, TelemetryLogLevel, TelemetryManager,
+    TelemetrySpanHandle, default_render_backend, default_surface_path, is_valid_dsn,
 };
 use crate::ffi::{
     AboutData, ActivityEntry, ActivityState, AnimatorState, AssetInspector, AssetPreviewImage,
@@ -268,6 +268,26 @@ impl EngineCore {
             ..Default::default()
         });
         CrashReportStore::install_panic_hook(Arc::clone(&crashes), Some(Arc::clone(&telemetry)));
+        {
+            let log_telemetry = Arc::clone(&telemetry);
+            console.set_log_listener(Some(Arc::new(move |line| {
+                let level = match line.level {
+                    ConsoleLevel::Warning => TelemetryLogLevel::Warn,
+                    ConsoleLevel::Error => TelemetryLogLevel::Error,
+                    _ => return,
+                };
+                if let Some(ref cat) = line.category {
+                    let _ = log_telemetry.capture_log(
+                        level,
+                        line.source.as_str(),
+                        &line.text,
+                        &[("category", cat.as_str())],
+                    );
+                } else {
+                    let _ = log_telemetry.capture_log(level, line.source.as_str(), &line.text, &[]);
+                }
+            })));
+        }
 
         let initial_view = if initial_project.is_some() {
             "editor"
@@ -434,8 +454,29 @@ impl EngineCore {
                 "0"
             },
         );
-        self.runtime = Some(RuntimeWorker::spawn(cfg, self.viewport_size));
+        if let Some(user_id) = self.telemetry.installation_user_id() {
+            cfg = cfg.with_env("MERCURY_RUNTIME_HOST_USER_ID", user_id);
+        }
+        let worker = RuntimeWorker::spawn_with_telemetry(
+            cfg,
+            self.viewport_size,
+            Some(Arc::clone(&self.telemetry)),
+        );
+        let render_backend = worker.render_backend();
+        let surface_path = worker.surface_path();
+        let render_pipeline = self
+            .project
+            .as_ref()
+            .map(|p| p.render_pipeline())
+            .unwrap_or_else(|| "deferred".to_owned());
+        self.telemetry.set_tag("render_backend", render_backend);
+        self.telemetry.set_tag("surface_path", surface_path);
+        self.telemetry.set_tag("render_pipeline", &render_pipeline);
+        self.runtime = Some(worker);
         if let Some(tx) = tx {
+            tx.set_tag("render_backend", render_backend);
+            tx.set_tag("surface_path", surface_path);
+            tx.set_tag("render_pipeline", &render_pipeline);
             tx.set_tag("outcome", "ok");
             tx.set_status(SpanStatus::Ok);
             tx.finish();
@@ -809,10 +850,24 @@ impl EngineCore {
                 "failed"
             };
             let native_str = if active.native_cpp { "true" } else { "false" };
+            let incremental_str = if self.play_session.last_incremental() {
+                "true"
+            } else {
+                "false"
+            };
+            let failed_stage = if outcome == "failed" {
+                self.play_session.last_failed_stage().map(|s| s.as_str())
+            } else {
+                None
+            };
             if let Some(tx) = active.tx {
                 tx.set_tag("mode", active.mode);
                 tx.set_tag("native_cpp", native_str);
                 tx.set_tag("outcome", outcome);
+                tx.set_tag("incremental", incremental_str);
+                if let Some(stage) = failed_stage {
+                    tx.set_tag("failed_stage", stage);
+                }
                 tx.set_status(if outcome == "ok" {
                     SpanStatus::Ok
                 } else {
@@ -820,15 +875,17 @@ impl EngineCore {
                 });
                 tx.finish();
             }
-            self.telemetry.record_usage_count(
-                "mercury.editor.play.invoked",
-                1,
-                &[
-                    ("mode", active.mode),
-                    ("native_cpp", native_str),
-                    ("outcome", outcome),
-                ],
-            );
+            let mut attrs: Vec<(&str, &str)> = vec![
+                ("mode", active.mode),
+                ("native_cpp", native_str),
+                ("outcome", outcome),
+                ("incremental", incremental_str),
+            ];
+            if let Some(stage) = failed_stage {
+                attrs.push(("failed_stage", stage));
+            }
+            self.telemetry
+                .record_usage_count("mercury.editor.play.invoked", 1, &attrs);
         }
         self.release_build.update();
         if !self.release_build.is_busy()
@@ -904,11 +961,19 @@ impl EngineCore {
             self.cook_in_progress = false;
             self.model_preloading = false;
             let cook_outcome = if ev.error.is_some() { "error" } else { "ok" };
+            let cache_stats = mercury_cook::CookCacheStats {
+                hits: ev.skipped as u64,
+                misses: ev.cooked as u64,
+            };
+            let _ = mercury_cook::record_cook_cache_outcome(cache_stats.hits, cache_stats.misses);
             if let Some(tx) = self.cook_trace.take() {
                 tx.set_tag("scope", "project");
                 tx.set_tag("outcome", cook_outcome);
                 tx.set_data("cooked_count", serde_json::json!(ev.cooked));
                 tx.set_data("skipped_count", serde_json::json!(ev.skipped));
+                tx.set_data("cache_hits", serde_json::json!(cache_stats.hits));
+                tx.set_data("cache_misses", serde_json::json!(cache_stats.misses));
+                tx.set_data("cache_hit_rate", serde_json::json!(cache_stats.hit_rate()));
                 tx.set_status(if ev.error.is_some() {
                     SpanStatus::Error
                 } else {
@@ -921,9 +986,27 @@ impl EngineCore {
                 1,
                 &[("scope", "project"), ("outcome", cook_outcome)],
             );
+            if ev.skipped > 0 {
+                self.telemetry.record_usage_count(
+                    "mercury.editor.cook.cache_hit",
+                    ev.skipped as i64,
+                    &[("scope", "project")],
+                );
+            }
+            if ev.cooked > 0 {
+                self.telemetry.record_usage_count(
+                    "mercury.editor.cook.cache_miss",
+                    ev.cooked as i64,
+                    &[("scope", "project")],
+                );
+            }
             if let Some(err) = ev.error {
-                self.console
-                    .warn(format!("Background project cook failed: {err}"));
+                self.console.add_with_category(
+                    ConsoleLevel::Warning,
+                    ConsoleSource::Editor,
+                    Some("asset_cook".to_owned()),
+                    format!("Background project cook failed: {err}"),
+                );
             } else {
                 if !ev.failed.is_empty() {
                     let preview: Vec<String> = ev
@@ -937,11 +1020,16 @@ impl EngineCore {
                     } else {
                         String::new()
                     };
-                    self.console.warn(format!(
-                        "Skipped {} asset(s) that failed to cook: {}{extra}",
-                        ev.failed.len(),
-                        preview.join(", ")
-                    ));
+                    self.console.add_with_category(
+                        ConsoleLevel::Warning,
+                        ConsoleSource::Editor,
+                        Some("asset_cook".to_owned()),
+                        format!(
+                            "Skipped {} asset(s) that failed to cook: {}{extra}",
+                            ev.failed.len(),
+                            preview.join(", ")
+                        ),
+                    );
                 }
                 if ev.cooked > 0 {
                     self.console.info(format!(
@@ -994,6 +1082,14 @@ impl EngineCore {
                 1,
                 &[("scope", "map"), ("outcome", "ok")],
             );
+            if ev.cooked_count > 0 {
+                let _ = mercury_cook::record_cook_cache_outcome(0, ev.cooked_count as u64);
+                self.telemetry.record_usage_count(
+                    "mercury.editor.cook.cache_miss",
+                    ev.cooked_count as i64,
+                    &[("scope", "map")],
+                );
+            }
             if ev.cooked_count > 0 && self.scene.map_path() == ev.map_path {
                 if let Some(ref rt) = self.runtime {
                     rt.set_project_root(ev.project_root.to_string_lossy().into_owned(), None);
@@ -1091,7 +1187,12 @@ impl EngineCore {
         let mut presented_delta: u32 = 0;
         if let Some(rt) = self.runtime.clone() {
             for (lvl, msg) in rt.drain_logs() {
-                self.console.add(lvl, ConsoleSource::Editor, msg);
+                self.console.add_with_category(
+                    lvl,
+                    ConsoleSource::Editor,
+                    Some("runtime_ipc".to_owned()),
+                    msg,
+                );
             }
             let crashes = rt.drain_crash_reports();
             for cr in crashes {
@@ -1357,7 +1458,7 @@ impl EngineCore {
         };
         let play_state = match self.play_session.state() {
             PlayState::Idle => 0,
-            PlayState::Cooking | PlayState::Building => 1,
+            PlayState::PreBuild | PlayState::Cooking | PlayState::Building => 1,
             PlayState::DumpingSchema => 2,
             PlayState::Running => 3,
         };
@@ -1482,7 +1583,7 @@ impl EngineCore {
         .to_string();
         let play_state = match self.play_session.state() {
             PlayState::Idle => "idle",
-            PlayState::Cooking | PlayState::Building => "building",
+            PlayState::PreBuild | PlayState::Cooking | PlayState::Building => "building",
             PlayState::DumpingSchema => "schema",
             PlayState::Running => "running",
         }
@@ -1586,6 +1687,17 @@ impl EngineCore {
         let has_cpp = root.join("CMakeLists.txt").is_file();
         let has_cpp_str = if has_cpp { "true" } else { "false" };
         let vcs_backend = self.settings.vcs_backend.clone();
+        let render_pipeline = proj.render_pipeline();
+        let render_backend = self
+            .runtime
+            .as_ref()
+            .map(|r| r.render_backend())
+            .unwrap_or_else(default_render_backend);
+        let surface_path = self
+            .runtime
+            .as_ref()
+            .map(|r| r.surface_path())
+            .unwrap_or_else(default_surface_path);
         let main_map = proj.main_map();
         let input_path = proj.input_actions_path();
         let default_gen_dir = proj.layout().generated_dir.to_string();
@@ -1645,10 +1757,16 @@ impl EngineCore {
             .set_context(&proj_name, self.scene.map_path(), Some(&self.telemetry));
         self.crashes
             .record_breadcrumb("Opened project", Some(&self.telemetry));
+        self.telemetry.set_tag("render_backend", render_backend);
+        self.telemetry.set_tag("render_pipeline", &render_pipeline);
+        self.telemetry.set_tag("surface_path", surface_path);
         if let Some(tx) = tx {
             tx.set_tag("has_cpp_scripts", has_cpp_str);
             tx.set_tag("layout_version", &layout_ver);
             tx.set_tag("vcs_backend", &vcs_backend);
+            tx.set_tag("render_backend", render_backend);
+            tx.set_tag("render_pipeline", &render_pipeline);
+            tx.set_tag("surface_path", surface_path);
             tx.set_status(SpanStatus::Ok);
             tx.finish();
         }
@@ -1659,6 +1777,9 @@ impl EngineCore {
                 ("has_cpp", has_cpp_str),
                 ("vcs_backend", &vcs_backend),
                 ("layout_version", &layout_ver),
+                ("render_backend", render_backend),
+                ("render_pipeline", &render_pipeline),
+                ("surface_path", surface_path),
             ],
         );
 
@@ -3316,10 +3437,16 @@ impl EngineCore {
         if self.play_session.is_busy() {
             if let Some(active) = self.play_trace.take() {
                 let native_str = if active.native_cpp { "true" } else { "false" };
+                let incremental_str = if self.play_session.last_incremental() {
+                    "true"
+                } else {
+                    "false"
+                };
                 if let Some(tx) = active.tx {
                     tx.set_tag("mode", active.mode);
                     tx.set_tag("native_cpp", native_str);
                     tx.set_tag("outcome", "cancelled");
+                    tx.set_tag("incremental", incremental_str);
                     tx.set_status(SpanStatus::Cancelled);
                     tx.finish();
                 }
@@ -3330,6 +3457,7 @@ impl EngineCore {
                         ("mode", active.mode),
                         ("native_cpp", native_str),
                         ("outcome", "cancelled"),
+                        ("incremental", incremental_str),
                     ],
                 );
             }
@@ -3352,7 +3480,7 @@ impl EngineCore {
             opts.extra_env.push("MTL_HUD_ENABLED=1".to_string());
         }
         let trust = self.build_trust();
-        let native_cpp = proj.root().join("CMakeLists.txt").is_file();
+        let native_cpp = !proj.build_target().is_empty() || proj.root().join("CMakeLists.txt").is_file();
         let tx = self
             .telemetry
             .start_transaction("editor.play.session", "play.session");
@@ -3371,7 +3499,7 @@ impl EngineCore {
             return;
         };
         let trust = self.build_trust();
-        let native_cpp = proj.root().join("CMakeLists.txt").is_file();
+        let native_cpp = !proj.build_target().is_empty() || proj.root().join("CMakeLists.txt").is_file();
         let tx = self
             .telemetry
             .start_transaction("editor.play.build", "play.session");

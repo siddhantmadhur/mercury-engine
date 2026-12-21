@@ -186,6 +186,10 @@ class VisualElement {
   bool visible() const;
   void SetVisible(bool visible);
 
+  // Shortcut for resolvedStyle().cursor / style().cursor.
+  CursorStyle cursor() const { return resolved_.cursor; }
+  void SetCursor(CursorStyle cursor) { style().cursor = cursor; }
+
   PickingMode pickingMode() const { return picking_mode_; }
   void SetPickingMode(PickingMode mode) { picking_mode_ = mode; }
 

@@ -241,8 +241,6 @@ uint64_t Fnv1a64(std::string_view text) {
   return hash;
 }
 
-#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
-
 const char* PlatformName() {
 #if defined(__APPLE__)
   return "macOS";
@@ -265,6 +263,182 @@ const char* ArchName() {
 #endif
 }
 
+const char* NormalizedArchNameImpl() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return "arm64";
+#elif defined(__x86_64__) || defined(_M_X64)
+  return "amd64";
+#else
+  return "unknown";
+#endif
+}
+
+const char* NormalizedPlatformImpl() {
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(_M_ARM64))
+  return "darwin/arm64";
+#elif defined(__APPLE__) && (defined(__x86_64__) || defined(_M_X64))
+  return "darwin/amd64";
+#elif defined(__linux__) && (defined(__aarch64__) || defined(_M_ARM64))
+  return "linux/arm64";
+#elif defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
+  return "linux/amd64";
+#elif defined(_WIN32) && (defined(__aarch64__) || defined(_M_ARM64))
+  return "windows/arm64";
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+  return "windows/amd64";
+#else
+  return "unknown/unknown";
+#endif
+}
+
+bool IsTokenDelim(char c) {
+  return std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' ||
+         c == '&' || c == ';' || c == ',' || c == ')' || c == ']' || c == '}' ||
+         c == '>';
+}
+
+bool StartsWithAsciiIgnoreCase(std::string_view text, std::string_view prefix) {
+  if (text.size() < prefix.size()) return false;
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(text[i])) !=
+        std::tolower(static_cast<unsigned char>(prefix[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string ScrubPrefixAtBoundary(std::string_view input,
+                                  std::string_view prefix,
+                                  std::string_view replacement) {
+  if (input.empty() || prefix.empty() ||
+      input.find(prefix) == std::string_view::npos) {
+    return std::string(input);
+  }
+  std::string out;
+  out.reserve(input.size());
+  size_t pos = 0;
+  while (pos < input.size()) {
+    if (pos + prefix.size() <= input.size() &&
+        input.compare(pos, prefix.size(), prefix) == 0) {
+      const bool start_ok =
+          pos == 0 || IsPathBoundary(input[pos - 1]) || input[pos - 1] == '=';
+      const size_t end = pos + prefix.size();
+      const bool end_ok = end == input.size() || IsPathBoundary(input[end]);
+      if (start_ok && end_ok) {
+        out.append(replacement);
+        pos = end;
+        continue;
+      }
+    }
+    out.push_back(input[pos]);
+    ++pos;
+  }
+  return out;
+}
+
+std::string ScrubTokenPatterns(std::string_view input) {
+  std::string s(input);
+
+  // 1. Redact URL credentials (`scheme://userinfo@host`).
+  if (s.find("://") != std::string::npos && s.find('@') != std::string::npos) {
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+      const size_t pos = s.find("://", i);
+      if (pos == std::string::npos) {
+        out.append(s, i, s.size() - i);
+        break;
+      }
+      const size_t scheme_end = pos + 3;
+      out.append(s, i, scheme_end - i);
+      size_t auth_end = scheme_end;
+      while (auth_end < s.size() && s[auth_end] != '/' && s[auth_end] != '?' &&
+             s[auth_end] != '#' &&
+             !std::isspace(static_cast<unsigned char>(s[auth_end]))) {
+        ++auth_end;
+      }
+      const std::string_view authority(s.data() + scheme_end,
+                                       auth_end - scheme_end);
+      const size_t at = authority.rfind('@');
+      if (at != std::string_view::npos) {
+        out.append("[REDACTED]@");
+        out.append(authority.substr(at + 1));
+      } else {
+        out.append(authority);
+      }
+      i = auth_end;
+    }
+    s = std::move(out);
+  }
+
+  // 2. Redact Bearer, MERCURY_TOKEN, --token, and ?token= / &token=.
+  std::string out;
+  out.reserve(s.size());
+  size_t i = 0;
+  while (i < s.size()) {
+    const std::string_view rest(s.data() + i, s.size() - i);
+    size_t plen = 0;
+    if (StartsWithAsciiIgnoreCase(rest, "bearer ") &&
+        (i == 0 || !std::isalnum(static_cast<unsigned char>(s[i - 1])))) {
+      plen = 7;
+    } else if (StartsWithAsciiIgnoreCase(rest, "mercury_token=") ||
+               StartsWithAsciiIgnoreCase(rest, "mercury_token ")) {
+      plen = 14;
+    } else if (rest.starts_with("--token=") || rest.starts_with("--token ")) {
+      plen = 8;
+    } else if (rest.size() >= 7 && (rest[0] == '?' || rest[0] == '&') &&
+               StartsWithAsciiIgnoreCase(rest.substr(1), "token=")) {
+      plen = 7;
+    }
+
+    if (plen > 0) {
+      out.append(s, i, plen);
+      size_t val_start = i + plen;
+      while (val_start < s.size() && s[val_start] == ' ') {
+        out.push_back(' ');
+        ++val_start;
+      }
+      if (val_start < s.size() &&
+          (s[val_start] == '"' || s[val_start] == '\'')) {
+        const char quote = s[val_start];
+        size_t j = val_start + 1;
+        while (j < s.size() && s[j] != quote) ++j;
+        if (j < s.size()) ++j;
+        out.append("[REDACTED]");
+        i = j;
+      } else {
+        size_t j = val_start;
+        while (j < s.size() && !IsTokenDelim(s[j])) ++j;
+        if (j > val_start) {
+          out.append("[REDACTED]");
+          i = j;
+        } else {
+          i = val_start;
+        }
+      }
+      continue;
+    }
+    out.push_back(s[i]);
+    ++i;
+  }
+  return out;
+}
+
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+
+bool ShouldAttachUserId(const Config& cfg, std::string_view effective_dsn) {
+  if (cfg.user_id.empty()) return false;
+  if (effective_dsn == kGamesDefaultDsn) return false;
+  const std::string comp = ToLower(cfg.component);
+  const std::string app = ToLower(cfg.app_name);
+  if (comp == "player" || comp == "game" || app == "mercury_player") {
+    return false;
+  }
+  return true;
+}
+
 void ScrubStringField(sentry_value_t obj, const char* key) {
   if (sentry_value_get_type(obj) != SENTRY_VALUE_TYPE_OBJECT ||
       sentry_value_is_frozen(obj)) {
@@ -274,7 +448,7 @@ void ScrubStringField(sentry_value_t obj, const char* key) {
   if (sentry_value_get_type(val) != SENTRY_VALUE_TYPE_STRING) return;
   const char* raw = sentry_value_as_string(val);
   if (!raw || !*raw) return;
-  const std::string scrubbed = ScrubHomePath(raw);
+  const std::string scrubbed = ScrubTelemetryText(raw);
   if (scrubbed != raw) {
     sentry_value_set_by_key(
         obj, key, sentry_value_new_string_n(scrubbed.data(), scrubbed.size()));
@@ -519,6 +693,19 @@ sentry_value_t BeforeSendMetricHook(sentry_value_t metric,
   return metric;
 }
 
+sentry_value_t BeforeSendLogHook(sentry_value_t log, void* /*user_data*/) {
+  if (!CrashReportsFlag().load(std::memory_order_acquire) ||
+      IsDisabledByEnv()) {
+    sentry_value_decref(log);
+    return sentry_value_new_null();
+  }
+  if (sentry_value_get_type(log) != SENTRY_VALUE_TYPE_OBJECT) return log;
+
+  ScrubStringField(log, "body");
+  ScrubMetricAttributes(sentry_value_get_by_key(log, "attributes"));
+  return log;
+}
+
 sentry_span_status_t ToSentrySpanStatus(SpanStatus status) {
   switch (status) {
     case SpanStatus::kOk:
@@ -534,17 +721,43 @@ sentry_span_status_t ToSentrySpanStatus(SpanStatus status) {
 }
 
 sentry_value_t BuildMetricAttributes(std::initializer_list<MetricAttr> attrs) {
-  if (attrs.size() == 0) return sentry_value_new_null();
   sentry_value_t obj = sentry_value_new_object();
+  bool has_platform = false;
+  bool has_os_name = false;
+  bool has_device_arch = false;
   for (const MetricAttr& attr : attrs) {
     if (attr.key.empty()) continue;
+    if (attr.key == "platform") has_platform = true;
+    if (attr.key == "os.name") has_os_name = true;
+    if (attr.key == "device.arch") has_device_arch = true;
     const std::string key(attr.key);
-    const std::string scrubbed = ScrubHomePath(attr.value);
+    const std::string scrubbed = ScrubTelemetryText(attr.value);
     sentry_value_set_by_key(
         obj, key.c_str(),
         sentry_value_new_attribute(
             sentry_value_new_string_n(scrubbed.data(), scrubbed.size()),
             nullptr));
+  }
+  if (!has_platform) {
+    const std::string_view p = NormalizedPlatform();
+    sentry_value_set_by_key(
+        obj, "platform",
+        sentry_value_new_attribute(
+            sentry_value_new_string_n(p.data(), p.size()), nullptr));
+  }
+  if (!has_os_name) {
+    const std::string_view os = NormalizedOsName();
+    sentry_value_set_by_key(
+        obj, "os.name",
+        sentry_value_new_attribute(
+            sentry_value_new_string_n(os.data(), os.size()), nullptr));
+  }
+  if (!has_device_arch) {
+    const std::string_view arch = NormalizedArchName();
+    sentry_value_set_by_key(
+        obj, "device.arch",
+        sentry_value_new_attribute(
+            sentry_value_new_string_n(arch.data(), arch.size()), nullptr));
   }
   return obj;
 }
@@ -609,6 +822,7 @@ bool StartSdkLocked(const TelemetryPreferences& prefs) {
                                         nullptr);
   sentry_options_set_before_send_metric(options, &BeforeSendMetricHook,
                                         nullptr);
+  sentry_options_set_before_send_log(options, &BeforeSendLogHook, nullptr);
   SuppressNextCrashFlag().store(false, std::memory_order_release);
 
   const bool debug = st.config.debug || IsTruthyEnv("MERCURY_SENTRY_DEBUG");
@@ -621,9 +835,19 @@ bool StartSdkLocked(const TelemetryPreferences& prefs) {
     return false;
   }
 
-  // Clear sentry-native's default empty user object so events do not attach
-  // a persistent installation_id as user.id.
-  sentry_set_user(sentry_value_new_null());
+  // Keep mercury-games strictly anonymous (user = null). Only attach an opaque
+  // hashed installation ID when explicitly supplied for mercury-editor /
+  // runtime_host.
+  if (ShouldAttachUserId(st.config, effective_dsn)) {
+    sentry_value_t user = sentry_value_new_object();
+    sentry_value_set_by_key(
+        user, "id",
+        sentry_value_new_string_n(st.config.user_id.data(),
+                                  st.config.user_id.size()));
+    sentry_set_user(user);
+  } else {
+    sentry_set_user(sentry_value_new_null());
+  }
 
   InitializedFlag().store(true, std::memory_order_release);
   sentry_user_consent_give();
@@ -638,6 +862,9 @@ bool StartSdkLocked(const TelemetryPreferences& prefs) {
   if (!st.config.app_name.empty()) {
     sentry_set_tag("app_name", st.config.app_name.c_str());
   }
+  sentry_set_tag("platform", NormalizedPlatformImpl());
+  sentry_set_tag("os.name", PlatformName());
+  sentry_set_tag("device.arch", NormalizedArchNameImpl());
   sentry_set_tag("os_name", PlatformName());
   sentry_set_tag("arch", ArchName());
 
@@ -804,6 +1031,12 @@ double ResolveTracesSampleRate(double configured_rate) {
 
 void RefreshHomeDirCache() { UpdateHomeCache(); }
 
+std::string_view NormalizedPlatform() { return NormalizedPlatformImpl(); }
+
+std::string_view NormalizedOsName() { return PlatformName(); }
+
+std::string_view NormalizedArchName() { return NormalizedArchNameImpl(); }
+
 std::string ScrubHomePath(std::string_view input,
                           std::string_view home_override) {
   if (input.empty() || home_override.empty()) return std::string(input);
@@ -838,6 +1071,19 @@ std::string ScrubHomePath(std::string_view input,
 
 std::string ScrubHomePath(std::string_view input) {
   return ScrubHomePath(input, CachedHomeDir());
+}
+
+std::string ScrubTelemetryText(std::string_view input,
+                               std::string_view home_override) {
+  if (input.empty()) return {};
+  std::string s = ScrubHomePath(input, home_override);
+  s = ScrubPrefixAtBoundary(s, "/private/tmp", "<tmp>");
+  s = ScrubPrefixAtBoundary(s, "/tmp", "<tmp>");
+  return ScrubTokenPatterns(s);
+}
+
+std::string ScrubTelemetryText(std::string_view input) {
+  return ScrubTelemetryText(input, CachedHomeDir());
 }
 
 std::string ScrubModulePath(std::string_view path) {
@@ -1046,7 +1292,7 @@ bool CaptureError(std::string_view logger, std::string_view message) {
       !CrashReportsFlag().load(std::memory_order_acquire) || message.empty()) {
     return false;
   }
-  const std::string scrubbed = ScrubHomePath(message);
+  const std::string scrubbed = ScrubTelemetryText(message);
   sentry_value_t event = sentry_value_new_message_event_n(
       SENTRY_LEVEL_ERROR, logger.data(), logger.size(), scrubbed.data(),
       scrubbed.size());
@@ -1056,6 +1302,47 @@ bool CaptureError(std::string_view logger, std::string_view message) {
 #else
   (void)logger;
   (void)message;
+  return false;
+#endif
+}
+
+bool CaptureLog(LogLevel level, std::string_view logger,
+                std::string_view message,
+                std::initializer_list<MetricAttr> attrs) {
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  if (!InitializedFlag().load(std::memory_order_acquire) ||
+      !CrashReportsFlag().load(std::memory_order_acquire) ||
+      IsDisabledByEnv() || message.empty()) {
+    return false;
+  }
+  thread_local bool in_capture_log = false;
+  if (in_capture_log) return false;
+  struct ReentrancyGuard {
+    bool& flag;
+    ~ReentrancyGuard() { flag = false; }
+  } guard{in_capture_log};
+  in_capture_log = true;
+
+  const sentry_level_t sentry_level =
+      (level == LogLevel::kError) ? SENTRY_LEVEL_ERROR : SENTRY_LEVEL_WARNING;
+  const std::string scrubbed = ScrubTelemetryText(message);
+  sentry_value_t log_attrs = BuildMetricAttributes(attrs);
+  if (!logger.empty()) {
+    const std::string scrubbed_logger = ScrubTelemetryText(logger);
+    sentry_value_set_by_key(
+        log_attrs, "log.source",
+        sentry_value_new_attribute(
+            sentry_value_new_string_n(scrubbed_logger.data(),
+                                      scrubbed_logger.size()),
+            nullptr));
+  }
+  return sentry_log(sentry_level, scrubbed.c_str(), log_attrs) ==
+         SENTRY_LOG_RETURN_SUCCESS;
+#else
+  (void)level;
+  (void)logger;
+  (void)message;
+  (void)attrs;
   return false;
 #endif
 }
@@ -1213,11 +1500,16 @@ ScopedTransaction::ScopedTransaction(std::string_view name,
       name.empty() || op.empty()) {
     return;
   }
-  const std::string scrubbed = ScrubHomePath(name);
+  const std::string scrubbed = ScrubTelemetryText(name);
   sentry_transaction_context_t* tx_ctx = sentry_transaction_context_new_n(
       scrubbed.data(), scrubbed.size(), op.data(), op.size());
   if (!tx_ctx) return;
   handle_ = sentry_transaction_start(tx_ctx, sentry_value_new_null());
+  if (handle_) {
+    SetTag("platform", NormalizedPlatform());
+    SetTag("os.name", NormalizedOsName());
+    SetTag("device.arch", NormalizedArchName());
+  }
 #else
   (void)name;
   (void)op;

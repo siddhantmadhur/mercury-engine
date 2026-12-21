@@ -15,6 +15,7 @@ import (
 	"time"
 
 	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
+	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -75,6 +76,11 @@ func newPingCmd(app *App) *cobra.Command {
 
 			resp, err := client.Ping(ctx, &rpcv1.PingRequest{})
 			if err != nil {
+				if !telemetry.ShouldIgnoreError(err) {
+					telemetry.LogError(cmd.Context(), "rpc", fmt.Sprintf("RPC Ping failed: %v", err), map[string]string{
+						"method": "Ping",
+					})
+				}
 				return err
 			}
 			if app.JSON {
@@ -106,6 +112,11 @@ func newInfoCmd(app *App) *cobra.Command {
 
 			resp, err := client.GetServerInfo(ctx, &rpcv1.GetServerInfoRequest{})
 			if err != nil {
+				if !telemetry.ShouldIgnoreError(err) {
+					telemetry.LogError(cmd.Context(), "rpc", fmt.Sprintf("RPC GetServerInfo failed: %v", err), map[string]string{
+						"method": "GetServerInfo",
+					})
+				}
 				return err
 			}
 			if app.JSON {
@@ -149,6 +160,11 @@ func newToolsCmd(app *App) *cobra.Command {
 
 			resp, err := client.ListTools(ctx, &rpcv1.ListToolsRequest{})
 			if err != nil {
+				if !telemetry.ShouldIgnoreError(err) {
+					telemetry.LogError(cmd.Context(), "rpc", fmt.Sprintf("RPC ListTools failed: %v", err), map[string]string{
+						"method": "ListTools",
+					})
+				}
 				return err
 			}
 

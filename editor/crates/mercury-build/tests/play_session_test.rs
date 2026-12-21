@@ -15,9 +15,10 @@ use std::time::Duration;
 static PLAYER_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 use mercury_build::{
-    AssertionSpec, HotReloadScriptRequest, LiveOverridesAction, LogLevel, LogSource, PlayLogBuffer,
-    PlaySession, PlayStartOptions, PlayState, PlayStepRequest, ProjectFile, ProjectTrust,
-    create_project, evaluate_assertion, resolve_json_path, validate_live_input_line,
+    AssertionSpec, AssetCopySpec, BuildStage, HotReloadScriptRequest, LiveOverridesAction,
+    LogLevel, LogSource, PlayLogBuffer, PlaySession, PlayStartOptions, PlayState, PlayStepRequest,
+    ProjectFile, ProjectTrust, classify_build_failure_stage, create_project, evaluate_assertion,
+    resolve_json_path, run_extra_asset_copies, run_pre_build_commands, validate_live_input_line,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -593,6 +594,283 @@ exit 0
     assert!(session.last_build_succeeded());
     assert!(root.join(".mercury/cooked/desktop/manifest.json").is_file());
     assert!(root.join(".mercury/scripts.mschema").is_file());
+
+    // SAFETY: serialized by PLAYER_ENV_LOCK.
+    unsafe {
+        if let Some(v) = prev {
+            std::env::set_var("MERCURY_PLAYER_PATH", v);
+        } else {
+            std::env::remove_var("MERCURY_PLAYER_PATH");
+        }
+    }
+}
+
+#[test]
+fn play_start_options_wait_contract_defaults_and_overrides() {
+    let mut opts = PlayStartOptions::for_map("res://Content/Maps/main.mmap");
+    assert!(!opts.effective_wait(), "default paused=false -> wait=false");
+    assert_eq!(opts.effective_timeout(), Duration::from_secs(120));
+
+    opts.start_paused = true;
+    assert!(opts.effective_wait(), "paused=true with wait=None -> wait=true");
+
+    opts.wait = Some(false);
+    assert!(!opts.effective_wait(), "explicit wait=false overrides paused=true");
+
+    opts.start_paused = false;
+    opts.wait = Some(true);
+    opts.timeout_s = Some(45);
+    assert!(opts.effective_wait(), "explicit wait=true overrides paused=false");
+    assert_eq!(opts.effective_timeout(), Duration::from_secs(45));
+}
+
+#[test]
+fn classify_build_failure_stage_distinguishes_compile_and_link() {
+    assert_eq!(
+        classify_build_failure_stage(&[
+            "Source/player.cc:14:9: error: use of undeclared identifier 'foo'".to_string(),
+        ]),
+        BuildStage::Compile
+    );
+    assert_eq!(
+        classify_build_failure_stage(&[
+            "[2/2] Linking CXX executable bin/game".to_string(),
+            "Undefined symbols for architecture arm64:".to_string(),
+            "ld: symbol(s) not found for architecture arm64".to_string(),
+        ]),
+        BuildStage::Link
+    );
+    assert_eq!(
+        classify_build_failure_stage(&[
+            "collect2: error: ld returned 1 exit status".to_string(),
+        ]),
+        BuildStage::Link
+    );
+}
+
+#[test]
+fn mproj_pre_build_commands_os_overrides_and_extra_asset_copies_round_trip() {
+    let tmp = TempDir::new().unwrap();
+    let mproj = tmp.path().join("hooks.mproj");
+    fs::write(
+        &mproj,
+        r#"[project]
+format = 2
+[project.props]
+name = "Hooks"
+layout_version = 2
+
+[[build]]
+[build.props]
+pre_build_commands = [["cmake", "--build", "native"]]
+pre_build_commands_macos = [["/usr/bin/true", "mac"]]
+pre_build_commands_linux = [["/bin/true", "lin"]]
+pre_build_commands_windows = [["cmd.exe", "/c", "echo"]]
+extra_asset_copies = [
+  { src = "native/a.bin", dst = "Content/Assets/a.bin" },
+  "native/b.bin:Content/Assets/b.bin"
+]
+"#,
+    )
+    .unwrap();
+
+    let proj = ProjectFile::load(&mproj).unwrap();
+    assert_eq!(
+        proj.effective_pre_build_commands_for_os("macos"),
+        vec![vec!["/usr/bin/true".to_string(), "mac".to_string()]]
+    );
+    assert_eq!(
+        proj.effective_pre_build_commands_for_os("linux"),
+        vec![vec!["/bin/true".to_string(), "lin".to_string()]]
+    );
+    assert_eq!(
+        proj.effective_pre_build_commands_for_os("windows"),
+        vec![vec!["cmd.exe".to_string(), "/c".to_string(), "echo".to_string()]]
+    );
+    assert_eq!(
+        proj.extra_asset_copies(),
+        vec![
+            AssetCopySpec {
+                src: "native/a.bin".into(),
+                dst: "Content/Assets/a.bin".into(),
+            },
+            AssetCopySpec {
+                src: "native/b.bin".into(),
+                dst: "Content/Assets/b.bin".into(),
+            },
+        ]
+    );
+
+    // Save and reload preserves both pre_build_commands and extra_asset_copies.
+    proj.save().unwrap();
+    let reloaded = ProjectFile::load(&mproj).unwrap();
+    assert_eq!(reloaded.extra_asset_copies(), proj.extra_asset_copies());
+    assert_eq!(reloaded.pre_build_commands(), proj.pre_build_commands());
+}
+
+#[cfg(unix)]
+#[test]
+fn pre_build_commands_trust_gate_no_shell_and_extra_asset_copies_security() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let _env_guard = PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDir::new().unwrap();
+    let mproj = create_project(tmp.path(), "HookPlay", false).unwrap();
+    let root = mproj.parent().unwrap().to_path_buf();
+
+    // Helper script inside project that writes its cwd + literal argv to a file.
+    let helper = root.join("tools/gen_asset.sh");
+    fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    fs::write(
+        &helper,
+        "#!/bin/sh\npwd > native_out/cwd.txt\nprintf '%s' \"$1\" > native_out/arg1.txt\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(root.join("native_out")).unwrap();
+
+    // Write project with pre_build_commands containing shell metacharacters in argv[1]
+    // and extra_asset_copies copying the generated file into Content/Assets/.
+    let mut project = ProjectFile::load(&mproj).unwrap();
+    assert!(project.set_pre_build_commands(&[vec![
+        helper.to_string_lossy().into_owned(),
+        "literal;touch_should_not_run".to_string(),
+    ]]));
+    assert!(project.set_extra_asset_copies(&[AssetCopySpec {
+        src: "native_out/arg1.txt".to_string(),
+        dst: "Content/Assets/generated.txt".to_string(),
+    }]));
+    project.save().unwrap();
+    let project = ProjectFile::load(&mproj).unwrap();
+
+    let mock_player = tmp.path().join("mock_hook_player.sh");
+    fs::write(
+        &mock_player,
+        "#!/bin/sh\nif [ \"$2\" = \"--dump-schema\" ]; then printf '[mschema]\\nformat = 2\\n' > \"$3\"; exit 0; fi\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_player, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let prev = std::env::var_os("MERCURY_PLAYER_PATH");
+    // SAFETY: serialized by PLAYER_ENV_LOCK.
+    unsafe {
+        std::env::set_var("MERCURY_PLAYER_PATH", &mock_player);
+    }
+
+    let trust = ProjectTrust::with_config_dir(tmp.path().join("cfg"));
+    let mut session = PlaySession::new(PlayLogBuffer::default());
+
+    // 1. Untrusted project MUST fail fast at BuildStage::PreBuild and NOT execute command.
+    session.build(&project, &trust);
+    assert!(!session.is_busy());
+    assert!(!session.last_build_succeeded());
+    assert_eq!(session.last_failed_stage(), Some(BuildStage::PreBuild));
+    assert!(
+        session
+            .last_error()
+            .unwrap_or("")
+            .contains("not trusted"),
+        "expected untrusted error, got {:?}",
+        session.last_error()
+    );
+    assert!(!root.join("native_out/arg1.txt").exists());
+
+    // Direct helper also enforces trust gate.
+    let err = run_pre_build_commands(
+        &root,
+        &project.effective_pre_build_commands(),
+        &trust,
+        false,
+        None,
+        None,
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(err.contains("not trusted"), "{err}");
+
+    // 2. skip_pre_build = true skips pre_build_commands without executing them.
+    assert!(run_pre_build_commands(
+        &root,
+        &project.effective_pre_build_commands(),
+        &trust,
+        true,
+        None,
+        None,
+        |_| {},
+    )
+    .is_ok());
+
+    // 3. Trust the project -> PlaySession runs pre_build_commands (in project_root, NO shell!)
+    //    and then extra_asset_copies BEFORE cooking!
+    trust.set_project_trusted(&root, true);
+    session.build(&project, &trust);
+    assert_eq!(session.state(), PlayState::PreBuild);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.is_busy() && std::time::Instant::now() < deadline {
+        session.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!session.is_busy());
+    assert!(session.last_build_succeeded(), "err={:?}", session.last_error());
+
+    // Verify no shell interpretation happened and extra_asset_copies copied the generated file.
+    let copied = fs::read_to_string(root.join("Content/Assets/generated.txt")).unwrap();
+    assert_eq!(copied, "literal;touch_should_not_run");
+    let ran_cwd = fs::read_to_string(root.join("native_out/cwd.txt")).unwrap();
+    assert_eq!(
+        fs::canonicalize(ran_cwd.trim()).unwrap(),
+        fs::canonicalize(&root).unwrap()
+    );
+
+    // 4. extra_asset_copies security: reject absolute paths, .. traversal, and symlink escapes.
+    let outside = TempDir::new().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "top-secret").unwrap();
+    symlink(&secret, root.join("native_out/sym_leak.txt")).unwrap();
+    symlink(outside.path(), root.join("native_out/sym_dir")).unwrap();
+
+    assert!(run_extra_asset_copies(
+        &root,
+        &[AssetCopySpec {
+            src: "/etc/hosts".into(),
+            dst: "Content/Assets/x.txt".into(),
+        }]
+    )
+    .is_err());
+    assert!(run_extra_asset_copies(
+        &root,
+        &[AssetCopySpec {
+            src: "../escape.txt".into(),
+            dst: "Content/Assets/x.txt".into(),
+        }]
+    )
+    .is_err());
+    assert!(run_extra_asset_copies(
+        &root,
+        &[AssetCopySpec {
+            src: "native_out/arg1.txt".into(),
+            dst: "../escape_out.txt".into(),
+        }]
+    )
+    .is_err());
+    assert!(run_extra_asset_copies(
+        &root,
+        &[AssetCopySpec {
+            src: "native_out/sym_leak.txt".into(),
+            dst: "Content/Assets/leak.txt".into(),
+        }]
+    )
+    .is_err());
+    assert!(run_extra_asset_copies(
+        &root,
+        &[AssetCopySpec {
+            src: "native_out/arg1.txt".into(),
+            dst: "native_out/sym_dir/pwned.txt".into(),
+        }]
+    )
+    .is_err());
+    assert!(!outside.path().join("pwned.txt").exists());
 
     // SAFETY: serialized by PLAYER_ENV_LOCK.
     unsafe {

@@ -26,7 +26,7 @@ use crate::fs_util::{
     bundle_resources_dir, ensure_project_build_dir, ensure_project_cache_dir,
     ensure_project_cache_subdir, executable_dir, is_on_path, write_file_atomic,
 };
-use crate::project::{ProjectFile, is_res_path};
+use crate::project::{AssetCopySpec, ProjectFile, is_res_path};
 use crate::scaffold::{ensure_project_cmake_lists, refresh_project_compile_commands};
 use crate::trust::ProjectTrust;
 
@@ -231,9 +231,80 @@ impl PlayLogBuffer {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildStage {
+    PreBuild,
+    CmakeConfigure,
+    Compile,
+    Link,
+    Cook,
+    SchemaDump,
+    Launch,
+}
+
+impl BuildStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreBuild => "pre_build",
+            Self::CmakeConfigure => "cmake_configure",
+            Self::Compile => "compile",
+            Self::Link => "link",
+            Self::Cook => "cook",
+            Self::SchemaDump => "schema_dump",
+            Self::Launch => "launch",
+        }
+    }
+}
+
+/// Classifies a failed CMake/Ninja build step as `BuildStage::Link` or `BuildStage::Compile`
+/// based on compiler/linker diagnostic lines.
+pub fn classify_build_failure_stage(lines: &[String]) -> BuildStage {
+    let mut saw_linking_step = false;
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("linking cxx") || lower.contains("linking c ") {
+            saw_linking_step = true;
+        }
+        if lower.contains("undefined symbols for architecture")
+            || lower.contains("undefined reference to")
+            || lower.contains("linker command failed")
+            || lower.contains("collect2: error: ld")
+            || lower.contains("ld: ")
+            || lower.contains("ld.lld:")
+            || lower.contains("lld-link:")
+            || lower.contains("cannot find -l")
+            || lower.contains("library not found for -l")
+            || lower.contains("lnk2019")
+            || lower.contains("lnk2001")
+            || lower.contains("lnk1120")
+            || lower.contains("fatal error lnk")
+        {
+            return BuildStage::Link;
+        }
+    }
+    if saw_linking_step {
+        // Check if any compile error appeared; if not, failure happened during linking.
+        let saw_compile_error = lines.iter().any(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("error: ")
+                && (lower.contains(".cc:")
+                    || lower.contains(".cpp:")
+                    || lower.contains(".h:")
+                    || lower.contains(".hpp:")
+                    || lower.contains("error c"))
+        });
+        if !saw_compile_error {
+            return BuildStage::Link;
+        }
+    }
+    BuildStage::Compile
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayState {
     Idle,
+    PreBuild,
     Cooking,
     Building,
     DumpingSchema,
@@ -245,7 +316,7 @@ impl PlayState {
     pub const fn rpc_state_name(self) -> &'static str {
         match self {
             Self::Idle => "idle",
-            Self::Cooking | Self::Building | Self::DumpingSchema => "building",
+            Self::PreBuild | Self::Cooking | Self::Building | Self::DumpingSchema => "building",
             Self::Running => "running",
         }
     }
@@ -261,9 +332,18 @@ pub struct PlayStartOptions {
     pub cook_before_play: bool,
     /// When true (default), watches project source files during Play to re-cook and hot-reload.
     pub watch_hot_reload: bool,
+    /// When true, skips `[build.props] pre_build_commands`.
+    pub skip_pre_build: bool,
+    /// Whether `play_start` RPC waits until Play reaches `Running` (or fails).
+    /// When `None`, defaults to `start_paused`.
+    pub wait: Option<bool>,
+    /// Maximum wait timeout in seconds when waiting (defaults to 120).
+    pub timeout_s: Option<u64>,
 }
 
 impl PlayStartOptions {
+    pub const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 120;
+
     pub fn for_map(map: impl Into<String>) -> Self {
         Self {
             map: map.into(),
@@ -272,7 +352,27 @@ impl PlayStartOptions {
             extra_env: Vec::new(),
             cook_before_play: true,
             watch_hot_reload: true,
+            skip_pre_build: false,
+            wait: None,
+            timeout_s: None,
         }
+    }
+
+    /// Resolves whether `play_start` should wait for Play to reach `Running` (defaults to `start_paused`).
+    pub const fn effective_wait(&self) -> bool {
+        match self.wait {
+            Some(v) => v,
+            None => self.start_paused,
+        }
+    }
+
+    /// Resolves the wait timeout duration (defaults to 120s, minimum 1s).
+    pub fn effective_timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.timeout_s
+                .unwrap_or(Self::DEFAULT_WAIT_TIMEOUT_SECS)
+                .max(1),
+        )
     }
 }
 
@@ -657,6 +757,29 @@ pub fn evaluate_assertion(spec: &AssertionSpec, dumps: &BTreeMap<u32, JsonValue>
 // PlaySession
 // ---------------------------------------------------------------------------
 
+/// Pending file-based IPC request dispatched to a running Play game process so callers
+/// can drop external mutexes while polling for the response artifact on disk.
+#[derive(Debug, Clone)]
+pub struct PendingPlayIpc {
+    pub req_abs: Option<PathBuf>,
+    pub res_abs: PathBuf,
+    pub res_rel: String,
+    pub timeout: Duration,
+    pub what: &'static str,
+}
+
+/// Prepared headless `inspect_runtime_entity` invocation (script written, dump paths assigned)
+/// so callers can instrument each stage and run without holding editor locks.
+#[derive(Debug, Clone)]
+pub struct PreparedInspectRun {
+    pub script_path: PathBuf,
+    pub dump_paths: Vec<(u32, PathBuf)>,
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+    pub project_root: PathBuf,
+    pub frames: u32,
+}
+
 /// Drives incremental cooking, CMake configure/build, schema dump, Play launch,
 /// hot-reload file watching, and live IPC control for a Mercury project.
 pub struct PlaySession {
@@ -667,6 +790,9 @@ pub struct PlaySession {
     run_after_build: bool,
     schema_updated: bool,
     last_build_succeeded: bool,
+    last_error: Option<String>,
+    last_failed_stage: Option<BuildStage>,
+    last_incremental: bool,
     project_root: PathBuf,
     project_file: PathBuf,
     schema_path: PathBuf,
@@ -681,6 +807,11 @@ pub struct PlaySession {
     ignore_user_input: bool,
     extra_env: Vec<String>,
     watch_hot_reload: bool,
+    skip_pre_build: bool,
+    cook_before_play: bool,
+    pending_pre_build: VecDeque<Vec<String>>,
+    extra_asset_copies: Vec<AssetCopySpec>,
+    build_output_lines: Vec<String>,
     show_metal_hud: bool,
     crash_reports_enabled: bool,
     built_this_session: bool,
@@ -710,6 +841,9 @@ impl PlaySession {
             run_after_build: false,
             schema_updated: false,
             last_build_succeeded: false,
+            last_error: None,
+            last_failed_stage: None,
+            last_incremental: false,
             project_root: PathBuf::new(),
             project_file: PathBuf::new(),
             schema_path: PathBuf::new(),
@@ -724,6 +858,11 @@ impl PlaySession {
             ignore_user_input: false,
             extra_env: Vec::new(),
             watch_hot_reload: true,
+            skip_pre_build: false,
+            cook_before_play: true,
+            pending_pre_build: VecDeque::new(),
+            extra_asset_copies: Vec::new(),
+            build_output_lines: Vec::new(),
             show_metal_hud: false,
             crash_reports_enabled: false,
             built_this_session: false,
@@ -756,6 +895,18 @@ impl PlaySession {
 
     pub fn last_build_succeeded(&self) -> bool {
         self.last_build_succeeded
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    pub fn last_failed_stage(&self) -> Option<BuildStage> {
+        self.last_failed_stage
+    }
+
+    pub fn last_incremental(&self) -> bool {
+        self.last_incremental
     }
 
     pub fn status_path(&self) -> &Path {
@@ -838,10 +989,21 @@ impl PlaySession {
 
     /// Starts a build-only session (no game launch).
     pub fn build(&mut self, project: &ProjectFile, trust: &ProjectTrust) {
+        self.build_with_options(project, trust, false);
+    }
+
+    /// Starts a build-only session with optional `skip_pre_build` opt-out.
+    pub fn build_with_options(
+        &mut self,
+        project: &ProjectFile,
+        trust: &ProjectTrust,
+        skip_pre_build: bool,
+    ) {
+        self.skip_pre_build = skip_pre_build;
         self.begin(project, trust, false, true);
     }
 
-    /// Starts a Play session (incremental cook + optional C++ build + schema dump + launch + hot-reload watch).
+    /// Starts a Play session (pre-build + extra asset copies + incremental cook + optional C++ build + schema dump + launch + hot-reload watch).
     pub fn play(
         &mut self,
         project: &ProjectFile,
@@ -853,6 +1015,7 @@ impl PlaySession {
         self.ignore_user_input = opts.ignore_user_input;
         self.extra_env = opts.extra_env;
         self.watch_hot_reload = opts.watch_hot_reload;
+        self.skip_pre_build = opts.skip_pre_build;
         self.begin(project, trust, true, opts.cook_before_play);
     }
 
@@ -873,15 +1036,38 @@ impl PlaySession {
         self.native = !self.build_target.is_empty();
         self.built_this_session = false;
         self.last_build_succeeded = false;
+        self.last_error = None;
+        self.last_failed_stage = None;
+        self.last_incremental = false;
         self.run_after_build = run;
+        self.cook_before_play = cook_before;
+        self.pending_pre_build.clear();
+        self.extra_asset_copies.clear();
+        self.build_output_lines.clear();
         self.show_metal_hud = trust.show_metal_hud;
         self.crash_reports_enabled = trust.telemetry_crash_reports;
         self.status_path.clear();
 
+        let pre_build_cmds = if self.skip_pre_build {
+            Vec::new()
+        } else {
+            project.effective_pre_build_commands()
+        };
+        let extra_copies = project.extra_asset_copies();
+
+        // Strictly gate pre_build_commands on ProjectTrust (even on data-only projects).
+        if !pre_build_cmds.is_empty() && !trust.is_project_trusted(&self.project_root) {
+            self.finish_with_stage(
+                "This project is not trusted, so its [build.props] pre_build_commands were not run. Use Project > Trust Project… and accept the prompt first (or pass --no-pre-build / skip_pre_build: true to skip).",
+                BuildStage::PreBuild,
+            );
+            return;
+        }
+
         if self.native && !trust.is_project_trusted(&self.project_root) {
-            self.finish(
+            self.finish_with_stage(
                 "This project is not trusted, so its C++ build was not run. Use Project > Trust Project… and accept the prompt first.",
-                true,
+                BuildStage::CmakeConfigure,
             );
             return;
         }
@@ -889,7 +1075,7 @@ impl PlaySession {
         let cache = match project.ensure_cache_dir() {
             Ok(c) => c,
             Err(err) => {
-                self.finish(&format!("Project cache: {err}"), true);
+                self.finish_with_stage(&format!("Project cache: {err}"), BuildStage::Cook);
                 return;
             }
         };
@@ -907,47 +1093,120 @@ impl PlaySession {
         // Validate native/player prerequisites up front (all fast filesystem checks)
         // so untrusted or misconfigured projects fail immediately without cooking.
         if self.native {
-            if cmake_build::sdk_cmake_dir().is_none() {
-                self.finish(
+            let Some(sdk_cmake) = cmake_build::sdk_cmake_dir() else {
+                self.finish_with_stage(
                     "This project names a C++ build target, but the editor's SDK has no CMake package. A development checkout must be configured (and built) once; a packaged editor should include Contents/Resources/sdk.",
-                    true,
+                    BuildStage::CmakeConfigure,
                 );
                 return;
-            }
+            };
             match ensure_project_cmake_lists(project) {
                 Ok(dir) => self.cmake_dir = dir,
                 Err(err) => {
-                    self.finish(&format!("Project build: {err}"), true);
+                    self.finish_with_stage(
+                        &format!("Project build: {err}"),
+                        BuildStage::CmakeConfigure,
+                    );
                     return;
                 }
             }
             match ensure_project_build_dir(&self.project_root, "debug") {
                 Ok(dir) => self.build_dir = dir,
                 Err(err) => {
-                    self.finish(&format!("Project build: {err}"), true);
+                    self.finish_with_stage(
+                        &format!("Project build: {err}"),
+                        BuildStage::CmakeConfigure,
+                    );
                     return;
                 }
             }
+            self.last_incremental = self.build_dir.join("build.ninja").is_file()
+                && !cmake_build::needs_configure(&self.cmake_dir, &self.build_dir, Some(&sdk_cmake));
             self.working_dir = self.build_dir.clone();
             if !cmake_build::try_acquire_project_build(&self.project_root) {
-                self.finish(
+                self.finish_with_stage(
                     "A project build is already running. Wait for it to finish before pressing Play.",
-                    true,
+                    BuildStage::CmakeConfigure,
                 );
                 return;
             }
             self.holds_build_lock = true;
-        } else if Self::player_path().is_none() {
-            self.finish(
-                "mercury_player was not found next to the editor. Install the complete editor release, or build the mercury_player target in the engine checkout.",
-                true,
-            );
+        } else {
+            self.last_incremental = cache
+                .join("cooked")
+                .join("desktop")
+                .join("manifest.json")
+                .is_file();
+            if Self::player_path().is_none() {
+                self.finish_with_stage(
+                    "mercury_player was not found next to the editor. Install the complete editor release, or build the mercury_player target in the engine checkout.",
+                    BuildStage::Launch,
+                );
+                return;
+            }
+        }
+
+        self.extra_asset_copies = extra_copies;
+
+        if !pre_build_cmds.is_empty() {
+            self.pending_pre_build = pre_build_cmds.into();
+            self.start_next_pre_build();
             return;
+        }
+
+        self.start_extra_copies_and_cook();
+    }
+
+    fn start_next_pre_build(&mut self) -> bool {
+        let Some(argv) = self.pending_pre_build.pop_front() else {
+            return self.start_extra_copies_and_cook();
+        };
+        if !ProjectFile::is_valid_pre_build_argv(&argv) {
+            self.finish_with_stage(
+                "Invalid [build.props] pre_build_commands entry",
+                BuildStage::PreBuild,
+            );
+            return false;
+        }
+        self.console
+            .info(LogSource::Build, format!("> {}", argv.join(" ")));
+        // Execute directly via Command::new(&argv[0]).args(&argv[1..]) (NO shell) in project_root.
+        match ManagedProcess::start(&argv, Some(&self.project_root), &[]) {
+            Ok(proc) => {
+                self.process = Some(proc);
+                self.source = LogSource::Build;
+                self.state = PlayState::PreBuild;
+                true
+            }
+            Err(err) => {
+                self.finish_with_stage(&err, BuildStage::PreBuild);
+                false
+            }
+        }
+    }
+
+    fn start_extra_copies_and_cook(&mut self) -> bool {
+        let copies = std::mem::take(&mut self.extra_asset_copies);
+        if !copies.is_empty() {
+            match cmake_build::run_extra_asset_copies(&self.project_root, &copies) {
+                Ok(n) => {
+                    if n > 0 {
+                        self.console.info(
+                            LogSource::Build,
+                            format!("Copied {n} extra asset file(s) from [build.props] extra_asset_copies"),
+                        );
+                    }
+                }
+                Err(err) => {
+                    self.finish_with_stage(&err, BuildStage::Cook);
+                    return false;
+                }
+            }
         }
 
         // Incremental asset cook into .mercury/cooked/desktop/ on a background thread
         // so pressing Play/Build NEVER blocks the editor UI thread.
-        if cook_before {
+        if self.cook_before_play {
             self.state = PlayState::Cooking;
             let mut cook_opts = CookOptions::new(&self.project_root, TargetProfile::Desktop);
             cook_opts.model_cook_bin = Self::model_cook_path();
@@ -980,18 +1239,19 @@ impl PlaySession {
                 );
                 self.continue_after_cook();
             }
-            return;
+            return true;
         }
 
         self.continue_after_cook();
+        true
     }
 
     fn continue_after_cook(&mut self) {
         if self.native {
             let Some(sdk_cmake) = cmake_build::sdk_cmake_dir() else {
-                self.finish(
+                self.finish_with_stage(
                     "This project names a C++ build target, but the editor's SDK has no CMake package. A development checkout must be configured (and built) once; a packaged editor should include Contents/Resources/sdk.",
-                    true,
+                    BuildStage::CmakeConfigure,
                 );
                 return;
             };
@@ -1004,9 +1264,9 @@ impl PlaySession {
             self.start_build(true);
         } else {
             if Self::player_path().is_none() {
-                self.finish(
+                self.finish_with_stage(
                     "mercury_player was not found next to the editor. Install the complete editor release, or build the mercury_player target in the engine checkout.",
-                    true,
+                    BuildStage::Launch,
                 );
                 return;
             }
@@ -1015,7 +1275,13 @@ impl PlaySession {
         }
     }
 
-    fn launch(&mut self, args: &[String], source: LogSource, environment: &[String]) -> bool {
+    fn launch(
+        &mut self,
+        args: &[String],
+        source: LogSource,
+        environment: &[String],
+        failure_stage: BuildStage,
+    ) -> bool {
         self.console.info(source, format!("> {}", args.join(" ")));
         match ManagedProcess::start(args, Some(&self.working_dir), environment) {
             Ok(proc) => {
@@ -1024,7 +1290,7 @@ impl PlaySession {
                 true
             }
             Err(err) => {
-                self.finish(&err, true);
+                self.finish_with_stage(&err, failure_stage);
                 false
             }
         }
@@ -1032,6 +1298,7 @@ impl PlaySession {
 
     fn start_build(&mut self, allow_configure: bool) -> bool {
         self.configuring = false;
+        self.build_output_lines.clear();
         let sdk = cmake_build::sdk_cmake_dir().unwrap_or_default();
         let args = if allow_configure
             && cmake_build::needs_configure(&self.cmake_dir, &self.build_dir, Some(&sdk))
@@ -1042,7 +1309,12 @@ impl PlaySession {
         } else {
             cmake_build::build_arguments(&self.build_dir, &self.build_target)
         };
-        if !self.launch(&args, LogSource::Build, &[]) {
+        let stage = if self.configuring {
+            BuildStage::CmakeConfigure
+        } else {
+            BuildStage::Compile
+        };
+        if !self.launch(&args, LogSource::Build, &[], stage) {
             return false;
         }
         self.state = PlayState::Building;
@@ -1051,9 +1323,9 @@ impl PlaySession {
 
     fn start_schema_dump(&mut self) -> bool {
         if self.native && !self.built_this_session {
-            self.finish(
+            self.finish_with_stage(
                 "Refusing to run a game executable that this Play session did not build.",
-                true,
+                BuildStage::SchemaDump,
             );
             return false;
         }
@@ -1069,7 +1341,7 @@ impl PlaySession {
             "--dump-schema".to_string(),
             self.schema_path.to_string_lossy().into_owned(),
         ];
-        if !self.launch(&args, LogSource::Build, &[]) {
+        if !self.launch(&args, LogSource::Build, &[], BuildStage::SchemaDump) {
             return false;
         }
         self.state = PlayState::DumpingSchema;
@@ -1079,9 +1351,9 @@ impl PlaySession {
 
     fn start_game(&mut self) -> bool {
         if self.native && !self.built_this_session {
-            self.console.error(
-                LogSource::Build,
+            self.finish_with_stage(
                 "Refusing to run a game executable that this Play session did not build.",
+                BuildStage::Launch,
             );
             return false;
         }
@@ -1124,14 +1396,14 @@ impl PlaySession {
         let cache = match ensure_project_cache_dir(&self.project_root) {
             Ok(c) => c,
             Err(e) => {
-                self.console.error(LogSource::Build, format!("Play status: {e}"));
+                self.finish_with_stage(&format!("Play status: {e}"), BuildStage::Launch);
                 return false;
             }
         };
         let tmp = match ensure_project_cache_subdir(&cache, "tmp") {
             Ok(t) => t,
             Err(e) => {
-                self.console.error(LogSource::Build, format!("Play status: {e}"));
+                self.finish_with_stage(&format!("Play status: {e}"), BuildStage::Launch);
                 return false;
             }
         };
@@ -1155,7 +1427,7 @@ impl PlaySession {
             env.push("MERCURY_NO_DEFAULT_SENTRY=1".to_string());
         }
 
-        if !self.launch(&args, LogSource::Game, &env) {
+        if !self.launch(&args, LogSource::Game, &env, BuildStage::Launch) {
             return false;
         }
         self.state = PlayState::Running;
@@ -1265,9 +1537,11 @@ impl PlaySession {
         }
     }
 
-    /// Stops any active cook, build, or running game process and stops the hot-reload watcher.
+    /// Stops any active pre-build, cook, build, or running game process and stops the hot-reload watcher.
     pub fn stop(&mut self) {
         self.stop_hot_reload_watcher();
+        self.pending_pre_build.clear();
+        self.extra_asset_copies.clear();
         if let Some(cancel) = self.cook_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
@@ -1353,7 +1627,11 @@ impl PlaySession {
         let Some(proc) = self.process.as_mut() else {
             return;
         };
+        let collect_build_lines = self.state == PlayState::Building && !self.configuring;
         for line in proc.take_output() {
+            if collect_build_lines {
+                self.build_output_lines.push(line.clone());
+            }
             self.console.add_process_output(self.source, line);
         }
         if proc.is_running() {
@@ -1366,11 +1644,17 @@ impl PlaySession {
                 }
                 self.process = None;
                 self.last_build_succeeded = false;
-                self.finish("Timed out while reading the game's script list", true);
+                self.finish_with_stage(
+                    "Timed out while reading the game's script list",
+                    BuildStage::SchemaDump,
+                );
             }
             return;
         }
         for line in proc.take_output() {
+            if collect_build_lines {
+                self.build_output_lines.push(line.clone());
+            }
             self.console.add_process_output(self.source, line);
         }
         let code = proc.exit_code().unwrap_or(-1);
@@ -1378,10 +1662,23 @@ impl PlaySession {
         self.process = None;
 
         match self.state {
+            PlayState::PreBuild => {
+                if code != 0 {
+                    self.finish_with_stage(
+                        &format!("Pre-build command failed ({exit_desc})"),
+                        BuildStage::PreBuild,
+                    );
+                    return;
+                }
+                self.start_next_pre_build();
+            }
             PlayState::Building => {
                 if self.configuring {
                     if code != 0 {
-                        self.finish("Build configuration failed: fix the errors above", true);
+                        self.finish_with_stage(
+                            "Build configuration failed: fix the errors above",
+                            BuildStage::CmakeConfigure,
+                        );
                         return;
                     }
                     self.configuring = false;
@@ -1390,7 +1687,8 @@ impl PlaySession {
                     return;
                 }
                 if code != 0 {
-                    self.finish("Build failed: fix the errors above", true);
+                    let stage = classify_build_failure_stage(&self.build_output_lines);
+                    self.finish_with_stage("Build failed: fix the errors above", stage);
                     return;
                 }
                 if self.holds_build_lock {
@@ -1403,9 +1701,9 @@ impl PlaySession {
             PlayState::DumpingSchema => {
                 if code != 0 {
                     self.last_build_succeeded = false;
-                    self.finish(
+                    self.finish_with_stage(
                         &format!("The game could not write its script list ({exit_desc})"),
-                        true,
+                        BuildStage::SchemaDump,
                     );
                     return;
                 }
@@ -1434,14 +1732,28 @@ impl PlaySession {
             }
             PlayState::Running => {
                 self.stop_hot_reload_watcher();
-                self.finish(&format!("Game exited with code {code}"), code != 0);
+                if code != 0 {
+                    self.finish_with_stage(
+                        &format!("Game exited with code {code}"),
+                        BuildStage::Launch,
+                    );
+                } else {
+                    self.finish(&format!("Game exited with code {code}"), false);
+                }
             }
             PlayState::Idle | PlayState::Cooking => {}
         }
     }
 
+    fn finish_with_stage(&mut self, message: &str, stage: BuildStage) {
+        self.last_failed_stage = Some(stage);
+        self.finish(message, true);
+    }
+
     fn finish(&mut self, message: &str, is_error: bool) {
         self.stop_hot_reload_watcher();
+        self.pending_pre_build.clear();
+        self.extra_asset_copies.clear();
         if let Some(cancel) = self.cook_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
@@ -1452,6 +1764,7 @@ impl PlaySession {
         }
         if !message.is_empty() {
             if is_error {
+                self.last_error = Some(message.to_string());
                 self.console.error(LogSource::Build, message);
             } else {
                 self.console.info(LogSource::Build, message);
@@ -1612,8 +1925,12 @@ impl PlaySession {
         Err(format!("timed out waiting for the game to {what}"))
     }
 
-    /// `play_dump`: requests a JSON scene/entity runtime dump from the running game.
-    pub fn play_dump(&mut self, nodes: &[String], timeout: Duration) -> Result<JsonValue, String> {
+    /// Dispatches a `play_dump` request without waiting so callers can drop external locks while polling.
+    pub fn begin_play_dump(
+        &mut self,
+        nodes: &[String],
+        timeout: Duration,
+    ) -> Result<PendingPlayIpc, String> {
         if !self.is_running() {
             return Err("no Play session is running; call play_start first".to_string());
         }
@@ -1635,26 +1952,44 @@ impl PlaySession {
             return Err("could not write to the game process; is it still running?".to_string());
         }
         let abs = self.project_root.join(&rel);
-        self.wait_for_artifact_file(&abs, timeout, "writing the dump")?;
-        let text = fs::read_to_string(&abs).map_err(|_| "could not read the dump".to_string())?;
+        Ok(PendingPlayIpc {
+            req_abs: None,
+            res_abs: abs,
+            res_rel: rel,
+            timeout,
+            what: "writing the dump",
+        })
+    }
+
+    /// Reads and parses a completed `play_dump` artifact file (no `PlaySession` lock needed).
+    pub fn finish_play_dump(pending: &PendingPlayIpc) -> Result<JsonValue, String> {
+        let text =
+            fs::read_to_string(&pending.res_abs).map_err(|_| "could not read the dump".to_string())?;
         let doc: JsonValue =
             serde_json::from_str(&text).map_err(|_| "the dump is not valid JSON".to_string())?;
         Ok(json!({
             "ok": true,
-            "path": rel,
-            "absolute_path": abs.to_string_lossy(),
+            "path": pending.res_rel,
+            "absolute_path": pending.res_abs.to_string_lossy(),
             "nodes": doc.get("nodes").cloned().unwrap_or_else(|| json!([])),
             "errors": doc.get("errors").cloned().unwrap_or_else(|| json!([])),
         }))
     }
 
-    /// `play_capture`: captures a PNG frame from the running game window.
-    pub fn play_capture(
+    /// `play_dump`: requests a JSON scene/entity runtime dump from the running game.
+    pub fn play_dump(&mut self, nodes: &[String], timeout: Duration) -> Result<JsonValue, String> {
+        let pending = self.begin_play_dump(nodes, timeout)?;
+        self.wait_for_artifact_file(&pending.res_abs, pending.timeout, pending.what)?;
+        Self::finish_play_dump(&pending)
+    }
+
+    /// Dispatches a `play_capture` request without waiting so callers can drop external locks while polling.
+    pub fn begin_play_capture(
         &mut self,
         width: u32,
         height: u32,
         timeout: Duration,
-    ) -> Result<JsonValue, String> {
+    ) -> Result<PendingPlayIpc, String> {
         if !self.is_running() {
             return Err("no Play session is running; call play_start first".to_string());
         }
@@ -1676,18 +2011,40 @@ impl PlaySession {
             return Err("could not write to the game process; is it still running?".to_string());
         }
         let abs = self.project_root.join(&rel);
-        self.wait_for_artifact_file(&abs, timeout, "capturing a frame")?;
-        let bytes = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+        Ok(PendingPlayIpc {
+            req_abs: None,
+            res_abs: abs,
+            res_rel: rel,
+            timeout,
+            what: "capturing a frame",
+        })
+    }
+
+    /// Summarizes a completed `play_capture` artifact file (no `PlaySession` lock needed).
+    pub fn finish_play_capture(pending: &PendingPlayIpc) -> Result<JsonValue, String> {
+        let bytes = fs::metadata(&pending.res_abs).map(|m| m.len()).unwrap_or(0);
         Ok(json!({
             "ok": true,
-            "path": rel,
-            "absolute_path": abs.to_string_lossy(),
+            "path": pending.res_rel,
+            "absolute_path": pending.res_abs.to_string_lossy(),
             "bytes": bytes,
         }))
     }
 
-    /// `play_step`: atomically injects inputs, advances fixed frames, and optionally captures/dumps.
-    pub fn play_step(&mut self, req: &PlayStepRequest) -> Result<JsonValue, String> {
+    /// `play_capture`: captures a PNG frame from the running game window.
+    pub fn play_capture(
+        &mut self,
+        width: u32,
+        height: u32,
+        timeout: Duration,
+    ) -> Result<JsonValue, String> {
+        let pending = self.begin_play_capture(width, height, timeout)?;
+        self.wait_for_artifact_file(&pending.res_abs, pending.timeout, pending.what)?;
+        Self::finish_play_capture(&pending)
+    }
+
+    /// Dispatches a `play_step` request without waiting so callers can drop external locks while polling.
+    pub fn begin_play_step(&mut self, req: &PlayStepRequest) -> Result<PendingPlayIpc, String> {
         if !self.is_running() {
             return Err("no Play session is running; call play_start first".to_string());
         }
@@ -1734,11 +2091,19 @@ impl PlaySession {
         }
         let step_secs = (f64::from(req.frames) / f64::from(req.fixed_fps.max(1))).ceil() as u64;
         let timeout = Duration::from_secs((step_secs * 3 + 15).max(20));
-        let wait_res = self.wait_for_artifact_file(&res_abs, timeout, "finishing the step");
-        let _ = fs::remove_file(&req_abs);
-        wait_res?;
-        let text = fs::read_to_string(&res_abs);
-        let _ = fs::remove_file(&res_abs);
+        Ok(PendingPlayIpc {
+            req_abs: Some(req_abs),
+            res_abs,
+            res_rel,
+            timeout,
+            what: "finishing the step",
+        })
+    }
+
+    /// Reads and parses a completed `play_step` response file (no `PlaySession` lock needed).
+    pub fn finish_play_step(pending: &PendingPlayIpc) -> Result<JsonValue, String> {
+        let text = fs::read_to_string(&pending.res_abs);
+        let _ = fs::remove_file(&pending.res_abs);
         let text = text.map_err(|_| "could not read the step response".to_string())?;
         let mut doc: JsonValue = serde_json::from_str(&text)
             .map_err(|_| "the step response is not valid JSON".to_string())?;
@@ -1753,8 +2118,20 @@ impl PlaySession {
         Ok(doc)
     }
 
-    /// `play_record`: records an MP4 gameplay clip via `ffmpeg`.
-    pub fn play_record(&mut self, req: &PlayRecordRequest) -> Result<JsonValue, String> {
+    /// `play_step`: atomically injects inputs, advances fixed frames, and optionally captures/dumps.
+    pub fn play_step(&mut self, req: &PlayStepRequest) -> Result<JsonValue, String> {
+        let pending = self.begin_play_step(req)?;
+        let wait_res =
+            self.wait_for_artifact_file(&pending.res_abs, pending.timeout, pending.what);
+        if let Some(ref req_abs) = pending.req_abs {
+            let _ = fs::remove_file(req_abs);
+        }
+        wait_res?;
+        Self::finish_play_step(&pending)
+    }
+
+    /// Dispatches a `play_record` request without waiting so callers can drop external locks while polling.
+    pub fn begin_play_record(&mut self, req: &PlayRecordRequest) -> Result<PendingPlayIpc, String> {
         if !self.is_running() {
             return Err("no Play session is running; call play_start first".to_string());
         }
@@ -1778,18 +2155,40 @@ impl PlaySession {
         let clip_secs = (f64::from(req.frames) / f64::from(req.fps.max(1))).ceil() as u64;
         let timeout = Duration::from_secs((clip_secs * 3 + 15).max(20));
         let abs = self.project_root.join(&rel);
-        self.wait_for_artifact_file(&abs, timeout, "finishing the recording")?;
-        let bytes = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
+        Ok(PendingPlayIpc {
+            req_abs: None,
+            res_abs: abs,
+            res_rel: rel,
+            timeout,
+            what: "finishing the recording",
+        })
+    }
+
+    /// Summarizes a completed `play_record` artifact file (no `PlaySession` lock needed).
+    pub fn finish_play_record(
+        pending: &PendingPlayIpc,
+        req: &PlayRecordRequest,
+    ) -> Result<JsonValue, String> {
+        let width = req.width & !1;
+        let height = req.height & !1;
+        let bytes = fs::metadata(&pending.res_abs).map(|m| m.len()).unwrap_or(0);
         Ok(json!({
             "ok": true,
-            "path": rel,
-            "absolute_path": abs.to_string_lossy(),
+            "path": pending.res_rel,
+            "absolute_path": pending.res_abs.to_string_lossy(),
             "bytes": bytes,
             "frames": req.frames,
             "fps": req.fps,
             "width": width,
             "height": height,
         }))
+    }
+
+    /// `play_record`: records an MP4 gameplay clip via `ffmpeg`.
+    pub fn play_record(&mut self, req: &PlayRecordRequest) -> Result<JsonValue, String> {
+        let pending = self.begin_play_record(req)?;
+        self.wait_for_artifact_file(&pending.res_abs, pending.timeout, pending.what)?;
+        Self::finish_play_record(&pending, req)
     }
 
     // -----------------------------------------------------------------------
@@ -1817,7 +2216,12 @@ impl PlaySession {
         result
     }
 
-    fn dispatch_hot_reload(&mut self, mut payload: JsonValue, timeout: Duration) -> Result<JsonValue, String> {
+    /// Dispatches a `hot_reload_req` IPC payload without waiting so callers can drop locks while polling.
+    pub fn begin_hot_reload_ipc(
+        &mut self,
+        mut payload: JsonValue,
+        timeout: Duration,
+    ) -> Result<PendingPlayIpc, String> {
         if !self.is_running() {
             return Err("no Play session is running; call play_start first".to_string());
         }
@@ -1835,22 +2239,45 @@ impl PlaySession {
             let _ = fs::remove_file(&req_abs);
             return Err("could not write to the game process; is it still running?".to_string());
         }
-        let wait_res =
-            self.wait_for_artifact_file(&res_abs, timeout, "answering the hot-reload request");
-        let _ = fs::remove_file(&req_abs);
-        if let Err(err) = wait_res {
-            let _ = fs::remove_file(&res_abs);
-            return Err(err);
-        }
-        let text = fs::read_to_string(&res_abs);
-        let _ = fs::remove_file(&res_abs);
-        let text = text.map_err(|_| "could not read hot-reload response from game process".to_string())?;
+        Ok(PendingPlayIpc {
+            req_abs: Some(req_abs),
+            res_abs,
+            res_rel,
+            timeout,
+            what: "answering the hot-reload request",
+        })
+    }
+
+    /// Reads and parses a completed `hot_reload_req` response file (no `PlaySession` lock needed).
+    pub fn finish_hot_reload_ipc(pending: &PendingPlayIpc) -> Result<JsonValue, String> {
+        let text = fs::read_to_string(&pending.res_abs);
+        let _ = fs::remove_file(&pending.res_abs);
+        let text =
+            text.map_err(|_| "could not read hot-reload response from game process".to_string())?;
         let doc: JsonValue = serde_json::from_str(&text)
             .map_err(|_| "game process returned malformed hot-reload response JSON".to_string())?;
         if !doc.is_object() {
             return Err("game process returned malformed hot-reload response JSON".to_string());
         }
         Ok(doc)
+    }
+
+    fn dispatch_hot_reload(
+        &mut self,
+        payload: JsonValue,
+        timeout: Duration,
+    ) -> Result<JsonValue, String> {
+        let pending = self.begin_hot_reload_ipc(payload, timeout)?;
+        let wait_res =
+            self.wait_for_artifact_file(&pending.res_abs, pending.timeout, pending.what);
+        if let Some(ref req_abs) = pending.req_abs {
+            let _ = fs::remove_file(req_abs);
+        }
+        if let Err(err) = wait_res {
+            let _ = fs::remove_file(&pending.res_abs);
+            return Err(err);
+        }
+        Self::finish_hot_reload_ipc(&pending)
     }
 
     /// `hot_reload_asset`: reloads one `res://` asset (or `"*"` for all) in the running game.
@@ -1869,6 +2296,16 @@ impl PlaySession {
         trust: &ProjectTrust,
         req: &HotReloadScriptRequest,
     ) -> Result<JsonValue, String> {
+        let (payload, timeout) = Self::build_hot_reload_script_payload(project, trust, req)?;
+        self.dispatch_hot_reload(payload, timeout)
+    }
+
+    /// Validates trust and builds the IPC payload/timeout for `hot_reload_script`.
+    pub fn build_hot_reload_script_payload(
+        project: &ProjectFile,
+        trust: &ProjectTrust,
+        req: &HotReloadScriptRequest,
+    ) -> Result<(JsonValue, Duration), String> {
         if !trust.is_project_trusted(project.root()) {
             return Err(
                 "this project is not trusted, so its C++ script module was not built or loaded. Use Project > Trust Project… in the editor, then retry."
@@ -1890,7 +2327,7 @@ impl PlaySession {
         } else {
             Duration::from_secs(30)
         };
-        self.dispatch_hot_reload(payload, timeout)
+        Ok((payload, timeout))
     }
 
     /// `live_get_property`: reads a live entity component/script field from the running game.
@@ -1953,7 +2390,13 @@ impl PlaySession {
 
     /// `live_overrides`: lists, reverts, or commits Play-mode overrides.
     pub fn live_overrides(&mut self, action: LiveOverridesAction) -> Result<JsonValue, String> {
-        let payload = match action {
+        let payload = Self::live_overrides_payload(action);
+        self.dispatch_hot_reload(payload, Duration::from_secs(20))
+    }
+
+    /// Builds the hot-reload IPC payload for `live_overrides`.
+    pub fn live_overrides_payload(action: LiveOverridesAction) -> JsonValue {
+        match action {
             LiveOverridesAction::List => json!({ "action": "list_overrides" }),
             LiveOverridesAction::RevertNode {
                 node,
@@ -1977,22 +2420,22 @@ impl PlaySession {
                 "action": "commit_overrides",
                 "persist_materials": persist_materials,
             }),
-        };
-        self.dispatch_hot_reload(payload, Duration::from_secs(20))
+        }
     }
 
     // -----------------------------------------------------------------------
     // Headless Simulation Runners (`inspect_runtime_entity`, `test_gameplay`, `profile_simulation_frame`)
     // -----------------------------------------------------------------------
 
-    fn resolve_headless_executable(
-        &mut self,
+    /// Checks whether a headless executable is already available on disk (without touching `PlaySession`).
+    /// Returns `Ok(Some(exe))` if ready, `Ok(None)` if a native build is needed first, or `Err` on trust/config error.
+    pub fn check_headless_executable_ready(
         project: &ProjectFile,
         trust: &ProjectTrust,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<Option<PathBuf>, String> {
         let target = project.build_target();
         if target.is_empty() {
-            return Self::player_path().ok_or_else(|| {
+            return Self::player_path().map(Some).ok_or_else(|| {
                 "mercury_player was not found next to the editor; build the mercury_player target first"
                     .to_string()
             });
@@ -2005,16 +2448,35 @@ impl PlaySession {
         }
         let build_dir = ensure_project_build_dir(project.root(), "debug")?;
         let exe = cmake_build::project_executable(&build_dir, &target);
-        if !exe.is_file() {
-            self.build(project, trust);
-            let deadline = Instant::now() + Duration::from_secs(540);
-            while self.is_busy() && Instant::now() < deadline {
-                self.update();
-                thread::sleep(Duration::from_millis(20));
-            }
-            if !self.last_build_succeeded {
-                return Err("the C++ build failed; see play_logs for diagnostics".to_string());
-            }
+        if exe.is_file() {
+            Ok(Some(exe))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn resolve_headless_executable(
+        &mut self,
+        project: &ProjectFile,
+        trust: &ProjectTrust,
+    ) -> Result<PathBuf, String> {
+        if let Some(exe) = Self::check_headless_executable_ready(project, trust)? {
+            return Ok(exe);
+        }
+        let target = project.build_target();
+        let build_dir = ensure_project_build_dir(project.root(), "debug")?;
+        let exe = cmake_build::project_executable(&build_dir, &target);
+        self.build(project, trust);
+        let deadline = Instant::now() + Duration::from_secs(540);
+        while self.is_busy() && Instant::now() < deadline {
+            self.update();
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !self.last_build_succeeded {
+            return Err(self
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "the C++ build failed; see play_logs for diagnostics".to_string()));
         }
         if !exe.is_file() {
             return Err(format!(
@@ -2025,18 +2487,15 @@ impl PlaySession {
         Ok(exe)
     }
 
-    /// `inspect_runtime_entity`: runs a short-lived headless player with `MERCURY_INPUT_SCRIPT`
-    /// and collects JSON runtime dumps at the requested frames.
-    pub fn inspect_runtime_entity(
-        &mut self,
+    /// Writes the headless input/dump script for `inspect_runtime_entity` (no `PlaySession` lock needed).
+    pub fn prepare_inspect_runtime_entity(
         project: &ProjectFile,
-        trust: &ProjectTrust,
+        exe: &Path,
         req: &InspectRuntimeEntityRequest,
-    ) -> Result<JsonValue, String> {
+    ) -> Result<PreparedInspectRun, String> {
         if !is_res_path(&req.map) {
             return Err(format!("map not found: {}", req.map));
         }
-        let exe = self.resolve_headless_executable(project, trust)?;
         let cache = project.ensure_cache_dir()?;
         let tmp = ensure_project_cache_subdir(&cache, "tmp")?;
         let stamp = unique_ipc_stamp();
@@ -2047,17 +2506,20 @@ impl PlaySession {
             script.push_str(line);
             script.push('\n');
         }
-        let mut dump_paths = Vec::new();
+        let mut dump_paths = Vec::with_capacity(req.dump_frames.len());
+        let node_filter = if !req.nodes.is_empty() && !req.nodes.iter().any(|n| n == "*") {
+            Some(req.nodes.join(";"))
+        } else {
+            None
+        };
         for &frame in &req.dump_frames {
             let rel = format!(".mercury/tmp/dump_{stamp}_{frame}.json");
             let abs = project.root().join(&rel);
-            let _ = fs::remove_file(&abs);
-            let mut cmd = format!("{frame} dump {rel}");
-            if !req.nodes.is_empty() && !req.nodes.iter().any(|n| n == "*") {
-                cmd.push(' ');
-                cmd.push_str(&req.nodes.join(";"));
+            script.push_str(&format!("{frame} dump {rel}"));
+            if let Some(ref filter) = node_filter {
+                script.push(' ');
+                script.push_str(filter);
             }
-            script.push_str(&cmd);
             script.push('\n');
             dump_paths.push((frame, abs));
         }
@@ -2072,47 +2534,84 @@ impl PlaySession {
             req.map.clone(),
             "--headless".to_string(),
             "--frames".to_string(),
-            (req.frames + 5).to_string(),
+            (req.frames + 1).to_string(),
         ];
         let env = vec![format!("MERCURY_INPUT_SCRIPT={}", script_path.display())];
+        Ok(PreparedInspectRun {
+            script_path,
+            dump_paths,
+            args,
+            env,
+            project_root: project.root().to_path_buf(),
+            frames: req.frames,
+        })
+    }
+
+    /// Spawns the headless player for a prepared `inspect_runtime_entity` run (no lock needed).
+    pub fn run_prepared_inspect_headless(
+        prepared: &PreparedInspectRun,
+    ) -> Result<(i32, Vec<String>), String> {
         let mut logs = Vec::new();
         let code = cmake_build::run_command_streaming(
-            &args,
-            Some(project.root()),
-            &env,
+            &prepared.args,
+            Some(&prepared.project_root),
+            &prepared.env,
             None,
             Some(Duration::from_secs(120)),
             |line| logs.push(line),
         );
-        let _ = fs::remove_file(&script_path);
+        let _ = fs::remove_file(&prepared.script_path);
         let exit_code = code?;
+        Ok((exit_code, logs))
+    }
 
+    /// Reads, parses, and cleans up dump JSON files from a prepared `inspect_runtime_entity` run.
+    pub fn collect_inspect_dumps(
+        prepared: &PreparedInspectRun,
+        exit_code: i32,
+        logs: Vec<String>,
+    ) -> JsonValue {
         let mut dumps = serde_json::Map::new();
-        for (frame, path) in dump_paths {
-            if let Ok(text) = fs::read_to_string(&path)
+        for (frame, path) in &prepared.dump_paths {
+            if let Ok(text) = fs::read_to_string(path)
                 && let Ok(val) = serde_json::from_str::<JsonValue>(&text)
             {
                 dumps.insert(frame.to_string(), val);
             }
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path);
         }
-        Ok(json!({
+        json!({
             "ok": exit_code == 0,
             "exit_code": exit_code,
-            "frames_run": req.frames,
+            "frames_run": prepared.frames,
             "dumps": JsonValue::Object(dumps),
             "logs": logs,
-        }))
+        })
     }
 
-    /// `test_gameplay`: runs a scripted headless gameplay test and evaluates all assertions.
-    pub fn test_gameplay(
+    /// `inspect_runtime_entity`: runs a short-lived headless player with `MERCURY_INPUT_SCRIPT`
+    /// and collects JSON runtime dumps at the requested frames.
+    pub fn inspect_runtime_entity(
         &mut self,
         project: &ProjectFile,
         trust: &ProjectTrust,
+        req: &InspectRuntimeEntityRequest,
+    ) -> Result<JsonValue, String> {
+        if !is_res_path(&req.map) {
+            return Err(format!("map not found: {}", req.map));
+        }
+        let exe = self.resolve_headless_executable(project, trust)?;
+        let prepared = Self::prepare_inspect_runtime_entity(project, &exe, req)?;
+        let (exit_code, logs) = Self::run_prepared_inspect_headless(&prepared)?;
+        Ok(Self::collect_inspect_dumps(&prepared, exit_code, logs))
+    }
+
+    /// Runs a headless `test_gameplay` pass using an already-resolved executable (no lock needed).
+    pub fn run_test_gameplay_with_exe(
+        project: &ProjectFile,
+        exe: &Path,
         req: &TestGameplayRequest,
     ) -> Result<JsonValue, String> {
-        let exe = self.resolve_headless_executable(project, trust)?;
         let cache = project.ensure_cache_dir()?;
         let tmp = ensure_project_cache_subdir(&cache, "tmp")?;
         let stamp = unique_ipc_stamp();
@@ -2157,15 +2656,16 @@ impl PlaySession {
         ];
         let env = vec![format!("MERCURY_INPUT_SCRIPT={}", script_path.display())];
         let mut logs = Vec::new();
-        let exit_code = cmake_build::run_command_streaming(
+        let code = cmake_build::run_command_streaming(
             &args,
             Some(project.root()),
             &env,
             None,
             Some(Duration::from_secs(180)),
             |line| logs.push(line),
-        )?;
+        );
         let _ = fs::remove_file(&script_path);
+        let exit_code = code?;
 
         let mut dumps = BTreeMap::new();
         let mut dumps_json = serde_json::Map::new();
@@ -2213,14 +2713,23 @@ impl PlaySession {
         }))
     }
 
-    /// `profile_simulation_frame`: runs a headless benchmark pass and returns the bench JSON.
-    pub fn profile_simulation_frame(
+    /// `test_gameplay`: runs a scripted headless gameplay test and evaluates all assertions.
+    pub fn test_gameplay(
         &mut self,
         project: &ProjectFile,
         trust: &ProjectTrust,
-        req: &ProfileSimRequest,
+        req: &TestGameplayRequest,
     ) -> Result<JsonValue, String> {
         let exe = self.resolve_headless_executable(project, trust)?;
+        Self::run_test_gameplay_with_exe(project, &exe, req)
+    }
+
+    /// Runs a headless `profile_simulation_frame` pass using an already-resolved executable (no lock needed).
+    pub fn run_profile_simulation_frame_with_exe(
+        project: &ProjectFile,
+        exe: &Path,
+        req: &ProfileSimRequest,
+    ) -> Result<JsonValue, String> {
         let cache = project.ensure_cache_dir()?;
         let tmp = ensure_project_cache_subdir(&cache, "tmp")?;
         let bench_path = tmp.join(format!("bench_{}.json", unique_ipc_stamp()));
@@ -2265,6 +2774,17 @@ impl PlaySession {
             "profile": bench_json,
             "logs": logs,
         }))
+    }
+
+    /// `profile_simulation_frame`: runs a headless benchmark pass and returns the bench JSON.
+    pub fn profile_simulation_frame(
+        &mut self,
+        project: &ProjectFile,
+        trust: &ProjectTrust,
+        req: &ProfileSimRequest,
+    ) -> Result<JsonValue, String> {
+        let exe = self.resolve_headless_executable(project, trust)?;
+        Self::run_profile_simulation_frame_with_exe(project, &exe, req)
     }
 }
 

@@ -56,6 +56,38 @@ fn validate_build_play_args(tool: &str, args: &JsonValue) -> Result<(), ToolOutp
     };
 
     match tool {
+        "build_scripts" => {
+            if let Some(v) = obj.get("skip_pre_build")
+                && !v.is_null()
+                && !v.is_boolean()
+            {
+                return Err(ToolOutput::err("skip_pre_build must be a boolean"));
+            }
+        }
+        "play_start" => {
+            if let Some(v) = obj.get("wait")
+                && !v.is_null()
+                && !v.is_boolean()
+            {
+                return Err(ToolOutput::err("wait must be a boolean"));
+            }
+            if let Some(v) = obj.get("timeout_s")
+                && !v.is_null()
+            {
+                let Some(secs) = v.as_i64() else {
+                    return Err(ToolOutput::err("timeout_s must be an integer between 1 and 600"));
+                };
+                if !(1..=600).contains(&secs) {
+                    return Err(ToolOutput::err("timeout_s must be between 1 and 600"));
+                }
+            }
+            if let Some(v) = obj.get("skip_pre_build")
+                && !v.is_null()
+                && !v.is_boolean()
+            {
+                return Err(ToolOutput::err("skip_pre_build must be a boolean"));
+            }
+        }
         "scaffold_script" => {
             let name = obj
                 .get("name")

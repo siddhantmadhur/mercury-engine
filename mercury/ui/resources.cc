@@ -18,6 +18,9 @@ namespace Mercury::UI {
 namespace {
 
 constexpr std::string_view kEnginePrefix = "mercury://";
+constexpr std::string_view kDefaultFontUri = "mercury://fonts/DejaVuSans.ttf";
+constexpr std::string_view kLegacyDefaultFontUri =
+    "mercury://fonts/Roboto-Medium.ttf";
 
 bool ReadText(const std::filesystem::path& path, std::string& out) {
   auto text = os::ReadText(path);
@@ -115,21 +118,20 @@ std::shared_ptr<VisualTreeAsset> UIResources::LoadUxml(std::string_view path) {
 }
 
 std::shared_ptr<Font> UIResources::DefaultFont() {
-  return LoadFont("mercury://fonts/Roboto-Medium.ttf");
+  return LoadFont(kDefaultFontUri);
 }
 
 std::shared_ptr<Font> UIResources::LoadFont(std::string_view path) {
-  if (path.empty()) return DefaultFont();
+  if (path.empty() || path == kLegacyDefaultFontUri) return DefaultFont();
   if (auto it = fonts_.find(path); it != fonts_.end()) {
     if (it->second) return it->second;
-    return path == "mercury://fonts/Roboto-Medium.ttf" ? nullptr
-                                                       : DefaultFont();
+    return path == kDefaultFontUri ? nullptr : DefaultFont();
   }
   auto font = Font::LoadFile(Resolve(path).string());
   fonts_.emplace(std::string(path), font);
   if (!font) {
     Error("could not load font " + std::string(path));
-    if (path != "mercury://fonts/Roboto-Medium.ttf") return DefaultFont();
+    if (path != kDefaultFontUri) return DefaultFont();
   }
   return font;
 }

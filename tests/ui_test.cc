@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iterator>
 
+#include "debugger/debugger.h"
+#include "input/input_manager.h"
 #include "project/map.h"
 #include "project/project.h"
 #include "scene/map_scene.h"
@@ -15,10 +17,12 @@
 #include "ui/binding.h"
 #include "ui/controls.h"
 #include "ui/data_source.h"
+#include "ui/font.h"
 #include "ui/mesh_generator.h"
 #include "ui/panel.h"
 #include "ui/style_resolver.h"
 #include "ui/ui_document.h"
+#include "ui/ui_system.h"
 #include "ui/uxml.h"
 
 using namespace Mercury;
@@ -796,4 +800,181 @@ TEST(Uxml, CloneStopsWhereTheHierarchyIsTooDeep) {
       EXPECT_GE(n, 127) << n;
     }
   }
+}
+
+// --------------------------------------------------------- Font coverage --
+
+TEST(Font, DefaultFontCoversUiSymbolsAndAliasesLegacyUri) {
+  UIResources resources;
+  auto font = resources.DefaultFont();
+  ASSERT_TRUE(font);
+
+  // Legacy Roboto-Medium URI resolves transparently to the default font.
+  auto legacy = resources.LoadFont("mercury://fonts/Roboto-Medium.ttf");
+  EXPECT_EQ(legacy, font);
+
+  // Verify broad UI symbol coverage via stbtt_FindGlyphIndex (HasGlyph).
+  const std::u32string required = U"◀▼▶▲←→↑↓—–•✓✕()[]{}<>…";
+  for (char32_t cp : required) {
+    EXPECT_TRUE(font->HasGlyph(cp))
+        << "Missing glyph U+" << std::hex << static_cast<uint32_t>(cp);
+  }
+
+  TextSettings settings;
+  settings.font = font.get();
+  settings.size = 16.0f;
+  const TextLayout layout = LayoutText("◀ ▼ ▶ —", settings);
+  EXPECT_EQ(layout.glyphs.size(), 4u);
+  EXPECT_GT(layout.size.x, 20.0f);
+}
+
+TEST(Font, MissingGlyphWarnsOncePerCodepointPerFont) {
+  UIResources resources;
+  auto font = resources.DefaultFont();
+  ASSERT_TRUE(font);
+
+  // Private Use Area codepoints absent from DejaVu Sans.
+  constexpr char32_t kMissingA = 0xE123;
+  constexpr char32_t kMissingB = 0xE124;
+  ASSERT_FALSE(font->HasGlyph(kMissingA));
+  ASSERT_FALSE(font->HasGlyph(kMissingB));
+
+  std::vector<std::string> warnings;
+  struct SinkGuard {
+    ~SinkGuard() { PDebug::SetSink(nullptr); }
+  } guard;
+  PDebug::SetSink([&](PDebug::Level level, const std::string& msg) {
+    if (level == PDebug::Level::kWarn &&
+        msg.find("missing glyph") != std::string::npos) {
+      warnings.push_back(msg);
+    }
+  });
+
+  // Repeated calls for the same codepoint (across frames/layouts) warn once.
+  for (int frame = 0; frame < 5; ++frame) {
+    (void)font->Glyph(kMissingA);
+  }
+  TextSettings settings;
+  settings.font = font.get();
+  settings.size = 14.0f;
+  const std::string text_a = EncodeUtf8(std::u32string(3, kMissingA));
+  (void)LayoutText(text_a, settings);
+  (void)LayoutText(text_a, settings);
+  ASSERT_EQ(warnings.size(), 1u);
+  EXPECT_NE(warnings[0].find("U+E123"), std::string::npos);
+
+  // A distinct missing codepoint warns once as well.
+  (void)font->Glyph(kMissingB);
+  (void)font->Glyph(kMissingB);
+  ASSERT_EQ(warnings.size(), 2u);
+  EXPECT_NE(warnings[1].find("U+E124"), std::string::npos);
+}
+
+// ------------------------------------------------------------ USS cursor --
+
+TEST(CursorStyleTest, ParsesFormatsInheritsAndDispatchesHoverCursor) {
+  auto id = FindStyleProperty("cursor");
+  ASSERT_TRUE(id.has_value());
+  EXPECT_EQ(*id, StylePropertyId::kCursor);
+
+  const std::vector<std::pair<std::string, CursorStyle>> cases = {
+      {"auto", CursorStyle::kAuto},
+      {"default", CursorStyle::kDefault},
+      {"pointer", CursorStyle::kPointer},
+      {"text", CursorStyle::kText},
+      {"crosshair", CursorStyle::kCrosshair},
+      {"move", CursorStyle::kMove},
+      {"ew-resize", CursorStyle::kEwResize},
+      {"ns-resize", CursorStyle::kNsResize},
+      {"nwse-resize", CursorStyle::kNwseResize},
+      {"nesw-resize", CursorStyle::kNeswResize},
+      {"not-allowed", CursorStyle::kNotAllowed},
+  };
+  for (const auto& [keyword, expected] : cases) {
+    TokenList toks{{StyleToken::Type::kIdent, keyword}};
+    const auto expanded = ExpandDeclaration("cursor", toks);
+    ASSERT_EQ(expanded.size(), 1u) << keyword;
+    EXPECT_EQ(expanded[0].id, StylePropertyId::kCursor);
+    const auto parsed = ParseStyleValue(StylePropertyId::kCursor, toks);
+    ASSERT_TRUE(parsed.has_value()) << keyword;
+    EXPECT_EQ(std::get<int>(*parsed), static_cast<int>(expected)) << keyword;
+    EXPECT_EQ(FormatStyleValue(StylePropertyId::kCursor, *parsed), keyword);
+  }
+
+  // Test inheritance, USS var() cascade, :hover cursor, and Panel hover leave.
+  TestPanel t;
+  t.root()->AddStyleSheet(CookStyleSheet(R"(
+:root { --btn-cursor: pointer; --disabled-cursor: not-allowed; }
+.clickable:hover { cursor: var(--btn-cursor); }
+.blocked { cursor: var(--disabled-cursor); }
+)"));
+
+  auto* btn = t.root()->Emplace<VisualElement>();
+  btn->AddToClassList("clickable");
+  btn->style().width = Length::Px(100);
+  btn->style().height = Length::Px(40);
+  auto* child_label = btn->Emplace<Label>("Click");
+  child_label->style().width = Length::Px(60);
+  child_label->style().height = Length::Px(20);
+
+  auto* blocked = t.root()->Emplace<VisualElement>();
+  blocked->AddToClassList("blocked");
+  blocked->style().width = Length::Px(100);
+  blocked->style().height = Length::Px(40);
+
+  auto* inline_text = t.root()->Emplace<VisualElement>();
+  inline_text->SetCursor(CursorStyle::kText);
+  inline_text->style().width = Length::Px(100);
+  inline_text->style().height = Length::Px(40);
+
+  std::vector<CursorStyle> changes;
+  t.panel.onCursorChanged = [&](CursorStyle c) { changes.push_back(c); };
+  t.Update();
+
+  // Hovering .clickable triggers :hover -> cursor: pointer (inherited by
+  // child).
+  t.panel.DispatchInput(PointerAt({20, 10}));
+  t.Update();
+  EXPECT_EQ(btn->resolvedStyle().cursor, CursorStyle::kPointer);
+  EXPECT_EQ(child_label->cursor(), CursorStyle::kPointer);
+  EXPECT_EQ(t.panel.activeCursor(), CursorStyle::kPointer);
+
+  // Moving to .blocked switches cursor to not-allowed.
+  t.panel.DispatchInput(PointerAt({20, 50}));
+  EXPECT_EQ(t.panel.activeCursor(), CursorStyle::kNotAllowed);
+
+  // Moving to inline_text switches cursor to text.
+  t.panel.DispatchInput(PointerAt({20, 95}));
+  EXPECT_EQ(t.panel.activeCursor(), CursorStyle::kText);
+
+  // Leaving all UI elements restores CursorStyle::kAuto.
+  t.panel.DispatchInput(PointerAt({500, 500}));
+  EXPECT_EQ(t.panel.activeCursor(), CursorStyle::kAuto);
+  ASSERT_GE(changes.size(), 4u);
+  EXPECT_EQ(changes.back(), CursorStyle::kAuto);
+}
+
+TEST(CursorStyleTest, UISystemWiresPanelHoverCursorToInputManager) {
+  UISystem ui;
+  ui.resources().Override("test://empty.uss", std::make_shared<StyleSheet>());
+  PanelSettings settings;
+  settings.theme_style_sheet = "test://empty.uss";
+  Panel* panel = ui.GetPanel("main", settings);
+
+  auto* resize_box = panel->visualTree()->Emplace<VisualElement>();
+  resize_box->style().width = Length::Px(120);
+  resize_box->style().height = Length::Px(60);
+  resize_box->style().cursor = CursorStyle::kEwResize;
+  ui.Update(1.0 / 60.0, {800, 600}, 1.0f);
+
+  InputManager input;
+  input.InjectCursorEnter(true);
+  input.InjectCursorPos(40, 20);
+  ui.ProcessInput(input);
+  EXPECT_EQ(input.GetCurrentStandardCursor(), StandardCursor::ResizeEW);
+
+  // Leaving the UI element resets the hardware cursor back to Arrow.
+  input.InjectCursorPos(500, 500);
+  ui.ProcessInput(input);
+  EXPECT_EQ(input.GetCurrentStandardCursor(), StandardCursor::Arrow);
 }

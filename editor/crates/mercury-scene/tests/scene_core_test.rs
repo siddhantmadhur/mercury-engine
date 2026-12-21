@@ -1338,3 +1338,129 @@ fn reparent_same_parent_index_adjustment_and_disk_scene_workflow() {
         5
     );
 }
+
+#[test]
+fn material_and_sprite_renderer_texture_filter_schema_and_inspector() {
+    let schema_json = r#"{
+        "components": [
+            {
+                "name": "SpriteRenderer",
+                "category": "Rendering",
+                "description": "Draws a 2D sprite",
+                "is_script": false,
+                "removable": true,
+                "fields": [
+                    { "name": "material", "type": "Resource", "default": {"res": ""}, "asset_type": "Material" },
+                    { "name": "color", "type": "Color", "default": [1.0, 1.0, 1.0, 1.0], "runtime_writable": true },
+                    { "name": "texture_filter", "type": "enum", "default": "inherit", "enum_values": ["inherit", "linear", "nearest"], "runtime_writable": true }
+                ]
+            }
+        ],
+        "asset_types": [
+            {
+                "name": "Material",
+                "description": "Surface material",
+                "fields": [
+                    { "name": "color", "type": "Color", "default": [1.0, 1.0, 1.0, 1.0] },
+                    { "name": "texture", "type": "Resource", "default": {"res": ""}, "asset_type": "Texture" },
+                    { "name": "texture_filter", "type": "enum", "default": "linear", "enum_values": ["linear", "nearest"] }
+                ]
+            }
+        ]
+    }"#;
+    let schema = SchemaRegistry::from_json_str(schema_json).expect("valid schema");
+
+    // 1. Material asset inspector exposes texture_filter as enum with default "linear" in Appearance group.
+    let mut mat_asset = DataAsset::new("Material", "res://Assets/pixel.masset");
+    let insp = build_data_asset_inspector(&mat_asset, &schema);
+    let mat_filter = insp
+        .properties
+        .iter()
+        .find(|p| p.name == "texture_filter")
+        .expect("Material texture_filter property");
+    assert_eq!(mat_filter.kind, "enum");
+    assert_eq!(mat_filter.value, json!("linear"));
+    assert_eq!(mat_filter.enum_values, vec!["linear", "nearest"]);
+    assert_eq!(mat_filter.group.as_deref(), Some("Appearance"));
+
+    // Coerce Material.texture_filter to "nearest" and reject invalid enum value.
+    let coerced = set_asset_property_coerced(
+        &mut mat_asset,
+        "texture_filter",
+        Some("enum"),
+        &json!("nearest"),
+        &schema,
+        None,
+    )
+    .expect("set nearest on Material");
+    assert_eq!(coerced.value, Value::String("nearest".to_owned()));
+    assert!(
+        set_asset_property_coerced(
+            &mut mat_asset,
+            "texture_filter",
+            Some("enum"),
+            &json!("neares"),
+            &schema,
+            None,
+        )
+        .is_err()
+    );
+
+    // 2. SpriteRenderer inspector exposes texture_filter override with default "inherit" in Appearance group.
+    let mut scene = EditorScene::new();
+    let sprite_uid = scene.create_node(None, "PixelHero").unwrap();
+    assert!(scene.add_component(sprite_uid, "SpriteRenderer"));
+    let comp_idx = scene
+        .map()
+        .find_by_uid(sprite_uid)
+        .unwrap()
+        .components
+        .iter()
+        .position(|c| c.type_name == "SpriteRenderer")
+        .expect("SpriteRenderer index");
+    scene.select(Some(sprite_uid));
+
+    let node_insp =
+        build_node_inspector(&scene, sprite_uid, &schema).expect("inspector for PixelHero");
+    let sr = node_insp
+        .components
+        .iter()
+        .find(|c| c.comp_type == "SpriteRenderer")
+        .expect("SpriteRenderer component");
+    let sr_filter = sr
+        .properties
+        .iter()
+        .find(|p| p.name == "texture_filter")
+        .expect("SpriteRenderer texture_filter property");
+    assert_eq!(sr_filter.kind, "enum");
+    assert_eq!(sr_filter.value, json!("inherit"));
+    assert_eq!(sr_filter.enum_values, vec!["inherit", "linear", "nearest"]);
+    assert_eq!(sr_filter.group.as_deref(), Some("Appearance"));
+
+    // Coerce SpriteRenderer.texture_filter to "nearest" and verify serialization round-trip.
+    let sr_coerced = set_component_property_coerced(
+        &mut scene,
+        sprite_uid,
+        comp_idx,
+        "texture_filter",
+        &json!("nearest"),
+        PropertyContext::new(&schema),
+        false,
+    )
+    .expect("set nearest on SpriteRenderer");
+    assert_eq!(sr_coerced.value, Value::String("nearest".to_owned()));
+
+    let updated = build_node_inspector(&scene, sprite_uid, &schema).expect("updated inspector");
+    let updated_sr = updated
+        .components
+        .iter()
+        .find(|c| c.comp_type == "SpriteRenderer")
+        .unwrap();
+    let updated_filter = updated_sr
+        .properties
+        .iter()
+        .find(|p| p.name == "texture_filter")
+        .unwrap();
+    assert_eq!(updated_filter.value, json!("nearest"));
+    assert!(updated_filter.overridden);
+}

@@ -244,6 +244,11 @@ bool Font::Pack(int w, int h, glm::ivec2& out) {
   return true;
 }
 
+bool Font::HasGlyph(char32_t codepoint) const {
+  return info_ &&
+         stbtt_FindGlyphIndex(info_.get(), static_cast<int>(codepoint)) != 0;
+}
+
 const GlyphInfo& Font::Glyph(char32_t codepoint) {
   auto it = glyphs_.find(codepoint);
   if (it != glyphs_.end()) return it->second;
@@ -253,6 +258,11 @@ const GlyphInfo& Font::Glyph(char32_t codepoint) {
       stbtt_FindGlyphIndex(info_.get(), static_cast<int>(codepoint));
   if (glyph_index == 0 && codepoint != 0xFFFD && codepoint != '?' &&
       codepoint > 32) {
+    if (missing_glyph_warned_.insert(codepoint).second) {
+      PDebug::warn(
+          "UI: missing glyph U+{:04X} in font '{}' (using replacement glyph)",
+          static_cast<uint32_t>(codepoint), path_.empty() ? "<memory>" : path_);
+    }
     // Missing glyph: show the replacement character, or '?' if the font lacks
     // it too. Excluding both from this branch means a font with neither cannot
     // fall back to itself forever.
