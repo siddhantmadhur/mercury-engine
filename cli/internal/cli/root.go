@@ -6,6 +6,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +41,11 @@ type App struct {
 	// OnCommandStart is invoked before a resolved Cobra command runs, with the
 	// command path (e.g. "mercury editor ping") for error telemetry context.
 	OnCommandStart func(commandPath string)
+
+	// OnCommandStartContext is like OnCommandStart but receives the command's
+	// context and may return a derived context (e.g. carrying a Sentry
+	// transaction) that is installed on the executing Cobra command.
+	OnCommandStartContext func(ctx context.Context, commandPath string) context.Context
 }
 
 // ToolError is returned when an editor RPC tool returns ok=false, allowing
@@ -128,6 +134,11 @@ func NewRootCmd(app *App) *cobra.Command {
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			if app.OnCommandStart != nil {
 				app.OnCommandStart(cmd.CommandPath())
+			}
+			if app.OnCommandStartContext != nil {
+				if nextCtx := app.OnCommandStartContext(cmd.Context(), cmd.CommandPath()); nextCtx != nil {
+					cmd.SetContext(nextCtx)
+				}
 			}
 		},
 	}

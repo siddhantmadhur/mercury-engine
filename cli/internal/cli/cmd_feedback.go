@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"git.smadhur.dev/mercury/cli/internal/feedback"
 	"git.smadhur.dev/mercury/cli/internal/telemetry"
@@ -117,7 +118,23 @@ When agent feedback is disabled (and --dry-run is not set), exits 0 with
 			if !res.Sent {
 				switch res.Reason {
 				case "duplicate":
-					fmt.Fprintln(app.Stdout, "Skipped duplicate feedback report (already sent within the last 7 days).")
+					if res.DuplicateOf != nil {
+						fmt.Fprintf(app.Stdout, "Skipped duplicate feedback report (similar report already sent on %s: [%s] %s).\n",
+							res.DuplicateOf.SentAt.UTC().Format("2006-01-02"), res.DuplicateOf.Category, res.DuplicateOf.Summary)
+					} else {
+						fmt.Fprintln(app.Stdout, "Skipped duplicate feedback report (already sent within the last 7 days).")
+					}
+					if len(res.RecentReports) > 0 {
+						fmt.Fprintln(app.Stdout, "Recent sent reports:")
+						for _, rec := range res.RecentReports {
+							toolPart := ""
+							if rec.Tool != "" {
+								toolPart = " (" + rec.Tool + ")"
+							}
+							fmt.Fprintf(app.Stdout, "  - %s [%s]%s %s\n",
+								rec.SentAt.UTC().Format("2006-01-02"), rec.Category, toolPart, rec.Summary)
+						}
+					}
 				case "daily_limit":
 					fmt.Fprintf(app.Stdout, "Daily feedback limit reached (%d reports per 24 hours); nothing sent.\n", feedback.DailyLimit)
 				case "rate_limited":
@@ -217,6 +234,10 @@ func newFeedbackStatusCmd(app *App) *cobra.Command {
 			disabledByEnv := telemetry.IsDisabledByEnv()
 			records, _ := feedback.ListRecords("")
 			recordPath := feedback.RecordPath("")
+			recent := feedback.RecentSummaries(records, time.Now().UTC(), 0, 5)
+			if recent == nil {
+				recent = []feedback.RecentSummary{}
+			}
 
 			if app.JSON {
 				return app.writeJSON(map[string]any{
@@ -228,6 +249,7 @@ func newFeedbackStatusCmd(app *App) *cobra.Command {
 					"disabled_by_env":        disabledByEnv,
 					"record_path":            recordPath,
 					"sent_count":             len(records),
+					"recent_reports":         recent,
 				})
 			}
 
@@ -242,6 +264,17 @@ func newFeedbackStatusCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Stdout, "Agent feedback: disabled (Privacy Policy v%d; enable in a terminal with `mercury feedback on`)\n", telemetry.CurrentPrivacyPolicyVersion)
 			}
 			fmt.Fprintf(app.Stdout, "Local record: %s (%d sent)\n", recordPath, len(records))
+			if len(recent) > 0 {
+				fmt.Fprintln(app.Stdout, "Recent reports:")
+				for _, rec := range recent {
+					toolPart := ""
+					if rec.Tool != "" {
+						toolPart = " (" + rec.Tool + ")"
+					}
+					fmt.Fprintf(app.Stdout, "  - %s [%s]%s %s\n",
+						rec.SentAt.UTC().Format("2006-01-02"), rec.Category, toolPart, rec.Summary)
+				}
+			}
 			return nil
 		},
 	}

@@ -26,7 +26,9 @@ import (
 	"git.smadhur.dev/mercury/cli/internal/feedback"
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
 	"git.smadhur.dev/mercury/cli/internal/telemetry"
+	"github.com/getsentry/sentry-go"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/grpc/metadata"
 )
 
 type fakeRPCHost struct {
@@ -612,5 +614,191 @@ func TestSubmitFeedbackMCPVisibilityNoEditorAndMidSessionRevoke(t *testing.T) {
 	revokedTxt := revokedRes.Content[0].(*mcp.TextContent).Text
 	if !revokedRes.IsError || !strings.Contains(revokedTxt, `"agent_feedback_off"`) || hits.Load() != 1 {
 		t.Fatalf("expected mid-session opt-out refusal without server hit: res=%+v hits=%d", revokedRes, hits.Load())
+	}
+}
+
+type testSentryTransport struct {
+	mu     sync.Mutex
+	events []*sentry.Event
+}
+
+func (t *testSentryTransport) Configure(sentry.ClientOptions)        {}
+func (t *testSentryTransport) Flush(time.Duration) bool              { return true }
+func (t *testSentryTransport) FlushWithContext(context.Context) bool { return true }
+func (t *testSentryTransport) Close()                                {}
+func (t *testSentryTransport) SendEvent(event *sentry.Event) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, event)
+}
+func (t *testSentryTransport) Events() []*sentry.Event {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]*sentry.Event, len(t.events))
+	copy(out, t.events)
+	return out
+}
+
+func TestMCPPerToolTelemetryTracePropagationAndFeedbackDedupHints(t *testing.T) {
+	defer telemetry.Shutdown()
+	feedback.ResetRateLimitState()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", telemetry.DefaultSentryDSN)
+
+	tr := &testSentryTransport{}
+	ok, err := telemetry.Init(telemetry.Options{
+		DSN:               telemetry.DefaultSentryDSN,
+		Preferences:       telemetry.AllEnabled(),
+		PreferencesLoaded: true,
+		ConsentLoaded:     true,
+		TracesSampleRate:  1.0,
+		Transport:         tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("telemetry.Init failed: ok=%v err=%v", ok, err)
+	}
+
+	var mdMu sync.Mutex
+	var gotSentryTrace, gotBaggage string
+	host := &fakeRPCHost{
+		handler: func(ctx context.Context, tool, _ string, replyCh chan<- rpcserver.Reply) {
+			if md, ok := metadata.FromIncomingContext(ctx); ok {
+				mdMu.Lock()
+				if vals := md.Get("sentry-trace"); len(vals) > 0 {
+					gotSentryTrace = vals[0]
+				}
+				if vals := md.Get("baggage"); len(vals) > 0 {
+					gotBaggage = vals[0]
+				}
+				mdMu.Unlock()
+			}
+			if tool == "find_nodes" {
+				replyCh <- rpcserver.Reply{OK: false, ResultJSON: `{"error":"play session is not running"}`}
+				return
+			}
+			replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"pong":true}`}
+		},
+	}
+	srv, err := rpcserver.Start(rpcserver.Config{Token: "tok", PID: uint32(os.Getpid())}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	writeInstance(t, instDir, srv, "tok")
+
+	// Opt in agent feedback so we can verify duplicate hint output too.
+	cfgDir := t.TempDir()
+	if err := telemetry.SaveConsent(cfgDir, telemetry.ConsentState{
+		Prompted:      true,
+		PolicyVersion: telemetry.CurrentPrivacyPolicyVersion,
+		AgentFeedback: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fbSrv.Close()
+	u, _ := url.Parse(fbSrv.URL)
+	fbDSN := u.Scheme + "://pub@" + u.Host + "/55"
+
+	adapter, err := New(Config{
+		ToolsMode:    ToolsModeSearch,
+		InstancesDir: instDir,
+		ConfigDir:    cfgDir,
+		FeedbackDSN:  fbDSN,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := connectInMemory(t, adapter, "claude-code", nil)
+	ctx := context.Background()
+
+	// 1. Successful tool call propagates sentry-trace & baggage over gRPC.
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "call_tool",
+		Arguments: map[string]any{"name": "ping", "arguments": map[string]any{}},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("call_tool(ping) failed: res=%+v err=%v", res, err)
+	}
+	mdMu.Lock()
+	stHeader, bgHeader := gotSentryTrace, gotBaggage
+	mdMu.Unlock()
+	if stHeader == "" || bgHeader == "" {
+		t.Fatalf("expected sentry-trace and baggage in incoming gRPC metadata, got sentry-trace=%q baggage=%q", stHeader, bgHeader)
+	}
+
+	// 2. Failing tool call records error_category=play_not_ready, ok=false.
+	errRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "call_tool",
+		Arguments: map[string]any{"name": "find_nodes", "arguments": map[string]any{}},
+	})
+	if err != nil || !errRes.IsError {
+		t.Fatalf("expected find_nodes error result, got res=%+v err=%v", errRes, err)
+	}
+
+	// 3. submit_feedback paraphrased duplicate returns duplicate_of + recent_reports.
+	fb1, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "submit_feedback",
+		Arguments: map[string]any{
+			"category": "missing_capability",
+			"summary":  "Missing tool to inspect shader uniforms on a material",
+		},
+	})
+	if err != nil || fb1.IsError {
+		t.Fatalf("first submit_feedback failed: %+v err=%v", fb1, err)
+	}
+	fb2, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "submit_feedback",
+		Arguments: map[string]any{
+			"category": "missing_capability",
+			"summary":  "No tool available to inspect material shader uniforms",
+		},
+	})
+	if err != nil || fb2.IsError {
+		t.Fatalf("duplicate submit_feedback returned protocol/hard error: %+v err=%v", fb2, err)
+	}
+	fb2Txt := fb2.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(fb2Txt, `"reason":"duplicate"`) ||
+		!strings.Contains(fb2Txt, `"duplicate_of"`) ||
+		!strings.Contains(fb2Txt, `"recent_reports"`) {
+		t.Fatalf("expected duplicate_of and recent_reports in submit_feedback output, got: %s", fb2Txt)
+	}
+
+	telemetry.Flush(time.Second)
+	events := tr.Events()
+
+	var sawPingTx, sawFindNodesTx bool
+	var sawPingMetric, sawFindNodesMetric bool
+	for _, ev := range events {
+		if ev.Type == "transaction" {
+			if ev.Transaction == "mcp.ping" && ev.Tags["client"] == "claude-code" && ev.Tags["mode"] == "search" && ev.Tags["ok"] == "true" {
+				sawPingTx = true
+			}
+			if ev.Transaction == "mcp.find_nodes" && ev.Tags["ok"] == "false" && ev.Tags["error_category"] == "play_not_ready" {
+				sawFindNodesTx = true
+			}
+		}
+		for _, m := range ev.Metrics {
+			if m.Name != "mercury.mcp.tool" {
+				continue
+			}
+			if m.Attributes["tool"].AsString() == "ping" && m.Attributes["ok"].AsBool() && m.Attributes["client"].AsString() == "claude-code" && m.Attributes["mode"].AsString() == "search" {
+				sawPingMetric = true
+			}
+			if m.Attributes["tool"].AsString() == "find_nodes" && !m.Attributes["ok"].AsBool() && m.Attributes["error_category"].AsString() == "play_not_ready" {
+				sawFindNodesMetric = true
+			}
+		}
+	}
+	if !sawPingTx || !sawFindNodesTx {
+		t.Fatalf("missing expected mcp.tool transactions: ping=%v find_nodes=%v", sawPingTx, sawFindNodesTx)
+	}
+	if !sawPingMetric || !sawFindNodesMetric {
+		t.Fatalf("missing expected mercury.mcp.tool metrics: ping=%v find_nodes=%v", sawPingMetric, sawFindNodesMetric)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +20,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"git.smadhur.dev/mercury/cli/internal/discovery"
@@ -27,6 +30,8 @@ import (
 	"git.smadhur.dev/mercury/cli/internal/rpcserver"
 	"git.smadhur.dev/mercury/cli/internal/telemetry"
 	"git.smadhur.dev/mercury/cli/internal/update"
+	"github.com/getsentry/sentry-go"
+	"google.golang.org/grpc/metadata"
 )
 
 type mockCLIServer struct {
@@ -1347,6 +1352,14 @@ func TestCLIFeedbackLifecycleAndTelemetryInteraction(t *testing.T) {
 	if err != nil || !strings.Contains(listOut, "Need terrain brush tool") || !strings.Contains(listOut, "tool=apply_scene_operations") {
 		t.Fatalf("feedback list failed: out=%q err=%v", listOut, err)
 	}
+	statusText, _, err := runCLI(t, "", "feedback", "status")
+	if err != nil || !strings.Contains(statusText, "Recent reports:") || !strings.Contains(statusText, "Need terrain brush tool") {
+		t.Fatalf("feedback status text missing recent summary: out=%q err=%v", statusText, err)
+	}
+	statusJSON, _, err := runCLI(t, "", "feedback", "status", "--json")
+	if err != nil || !strings.Contains(statusJSON, `"recent_reports"`) || !strings.Contains(statusJSON, "Need terrain brush tool") {
+		t.Fatalf("feedback status --json missing recent_reports: out=%q err=%v", statusJSON, err)
+	}
 
 	// 8. `telemetry off` turns agent feedback off too.
 	if _, _, err := runCLI(t, "", "telemetry", "off"); err != nil {
@@ -1354,6 +1367,111 @@ func TestCLIFeedbackLifecycleAndTelemetryInteraction(t *testing.T) {
 	}
 	if telemetry.AgentFeedbackAllowed("") {
 		t.Fatal("telemetry off must turn agent feedback off")
+	}
+}
+
+type cliTestSentryTransport struct {
+	mu     sync.Mutex
+	events []*sentry.Event
+}
+
+func (t *cliTestSentryTransport) Configure(sentry.ClientOptions)        {}
+func (t *cliTestSentryTransport) Flush(time.Duration) bool              { return true }
+func (t *cliTestSentryTransport) FlushWithContext(context.Context) bool { return true }
+func (t *cliTestSentryTransport) Close()                                {}
+func (t *cliTestSentryTransport) SendEvent(ev *sentry.Event) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, ev)
+}
+
+type traceCapturingHost struct {
+	mu          sync.Mutex
+	sentryTrace string
+	baggage     string
+}
+
+func (h *traceCapturingHost) Invoke(tool, args string, replyCh chan<- rpcserver.Reply) {
+	h.InvokeContext(context.Background(), tool, args, replyCh)
+}
+
+func (h *traceCapturingHost) InvokeContext(ctx context.Context, _ string, _ string, replyCh chan<- rpcserver.Reply) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		h.mu.Lock()
+		if vals := md.Get("sentry-trace"); len(vals) > 0 {
+			h.sentryTrace = vals[0]
+		}
+		if vals := md.Get("baggage"); len(vals) > 0 {
+			h.baggage = vals[0]
+		}
+		h.mu.Unlock()
+	}
+	replyCh <- rpcserver.Reply{OK: true, ResultJSON: `{"pong":true,"editor_version":"1.0.5"}`}
+}
+
+func TestOnCommandStartContextPropagatesGRPCTraceHeaders(t *testing.T) {
+	defer telemetry.Shutdown()
+	t.Setenv("MERCURY_DISABLE_SENTRY", "0")
+	t.Setenv("DO_NOT_TRACK", "0")
+	t.Setenv("MERCURY_SENTRY_DSN", telemetry.DefaultSentryDSN)
+
+	tr := &cliTestSentryTransport{}
+	ok, err := telemetry.Init(telemetry.Options{
+		DSN:               telemetry.DefaultSentryDSN,
+		Preferences:       telemetry.AllEnabled(),
+		PreferencesLoaded: true,
+		ConsentLoaded:     true,
+		TracesSampleRate:  1.0,
+		Transport:         tr,
+	})
+	if err != nil || !ok {
+		t.Fatalf("telemetry.Init failed: ok=%v err=%v", ok, err)
+	}
+
+	host := &traceCapturingHost{}
+	srv, err := rpcserver.Start(rpcserver.Config{Token: "tok", PID: uint32(os.Getpid())}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	instDir := t.TempDir()
+	instBytes, _ := json.Marshal(discovery.Instance{
+		PID:      os.Getpid(),
+		Endpoint: srv.Endpoint(),
+		Token:    "tok",
+	})
+	if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	var finishTx func(error)
+	app := &App{
+		Stdout:       &stdout,
+		Stderr:       &stderr,
+		InstancesDir: instDir,
+		OnCommandStartContext: func(ctx context.Context, commandPath string) context.Context {
+			var txCtx context.Context
+			txCtx, finishTx = telemetry.StartCommandTransaction(ctx, commandPath)
+			return txCtx
+		},
+	}
+	cmd := NewRootCmd(app)
+	cmd.SetArgs([]string{"editor", "ping"})
+	if _, err := cmd.ExecuteContextC(context.Background()); err != nil {
+		t.Fatalf("editor ping failed: %v", err)
+	}
+	if finishTx != nil {
+		finishTx(nil)
+	}
+	telemetry.Flush(time.Second)
+
+	host.mu.Lock()
+	st, bg := host.sentryTrace, host.baggage
+	host.mu.Unlock()
+	if st == "" || bg == "" {
+		t.Fatalf("expected CLI -> Editor gRPC metadata to include sentry-trace and baggage, got sentry-trace=%q baggage=%q", st, bg)
 	}
 }
 
