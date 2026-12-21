@@ -100,11 +100,11 @@ func (c ProjectConfig) ExtensionsDir() string {
 
 // Options controls a `mercury build` invocation.
 type Options struct {
-	ProjectPath   string
-	Config        string // "debug" or "release"
-	Target        string // optional explicit target override
-	Systems       bool   // build editor systems module instead of game executable
-	SDKDir        string // optional explicit SDK root or cmake dir
+	ProjectPath    string
+	Config         string // "debug" or "release"
+	Target         string // optional explicit target override
+	Systems        bool   // build editor systems module instead of game executable
+	SDKDir         string // optional explicit SDK root or cmake dir
 	ConfigureOnly  bool
 	Clean          bool
 	Jobs           int
