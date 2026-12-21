@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ui/style.h"
@@ -50,6 +51,8 @@ class Font {
 
   // Rasterizes the glyph into the atlas the first time it is asked for.
   const GlyphInfo& Glyph(char32_t codepoint);
+  // True if the font cmap contains a non-zero glyph index for `codepoint`.
+  bool HasGlyph(char32_t codepoint) const;
   float Kerning(char32_t left, char32_t right) const;  // base pixels
 
   // Metrics in base-size pixels; descent is negative.
@@ -77,6 +80,7 @@ class Font {
   float ascent_ = 0.0f, descent_ = 0.0f, line_gap_ = 0.0f;
   std::shared_ptr<UITexture> atlas_;
   std::unordered_map<char32_t, GlyphInfo> glyphs_;
+  std::unordered_set<char32_t> missing_glyph_warned_;
   // Shelf packer state.
   int shelf_x_ = 1, shelf_y_ = 1, shelf_height_ = 0;
   // Set once no glyph can fit any more, so later codepoints skip rasterizing.

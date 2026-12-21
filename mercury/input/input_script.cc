@@ -7,9 +7,11 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 #include "debugger/debugger.h"
@@ -206,6 +208,197 @@ bool ValidateRecordArgs(const std::vector<std::string>& args,
   return false;
 }
 
+bool ParseAssertGamepadArgs(const std::vector<std::string>& args,
+                            InputScript::GamepadAssertion* out,
+                            std::string* error) {
+  auto lower = [](std::string_view s) {
+    std::string r(s);
+    std::transform(r.begin(), r.end(), r.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    return r;
+  };
+
+  if (args.empty()) {
+    if (error) *error = "assert_gamepad needs button or axis";
+    return false;
+  }
+  const std::string kind = lower(args[0]);
+  if (kind == "button") {
+    if (args.size() != 3) {
+      if (error) {
+        *error =
+            "assert_gamepad button needs <name> <pressed|released|down|up>";
+      }
+      return false;
+    }
+    const int btn = InputManager::GamepadButtonFromName(args[1]);
+    if (btn < 0) {
+      if (error) {
+        *error = std::format("assert_gamepad unknown button \"{}\"", args[1]);
+      }
+      return false;
+    }
+    const std::string state = lower(args[2]);
+    bool expected = false;
+    if (state == "pressed" || state == "down" || state == "true" ||
+        state == "1") {
+      expected = true;
+    } else if (state == "released" || state == "up" || state == "false" ||
+               state == "0") {
+      expected = false;
+    } else {
+      if (error) {
+        *error =
+            "assert_gamepad button state must be pressed, released, down, or "
+            "up";
+      }
+      return false;
+    }
+    if (out) {
+      out->target = InputScript::GamepadAssertion::Target::kButton;
+      out->index = btn;
+      out->control_name = InputManager::GamepadButtonName(btn);
+      out->expected_pressed = expected;
+    }
+    return true;
+  }
+
+  if (kind == "axis") {
+    if (args.size() < 3 || args.size() > 5) {
+      if (error) {
+        *error = "assert_gamepad axis needs <name> [<op>] <value> [tolerance]";
+      }
+      return false;
+    }
+    const int axis = InputManager::GamepadAxisFromName(args[1]);
+    if (axis < 0) {
+      if (error) {
+        *error = std::format("assert_gamepad unknown axis \"{}\"", args[1]);
+      }
+      return false;
+    }
+
+    using Op = InputScript::GamepadAssertion::CompareOp;
+    Op op = Op::kEqual;
+    size_t val_idx = 2;
+    float value = 0.0f;
+    float tol = 0.05f;
+
+    auto parse_op = [&](std::string_view token, Op* op_out) -> bool {
+      const std::string t = lower(token);
+      if (t == "==" || t == "=" || t == "eq" || t == "~=" || t == "approx") {
+        *op_out = Op::kEqual;
+        return true;
+      }
+      if (t == "!=" || t == "ne") {
+        *op_out = Op::kNotEqual;
+        return true;
+      }
+      if (t == ">" || t == "gt") {
+        *op_out = Op::kGreater;
+        return true;
+      }
+      if (t == ">=" || t == "ge" || t == "gte") {
+        *op_out = Op::kGreaterEqual;
+        return true;
+      }
+      if (t == "<" || t == "lt") {
+        *op_out = Op::kLess;
+        return true;
+      }
+      if (t == "<=" || t == "le" || t == "lte") {
+        *op_out = Op::kLessEqual;
+        return true;
+      }
+      return false;
+    };
+
+    if (parse_op(args[2], &op)) {
+      val_idx = 3;
+      if (args.size() < 4) {
+        if (error) *error = "assert_gamepad axis missing comparison value";
+        return false;
+      }
+    }
+    if (!ParseFiniteFloat(args[val_idx], &value)) {
+      if (error) {
+        *error = std::format(
+            "assert_gamepad axis value \"{}\" must be a finite "
+            "number",
+            args[val_idx]);
+      }
+      return false;
+    }
+    const size_t tol_idx = val_idx + 1;
+    if (tol_idx < args.size()) {
+      if (tol_idx + 1 != args.size()) {
+        if (error) *error = "assert_gamepad axis has too many arguments";
+        return false;
+      }
+      if (op != Op::kEqual && op != Op::kNotEqual) {
+        if (error) {
+          *error =
+              "assert_gamepad axis tolerance is only supported with == or !=";
+        }
+        return false;
+      }
+      if (!ParseFiniteFloat(args[tol_idx], &tol) || tol < 0.0f) {
+        if (error) {
+          *error =
+              "assert_gamepad axis tolerance must be a non-negative number";
+        }
+        return false;
+      }
+    }
+
+    if (out) {
+      out->target = InputScript::GamepadAssertion::Target::kAxis;
+      out->index = axis;
+      out->control_name = InputManager::GamepadAxisName(axis);
+      out->op = op;
+      out->expected_value = value;
+      out->tolerance = tol;
+    }
+    return true;
+  }
+
+  if (error) *error = "assert_gamepad needs button or axis";
+  return false;
+}
+
+const char* CompareOpText(InputScript::GamepadAssertion::CompareOp op) {
+  using Op = InputScript::GamepadAssertion::CompareOp;
+  switch (op) {
+    case Op::kEqual:
+      return "==";
+    case Op::kNotEqual:
+      return "!=";
+    case Op::kGreater:
+      return ">";
+    case Op::kGreaterEqual:
+      return ">=";
+    case Op::kLess:
+      return "<";
+    case Op::kLessEqual:
+      return "<=";
+  }
+  return "==";
+}
+
+const char* ActionPhaseName(InputAction::Phase phase) {
+  switch (phase) {
+    case InputAction::Phase::kDisabled:
+      return "disabled";
+    case InputAction::Phase::kWaiting:
+      return "waiting";
+    case InputAction::Phase::kStarted:
+      return "started";
+    case InputAction::Phase::kPerformed:
+      return "performed";
+  }
+  return "waiting";
+}
+
 bool ParseAndValidateCommand(std::istringstream& words, bool live,
                              std::string& command,
                              std::vector<std::string>& args, std::string& rest,
@@ -225,11 +418,15 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   for (std::string arg; arg_stream >> arg;) args.push_back(std::move(arg));
 
   static constexpr const char* kCommands[] = {
-      "press",          "release", "tap",    "mouse",      "move",
-      "click",          "look",    "scroll", "type",       "pad",
-      "release_all",    "hold",    "wait",   "capture",    "record",
-      "dump",           "pause",   "resume", "user_input", "step_req",
-      "hot_reload_req", "log",     "quit"};
+      "press",    "release",        "tap",
+      "mouse",    "move",           "click",
+      "look",     "scroll",         "type",
+      "pad",      "release_all",    "hold",
+      "wait",     "capture",        "record",
+      "dump",     "dump_input",     "assert_gamepad",
+      "pause",    "resume",         "user_input",
+      "step_req", "hot_reload_req", "log",
+      "quit"};
   if (std::find(std::begin(kCommands), std::end(kCommands), command) ==
       std::end(kCommands)) {
     if (error) {
@@ -239,6 +436,14 @@ bool ParseAndValidateCommand(std::istringstream& words, bool live,
   }
   if (command == "dump" && args.empty()) {
     if (error) *error = "dump needs a file path";
+    return false;
+  }
+  if (command == "dump_input" && args.size() != 1) {
+    if (error) *error = "dump_input needs a file path";
+    return false;
+  }
+  if (command == "assert_gamepad" &&
+      !ParseAssertGamepadArgs(args, nullptr, error)) {
     return false;
   }
   if (command == "capture") {
@@ -360,6 +565,7 @@ bool InputScript::Load(const std::string& file, std::string* error) {
 bool InputScript::LoadFromString(const std::string& text, std::string* error) {
   steps_.clear();
   next_ = 0;
+  failed_assertions_.clear();
   std::istringstream lines(text);
   std::string line;
   int number = 0;
@@ -613,6 +819,26 @@ void InputScript::ApplyCommand(const std::string& command,
       }
       hooks.dump(file, dump_nodes);
     }
+  } else if (command == "dump_input" && args.size() == 1) {
+    if (hooks.dump_input) hooks.dump_input(args[0]);
+  } else if (command == "assert_gamepad") {
+    GamepadAssertion assertion;
+    std::string parse_err;
+    if (!ParseAssertGamepadArgs(args, &assertion, &parse_err)) {
+      PDebug::error("[input script {}] assert_gamepad: {}", frame, parse_err);
+      return;
+    }
+    std::string diagnostic;
+    const bool passed = EvaluateGamepadAssertion(assertion, input, &diagnostic);
+    if (!passed) {
+      failed_assertions_.push_back(diagnostic);
+    }
+    if (hooks.assert_gamepad) {
+      hooks.assert_gamepad(frame, assertion, passed, diagnostic);
+    } else if (!passed) {
+      PDebug::error("[input script {}] assert_gamepad failed: {}", frame,
+                    diagnostic);
+    }
   } else if (command == "log") {
     PDebug::info("[input script {}] {}", frame, rest);
   } else if (command == "quit") {
@@ -690,6 +916,223 @@ bool InputScript::ParseLookCommand(const std::string& line, float* dx,
   if (!ParseFiniteFloat(sx, &x) || !ParseFiniteFloat(sy, &y)) return false;
   if (dx) *dx = x;
   if (dy) *dy = y;
+  return true;
+}
+
+bool InputScript::EvaluateGamepadAssertion(const GamepadAssertion& assertion,
+                                           const InputManager& input,
+                                           std::string* diagnostic) {
+  const GamepadState& gp = input.GetGamepad();
+  if (assertion.target == GamepadAssertion::Target::kButton) {
+    if (assertion.index < 0 || assertion.index >= 15) {
+      if (diagnostic) {
+        *diagnostic =
+            std::format("invalid gamepad button index {}", assertion.index);
+      }
+      return false;
+    }
+    const bool actual = gp.connected && gp.buttons[assertion.index];
+    const bool ok = (actual == assertion.expected_pressed);
+    if (diagnostic) {
+      *diagnostic = std::format(
+          "gamepad button '{}' expected {}, got {} (connected={})",
+          assertion.control_name,
+          assertion.expected_pressed ? "pressed" : "released",
+          actual ? "pressed" : "released", gp.connected ? "true" : "false");
+    }
+    return ok;
+  }
+
+  if (assertion.index < 0 || assertion.index >= 6) {
+    if (diagnostic) {
+      *diagnostic =
+          std::format("invalid gamepad axis index {}", assertion.index);
+    }
+    return false;
+  }
+  const float actual = gp.connected ? gp.axes[assertion.index] : 0.0f;
+  bool ok = false;
+  using Op = GamepadAssertion::CompareOp;
+  switch (assertion.op) {
+    case Op::kEqual:
+      ok = std::abs(actual - assertion.expected_value) <= assertion.tolerance;
+      break;
+    case Op::kNotEqual:
+      ok = std::abs(actual - assertion.expected_value) > assertion.tolerance;
+      break;
+    case Op::kGreater:
+      ok = actual > assertion.expected_value;
+      break;
+    case Op::kGreaterEqual:
+      ok = actual >= assertion.expected_value;
+      break;
+    case Op::kLess:
+      ok = actual < assertion.expected_value;
+      break;
+    case Op::kLessEqual:
+      ok = actual <= assertion.expected_value;
+      break;
+  }
+  if (diagnostic) {
+    if (assertion.op == Op::kEqual || assertion.op == Op::kNotEqual) {
+      *diagnostic = std::format(
+          "gamepad axis '{}' expected {} {:.4f} (tol {:.4f}), got {:.4f} "
+          "(connected={})",
+          assertion.control_name, CompareOpText(assertion.op),
+          assertion.expected_value, assertion.tolerance, actual,
+          gp.connected ? "true" : "false");
+    } else {
+      *diagnostic = std::format(
+          "gamepad axis '{}' expected {} {:.4f}, got {:.4f} (connected={})",
+          assertion.control_name, CompareOpText(assertion.op),
+          assertion.expected_value, actual, gp.connected ? "true" : "false");
+    }
+  }
+  return ok;
+}
+
+std::string InputScript::BuildInputDumpJson(const InputManager& input,
+                                            const InputActionAsset* actions,
+                                            uint64_t frame) {
+  const GamepadState& gp = input.GetGamepad();
+  auto build_gamepad_json = [&](int index, const GamepadState& state) {
+    nlohmann::json buttons = nlohmann::json::object();
+    nlohmann::json active_buttons = nlohmann::json::array();
+    for (int i = 0; i < 15; ++i) {
+      const char* name = InputManager::GamepadButtonName(i);
+      const bool down = state.connected && state.buttons[i];
+      buttons[name] = down;
+      if (down) active_buttons.push_back(name);
+    }
+    nlohmann::json axes = nlohmann::json::object();
+    for (int i = 0; i < 6; ++i) {
+      const char* name = InputManager::GamepadAxisName(i);
+      axes[name] = state.connected ? state.axes[i] : 0.0f;
+    }
+    return nlohmann::json{
+        {"index", index},
+        {"connected", state.connected},
+        {"virtual", input.HasVirtualGamepad()},
+        {"name", state.name},
+        {"buttons", std::move(buttons)},
+        {"active_buttons", std::move(active_buttons)},
+        {"axes", std::move(axes)},
+    };
+  };
+
+  nlohmann::json primary_gp = build_gamepad_json(0, gp);
+  nlohmann::json gamepads = nlohmann::json::array();
+  if (gp.connected) {
+    gamepads.push_back(primary_gp);
+  }
+
+  nlohmann::json actions_json = nlohmann::json::array();
+  nlohmann::json active_actions = nlohmann::json::array();
+  if (actions) {
+    for (const auto& action : actions->GetActions()) {
+      if (!action) continue;
+      const std::string full_name =
+          action->GetMapName().empty()
+              ? action->GetName()
+              : (action->GetMapName() + "/" + action->GetName());
+      const glm::vec2 val = action->ReadValue<glm::vec2>();
+      const bool active = action->IsEnabled() &&
+                          (action->IsPressed() || std::abs(val.x) > 1e-5f ||
+                           std::abs(val.y) > 1e-5f);
+      if (active) active_actions.push_back(full_name);
+      actions_json.push_back({
+          {"name", full_name},
+          {"map", action->GetMapName()},
+          {"action", action->GetName()},
+          {"enabled", action->IsEnabled()},
+          {"pressed", action->IsPressed()},
+          {"was_pressed", action->WasPressedThisFrame()},
+          {"was_released", action->WasReleasedThisFrame()},
+          {"phase", ActionPhaseName(action->GetPhase())},
+          {"value", {val.x, val.y}},
+      });
+    }
+  }
+
+  const glm::vec2 cursor = const_cast<InputManager&>(input).GetCursorPos();
+  nlohmann::json root = {
+      {"frame", frame},
+      {"gamepads", std::move(gamepads)},
+      {"gamepad", std::move(primary_gp)},
+      {"held_keys", input.GetHeldKeyNames()},
+      {"held_mouse", input.GetHeldMouseButtons()},
+      {"cursor", {cursor.x, cursor.y}},
+      {"actions", std::move(actions_json)},
+      {"active_actions", std::move(active_actions)},
+  };
+  return root.dump(2) + "\n";
+}
+
+std::filesystem::path InputScript::ResolveProjectContainedPath(
+    const std::filesystem::path& project_root, std::string_view path) {
+  namespace fs = std::filesystem;
+  if (project_root.empty() || path.empty() ||
+      path.find('\0') != std::string_view::npos) {
+    return {};
+  }
+  constexpr std::string_view kResPrefix = "res://";
+  if (path.starts_with(kResPrefix)) {
+    path.remove_prefix(kResPrefix.size());
+  }
+  std::error_code ec;
+  const fs::path abs_root = fs::absolute(project_root, ec);
+  if (ec) return {};
+  const fs::path real_root = fs::weakly_canonical(abs_root, ec);
+  if (ec) return {};
+
+  fs::path candidate(path);
+  if (!candidate.is_absolute()) candidate = abs_root / candidate;
+  candidate = candidate.lexically_normal();
+
+  const fs::path real = fs::weakly_canonical(candidate, ec);
+  if (ec) return {};
+  const fs::path relative = real.lexically_relative(real_root);
+  if (relative.empty() || *relative.begin() == "..") return {};
+
+  fs::path rel_from_root = candidate.lexically_relative(abs_root);
+  if (rel_from_root.empty() || *rel_from_root.begin() == "..") {
+    rel_from_root = candidate.lexically_relative(real_root);
+  }
+  if (rel_from_root.empty() || *rel_from_root.begin() == "..") return {};
+
+  fs::path cur = real_root;
+  for (const fs::path& part : rel_from_root) {
+    if (part.empty() || part == ".") continue;
+    cur /= part;
+    const fs::file_status st = fs::symlink_status(cur, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) return {};
+    if (st.type() != fs::file_type::not_found && fs::is_symlink(st)) {
+      return {};
+    }
+  }
+  return candidate;
+}
+
+bool InputScript::WriteInputDumpFile(const std::filesystem::path& project_root,
+                                     std::string_view file,
+                                     const InputManager& input,
+                                     const InputActionAsset* actions,
+                                     uint64_t frame, std::string* error) {
+  const auto resolved = ResolveProjectContainedPath(project_root, file);
+  if (resolved.empty()) {
+    if (error) {
+      *error = std::format("path {} escapes the project root", file);
+    }
+    return false;
+  }
+  const std::string json = BuildInputDumpJson(input, actions, frame);
+  if (!os::WriteFileAtomic(resolved, json)) {
+    if (error) {
+      *error =
+          std::format("could not write input dump to {}", resolved.string());
+    }
+    return false;
+  }
   return true;
 }
 

@@ -95,6 +95,14 @@ const std::vector<std::string>& KeywordsOf<ScaleMode>() {
                                           "scale-to-fit"};
   return k;
 }
+template <>
+const std::vector<std::string>& KeywordsOf<CursorStyle>() {
+  static const std::vector<std::string> k{
+      "auto",        "default",     "pointer",    "text",
+      "crosshair",   "move",        "ew-resize",  "ns-resize",
+      "nwse-resize", "nesw-resize", "not-allowed"};
+  return k;
+}
 
 template <typename T>
 StyleValue ToValue(const T& v) {

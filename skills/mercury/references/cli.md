@@ -108,7 +108,7 @@ Write/Exec commands require **Allow Scene Edits** in **File > Preferences > CLI 
 | `mercury editor play capture [--width W --height H] -o frame.png` | Capture next Play frame as PNG (optional GPU resize) |
 | `mercury editor play record ...` | Record a 30 fps H.264 MP4 gameplay clip via `ffmpeg` |
 | `mercury editor play stop` | Stop the running Play session |
-| `mercury editor play inspect --frames N` | Run headlessly for 1–3600 frames with optional input script & dumps |
+| `mercury editor play inspect --frames N` | Run headlessly for 1–3600 frames with optional input script (`dump`, `dump_input`, `assert_gamepad`, `capture`); keep script output paths inside the project root (use `.mercury/tmp/` for transient artifacts) |
 | `mercury editor play test` / `play profile` | Run headless gameplay tests or simulation frame profiling (supports `--background`) |
 
 Run `mercury <command> --help` for exact flags on any subcommand.

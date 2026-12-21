@@ -189,6 +189,19 @@ enum class FontStyle : uint8_t { kNormal, kBold, kItalic, kBoldAndItalic };
 enum class WhiteSpace : uint8_t { kNormal, kNoWrap, kPre, kPreWrap };
 enum class TextOverflow : uint8_t { kClip, kEllipsis };
 enum class ScaleMode : uint8_t { kStretchToFill, kScaleAndCrop, kScaleToFit };
+enum class CursorStyle : uint8_t {
+  kAuto,
+  kDefault,
+  kPointer,
+  kText,
+  kCrosshair,
+  kMove,
+  kEwResize,
+  kNsResize,
+  kNwseResize,
+  kNeswResize,
+  kNotAllowed,
+};
 
 // X(Id, "uss-name", Type, member, default, inherited)
 #define MERCURY_UI_STYLE_PROPERTIES(X)                                         \
@@ -296,7 +309,8 @@ enum class ScaleMode : uint8_t { kStretchToFill, kScaleAndCrop, kScaleToFit };
   X(TransitionTimingFunction, "transition-timing-function", EasingList,        \
     transitionTimingFunction, EasingList(), false)                             \
   X(TransitionDelay, "transition-delay", TimeList, transitionDelay,            \
-    TimeList(), false)
+    TimeList(), false)                                                         \
+  X(Cursor, "cursor", CursorStyle, cursor, CursorStyle::kAuto, true)
 
 enum class StylePropertyId : uint8_t {
 #define MERCURY_UI_X(id, name, type, member, def, inherited) k##id,
