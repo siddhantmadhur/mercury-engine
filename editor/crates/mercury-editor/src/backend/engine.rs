@@ -850,10 +850,24 @@ impl EngineCore {
                 "failed"
             };
             let native_str = if active.native_cpp { "true" } else { "false" };
+            let incremental_str = if self.play_session.last_incremental() {
+                "true"
+            } else {
+                "false"
+            };
+            let failed_stage = if outcome == "failed" {
+                self.play_session.last_failed_stage().map(|s| s.as_str())
+            } else {
+                None
+            };
             if let Some(tx) = active.tx {
                 tx.set_tag("mode", active.mode);
                 tx.set_tag("native_cpp", native_str);
                 tx.set_tag("outcome", outcome);
+                tx.set_tag("incremental", incremental_str);
+                if let Some(stage) = failed_stage {
+                    tx.set_tag("failed_stage", stage);
+                }
                 tx.set_status(if outcome == "ok" {
                     SpanStatus::Ok
                 } else {
@@ -861,15 +875,17 @@ impl EngineCore {
                 });
                 tx.finish();
             }
-            self.telemetry.record_usage_count(
-                "mercury.editor.play.invoked",
-                1,
-                &[
-                    ("mode", active.mode),
-                    ("native_cpp", native_str),
-                    ("outcome", outcome),
-                ],
-            );
+            let mut attrs: Vec<(&str, &str)> = vec![
+                ("mode", active.mode),
+                ("native_cpp", native_str),
+                ("outcome", outcome),
+                ("incremental", incremental_str),
+            ];
+            if let Some(stage) = failed_stage {
+                attrs.push(("failed_stage", stage));
+            }
+            self.telemetry
+                .record_usage_count("mercury.editor.play.invoked", 1, &attrs);
         }
         self.release_build.update();
         if !self.release_build.is_busy()
@@ -1442,7 +1458,7 @@ impl EngineCore {
         };
         let play_state = match self.play_session.state() {
             PlayState::Idle => 0,
-            PlayState::Cooking | PlayState::Building => 1,
+            PlayState::PreBuild | PlayState::Cooking | PlayState::Building => 1,
             PlayState::DumpingSchema => 2,
             PlayState::Running => 3,
         };
@@ -1567,7 +1583,7 @@ impl EngineCore {
         .to_string();
         let play_state = match self.play_session.state() {
             PlayState::Idle => "idle",
-            PlayState::Cooking | PlayState::Building => "building",
+            PlayState::PreBuild | PlayState::Cooking | PlayState::Building => "building",
             PlayState::DumpingSchema => "schema",
             PlayState::Running => "running",
         }
@@ -3421,10 +3437,16 @@ impl EngineCore {
         if self.play_session.is_busy() {
             if let Some(active) = self.play_trace.take() {
                 let native_str = if active.native_cpp { "true" } else { "false" };
+                let incremental_str = if self.play_session.last_incremental() {
+                    "true"
+                } else {
+                    "false"
+                };
                 if let Some(tx) = active.tx {
                     tx.set_tag("mode", active.mode);
                     tx.set_tag("native_cpp", native_str);
                     tx.set_tag("outcome", "cancelled");
+                    tx.set_tag("incremental", incremental_str);
                     tx.set_status(SpanStatus::Cancelled);
                     tx.finish();
                 }
@@ -3435,6 +3457,7 @@ impl EngineCore {
                         ("mode", active.mode),
                         ("native_cpp", native_str),
                         ("outcome", "cancelled"),
+                        ("incremental", incremental_str),
                     ],
                 );
             }
@@ -3457,7 +3480,7 @@ impl EngineCore {
             opts.extra_env.push("MTL_HUD_ENABLED=1".to_string());
         }
         let trust = self.build_trust();
-        let native_cpp = proj.root().join("CMakeLists.txt").is_file();
+        let native_cpp = !proj.build_target().is_empty() || proj.root().join("CMakeLists.txt").is_file();
         let tx = self
             .telemetry
             .start_transaction("editor.play.session", "play.session");
@@ -3476,7 +3499,7 @@ impl EngineCore {
             return;
         };
         let trust = self.build_trust();
-        let native_cpp = proj.root().join("CMakeLists.txt").is_file();
+        let native_cpp = !proj.build_target().is_empty() || proj.root().join("CMakeLists.txt").is_file();
         let tx = self
             .telemetry
             .start_transaction("editor.play.build", "play.session");

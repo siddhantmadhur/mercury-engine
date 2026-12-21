@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	rpcv1 "git.smadhur.dev/mercury/cli/gen/mercury/rpc/v1"
 	"github.com/spf13/cobra"
@@ -52,11 +53,21 @@ func newPlayStartCmd(app *App) *cobra.Command {
 	var paused bool
 	var ignoreUserInput bool
 	var envVars []string
+	var waitFlag bool
+	var noWaitFlag bool
+	var waitTimeout uint64
+	var noPreBuild bool
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start a Play session in the editor",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if waitFlag && noWaitFlag {
+				return errors.New("--wait and --no-wait cannot be used together")
+			}
+			if cmd.Flags().Changed("wait-timeout") && (waitTimeout == 0 || waitTimeout > 600) {
+				return errors.New("--wait-timeout must be between 1 and 600 seconds")
+			}
 			req := map[string]any{"save": save}
 			if mapPath != "" {
 				req["map"] = mapPath
@@ -69,6 +80,27 @@ func newPlayStartCmd(app *App) *cobra.Command {
 			}
 			if len(envVars) > 0 {
 				req["env"] = envVars
+			}
+			if cmd.Flags().Changed("wait") && waitFlag {
+				req["wait"] = true
+			} else if cmd.Flags().Changed("no-wait") && noWaitFlag {
+				req["wait"] = false
+			}
+			if cmd.Flags().Changed("wait-timeout") {
+				req["timeout_s"] = waitTimeout
+			}
+			if noPreBuild {
+				req["skip_pre_build"] = true
+			}
+			willWait := waitFlag || (paused && !noWaitFlag)
+			if willWait && app.Timeout == 0 {
+				effTimeout := waitTimeout
+				if effTimeout == 0 {
+					effTimeout = 120
+				}
+				prevTimeout := app.Timeout
+				app.Timeout = time.Duration(effTimeout+15) * time.Second
+				defer func() { app.Timeout = prevTimeout }()
 			}
 			var res struct {
 				State            string `json:"state"`
@@ -93,9 +125,13 @@ func newPlayStartCmd(app *App) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&mapPath, "map", "", "res:// path to .mmap to play")
 	cmd.Flags().BoolVar(&save, "save", false, "Save dirty open map before playing")
-	cmd.Flags().BoolVar(&paused, "paused", false, "Pause simulation after first frame for live step-by-step control (also ignores user input)")
+	cmd.Flags().BoolVar(&paused, "paused", false, "Pause simulation after first frame for live step-by-step control (also ignores user input and waits for running by default)")
 	cmd.Flags().BoolVar(&ignoreUserInput, "ignore-user-input", false, "Ignore physical user keyboard, mouse, and gamepad input")
 	cmd.Flags().StringArrayVar(&envVars, "env", nil, "Extra KEY=VALUE environment variable for the game process (repeatable)")
+	cmd.Flags().BoolVar(&waitFlag, "wait", false, "Wait until Play reaches running state (or fails) before returning (default: true when --paused is set)")
+	cmd.Flags().BoolVar(&noWaitFlag, "no-wait", false, "Return immediately without waiting for build/launch (overrides --paused default wait)")
+	cmd.Flags().Uint64Var(&waitTimeout, "wait-timeout", 120, "Maximum seconds to wait for Play to reach running state (1..600, default 120)")
+	cmd.Flags().BoolVar(&noPreBuild, "no-pre-build", false, "Skip [build.props] pre_build_commands before cooking/building")
 	return cmd
 }
 

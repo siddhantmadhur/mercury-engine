@@ -1071,3 +1071,146 @@ name = "Rotator"
     assert_eq!(weapon.fields[0].name, "damage");
 }
 
+#[test]
+fn validate_project_accepts_valid_pre_build_commands_and_extra_asset_copies() {
+    let reg = SchemaRegistry::from_json_str(sample_engine_schema_json()).expect("schema");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    write_file(
+        &root.join("hooks.mproj"),
+        r#"[project]
+format = 2
+[project.props]
+name = "Hooks"
+main_map = "res://maps/main.mmap"
+
+[[build]]
+[build.props]
+target = "hooks"
+pre_build_commands = [["cmake", "--build", "native"]]
+pre_build_commands_macos = [["/usr/bin/true"]]
+pre_build_commands_linux = [["make", "-C", "native"]]
+pre_build_commands_windows = [["cmake", "--build", "native", "--config", "Release"]]
+extra_asset_copies = [
+  { src = "native/out/data.bin", dst = "assets/data.bin" },
+  "native/out/strings.json:assets/strings.json"
+]
+"#,
+    );
+    write_file(
+        &root.join("maps/main.mmap"),
+        r#"[mmap]
+format = 2
+
+[[node]]
+name = "Root"
+"#,
+    );
+
+    let report = validate_project(root, &reg);
+    assert!(!report.has_errors(), "{}", report.to_text());
+    assert!(report.diagnostics.is_empty(), "{}", report.to_text());
+}
+
+#[test]
+fn validate_project_rejects_invalid_pre_build_and_extra_asset_copies() {
+    let reg = SchemaRegistry::from_json_str(sample_engine_schema_json()).expect("schema");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    write_file(
+        &root.join("bad_hooks.mproj"),
+        r#"[project]
+format = 2
+[project.props]
+name = "BadHooks"
+main_map = "res://maps/main.mmap"
+
+[[build]]
+[build.props]
+pre_build_commands = [[], ["", "arg"], [123]]
+pre_build_commands_macos = "not-an-array"
+extra_asset_copies = [
+  { src = "/etc/passwd", dst = "assets/a.bin" },
+  { src = "../secret.bin", dst = "assets/b.bin" },
+  { src = "ok.bin", dst = "../escape.bin" },
+  "missing_colon",
+  "ok.bin:C:/windows/escape.bin"
+]
+"#,
+    );
+    write_file(
+        &root.join("maps/main.mmap"),
+        r#"[mmap]
+format = 2
+
+[[node]]
+name = "Root"
+"#,
+    );
+
+    let report = validate_project(root, &reg);
+    assert!(report.has_errors(), "{}", report.to_text());
+    let text = report.to_text();
+    assert!(text.contains("pre_build_commands[0] must not be empty"), "{text}");
+    assert!(text.contains("pre_build_commands[1][0] must be a non-empty executable"), "{text}");
+    assert!(text.contains("pre_build_commands[2][0] must be a string"), "{text}");
+    assert!(text.contains("pre_build_commands_macos must be an array"), "{text}");
+    assert!(text.contains("extra_asset_copies[0].src \"/etc/passwd\""), "{text}");
+    assert!(text.contains("extra_asset_copies[1].src \"../secret.bin\""), "{text}");
+    assert!(text.contains("extra_asset_copies[2].dst \"../escape.bin\""), "{text}");
+    assert!(text.contains("extra_asset_copies[3]: invalid copy spec \"missing_colon\""), "{text}");
+    assert!(text.contains("extra_asset_copies[4]: invalid copy spec"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn validate_project_rejects_symlink_escape_in_extra_asset_copies() {
+    use std::os::unix::fs::symlink;
+
+    let reg = SchemaRegistry::from_json_str(sample_engine_schema_json()).expect("schema");
+    let outside = tempfile::tempdir().expect("outside");
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "secret").unwrap();
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("native")).unwrap();
+    symlink(&secret, root.join("native/leak.txt")).unwrap();
+
+    write_file(
+        &root.join("sym.mproj"),
+        r#"[project]
+format = 2
+[project.props]
+name = "Sym"
+main_map = "res://maps/main.mmap"
+
+[[build]]
+[build.props]
+extra_asset_copies = [
+  { src = "native/leak.txt", dst = "assets/leak.txt" }
+]
+"#,
+    );
+    write_file(
+        &root.join("maps/main.mmap"),
+        r#"[mmap]
+format = 2
+
+[[node]]
+name = "Root"
+"#,
+    );
+
+    let report = validate_project(root, &reg);
+    assert!(report.has_errors(), "{}", report.to_text());
+    assert!(
+        report.to_text().contains("traverses a symlink"),
+        "{}",
+        report.to_text()
+    );
+}
+
+
