@@ -3999,6 +3999,7 @@ dependencies = [
  "mercury-schema",
  "mercury-vcs",
  "prost",
+ "sentry",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4097,6 +4098,7 @@ dependencies = [
  "sentry",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "smallvec",
  "tempfile",
  "tokio",
@@ -6164,6 +6166,7 @@ dependencies = [
  "sentry-contexts",
  "sentry-core",
  "sentry-debug-images",
+ "sentry-log",
  "sentry-tracing",
  "tokio",
  "ureq",
@@ -6226,6 +6229,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "386f4ce2364e58f2ca811f388a0427fa13784bbe7aee85f302e901ef4b00fab9"
 dependencies = [
  "findshlibs",
+ "sentry-core",
+]
+
+[[package]]
+name = "sentry-log"
+version = "0.49.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c938358d54c65a79fea165a447ae0eabc5717f23ba482ceee279c5645f0ccad3"
+dependencies = [
+ "bitflags 2.13.2",
+ "log",
  "sentry-core",
 ]
 

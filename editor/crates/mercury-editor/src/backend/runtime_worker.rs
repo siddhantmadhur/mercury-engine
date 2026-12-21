@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,13 +25,32 @@ use mercury_runtime_ipc::{
     BakeLightProbesParams, BakeLightProbesResult, CaptureResult, CaptureViewportParams,
     CrashReport, ElementLayoutRect, LoadCookedUiParams, LoadCookedUiResult, NodeBoundsEntry,
     PickResult, RaycastHit, RenderAssetPreviewParams, RuntimeSupervisor, SceneDelta,
-    SetCameraParams, SupervisorConfig, SurfaceKind, TransformDelta, UiPreviewKeyParams,
-    UiPreviewPointerParams,
+    SetCameraParams, SupervisorConfig, SurfaceKind, TransformDelta, TransportKind,
+    UiPreviewKeyParams, UiPreviewPointerParams,
 };
 use serde_json::Value as JsonValue;
 
 use crate::backend::console::ConsoleLevel;
 use crate::backend::runtime_bridge::copy_shm_bgra;
+use crate::backend::telemetry::{TelemetryManager, default_render_backend};
+
+const SURFACE_PATH_CPU_READBACK: u8 = 0;
+const SURFACE_PATH_IOSURFACE_ZERO_COPY: u8 = 1;
+
+/// Maps an active IPC transport kind to the normalized `surface_path` tag.
+pub const fn surface_path_for_transport(transport: TransportKind) -> &'static str {
+    match transport {
+        TransportKind::IoSurface => "iosurface_zero_copy",
+        TransportKind::Shm => "cpu_readback",
+    }
+}
+
+fn surface_path_code_to_str(code: u8) -> &'static str {
+    match code {
+        SURFACE_PATH_IOSURFACE_ZERO_COPY => "iosurface_zero_copy",
+        _ => "cpu_readback",
+    }
+}
 
 #[cfg(target_os = "macos")]
 use core_video::pixel_buffer::CVPixelBuffer;
@@ -283,6 +302,8 @@ struct SharedWorkerState {
     connected: AtomicBool,
     in_flight: AtomicBool,
     has_pending: AtomicBool,
+    surface_path: AtomicU8,
+    telemetry: Option<Arc<TelemetryManager>>,
 
     // Diagnostic & test observability counters
     camera_submitted_count: AtomicU64,
@@ -292,12 +313,17 @@ struct SharedWorkerState {
 }
 
 impl SharedWorkerState {
-    fn new(initial_viewport: (u32, u32)) -> Self {
+    fn new(initial_viewport: (u32, u32), telemetry: Option<Arc<TelemetryManager>>) -> Self {
         let mut mailbox = RuntimeMailbox::default();
         mailbox.surfaces.insert(
             SurfaceKind::MainViewport,
             (initial_viewport.0.max(1), initial_viewport.1.max(1), 1.0),
         );
+        let initial_surface_path = if cfg!(target_os = "macos") {
+            SURFACE_PATH_IOSURFACE_ZERO_COPY
+        } else {
+            SURFACE_PATH_CPU_READBACK
+        };
         Self {
             mailbox: Mutex::new(mailbox),
             wake: Condvar::new(),
@@ -312,10 +338,21 @@ impl SharedWorkerState {
             connected: AtomicBool::new(false),
             in_flight: AtomicBool::new(false),
             has_pending: AtomicBool::new(true),
+            surface_path: AtomicU8::new(initial_surface_path),
+            telemetry,
             camera_submitted_count: AtomicU64::new(0),
             camera_sent_count: AtomicU64::new(0),
             project_root_sent_count: AtomicU64::new(0),
             cooked_map_sent_count: AtomicU64::new(0),
+        }
+    }
+
+    fn set_surface_path(&self, code: u8) {
+        let prev = self.surface_path.swap(code, Ordering::AcqRel);
+        if prev != code
+            && let Some(ref t) = self.telemetry
+        {
+            t.set_tag("surface_path", surface_path_code_to_str(code));
         }
     }
 
@@ -343,6 +380,9 @@ impl SharedWorkerState {
             if let Ok(mut pres) = self.presented.write() {
                 *pres.slot_mut(surface) = Some(frame);
             }
+            if surface == SurfaceKind::MainViewport {
+                self.set_surface_path(SURFACE_PATH_IOSURFACE_ZERO_COPY);
+            }
             self.store_frame_id(surface, view.frame_id);
             return Some(view.frame_id);
         }
@@ -361,6 +401,9 @@ impl SharedWorkerState {
             };
             if let Ok(mut pres) = self.presented.write() {
                 *pres.slot_mut(surface) = Some(frame);
+            }
+            if surface == SurfaceKind::MainViewport {
+                self.set_surface_path(SURFACE_PATH_CPU_READBACK);
             }
             self.store_frame_id(surface, view.frame_id);
             return Some(view.frame_id);
@@ -388,7 +431,17 @@ impl RuntimeWorker {
     /// supervises `mercury_runtime_host`. Never blocks the caller on process
     /// startup or socket I/O.
     pub fn spawn(config: SupervisorConfig, initial_viewport: (u32, u32)) -> Arc<Self> {
-        let shared = Arc::new(SharedWorkerState::new(initial_viewport));
+        Self::spawn_with_telemetry(config, initial_viewport, None)
+    }
+
+    /// Variant of [`Self::spawn`] that updates normalized renderer/surface tags
+    /// on `telemetry` once `mercury_runtime_host` connects.
+    pub fn spawn_with_telemetry(
+        config: SupervisorConfig,
+        initial_viewport: (u32, u32),
+        telemetry: Option<Arc<TelemetryManager>>,
+    ) -> Arc<Self> {
+        let shared = Arc::new(SharedWorkerState::new(initial_viewport, telemetry));
         let worker_shared = Arc::clone(&shared);
         let handle = thread::Builder::new()
             .name("mercury-runtime-ipc".into())
@@ -399,6 +452,17 @@ impl RuntimeWorker {
             shared,
             thread: Mutex::new(handle),
         })
+    }
+
+    /// Returns the normalized active viewport surface path (`iosurface_zero_copy`
+    /// or `cpu_readback`).
+    pub fn surface_path(&self) -> &'static str {
+        surface_path_code_to_str(self.shared.surface_path.load(Ordering::Acquire))
+    }
+
+    /// Returns the normalized GPU render backend (`metal`, `vulkan`, `dx12`, etc.).
+    pub fn render_backend(&self) -> &'static str {
+        default_render_backend()
     }
 
     // -------------------------------------------------- Non-blocking mailbox --
@@ -796,12 +860,21 @@ fn worker_thread_main(config: SupervisorConfig, shared: Arc<SharedWorkerState>) 
     let mut sup = match RuntimeSupervisor::spawn(config) {
         Ok(mut s) => {
             s.set_auto_resync(true);
+            let transport = s.active_transport();
+            let sp_code = match transport {
+                Some(TransportKind::IoSurface) => SURFACE_PATH_IOSURFACE_ZERO_COPY,
+                Some(TransportKind::Shm) | None => SURFACE_PATH_CPU_READBACK,
+            };
+            shared.surface_path.store(sp_code, Ordering::Release);
+            if let Some(ref t) = shared.telemetry {
+                t.set_tag("render_backend", default_render_backend());
+                t.set_tag("surface_path", surface_path_code_to_str(sp_code));
+            }
             shared.connected.store(true, Ordering::Release);
             shared.push_log(
                 ConsoleLevel::Info,
                 format!(
-                    "Runtime worker connected (mercury_runtime_host, transport={:?}).",
-                    s.active_transport()
+                    "Runtime worker connected (mercury_runtime_host, transport={transport:?}).",
                 ),
             );
             s

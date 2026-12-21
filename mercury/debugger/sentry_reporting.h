@@ -29,7 +29,7 @@ namespace Mercury::Sentry {
 // Current Privacy Policy version (matches PRIVACY.md). Increment whenever
 // PRIVACY.md materially changes what telemetry is collected so users are
 // prompted once to review and re-agree to the updated policy.
-inline constexpr int kCurrentPrivacyPolicyVersion = 4;
+inline constexpr int kCurrentPrivacyPolicyVersion = 5;
 
 // Public URL to Mercury's Privacy Policy document.
 inline constexpr std::string_view kPrivacyPolicyUrl =
@@ -70,6 +70,10 @@ struct Config {
   std::string environment;
   std::string app_name;
   std::string component;
+  // Optional opaque hashed installation ID (used ONLY for mercury-editor /
+  // runtime_host when opted in; always ignored/empty for mercury-games so games
+  // remain strictly anonymous).
+  std::string user_id;
   std::filesystem::path database_path;
   // Granular opt-in preferences: all false until explicitly granted.
   TelemetryPreferences preferences{};
@@ -107,6 +111,13 @@ double ResolveTracesSampleRate(
 // Refreshes the cached home directory path used by ScrubHomePath().
 void RefreshHomeDirCache();
 
+// Normalized platform ("darwin/arm64", "linux/amd64", "windows/amd64", etc.),
+// OS name ("macOS", "Linux", "Windows"), and device architecture ("arm64",
+// "amd64") matching Mercury Editor & CLI telemetry.
+std::string_view NormalizedPlatform();
+std::string_view NormalizedOsName();
+std::string_view NormalizedArchName();
+
 // Replaces the current user's home directory ($HOME / %USERPROFILE%) with "~"
 // so local usernames and personal paths are not sent in tags, breadcrumbs,
 // traces, or metrics.
@@ -115,6 +126,14 @@ std::string ScrubHomePath(std::string_view input);
 // Testable overload that scrubs `home_override` instead of the cached home dir.
 std::string ScrubHomePath(std::string_view input,
                           std::string_view home_override);
+
+// Scrubs $HOME / %USERPROFILE%, /private/tmp, /tmp, and sensitive tokens or
+// URL credentials from error messages, structured Sentry Logs, and attributes.
+std::string ScrubTelemetryText(std::string_view input);
+
+// Testable overload of ScrubTelemetryText with an explicit home directory.
+std::string ScrubTelemetryText(std::string_view input,
+                               std::string_view home_override);
 
 // Scrubs a loaded module or debug file path (debug_meta.images[].code_file /
 // debug_file): reduces paths under the user's home directory or a project
@@ -166,9 +185,27 @@ void SetTag(std::string_view key, std::string_view value);
 // crash_reports is enabled).
 void AddBreadcrumb(std::string_view category, std::string_view message);
 
+struct MetricAttr {
+  std::string_view key;
+  std::string_view value;
+};
+
+// Severity for opt-in structured Sentry Logs (only warn/error are forwarded,
+// strictly gated on crash_reports consent and env opt-outs).
+enum class LogLevel {
+  kWarn,
+  kError,
+};
+
 // Captures an error event with a native stack trace when initialized and
 // crash_reports is enabled. Returns true if an event was submitted.
 bool CaptureError(std::string_view logger, std::string_view message);
+
+// Forwards a scrubbed warn/error structured log via sentry-native's Logs API
+// when initialized, crash_reports is enabled, and env opt-outs are absent.
+bool CaptureLog(LogLevel level, std::string_view logger,
+                std::string_view message,
+                std::initializer_list<MetricAttr> attrs = {});
 
 // Marks the active release-health session as crashed (used by std::terminate
 // before suppressing the follow-up SIGABRT signal crash).
@@ -246,11 +283,6 @@ class ScopedTransaction {
 };
 
 // ---- Product Usage Analytics via Sentry Metrics (guarded by product_usage) --
-
-struct MetricAttr {
-  std::string_view key;
-  std::string_view value;
-};
 
 bool RecordUsageCount(std::string_view name, int64_t value = 1,
                       std::initializer_list<MetricAttr> attrs = {});

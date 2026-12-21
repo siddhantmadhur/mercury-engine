@@ -442,5 +442,87 @@ TEST(SentryReportingTest, GranularTelemetryCategoriesGateIndependently) {
   Sentry::Shutdown();
 }
 
+TEST(SentryReportingTest, PrivacyV5ScrubsTmpAndTokensAndGatesStructuredLogs) {
+  EnvGuard g1("MERCURY_DISABLE_SENTRY", std::nullopt);
+  EnvGuard g2("DO_NOT_TRACK", std::nullopt);
+  EnvGuard g3("MERCURY_SENTRY_DSN", std::nullopt);
+
+  EXPECT_EQ(Sentry::kCurrentPrivacyPolicyVersion, 5);
+  EXPECT_FALSE(Sentry::NormalizedPlatform().empty());
+  EXPECT_NE(Sentry::NormalizedPlatform().find('/'), std::string_view::npos);
+  EXPECT_FALSE(Sentry::NormalizedOsName().empty());
+  EXPECT_FALSE(Sentry::NormalizedArchName().empty());
+
+  const std::string scrubbed = Sentry::ScrubTelemetryText(
+      "err /Users/alice/p /private/tmp/run/a.txt /tmp/b.txt /tmpfoo "
+      "Bearer abc.def MERCURY_TOKEN=secret1 --token secret2 --token=secret3 "
+      "https://user:pass@example.com/p?token=secret4&ok=1",
+      "/Users/alice");
+  EXPECT_NE(scrubbed.find("~/p"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("<tmp>/run/a.txt"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("<tmp>/b.txt"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("/tmpfoo"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("Bearer [REDACTED]"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("MERCURY_TOKEN=[REDACTED]"), std::string::npos)
+      << scrubbed;
+  EXPECT_NE(scrubbed.find("--token [REDACTED]"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("--token=[REDACTED]"), std::string::npos) << scrubbed;
+  EXPECT_NE(scrubbed.find("https://[REDACTED]@example.com/p?token=[REDACTED]"),
+            std::string::npos)
+      << scrubbed;
+  for (const char* secret : {"alice", "abc.def", "secret1", "secret2",
+                             "secret3", "secret4", "user:pass"}) {
+    EXPECT_EQ(scrubbed.find(secret), std::string::npos)
+        << "leaked " << secret << " in " << scrubbed;
+  }
+
+  const Mercury::test::ScopedTempDir temp("mercury_sentry_logs_test");
+  Sentry::Config cfg;
+  cfg.dsn = "http://testkey@127.0.0.1:9/1";
+  cfg.release = "mercury-editor@1.0.2-dev";
+  cfg.environment = "test";
+  cfg.app_name = "mercury_runtime_host";
+  cfg.component = "runtime_host";
+  cfg.database_path = temp.Path() / "db";
+
+  // Before consent: CaptureLog is blocked.
+  EXPECT_FALSE(Sentry::Init(cfg));
+  EXPECT_FALSE(Sentry::CaptureLog(Sentry::LogLevel::kWarn, "runtime_host",
+                                  "blocked before consent"));
+
+  // Product usage only: CaptureLog remains blocked (requires crash_reports).
+  Sentry::TelemetryPreferences usage_only;
+  usage_only.product_usage = true;
+  Sentry::SetPreferences(usage_only);
+  EXPECT_FALSE(Sentry::CaptureLog(Sentry::LogLevel::kError, "runtime_host",
+                                  "blocked without crash_reports"));
+
+  // Crash reports enabled: CaptureLog succeeds (when built with sentry-native).
+  Sentry::TelemetryPreferences crashes_only;
+  crashes_only.crash_reports = true;
+  Sentry::SetPreferences(crashes_only);
+#if defined(MERCURY_HAS_SENTRY) && MERCURY_HAS_SENTRY
+  EXPECT_TRUE(Sentry::CaptureLog(Sentry::LogLevel::kWarn, "runtime_host",
+                                 "warn at /private/tmp/x Bearer tok123",
+                                 {{"render_backend", "metal"}}));
+  EXPECT_TRUE(Sentry::CaptureLog(Sentry::LogLevel::kError, "runtime_host",
+                                 "error with %s literal percent"));
+#endif
+
+  // Env opt-outs immediately block CaptureLog even while initialized.
+  {
+    EnvGuard dnt("DO_NOT_TRACK", std::string("1"));
+    EXPECT_FALSE(Sentry::CaptureLog(Sentry::LogLevel::kError, "runtime_host",
+                                    "blocked by DO_NOT_TRACK"));
+  }
+  {
+    EnvGuard dis("MERCURY_DISABLE_SENTRY", std::string("1"));
+    EXPECT_FALSE(Sentry::CaptureLog(Sentry::LogLevel::kError, "runtime_host",
+                                    "blocked by MERCURY_DISABLE_SENTRY"));
+  }
+
+  Sentry::Shutdown();
+}
+
 }  // namespace
 }  // namespace Mercury

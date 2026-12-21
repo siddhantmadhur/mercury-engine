@@ -23,10 +23,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
+use sha2::{Digest, Sha256};
 
 /// Current Privacy Policy version (matches `PRIVACY.md` and C++
 /// `Mercury::Sentry::kCurrentPrivacyPolicyVersion`).
-pub const CURRENT_PRIVACY_POLICY_VERSION: i32 = 4;
+pub const CURRENT_PRIVACY_POLICY_VERSION: i32 = 5;
+
+/// Domain separation prefix for hashing the local random editor installation
+/// UUID (`did`) into an opaque `user.id` for `mercury-editor` Sentry scopes.
+pub const EDITOR_INSTALLATION_ID_DOMAIN: &str = "mercury-editor-did-v1:";
 
 /// Public URL to Mercury's Privacy Policy document.
 pub const PRIVACY_POLICY_URL: &str =
@@ -403,6 +408,283 @@ pub fn scrub_home_path_with(input: &str, home_override: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
 }
 
+/// Computes the domain-separated lowercase hex SHA-256 installation ID
+/// (`SHA-256("mercury-editor-did-v1:" + did)`) attached as `user.id` on
+/// opted-in `mercury-editor` Sentry scopes.
+pub fn hash_editor_installation_id(did: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(EDITOR_INSTALLATION_ID_DOMAIN.as_bytes());
+    hasher.update(did.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Normalized `<os>/<arch>` platform identifier matching Go CLI telemetry
+/// (`darwin/arm64`, `linux/amd64`, `windows/amd64`, etc.).
+pub const fn normalized_platform() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "darwin/arm64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "darwin/amd64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux/arm64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux/amd64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "windows/arm64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows/amd64"
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+    )))]
+    {
+        "unknown/unknown"
+    }
+}
+
+/// Normalized OS name (`macOS`, `Linux`, `Windows`) for `os.name` tags/attributes.
+pub const fn normalized_os_name() -> &'static str {
+    platform_name()
+}
+
+/// Normalized CPU architecture (`arm64`, `amd64`) for `device.arch` tags/attributes.
+pub const fn normalized_device_arch() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm64"
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        "amd64"
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        "unknown"
+    }
+}
+
+/// Resolves the normalized default GPU render backend (`metal`, `vulkan`, `dx12`,
+/// or `software` when forced via `MERCURY_BGFX_BACKEND`/`MERCURY_RUNTIME_HOST_SOFTWARE`).
+pub fn default_render_backend() -> &'static str {
+    if is_truthy_env("MERCURY_RUNTIME_HOST_SOFTWARE") {
+        return "software";
+    }
+    if let Ok(raw) = env::var("MERCURY_BGFX_BACKEND") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "metal" => return "metal",
+            "vulkan" | "vk" => return "vulkan",
+            "dx12" | "d3d12" | "direct3d12" => return "dx12",
+            "dx11" | "d3d11" | "direct3d11" => return "dx11",
+            "opengl" | "gl" => return "opengl",
+            "noop" | "software" => return "software",
+            _ => {}
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "metal"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "dx12"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "vulkan"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        "unknown"
+    }
+}
+
+/// Normalized default viewport surface path for the current host OS.
+pub const fn default_surface_path() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "iosurface_zero_copy"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "cpu_readback"
+    }
+}
+
+fn scrub_prefix_at_boundary(input: &str, prefix: &str, replacement: &str) -> String {
+    if input.is_empty() || prefix.is_empty() || !input.contains(prefix) {
+        return input.to_owned();
+    }
+    let bytes = input.as_bytes();
+    let pbytes = prefix.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        if pos + pbytes.len() <= bytes.len() && &bytes[pos..pos + pbytes.len()] == pbytes {
+            let start_ok = pos == 0 || is_path_boundary(bytes[pos - 1]) || bytes[pos - 1] == b'=';
+            let end = pos + pbytes.len();
+            let end_ok = end == bytes.len() || is_path_boundary(bytes[end]);
+            if start_ok && end_ok {
+                out.push_str(replacement);
+                pos = end;
+                continue;
+            }
+        }
+        let ch = input[pos..].chars().next().unwrap();
+        out.push(ch);
+        pos += ch.len_utf8();
+    }
+    out
+}
+
+fn is_token_delim(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b'"' | b'\'' | b'&' | b';' | b',' | b')' | b']' | b'}' | b'>'
+        )
+}
+
+fn scrub_token_patterns(input: &str) -> String {
+    let mut s = input.to_owned();
+
+    // 1. Redact URL credentials (`scheme://userinfo@host` -> `scheme://[REDACTED]@host`).
+    if s.contains("://") && s.contains('@') {
+        let mut out = String::with_capacity(s.len());
+        let mut i = 0usize;
+        let bytes = s.as_bytes();
+        while i < bytes.len() {
+            if let Some(rel) = s[i..].find("://") {
+                let scheme_end = i + rel + 3;
+                out.push_str(&s[i..scheme_end]);
+                let rest = &s[scheme_end..];
+                // Scan authority up to first '/', '?', '#', or whitespace.
+                let auth_len = rest
+                    .bytes()
+                    .position(|b| matches!(b, b'/' | b'?' | b'#') || b.is_ascii_whitespace())
+                    .unwrap_or(rest.len());
+                let authority = &rest[..auth_len];
+                if let Some(at) = authority.rfind('@') {
+                    out.push_str("[REDACTED]@");
+                    out.push_str(&authority[at + 1..]);
+                } else {
+                    out.push_str(authority);
+                }
+                i = scheme_end + auth_len;
+            } else {
+                out.push_str(&s[i..]);
+                break;
+            }
+        }
+        s = out;
+    }
+
+    // 2. Redact `Bearer <token>`, `MERCURY_TOKEN=<val>`, `--token=<val>`, `--token <val>`,
+    //    `?token=<val>`, and `&token=<val>`.
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &s[i..];
+
+        // Case-insensitive prefixes for Bearer / query token / MERCURY_TOKEN / --token
+        let matched_prefix: Option<usize> = if rest.len() >= 7
+            && rest[..7].eq_ignore_ascii_case("bearer ")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            Some(7)
+        } else if rest.len() >= 14 && rest[..14].eq_ignore_ascii_case("mercury_token=") {
+            Some(14)
+        } else if rest.len() >= 14 && rest[..14].eq_ignore_ascii_case("mercury_token ") {
+            Some(14)
+        } else if rest.starts_with("--token=") {
+            Some(8)
+        } else if rest.starts_with("--token ") {
+            Some(8)
+        } else if rest.len() >= 7
+            && (bytes[i] == b'?' || bytes[i] == b'&')
+            && rest[1..7].eq_ignore_ascii_case("token=")
+        {
+            Some(7)
+        } else {
+            None
+        };
+
+        if let Some(plen) = matched_prefix {
+            out.push_str(&s[i..i + plen]);
+            let mut val_start = i + plen;
+            // Skip any extra horizontal spaces after `--token ` or `Bearer `.
+            while val_start < bytes.len() && bytes[val_start] == b' ' {
+                out.push(' ');
+                val_start += 1;
+            }
+            if val_start < bytes.len() && (bytes[val_start] == b'"' || bytes[val_start] == b'\'') {
+                let quote = bytes[val_start];
+                let mut j = val_start + 1;
+                while j < bytes.len() && bytes[j] != quote {
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    j += 1;
+                }
+                out.push_str("[REDACTED]");
+                i = j;
+            } else {
+                let mut j = val_start;
+                while j < bytes.len() && !is_token_delim(bytes[j]) {
+                    j += 1;
+                }
+                if j > val_start {
+                    out.push_str("[REDACTED]");
+                    i = j;
+                } else {
+                    i = val_start;
+                }
+            }
+            continue;
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Scrubs user home directory (`$HOME` / `%USERPROFILE%`), temp directories
+/// (`/private/tmp`, `/tmp`), and sensitive tokens/credentials from telemetry
+/// messages, logs, breadcrumbs, and attributes.
+pub fn scrub_telemetry_text(input: &str) -> String {
+    let home = current_home_dir_string();
+    scrub_telemetry_text_with(input, &home)
+}
+
+/// Testable overload of [`scrub_telemetry_text`] using an explicit `home_override`.
+pub fn scrub_telemetry_text_with(input: &str, home_override: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let home_scrubbed = scrub_home_path_with(input, home_override);
+    let priv_tmp_scrubbed = scrub_prefix_at_boundary(&home_scrubbed, "/private/tmp", "<tmp>");
+    let tmp_scrubbed = scrub_prefix_at_boundary(&priv_tmp_scrubbed, "/tmp", "<tmp>");
+    scrub_token_patterns(&tmp_scrubbed)
+}
+
 /// Scrubs a loaded module or debug file path to its basename when it resides
 /// under the user's home directory or a project `.mercury/` directory.
 pub fn scrub_module_path(path: &str) -> String {
@@ -484,6 +766,13 @@ pub enum SpanStatus {
     Unknown,
 }
 
+/// Severity for opt-in structured Sentry Logs (only warn/error are forwarded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TelemetryLogLevel {
+    Warn,
+    Error,
+}
+
 /// Configuration passed to [`TelemetryManager::init`].
 #[derive(Clone, Debug)]
 pub struct TelemetryConfig {
@@ -550,6 +839,18 @@ pub trait TelemetryBackend: Send + Sync {
     fn capture_error(&self, logger: &str, message: &str) -> bool;
     fn capture_panic(&self, detail: &str) -> bool {
         self.capture_error("rust::panic", detail)
+    }
+    fn capture_log(
+        &self,
+        _level: TelemetryLogLevel,
+        _source: &str,
+        _message: &str,
+        _attrs: &[(&str, &str)],
+    ) -> bool {
+        false
+    }
+    fn installation_user_id(&self) -> Option<String> {
+        None
     }
     fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>>;
     fn record_usage_count(&self, name: &str, value: i64, attrs: &[(&str, &str)]) -> bool;
@@ -625,6 +926,7 @@ struct SentryAtomicPrefs {
     performance_traces: AtomicBool,
     product_usage: AtomicBool,
     session_active: AtomicBool,
+    allow_user_id: AtomicBool,
     traces_sample_rate_bits: AtomicU64,
 }
 
@@ -636,6 +938,7 @@ impl SentryAtomicPrefs {
             performance_traces: AtomicBool::new(false),
             product_usage: AtomicBool::new(false),
             session_active: AtomicBool::new(false),
+            allow_user_id: AtomicBool::new(false),
             traces_sample_rate_bits: AtomicU64::new(DEFAULT_TRACES_SAMPLE_RATE.to_bits()),
         }
     }
@@ -694,19 +997,38 @@ fn scrub_sentry_stacktrace(st: &mut sentry::protocol::Stacktrace) {
     }
 }
 
+fn should_attach_installation_user(config: &ResolvedTelemetryConfig) -> bool {
+    if config.dsn.trim() == GAMES_DEFAULT_DSN {
+        return false;
+    }
+    if config.component.eq_ignore_ascii_case("player")
+        || config.component.eq_ignore_ascii_case("game")
+        || config.app_name.eq_ignore_ascii_case("mercury_player")
+    {
+        return false;
+    }
+    true
+}
+
 fn scrub_sentry_event(mut event: sentry::protocol::Event<'static>) -> sentry::protocol::Event<'static> {
-    // Never attach user identity to error/crash events (matches PRIVACY.md §3A.2).
-    event.user = None;
+    // Preserve ONLY the opaque hashed installation `id` (when present) and strip
+    // email, username, ip_address, geo, and all other fields (PRIVACY.md v5).
+    event.user = event.user.and_then(|u| {
+        u.id.filter(|id| !id.is_empty()).map(|id| sentry::User {
+            id: Some(id),
+            ..Default::default()
+        })
+    });
 
     if let Some(ref mut msg) = event.message {
-        *msg = scrub_home_path(msg);
+        *msg = scrub_telemetry_text(msg);
     }
     if let Some(ref mut logentry) = event.logentry {
-        logentry.message = scrub_home_path(&logentry.message);
+        logentry.message = scrub_telemetry_text(&logentry.message);
     }
     for exc in &mut event.exception.values {
         if let Some(ref mut val) = exc.value {
-            *val = scrub_home_path(val);
+            *val = scrub_telemetry_text(val);
         }
         if let Some(ref mut st) = exc.stacktrace {
             scrub_sentry_stacktrace(st);
@@ -719,11 +1041,11 @@ fn scrub_sentry_event(mut event: sentry::protocol::Event<'static>) -> sentry::pr
     }
     for crumb in &mut event.breadcrumbs.values {
         if let Some(ref mut msg) = crumb.message {
-            *msg = scrub_home_path(msg);
+            *msg = scrub_telemetry_text(msg);
         }
     }
     for val in event.tags.values_mut() {
-        *val = scrub_home_path(val);
+        *val = scrub_telemetry_text(val);
     }
     for img in &mut event.debug_meta.to_mut().images {
         match img {
@@ -748,10 +1070,20 @@ fn scrub_sentry_event(mut event: sentry::protocol::Event<'static>) -> sentry::pr
     event
 }
 
+fn scrub_sentry_log(mut log: sentry::protocol::Log) -> sentry::protocol::Log {
+    log.body = scrub_telemetry_text(&log.body);
+    for attr in log.attributes.values_mut() {
+        if let sentry::protocol::Value::String(ref s) = attr.0 {
+            attr.0 = sentry::protocol::Value::String(scrub_telemetry_text(s));
+        }
+    }
+    log
+}
+
 fn scrub_sentry_metric(mut metric: sentry::protocol::Metric) -> sentry::protocol::Metric {
     for attr in metric.attributes.values_mut() {
         if let sentry::protocol::Value::String(ref s) = attr.0 {
-            attr.0 = sentry::protocol::Value::String(scrub_home_path(s));
+            attr.0 = sentry::protocol::Value::String(scrub_telemetry_text(s));
         }
     }
     metric
@@ -876,6 +1208,7 @@ impl TelemetrySpanHandle for SentrySpanHandle {
 pub struct SentryTelemetryBackend {
     guard: Mutex<Option<sentry::ClientInitGuard>>,
     database_path: Mutex<PathBuf>,
+    hashed_user_id: Mutex<Option<String>>,
     prefs: Arc<SentryAtomicPrefs>,
     transport_factory: Option<Arc<dyn sentry::TransportFactory>>,
 }
@@ -891,6 +1224,7 @@ impl SentryTelemetryBackend {
         Self {
             guard: Mutex::new(None),
             database_path: Mutex::new(PathBuf::new()),
+            hashed_user_id: Mutex::new(None),
             prefs: Arc::new(SentryAtomicPrefs::new()),
             transport_factory: None,
         }
@@ -902,9 +1236,48 @@ impl SentryTelemetryBackend {
         Self {
             guard: Mutex::new(None),
             database_path: Mutex::new(PathBuf::new()),
+            hashed_user_id: Mutex::new(None),
             prefs: Arc::new(SentryAtomicPrefs::new()),
             transport_factory: Some(factory),
         }
+    }
+
+    fn apply_scope_user(&self) {
+        if !self.prefs.allow_user_id.load(Ordering::Acquire) {
+            *self
+                .hashed_user_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            sentry::configure_scope(|scope| {
+                scope.set_user(None);
+            });
+            return;
+        }
+        let hashed = {
+            let mut slot = self
+                .hashed_user_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ref existing) = *slot {
+                existing.clone()
+            } else {
+                let db_path = self
+                    .database_path
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let did = load_or_create_installation_id(&db_path);
+                let h = hash_editor_installation_id(&did);
+                *slot = Some(h.clone());
+                h
+            }
+        };
+        sentry::configure_scope(move |scope| {
+            scope.set_user(Some(sentry::User {
+                id: Some(hashed),
+                ..Default::default()
+            }));
+        });
     }
 
     fn start_session_if_needed(&self) {
@@ -914,24 +1287,16 @@ impl SentryTelemetryBackend {
         if self.prefs.session_active.swap(true, Ordering::AcqRel) {
             return;
         }
-        let db_path = self
-            .database_path
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let did = load_or_create_installation_id(&db_path);
-        // Attach anonymous installation UUID only while constructing the session,
-        // then clear it immediately so crash events never carry a user ID.
-        sentry::configure_scope(|scope| {
-            scope.set_user(Some(sentry::User {
-                id: Some(did),
-                ..Default::default()
-            }));
-        });
-        sentry::start_session();
-        sentry::configure_scope(|scope| {
-            scope.set_user(None);
-        });
+        if self.prefs.allow_user_id.load(Ordering::Acquire) {
+            self.apply_scope_user();
+            sentry::start_session();
+        } else {
+            // Keep mercury-games strictly anonymous (user = None).
+            sentry::configure_scope(|scope| {
+                scope.set_user(None);
+            });
+            sentry::start_session();
+        }
     }
 
     fn end_session_if_active(&self, status: Option<sentry::protocol::SessionStatus>) {
@@ -951,7 +1316,11 @@ impl TelemetryBackend for SentryTelemetryBackend {
             return false;
         };
 
+        let allow_user_id = should_attach_installation_user(config);
         self.prefs.store(prefs);
+        self.prefs
+            .allow_user_id
+            .store(allow_user_id, Ordering::Release);
         self.prefs
             .traces_sample_rate_bits
             .store(config.traces_sample_rate.to_bits(), Ordering::Release);
@@ -963,6 +1332,7 @@ impl TelemetryBackend for SentryTelemetryBackend {
         let before_send_prefs = Arc::clone(&self.prefs);
         let sampler_prefs = Arc::clone(&self.prefs);
         let metric_prefs = Arc::clone(&self.prefs);
+        let log_prefs = Arc::clone(&self.prefs);
 
         let mut opts = sentry::ClientOptions::new();
         opts.dsn = Some(parsed_dsn);
@@ -984,8 +1354,11 @@ impl TelemetryBackend for SentryTelemetryBackend {
         opts.session_mode = sentry::SessionMode::Application;
         opts.shutdown_timeout = Duration::from_millis(SHUTDOWN_TIMEOUT_MS);
         opts.traces_sampling_strategy =
-            sentry::TracesSamplingStrategy::Function(Arc::new(move |_ctx| {
+            sentry::TracesSamplingStrategy::Function(Arc::new(move |ctx| {
                 if !sampler_prefs.performance_traces.load(Ordering::Acquire) {
+                    return 0.0;
+                }
+                if ctx.sampled() == Some(false) {
                     return 0.0;
                 }
                 f64::from_bits(
@@ -998,7 +1371,25 @@ impl TelemetryBackend for SentryTelemetryBackend {
             if !before_send_prefs.crash_reports.load(Ordering::Acquire) {
                 return None;
             }
-            Some(scrub_sentry_event(event))
+            let mut scrubbed = scrub_sentry_event(event);
+            if !before_send_prefs.allow_user_id.load(Ordering::Acquire) {
+                scrubbed.user = None;
+            }
+            Some(scrubbed)
+        }));
+        opts.before_send_log = Some(Arc::new(move |log| {
+            if !log_prefs.crash_reports.load(Ordering::Acquire) || is_disabled_by_env() {
+                return None;
+            }
+            if !matches!(
+                log.level,
+                sentry::protocol::LogLevel::Warn
+                    | sentry::protocol::LogLevel::Error
+                    | sentry::protocol::LogLevel::Fatal
+            ) {
+                return None;
+            }
+            Some(scrub_sentry_log(log))
         }));
         opts.before_send_metric = Some(Arc::new(move |metric| {
             if !metric_prefs.product_usage.load(Ordering::Acquire) {
@@ -1016,9 +1407,7 @@ impl TelemetryBackend for SentryTelemetryBackend {
         if !client_guard.is_enabled() {
             return false;
         }
-        sentry::configure_scope(|scope| {
-            scope.set_user(None);
-        });
+        self.apply_scope_user();
         *self.guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(client_guard);
 
         if prefs.session_health {
@@ -1086,7 +1475,7 @@ impl TelemetryBackend for SentryTelemetryBackend {
         if !self.prefs.crash_reports.load(Ordering::Acquire) || detail.is_empty() {
             return false;
         }
-        let scrubbed = scrub_home_path(detail);
+        let scrubbed = scrub_telemetry_text(detail);
         let event = sentry::protocol::Event {
             logger: Some("rust::panic".to_owned()),
             level: sentry::Level::Fatal,
@@ -1109,16 +1498,76 @@ impl TelemetryBackend for SentryTelemetryBackend {
         true
     }
 
+    fn capture_log(
+        &self,
+        level: TelemetryLogLevel,
+        source: &str,
+        message: &str,
+        attrs: &[(&str, &str)],
+    ) -> bool {
+        if !self.prefs.crash_reports.load(Ordering::Acquire)
+            || is_disabled_by_env()
+            || message.is_empty()
+        {
+            return false;
+        }
+        let mut attributes = sentry::protocol::Map::new();
+        if !source.is_empty() {
+            attributes.insert(
+                "log.source".to_owned(),
+                sentry::protocol::LogAttribute(sentry::protocol::Value::from(
+                    scrub_telemetry_text(source),
+                )),
+            );
+        }
+        for (k, v) in attrs {
+            if !k.is_empty() {
+                attributes.insert(
+                    (*k).to_owned(),
+                    sentry::protocol::LogAttribute(sentry::protocol::Value::from(
+                        scrub_telemetry_text(v),
+                    )),
+                );
+            }
+        }
+        let log = sentry::protocol::Log {
+            level: match level {
+                TelemetryLogLevel::Warn => sentry::protocol::LogLevel::Warn,
+                TelemetryLogLevel::Error => sentry::protocol::LogLevel::Error,
+            },
+            body: scrub_telemetry_text(message),
+            trace_id: None,
+            timestamp: SystemTime::now(),
+            severity_number: None,
+            attributes,
+        };
+        sentry::Hub::current().capture_log(log);
+        true
+    }
+
+    fn installation_user_id(&self) -> Option<String> {
+        self.hashed_user_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
         if !self.prefs.performance_traces.load(Ordering::Acquire) {
             return None;
         }
-        let scrubbed_name = scrub_home_path(name);
-        let ctx = sentry::TransactionContext::new(&scrubbed_name, op);
-        let tx = sentry::start_transaction(ctx);
-        Some(Box::new(SentrySpanHandle::new(
-            sentry::TransactionOrSpan::Transaction(tx),
-        )))
+        let scrubbed_name = scrub_telemetry_text(name);
+        // When running inside a distributed trace (e.g. CLI -> Editor gRPC call
+        // continued in `mercury-rpc`), attach as a child span of the active trace
+        // so `rpc.tool` spans appear under the caller's trace tree.
+        let active_parent = sentry::configure_scope(|scope| scope.get_span());
+        let handle = if let Some(parent) = active_parent {
+            sentry::TransactionOrSpan::Span(parent.start_child(op, &scrubbed_name))
+        } else {
+            let ctx = sentry::TransactionContext::new(&scrubbed_name, op);
+            sentry::TransactionOrSpan::Transaction(sentry::start_transaction(ctx))
+        };
+        Some(Box::new(SentrySpanHandle::new(handle)))
     }
 
     fn record_usage_count(&self, name: &str, value: i64, attrs: &[(&str, &str)]) -> bool {
@@ -1198,18 +1647,20 @@ impl TelemetryBackend for SentryTelemetryBackend {
             self.prefs.session_active.store(false, Ordering::Release);
         }
         self.prefs.store(TelemetryPreferences::all_disabled());
+        self.prefs.allow_user_id.store(false, Ordering::Release);
+        *self
+            .hashed_user_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        sentry::configure_scope(|scope| {
+            scope.set_user(None);
+        });
         let taken = self.guard.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(client_guard) = taken {
             let _ = client_guard.flush(Some(Duration::from_millis(SHUTDOWN_TIMEOUT_MS)));
             drop(client_guard);
         }
     }
-}
-
-/// In-memory recording backend useful for tests and local telemetry diagnostics.
-#[derive(Default)]
-pub struct RecordingTelemetryBackend {
-    pub state: Mutex<RecordedTelemetryState>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1220,21 +1671,38 @@ pub struct RecordedTelemetryState {
     pub tags: BTreeMap<String, String>,
     pub breadcrumbs: Vec<(String, String)>,
     pub errors: Vec<(String, String)>,
+    pub logs: Vec<(TelemetryLogLevel, String, String, Vec<(String, String)>)>,
     pub transactions: Vec<(String, String)>,
+    pub span_tags: Vec<(String, String)>,
     pub metrics: Vec<String>,
+    pub metric_attrs: Vec<(String, Vec<(String, String)>)>,
 }
 
-struct RecordingSpan;
+struct RecordingSpan {
+    state: Arc<Mutex<RecordedTelemetryState>>,
+}
 
 impl TelemetrySpanHandle for RecordingSpan {
-    fn set_tag(&self, _key: &str, _value: &str) {}
+    fn set_tag(&self, key: &str, value: &str) {
+        if let Ok(mut st) = self.state.lock() {
+            st.span_tags.push((key.to_owned(), value.to_owned()));
+        }
+    }
     fn set_data(&self, _key: &str, _value: JsonValue) {}
     fn set_status(&self, _status: SpanStatus) {}
     fn start_child(&self, _op: &str, _description: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
-        Some(Box::new(RecordingSpan))
+        Some(Box::new(RecordingSpan {
+            state: Arc::clone(&self.state),
+        }))
     }
     fn finish(self: Box<Self>) {}
     fn discard(self: Box<Self>) {}
+}
+
+/// In-memory recording backend useful for tests and local telemetry diagnostics.
+#[derive(Default)]
+pub struct RecordingTelemetryBackend {
+    pub state: Arc<Mutex<RecordedTelemetryState>>,
 }
 
 impl TelemetryBackend for RecordingTelemetryBackend {
@@ -1264,15 +1732,44 @@ impl TelemetryBackend for RecordingTelemetryBackend {
         true
     }
 
+    fn capture_log(
+        &self,
+        level: TelemetryLogLevel,
+        source: &str,
+        message: &str,
+        attrs: &[(&str, &str)],
+    ) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.logs.push((
+            level,
+            source.to_owned(),
+            message.to_owned(),
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ));
+        true
+    }
+
     fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.transactions.push((name.to_owned(), op.to_owned()));
-        Some(Box::new(RecordingSpan))
+        Some(Box::new(RecordingSpan {
+            state: Arc::clone(&self.state),
+        }))
     }
 
-    fn record_usage_count(&self, name: &str, value: i64, _attrs: &[(&str, &str)]) -> bool {
+    fn record_usage_count(&self, name: &str, value: i64, attrs: &[(&str, &str)]) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.metrics.push(format!("count:{name}={value}"));
+        st.metric_attrs.push((
+            name.to_owned(),
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ));
         true
     }
 
@@ -1281,10 +1778,17 @@ impl TelemetryBackend for RecordingTelemetryBackend {
         name: &str,
         value: f64,
         _unit: Option<&str>,
-        _attrs: &[(&str, &str)],
+        attrs: &[(&str, &str)],
     ) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.metrics.push(format!("dist:{name}={value}"));
+        st.metric_attrs.push((
+            name.to_owned(),
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ));
         true
     }
 
@@ -1293,10 +1797,17 @@ impl TelemetryBackend for RecordingTelemetryBackend {
         name: &str,
         value: f64,
         _unit: Option<&str>,
-        _attrs: &[(&str, &str)],
+        attrs: &[(&str, &str)],
     ) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.metrics.push(format!("gauge:{name}={value}"));
+        st.metric_attrs.push((
+            name.to_owned(),
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ));
         true
     }
 
@@ -1412,6 +1923,9 @@ impl TelemetryManager {
         if !resolved.app_name.is_empty() {
             self.backend.set_tag("app_name", &resolved.app_name);
         }
+        self.backend.set_tag("platform", normalized_platform());
+        self.backend.set_tag("os.name", normalized_os_name());
+        self.backend.set_tag("device.arch", normalized_device_arch());
         self.backend.set_tag("os_name", platform_name());
         self.backend.set_tag("arch", arch_name());
 
@@ -1568,8 +2082,78 @@ impl TelemetryManager {
         if !inner.initialized || !inner.prefs.crash_reports {
             return false;
         }
-        let scrubbed = scrub_home_path(detail);
+        let scrubbed = scrub_telemetry_text(detail);
         self.backend.capture_panic(&scrubbed)
+    }
+
+    /// Forwards a scrubbed warn/error diagnostic log to Sentry Logs, correlated
+    /// to the active trace and strictly gated on `crash_reports` consent and
+    /// environment opt-outs (`MERCURY_DISABLE_SENTRY`, `DO_NOT_TRACK`).
+    pub fn capture_log(
+        &self,
+        level: TelemetryLogLevel,
+        source: &str,
+        message: &str,
+        attrs: &[(&str, &str)],
+    ) -> bool {
+        if message.is_empty() || is_disabled_by_env() {
+            return false;
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.initialized || !inner.prefs.crash_reports {
+            return false;
+        }
+        let scrubbed_msg = scrub_telemetry_text(message);
+        let owned = Self::enrich_platform_attrs(attrs);
+        let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.backend.capture_log(level, source, &scrubbed_msg, &refs)
+    }
+
+    pub fn log_warn(&self, source: &str, message: &str) -> bool {
+        self.capture_log(TelemetryLogLevel::Warn, source, message, &[])
+    }
+
+    pub fn log_error(&self, source: &str, message: &str) -> bool {
+        self.capture_log(TelemetryLogLevel::Error, source, message, &[])
+    }
+
+    /// Returns the opaque hashed installation ID attached to the active
+    /// `mercury-editor` Sentry scope (`None` when disabled or for `mercury-games`).
+    pub fn installation_user_id(&self) -> Option<String> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.initialized || !inner.prefs.any_enabled() {
+            return None;
+        }
+        self.backend.installation_user_id()
+    }
+
+    fn enrich_platform_attrs<'a>(attrs: &[(&'a str, &str)]) -> Vec<(&'a str, String)> {
+        let mut owned: Vec<(&'a str, String)> = Vec::with_capacity(attrs.len() + 3);
+        let mut has_platform = false;
+        let mut has_os_name = false;
+        let mut has_device_arch = false;
+        for (k, v) in attrs {
+            if k.is_empty() {
+                continue;
+            }
+            match *k {
+                "platform" => has_platform = true,
+                "os.name" => has_os_name = true,
+                "device.arch" => has_device_arch = true,
+                _ => {}
+            }
+            owned.push((*k, scrub_telemetry_text(v)));
+        }
+        if !has_platform {
+            owned.push(("platform", normalized_platform().to_owned()));
+        }
+        if !has_os_name {
+            owned.push(("os.name", normalized_os_name().to_owned()));
+        }
+        if !has_device_arch {
+            owned.push(("device.arch", normalized_device_arch().to_owned()));
+        }
+        owned
     }
 
     pub fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
@@ -1580,8 +2164,12 @@ impl TelemetryManager {
         if !inner.initialized || !inner.prefs.performance_traces {
             return None;
         }
-        let scrubbed = scrub_home_path(name);
-        self.backend.start_transaction(&scrubbed, op)
+        let scrubbed = scrub_telemetry_text(name);
+        let handle = self.backend.start_transaction(&scrubbed, op)?;
+        handle.set_tag("platform", normalized_platform());
+        handle.set_tag("os.name", normalized_os_name());
+        handle.set_tag("device.arch", normalized_device_arch());
+        Some(handle)
     }
 
     pub fn record_usage_count(&self, name: &str, value: i64, attrs: &[(&str, &str)]) -> bool {
@@ -1592,11 +2180,7 @@ impl TelemetryManager {
         if !inner.initialized || !inner.prefs.product_usage {
             return false;
         }
-        let owned: Vec<(&str, String)> = attrs
-            .iter()
-            .filter(|(k, _)| !k.is_empty())
-            .map(|(k, v)| (*k, scrub_home_path(v)))
-            .collect();
+        let owned = Self::enrich_platform_attrs(attrs);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.backend.record_usage_count(name, value, &refs)
     }
@@ -1615,11 +2199,7 @@ impl TelemetryManager {
         if !inner.initialized || !inner.prefs.product_usage {
             return false;
         }
-        let owned: Vec<(&str, String)> = attrs
-            .iter()
-            .filter(|(k, _)| !k.is_empty())
-            .map(|(k, v)| (*k, scrub_home_path(v)))
-            .collect();
+        let owned = Self::enrich_platform_attrs(attrs);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.backend
             .record_usage_distribution(name, value, unit, &refs)
@@ -1639,11 +2219,7 @@ impl TelemetryManager {
         if !inner.initialized || !inner.prefs.product_usage {
             return false;
         }
-        let owned: Vec<(&str, String)> = attrs
-            .iter()
-            .filter(|(k, _)| !k.is_empty())
-            .map(|(k, v)| (*k, scrub_home_path(v)))
-            .collect();
+        let owned = Self::enrich_platform_attrs(attrs);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.backend.record_usage_gauge(name, value, unit, &refs)
     }
@@ -2404,7 +2980,7 @@ pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn platform_name() -> &'static str {
+const fn platform_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "macOS"
@@ -2942,6 +3518,12 @@ mod tests {
         };
         mgr.add_breadcrumb("editor", &leaked);
         assert!(mgr.capture_error("editor", &leaked));
+        assert!(mgr.capture_log(
+            TelemetryLogLevel::Warn,
+            "editor.console",
+            &format!("warn at /private/tmp/work/file.mmap Bearer secret123 {leaked}"),
+            &[("category", "asset_cook")],
+        ));
 
         if let Some(tx) = mgr.start_transaction("editor.map.open", "map.load") {
             tx.set_tag("view_2d", "false");
@@ -2954,6 +3536,13 @@ mod tests {
             1,
             &[("scope", "test")]
         ));
+        let expected_did = fs::read_to_string(db_dir.join("installation_id"))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let expected_hashed = hash_editor_installation_id(&expected_did);
+        assert_eq!(mgr.installation_user_id().as_deref(), Some(expected_hashed.as_str()));
+
         assert!(mgr.flush(1000));
         mgr.shutdown();
 
@@ -2962,13 +3551,19 @@ mod tests {
         let mut saw_transaction = false;
         let mut saw_session = false;
         let mut saw_metric = false;
+        let mut saw_log = false;
 
         for env in envs.iter() {
             for item in env.items() {
                 match item {
                     sentry::protocol::EnvelopeItem::Event(ev) => {
                         saw_error = true;
-                        assert!(ev.user.is_none(), "crash/error event must never carry user");
+                        let user = ev.user.as_ref().expect("mercury-editor event should carry hashed user.id");
+                        assert_eq!(user.id.as_deref(), Some(expected_hashed.as_str()));
+                        assert!(user.email.is_none());
+                        assert!(user.username.is_none());
+                        assert!(user.ip_address.is_none());
+                        assert!(user.other.is_empty());
                         assert_eq!(ev.environment.as_deref(), Some("development"));
                         assert_eq!(ev.release.as_deref(), Some("mercury-editor@1.2.3-dev.abc"));
                         assert_eq!(ev.server_name.as_deref(), Some("mercury-editor"));
@@ -2984,15 +3579,46 @@ mod tests {
                     sentry::protocol::EnvelopeItem::Transaction(tx) => {
                         saw_transaction = true;
                         assert_eq!(tx.name.as_deref(), Some("editor.map.open"));
+                        assert_eq!(
+                            tx.tags.get("platform").map(String::as_str),
+                            Some(normalized_platform())
+                        );
+                        assert_eq!(
+                            tx.tags.get("os.name").map(String::as_str),
+                            Some(normalized_os_name())
+                        );
+                        assert_eq!(
+                            tx.tags.get("device.arch").map(String::as_str),
+                            Some(normalized_device_arch())
+                        );
                     }
                     sentry::protocol::EnvelopeItem::SessionUpdate(sess) => {
                         saw_session = true;
-                        assert!(sess.distinct_id.is_some());
+                        assert_eq!(sess.distinct_id.as_deref(), Some(expected_hashed.as_str()));
                     }
                     sentry::protocol::EnvelopeItem::ItemContainer(
-                        sentry::protocol::ItemContainer::Metrics(_),
+                        sentry::protocol::ItemContainer::Metrics(metrics),
                     ) => {
                         saw_metric = true;
+                        for m in metrics {
+                            assert!(m.attributes.contains_key("platform"));
+                            assert!(m.attributes.contains_key("os.name"));
+                            assert!(m.attributes.contains_key("device.arch"));
+                        }
+                    }
+                    sentry::protocol::EnvelopeItem::ItemContainer(
+                        sentry::protocol::ItemContainer::Logs(logs),
+                    ) => {
+                        saw_log = true;
+                        for l in logs {
+                            assert!(!l.body.contains("/private/tmp"));
+                            assert!(!l.body.contains("secret123"));
+                            assert!(l.body.contains("<tmp>/work/file.mmap"));
+                            assert!(l.body.contains("Bearer [REDACTED]"));
+                            if home.len() > 1 {
+                                assert!(!l.body.contains(&home));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -3002,7 +3628,148 @@ mod tests {
         assert!(saw_transaction, "expected captured transaction envelope");
         assert!(saw_session, "expected captured release-health session envelope");
         assert!(saw_metric, "expected captured product-usage metric envelope");
+        assert!(saw_log, "expected captured structured Sentry log envelope");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn privacy_v5_hashing_user_scrubbing_and_games_anonymity() {
+        assert_eq!(CURRENT_PRIVACY_POLICY_VERSION, 5);
+
+        // Domain-separated SHA-256("mercury-editor-did-v1:" + did)
+        let h1 = hash_editor_installation_id("test-uuid-1234");
+        let h2 = hash_editor_installation_id("test-uuid-1234");
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 64);
+        assert!(h1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(h1, hash_editor_installation_id("other-uuid"));
+
+        // scrub_sentry_event preserves ONLY user.id and strips email/username/ip_address/other.
+        let mut other = BTreeMap::new();
+        other.insert("hostname".to_owned(), json!("alice-macbook"));
+        let raw_event = sentry::protocol::Event {
+            user: Some(sentry::User {
+                id: Some(h1.clone()),
+                email: Some("alice@example.com".to_owned()),
+                username: Some("alice".to_owned()),
+                ip_address: Some(sentry::protocol::IpAddress::Auto),
+                other,
+                ..Default::default()
+            }),
+            message: Some("failed at /private/tmp/a --token=tok123 https://u:p@host.io/x?token=q9".to_owned()),
+            ..Default::default()
+        };
+        let scrubbed = scrub_sentry_event(raw_event);
+        let u = scrubbed.user.expect("id should be preserved");
+        assert_eq!(u.id.as_deref(), Some(h1.as_str()));
+        assert!(u.email.is_none());
+        assert!(u.username.is_none());
+        assert!(u.ip_address.is_none());
+        assert!(u.other.is_empty());
+        let msg = scrubbed.message.unwrap();
+        assert!(!msg.contains("/private/tmp"));
+        assert!(!msg.contains("tok123"));
+        assert!(!msg.contains("u:p"));
+        assert!(!msg.contains("q9"));
+
+        // mercury-games MUST stay strictly anonymous (user = None).
+        let games_cfg = ResolvedTelemetryConfig {
+            dsn: GAMES_DEFAULT_DSN.to_owned(),
+            release: "demo@1.0.0".to_owned(),
+            environment: "production".to_owned(),
+            app_name: "mercury_player".to_owned(),
+            component: "player".to_owned(),
+            database_path: PathBuf::new(),
+            traces_sample_rate: 0.0,
+            debug: false,
+        };
+        assert!(!should_attach_installation_user(&games_cfg));
+
+        // mercury-editor attaches hashed installation user ID.
+        let editor_cfg = ResolvedTelemetryConfig {
+            dsn: EDITOR_DEFAULT_DSN.to_owned(),
+            release: "mercury-editor@1.0.0".to_owned(),
+            environment: "production".to_owned(),
+            app_name: "mercury_editor".to_owned(),
+            component: "editor".to_owned(),
+            database_path: PathBuf::new(),
+            traces_sample_rate: 1.0,
+            debug: false,
+        };
+        assert!(should_attach_installation_user(&editor_cfg));
+    }
+
+    #[test]
+    fn scrubs_tmp_and_tokens_and_gates_structured_logs() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g1 = ScopedEnvVar::set("MERCURY_DISABLE_SENTRY", None);
+        let _g2 = ScopedEnvVar::set("DO_NOT_TRACK", None);
+        let _g3 = ScopedEnvVar::set("MERCURY_SENTRY_DSN", None);
+
+        let cleaned = scrub_telemetry_text_with(
+            "err /Users/alice/p /private/tmp/run/a.txt /tmp/b.txt /tmpfoo Bearer abc.def MERCURY_TOKEN=secret1 --token secret2 --token=secret3 https://user:pass@example.com/p?token=secret4&ok=1",
+            "/Users/alice",
+        );
+        assert!(cleaned.contains("~/p"), "{cleaned}");
+        assert!(cleaned.contains("<tmp>/run/a.txt"), "{cleaned}");
+        assert!(cleaned.contains("<tmp>/b.txt"), "{cleaned}");
+        assert!(cleaned.contains("/tmpfoo"), "{cleaned}");
+        assert!(cleaned.contains("Bearer [REDACTED]"), "{cleaned}");
+        assert!(cleaned.contains("MERCURY_TOKEN=[REDACTED]"), "{cleaned}");
+        assert!(cleaned.contains("--token [REDACTED]"), "{cleaned}");
+        assert!(cleaned.contains("--token=[REDACTED]"), "{cleaned}");
+        assert!(cleaned.contains("https://[REDACTED]@example.com/p?token=[REDACTED]&ok=1"), "{cleaned}");
+        for secret in ["alice", "abc.def", "secret1", "secret2", "secret3", "secret4", "user:pass"] {
+            assert!(!cleaned.contains(secret), "leaked {secret} in {cleaned}");
+        }
+
+        // Structured logs are strictly gated on crash_reports consent and env opt-outs.
+        let backend = Arc::new(RecordingTelemetryBackend::default());
+        let mgr = TelemetryManager::new(backend.clone());
+        let _ = mgr.init(TelemetryConfig {
+            dsn: "http://testkey@127.0.0.1:9/1".to_owned(),
+            release: "mercury-editor@1.0.0".to_owned(),
+            app_name: "mercury_editor".to_owned(),
+            component: "editor".to_owned(),
+            ..Default::default()
+        });
+        assert!(!mgr.log_warn("console", "blocked before consent"));
+
+        // Enable only product_usage -> logs stay blocked.
+        mgr.apply_settings_preferences(
+            TelemetryPreferences {
+                product_usage: true,
+                ..Default::default()
+            },
+            CURRENT_PRIVACY_POLICY_VERSION,
+        );
+        assert!(!mgr.log_error("console", "blocked without crash_reports"));
+
+        // Enable crash_reports -> logs forward with normalized platform attrs.
+        mgr.apply_settings_preferences(
+            TelemetryPreferences {
+                crash_reports: true,
+                ..Default::default()
+            },
+            CURRENT_PRIVACY_POLICY_VERSION,
+        );
+        assert!(mgr.log_warn("cook", "failed at /tmp/foo.png"));
+        {
+            let _dnt = ScopedEnvVar::set("DO_NOT_TRACK", Some("1"));
+            assert!(!mgr.log_error("cook", "blocked by DO_NOT_TRACK"));
+        }
+        {
+            let _dis = ScopedEnvVar::set("MERCURY_DISABLE_SENTRY", Some("1"));
+            assert!(!mgr.log_error("cook", "blocked by MERCURY_DISABLE_SENTRY"));
+        }
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.logs.len(), 1);
+        assert_eq!(st.logs[0].0, TelemetryLogLevel::Warn);
+        assert_eq!(st.logs[0].1, "cook");
+        assert_eq!(st.logs[0].2, "failed at <tmp>/foo.png");
+        assert!(st.logs[0].3.iter().any(|(k, v)| k == "platform" && v == normalized_platform()));
+        assert!(st.logs[0].3.iter().any(|(k, v)| k == "os.name" && v == normalized_os_name()));
+        assert!(st.logs[0].3.iter().any(|(k, v)| k == "device.arch" && v == normalized_device_arch()));
     }
 }

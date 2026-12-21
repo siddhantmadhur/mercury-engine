@@ -565,8 +565,8 @@ impl Render for PreferencesView {
                 })
                 .child(toggle_row(
                     "pref-tel-crash",
-                    "Crash Reports",
-                    "Send crash traces to help fix Mercury Editor stability issues.",
+                    "Crash & Error Reports",
+                    "Send crash traces and scrubbed warn/error diagnostic logs to help fix Mercury Editor stability issues.",
                     self.data.telemetry_crash_reports,
                     cx.listener(|this, _, _, cx| {
                         this.data.telemetry_crash_reports = !this.data.telemetry_crash_reports;
@@ -575,8 +575,8 @@ impl Render for PreferencesView {
                 ))
                 .child(toggle_row(
                     "pref-tel-sess",
-                    "Session Health",
-                    "Anonymous crash-free session rate metrics.",
+                    "Session & Release Health",
+                    "Crash-free session rates and opaque hashed installation ID for unique user impact (never name, email, or IP).",
                     self.data.telemetry_session_health,
                     cx.listener(|this, _, _, cx| {
                         this.data.telemetry_session_health = !this.data.telemetry_session_health;
@@ -2489,7 +2489,7 @@ impl Render for PrivacyConsentView {
                     .child(toggle_row(
                         "consent-crash",
                         "Crash & Error Reports",
-                        "Rust panics in Mercury Editor, native C++/GPU crashes in mercury_runtime_host, and recent breadcrumbs (home paths are scrubbed).",
+                        "Rust panics in Mercury Editor, native C++/GPU crashes in mercury_runtime_host, scrubbed warn/error diagnostic logs, and recent breadcrumbs (home/tmp paths and tokens are scrubbed).",
                         self.data.telemetry_crash_reports,
                         cx.listener(|this, _, _, cx| {
                             this.data.telemetry_crash_reports = !this.data.telemetry_crash_reports;
@@ -2499,7 +2499,7 @@ impl Render for PrivacyConsentView {
                     .child(toggle_row(
                         "consent-session",
                         "Session & Release Health",
-                        "Anonymous healthy vs. crashed session status with OS/architecture metadata.",
+                        "Healthy vs. crashed session status with an opaque hashed installation ID for unique user impact and normalized OS/architecture metadata (games built with Mercury stay strictly anonymous).",
                         self.data.telemetry_session_health,
                         cx.listener(|this, _, _, cx| {
                             this.data.telemetry_session_health =
@@ -2538,7 +2538,7 @@ impl Render for PrivacyConsentView {
                                 div()
                                     .text_size(px(theme::TEXT_XS))
                                     .text_color(theme::text_muted())
-                                    .child("Never collects source code, project assets, credentials, or screenshots."),
+                                    .child("Never collects source code, project assets, names, emails, IP addresses, credentials, or screenshots."),
                             )
                             .child(
                                 ghost_btn("consent-policy-link", None, "Read Privacy Policy", false)

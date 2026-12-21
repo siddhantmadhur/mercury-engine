@@ -8,6 +8,7 @@
 #include <string>
 
 #include "debugger/crash_reporter.h"
+#include "debugger/debugger.h"
 #include "debugger/sentry_reporting.h"
 #include "introspection/introspection.h"
 #include "ipc_transport.h"
@@ -93,6 +94,9 @@ int main(int argc, char** argv) {
         Mercury::Sentry::ResolveEnvironment({}, MERCURY_VERSION_STRING);
     sentry_cfg.app_name = "mercury_runtime_host";
     sentry_cfg.component = "runtime_host";
+    if (const char* uid = std::getenv("MERCURY_RUNTIME_HOST_USER_ID")) {
+      if (*uid) sentry_cfg.user_id = uid;
+    }
     sentry_cfg.database_path =
         Mercury::CrashReporter::CrashDirectory().parent_path() / "sentry" /
         "runtime_host";
@@ -102,11 +106,30 @@ int main(int argc, char** argv) {
     Mercury::Sentry::Init(sentry_cfg);
   }
 
+  // Forward scrubbed warn/error engine diagnostics to opt-in Sentry Logs
+  // (strictly gated inside CaptureLog on crash_reports consent + env opt-outs).
+  PDebug::SetSink([](PDebug::Level level, const std::string& message) {
+    if (level == PDebug::Level::kWarn) {
+      Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kWarn,
+                                  "runtime_host", message);
+    } else if (level == PDebug::Level::kError) {
+      Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kError,
+                                  "runtime_host", message);
+    }
+  });
+  struct PDebugSinkGuard {
+    ~PDebugSinkGuard() { PDebug::SetSink(nullptr); }
+  } pdebug_sink_guard;
+
   IpcClient client;
   std::string error;
   if (!client.Connect(ipc_endpoint, error)) {
-    std::cerr << "mercury_runtime_host: failed to connect to IPC endpoint '"
-              << ipc_endpoint << "': " << error << "\n";
+    const std::string msg =
+        "mercury_runtime_host: failed to connect to IPC endpoint '" +
+        ipc_endpoint + "': " + error;
+    Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kError,
+                                "runtime_host.ipc", msg);
+    std::cerr << msg << "\n";
     return 1;
   }
 
@@ -134,7 +157,10 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (status == RecvStatus::kError) {
-      std::cerr << "mercury_runtime_host: IPC recv error: " << error << "\n";
+      const std::string msg = "mercury_runtime_host: IPC recv error: " + error;
+      Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kError,
+                                  "runtime_host.ipc", msg);
+      std::cerr << msg << "\n";
       return 1;
     }
 #if !defined(_WIN32)
@@ -146,7 +172,10 @@ int main(int argc, char** argv) {
 
     bool should_exit = false;
     if (!session.HandleRequest(frame.payload, should_exit, error)) {
-      std::cerr << "mercury_runtime_host: send error: " << error << "\n";
+      const std::string msg = "mercury_runtime_host: send error: " + error;
+      Mercury::Sentry::CaptureLog(Mercury::Sentry::LogLevel::kError,
+                                  "runtime_host.ipc", msg);
+      std::cerr << msg << "\n";
       return 1;
     }
     if (should_exit) {
