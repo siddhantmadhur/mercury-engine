@@ -9,8 +9,10 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <set>
 #include <sstream>
 
+#include "application/bgfx/bgfx_resource_cache.h"
 #include "components/components.h"
 #include "project/project.h"
 #include "properties/render_mesh.h"
@@ -378,4 +380,182 @@ TEST(Lighting, DirectionalLightShadowPropertiesReflectAndSerialize) {
   EXPECT_FLOAT_EQ(loaded.shadow_bias, 0.002f);
   EXPECT_FLOAT_EQ(loaded.shadow_normal_bias, 0.004f);
   EXPECT_FLOAT_EQ(loaded.shadow_distance, 75.0f);
+}
+
+TEST(TextureFilter, MaterialAssetReflectsAndPropagatesToRenderMaterial) {
+  RegisterBuiltinTypes();
+  const auto* mat_info = TypeRegistry::Instance().FindAssetType("Material");
+  ASSERT_NE(mat_info, nullptr);
+  const auto* filter_field = mat_info->FindField("texture_filter");
+  ASSERT_NE(filter_field, nullptr);
+  EXPECT_EQ(filter_field->type, FieldType::kEnum);
+  EXPECT_EQ(filter_field->enum_values,
+            (std::vector<std::string>{"linear", "nearest"}));
+  EXPECT_EQ(filter_field->default_value.ToString(), std::optional("linear"));
+
+  MaterialAsset mat;
+  EXPECT_EQ(mat.texture_filter, TextureFilterMode::kLinear);
+  mat.texture_filter = TextureFilterMode::kNearest;
+
+  mtext::PropertyList props;
+  auto writer = Reflector::Write(props);
+  mat.Reflect(writer);
+
+  MaterialAsset loaded = ReadFields<MaterialAsset>(props, "Material");
+  EXPECT_EQ(loaded.texture_filter, TextureFilterMode::kNearest);
+
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_mat_filter_test_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+  auto project = Project::Create(dir / "test.mproj", "MatFilterTest");
+  MapScene scene(project, MapScene::Mode::kEdit);
+  const RenderMaterial rm = scene.MakeRenderMaterial(loaded, glm::vec4(1.0f));
+  EXPECT_EQ(rm.texture_filter, TextureFilterMode::kNearest);
+
+  MaterialAsset default_mat;
+  const RenderMaterial rm_default =
+      scene.MakeRenderMaterial(default_mat, glm::vec4(1.0f));
+  EXPECT_EQ(rm_default.texture_filter, TextureFilterMode::kLinear);
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST(TextureFilter, SpriteRendererSyncsAndOverridesMaterialFilter) {
+  RegisterBuiltinTypes();
+  const auto* sprite_info =
+      TypeRegistry::Instance().FindComponent("SpriteRenderer");
+  ASSERT_NE(sprite_info, nullptr);
+  const auto* filter_field = sprite_info->FindField("texture_filter");
+  ASSERT_NE(filter_field, nullptr);
+  EXPECT_EQ(filter_field->type, FieldType::kEnum);
+  EXPECT_TRUE(filter_field->runtime_writable);
+  EXPECT_EQ(filter_field->enum_values,
+            (std::vector<std::string>{"inherit", "linear", "nearest"}));
+  EXPECT_EQ(filter_field->default_value.ToString(), std::optional("inherit"));
+
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("mercury_sprite_filter_test_" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directories(dir);
+  auto project = Project::Create(dir / "test.mproj", "SpriteFilterTest");
+  MapScene scene(project, MapScene::Mode::kPlay);
+
+  // Store an in-memory nearest MaterialAsset so LoadAs<MaterialAsset> finds it.
+  {
+    auto mat_asset = std::make_shared<Asset>();
+    mat_asset->type = "Material";
+    mat_asset->path = "res://pixel.masset";
+    mat_asset->properties.Set("texture_filter", std::string("nearest"));
+    scene.Assets().SetOverride("res://pixel.masset", mat_asset);
+  }
+
+  // Sprite 1 inherits material filter -> resolves to kNearest.
+  const GameObject obj_inherit = scene.CreateGameObject("SpriteInherit");
+  const kEntityId e_inherit = obj_inherit.GetEntity();
+  ASSERT_TRUE(scene.AddComponent(obj_inherit, "SpriteRenderer"));
+  auto* sr_inherit = scene.Objects().GetProperty<SpriteRenderer>(e_inherit);
+  auto* rm_inherit = scene.Objects().GetProperty<RenderMesh>(e_inherit);
+  ASSERT_NE(sr_inherit, nullptr);
+  ASSERT_NE(rm_inherit, nullptr);
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kLinear);
+
+  // Override via TypeRegistry::set_field (triggers SyncSpriteRendererField).
+  ASSERT_TRUE(sprite_info->set_field(scene, e_inherit, "texture_filter",
+                                     mtext::Variant(std::string("nearest"))));
+  EXPECT_EQ(sr_inherit->texture_filter, TextureFilterOverride::kNearest);
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kNearest);
+  EXPECT_EQ(rm_inherit->revision, 1u);
+
+  // Point at the nearest material and switch back to inherit -> stays kNearest.
+  sr_inherit->material.path = "res://pixel.masset";
+  sr_inherit->SetTextureFilter(TextureFilterOverride::kInherit);
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kNearest);
+  EXPECT_EQ(rm_inherit->revision, 2u);
+
+  // Explicit kLinear override beats a kNearest material.
+  sr_inherit->SetTextureFilter(TextureFilterMode::kLinear);
+  EXPECT_EQ(sr_inherit->texture_filter, TextureFilterOverride::kLinear);
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kLinear);
+  EXPECT_EQ(rm_inherit->revision, 3u);
+
+  // Direct C++ field write syncs on OnFrame via SyncRendererComponents.
+  sr_inherit->texture_filter = TextureFilterOverride::kNearest;
+  scene.OnStart();
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kNearest);
+  EXPECT_EQ(rm_inherit->revision, 4u);
+
+  // ReloadMaterialReferences updates inheriting sprites when material changes
+  // from nearest -> linear, while keeping explicit overrides intact.
+  const GameObject obj_override = scene.CreateGameObject("SpriteOverride");
+  const kEntityId e_override = obj_override.GetEntity();
+  ASSERT_TRUE(scene.AddComponent(obj_override, "SpriteRenderer"));
+  auto* sr_override = scene.Objects().GetProperty<SpriteRenderer>(e_override);
+  auto* rm_override = scene.Objects().GetProperty<RenderMesh>(e_override);
+  sr_override->material.path = "res://pixel.masset";
+  sr_override->SetTextureFilter(TextureFilterMode::kNearest);
+  sr_inherit->SetTextureFilter(TextureFilterOverride::kInherit);
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kNearest);
+
+  {
+    auto mat_asset = std::make_shared<Asset>();
+    mat_asset->type = "Material";
+    mat_asset->path = "res://pixel.masset";
+    mat_asset->properties.Set("texture_filter", std::string("linear"));
+    scene.Assets().SetOverride("res://pixel.masset", mat_asset);
+  }
+  EXPECT_EQ(scene.ReloadMaterialReferences("res://pixel.masset"), 2u);
+  EXPECT_EQ(rm_inherit->materials[0].texture_filter,
+            TextureFilterMode::kLinear);
+  EXPECT_EQ(rm_override->materials[0].texture_filter,
+            TextureFilterMode::kNearest);
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST(TextureFilter, BgfxSamplerFlagsAndCacheKeySeparation) {
+  using gfx::BgfxResourceCache;
+
+  // Linear preserves anisotropic filtering and has no point-sampling bits.
+  const uint64_t linear_flags = BgfxResourceCache::TextureSamplerFlags(
+      0, 0, true, TextureFilterMode::kLinear);
+  EXPECT_NE(linear_flags & BGFX_SAMPLER_MIN_ANISOTROPIC, 0ull);
+  EXPECT_NE(linear_flags & BGFX_SAMPLER_MAG_ANISOTROPIC, 0ull);
+  EXPECT_EQ(linear_flags & BGFX_SAMPLER_POINT, 0ull);
+  EXPECT_NE(linear_flags & BGFX_TEXTURE_SRGB, 0ull);
+
+  // Nearest uses BGFX_SAMPLER_POINT with no anisotropic flags.
+  const uint64_t nearest_flags = BgfxResourceCache::TextureSamplerFlags(
+      1, 2, false, TextureFilterMode::kNearest);
+  EXPECT_EQ(nearest_flags & BGFX_SAMPLER_POINT, BGFX_SAMPLER_POINT);
+  EXPECT_EQ(nearest_flags & BGFX_SAMPLER_MIN_ANISOTROPIC, 0ull);
+  EXPECT_EQ(nearest_flags & BGFX_SAMPLER_MAG_ANISOTROPIC, 0ull);
+  EXPECT_NE(nearest_flags & BGFX_SAMPLER_U_CLAMP, 0ull);
+  EXPECT_NE(nearest_flags & BGFX_SAMPLER_V_MIRROR, 0ull);
+  EXPECT_EQ(nearest_flags & BGFX_TEXTURE_SRGB, 0ull);
+
+  // Cache keys for the same ImageData ID never collide across filter, wrap,
+  // or sRGB combinations.
+  std::set<uint64_t> keys;
+  for (uint64_t id : {1ull, 2ull, 42ull}) {
+    for (int ws = 0; ws <= 2; ++ws) {
+      for (int wt = 0; wt <= 2; ++wt) {
+        for (bool srgb : {false, true}) {
+          const uint64_t k_lin = BgfxResourceCache::MakeTextureCacheKey(
+              id, ws, wt, srgb, TextureFilterMode::kLinear);
+          const uint64_t k_near = BgfxResourceCache::MakeTextureCacheKey(
+              id, ws, wt, srgb, TextureFilterMode::kNearest);
+          EXPECT_NE(k_lin, k_near);
+          EXPECT_TRUE(keys.insert(k_lin).second);
+          EXPECT_TRUE(keys.insert(k_near).second);
+        }
+      }
+    }
+  }
 }

@@ -388,24 +388,25 @@ MaterialSnapshot BgfxSceneRenderer::BuildMaterialSnapshot(
     snap.tex_base = (it != render_textures_.end()) ? it->second
                                                    : resources_->WhiteTexture();
   } else if (rm.texture) {
-    snap.tex_base = resources_->GetOrUploadTexture(rm.texture, rm.wrap_s,
-                                                   rm.wrap_t, true, true);
+    snap.tex_base = resources_->GetOrUploadTexture(
+        rm.texture, rm.wrap_s, rm.wrap_t, true, true, rm.texture_filter);
   }
   if (!bgfx::isValid(snap.tex_base)) {
     snap.tex_base = resources_->WhiteTexture();
   }
 
   if (rm.normal_texture) {
-    snap.tex_normal = resources_->GetOrUploadTexture(
-        rm.normal_texture, rm.wrap_s, rm.wrap_t, false, true);
+    snap.tex_normal =
+        resources_->GetOrUploadTexture(rm.normal_texture, rm.wrap_s, rm.wrap_t,
+                                       false, true, rm.texture_filter);
   }
   if (!bgfx::isValid(snap.tex_normal)) {
     snap.tex_normal = resources_->FlatNormalTexture();
   }
 
   if (rm.orm_texture) {
-    snap.tex_orm = resources_->GetOrUploadTexture(rm.orm_texture, rm.wrap_s,
-                                                  rm.wrap_t, false, true);
+    snap.tex_orm = resources_->GetOrUploadTexture(
+        rm.orm_texture, rm.wrap_s, rm.wrap_t, false, true, rm.texture_filter);
   }
   if (!bgfx::isValid(snap.tex_orm)) {
     snap.tex_orm = resources_->WhiteTexture();
@@ -413,7 +414,8 @@ MaterialSnapshot BgfxSceneRenderer::BuildMaterialSnapshot(
 
   if (rm.emission_texture) {
     snap.tex_emissive = resources_->GetOrUploadTexture(
-        rm.emission_texture, rm.wrap_s, rm.wrap_t, true, true);
+        rm.emission_texture, rm.wrap_s, rm.wrap_t, true, true,
+        rm.texture_filter);
   }
   if (!bgfx::isValid(snap.tex_emissive)) {
     snap.tex_emissive = resources_->WhiteTexture();

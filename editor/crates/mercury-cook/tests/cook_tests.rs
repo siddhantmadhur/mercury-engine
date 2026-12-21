@@ -1562,3 +1562,65 @@ fn ensure_cooked_assets_for_res_paths_cooks_material_and_transitive_texture() {
     );
     assert!(cooked_again.is_empty());
 }
+
+#[test]
+fn cook_material_preserves_texture_filter_and_model_verifies_nearest_filter() {
+    let masset = r#"
+[masset]
+format = 2
+type = "Material"
+[masset.props]
+texture = { res = "res://Sprites/hero.png" }
+texture_filter = "nearest"
+unlit = true
+"#;
+    let cooked = cook_asset(
+        masset,
+        "res://Assets/pixel_sprite.masset",
+        Path::new("pixel_sprite.masset"),
+    )
+    .expect("cook nearest Material asset");
+    assert!(cooked_asset_buffer_has_identifier(&cooked.bytes));
+    let asset = root_as_cooked_asset(&cooked.bytes).expect("valid CookedAsset");
+    let props = asset.properties().expect("Material properties");
+    let filter_prop = (0..props.len())
+        .map(|i| props.get(i))
+        .find(|p| p.key() == Some("texture_filter"))
+        .expect("texture_filter property cooked");
+    assert_eq!(
+        filter_prop
+            .value_as_string_value()
+            .and_then(|s| s.v()),
+        Some("nearest")
+    );
+
+    // Also verify a CookedModel whose material specifies TextureFilterMode::Nearest
+    // round-trips cleanly through mercury_fbs verification.
+    let mut fbb = mercury_fbs::flatbuffers::FlatBufferBuilder::new();
+    let mat_name = fbb.create_string("PixelMat");
+    let mat = mercury_fbs::CookedModelMaterial::create(
+        &mut fbb,
+        &mercury_fbs::CookedModelMaterialArgs {
+            name: Some(mat_name),
+            texture_filter: mercury_fbs::TextureFilterMode::Nearest,
+            ..Default::default()
+        },
+    );
+    let mats = fbb.create_vector(&[mat]);
+    let model = mercury_fbs::CookedModel::create(
+        &mut fbb,
+        &mercury_fbs::CookedModelArgs {
+            format_version: 1,
+            materials: Some(mats),
+            ..Default::default()
+        },
+    );
+    mercury_fbs::finish_cooked_model_buffer(&mut fbb, model);
+    let mmdl = fbb.finished_data();
+    assert!(mercury_fbs::cooked_model_buffer_has_identifier(mmdl));
+    let parsed = mercury_fbs::root_as_cooked_model(mmdl).expect("valid MMDL");
+    assert_eq!(
+        parsed.materials().unwrap().get(0).texture_filter(),
+        mercury_fbs::TextureFilterMode::Nearest
+    );
+}

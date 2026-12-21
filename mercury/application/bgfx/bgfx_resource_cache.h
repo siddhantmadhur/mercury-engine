@@ -63,9 +63,17 @@ class BgfxResourceCache {
 
   const GpuMesh* GetOrUploadMesh(
       const std::shared_ptr<const MeshGeometry>& geo);
+  static uint64_t MakeTextureCacheKey(
+      uint64_t image_id, int wrap_s, int wrap_t, bool use_srgb,
+      TextureFilterMode filter_mode = TextureFilterMode::kLinear);
+  static uint64_t TextureSamplerFlags(
+      int wrap_s, int wrap_t, bool use_srgb,
+      TextureFilterMode filter_mode = TextureFilterMode::kLinear);
+
   bgfx::TextureHandle GetOrUploadTexture(
       const std::shared_ptr<ImageData>& image, int wrap_s = 0, int wrap_t = 0,
-      bool srgb_override = false, bool force_srgb_flag = false);
+      bool srgb_override = false, bool force_srgb_flag = false,
+      TextureFilterMode filter_mode = TextureFilterMode::kLinear);
 
   // Fullscreen triangle & layouts
   const bgfx::VertexLayout& StaticLayout() const { return static_layout_; }

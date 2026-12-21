@@ -114,6 +114,36 @@ inline const char *EnumNameTextureWrapMode(TextureWrapMode e) {
   return EnumNamesTextureWrapMode()[index];
 }
 
+enum class TextureFilterMode : uint8_t {
+  Linear = 0,
+  Nearest = 1,
+  MIN = Linear,
+  MAX = Nearest
+};
+
+inline const TextureFilterMode (&EnumValuesTextureFilterMode())[2] {
+  static const TextureFilterMode values[] = {
+    TextureFilterMode::Linear,
+    TextureFilterMode::Nearest
+  };
+  return values;
+}
+
+inline const char * const *EnumNamesTextureFilterMode() {
+  static const char * const names[3] = {
+    "Linear",
+    "Nearest",
+    nullptr
+  };
+  return names;
+}
+
+inline const char *EnumNameTextureFilterMode(TextureFilterMode e) {
+  if (::flatbuffers::IsOutRange(e, TextureFilterMode::Linear, TextureFilterMode::Nearest)) return "";
+  const size_t index = static_cast<size_t>(e);
+  return EnumNamesTextureFilterMode()[index];
+}
+
 enum class VertexFormat : uint8_t {
   ModelVertex96 = 0,
   MIN = ModelVertex96,
@@ -506,7 +536,8 @@ struct CookedModelMaterial FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tabl
     VT_EMISSION_TEX = 46,
     VT_NORMAL_TEX = 48,
     VT_OPACITY_TEX = 50,
-    VT_ORM_TEX = 52
+    VT_ORM_TEX = 52,
+    VT_TEXTURE_FILTER = 54
   };
   const ::flatbuffers::String *name() const {
     return GetPointer<const ::flatbuffers::String *>(VT_NAME);
@@ -583,6 +614,9 @@ struct CookedModelMaterial FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tabl
   const Mercury::Fbs::CookedTextureSlot *orm_tex() const {
     return GetPointer<const Mercury::Fbs::CookedTextureSlot *>(VT_ORM_TEX);
   }
+  Mercury::Fbs::TextureFilterMode texture_filter() const {
+    return static_cast<Mercury::Fbs::TextureFilterMode>(GetField<uint8_t>(VT_TEXTURE_FILTER, 0));
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -617,6 +651,7 @@ struct CookedModelMaterial FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tabl
            verifier.VerifyTable(opacity_tex()) &&
            VerifyOffset(verifier, VT_ORM_TEX) &&
            verifier.VerifyTable(orm_tex()) &&
+           VerifyField<uint8_t>(verifier, VT_TEXTURE_FILTER, 1) &&
            verifier.EndTable();
   }
 };
@@ -700,6 +735,9 @@ struct CookedModelMaterialBuilder {
   void add_orm_tex(::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> orm_tex) {
     fbb_.AddOffset(CookedModelMaterial::VT_ORM_TEX, orm_tex);
   }
+  void add_texture_filter(Mercury::Fbs::TextureFilterMode texture_filter) {
+    fbb_.AddElement<uint8_t>(CookedModelMaterial::VT_TEXTURE_FILTER, static_cast<uint8_t>(texture_filter), 0);
+  }
   explicit CookedModelMaterialBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -737,7 +775,8 @@ inline ::flatbuffers::Offset<CookedModelMaterial> CreateCookedModelMaterial(
     ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> emission_tex = 0,
     ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> normal_tex = 0,
     ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> opacity_tex = 0,
-    ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> orm_tex = 0) {
+    ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> orm_tex = 0,
+    Mercury::Fbs::TextureFilterMode texture_filter = Mercury::Fbs::TextureFilterMode::Linear) {
   CookedModelMaterialBuilder builder_(_fbb);
   builder_.add_orm_tex(orm_tex);
   builder_.add_opacity_tex(opacity_tex);
@@ -757,6 +796,7 @@ inline ::flatbuffers::Offset<CookedModelMaterial> CreateCookedModelMaterial(
   builder_.add_metallic(metallic);
   builder_.add_color(color);
   builder_.add_name(name);
+  builder_.add_texture_filter(texture_filter);
   builder_.add_additive(additive);
   builder_.add_unlit(unlit);
   builder_.add_wrap_t(wrap_t);
@@ -798,7 +838,8 @@ inline ::flatbuffers::Offset<CookedModelMaterial> CreateCookedModelMaterialDirec
     ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> emission_tex = 0,
     ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> normal_tex = 0,
     ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> opacity_tex = 0,
-    ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> orm_tex = 0) {
+    ::flatbuffers::Offset<Mercury::Fbs::CookedTextureSlot> orm_tex = 0,
+    Mercury::Fbs::TextureFilterMode texture_filter = Mercury::Fbs::TextureFilterMode::Linear) {
   auto name__ = name ? _fbb.CreateString(name) : 0;
   return Mercury::Fbs::CreateCookedModelMaterial(
       _fbb,
@@ -826,7 +867,8 @@ inline ::flatbuffers::Offset<CookedModelMaterial> CreateCookedModelMaterialDirec
       emission_tex,
       normal_tex,
       opacity_tex,
-      orm_tex);
+      orm_tex,
+      texture_filter);
 }
 
 struct CookedModelMesh FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {

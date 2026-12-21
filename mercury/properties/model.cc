@@ -381,6 +381,12 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
         return 0;
     }
   };
+  auto convert_filter =
+      [](Mercury::Fbs::TextureFilterMode f) -> TextureFilterMode {
+    return f == Mercury::Fbs::TextureFilterMode::Nearest
+               ? TextureFilterMode::kNearest
+               : TextureFilterMode::kLinear;
+  };
   std::unordered_map<std::string, std::shared_ptr<ImageData>> external_cache;
   auto resolve_slot = [&](const Mercury::Fbs::CookedTextureSlot* slot,
                           bool& ok) -> std::shared_ptr<ImageData> {
@@ -497,6 +503,7 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
       }
       mat.wrap_s = convert_wrap(cm->wrap_s());
       mat.wrap_t = convert_wrap(cm->wrap_t());
+      mat.texture_filter = convert_filter(cm->texture_filter());
       mat.unlit = cm->unlit();
       mat.additive = cm->additive();
 

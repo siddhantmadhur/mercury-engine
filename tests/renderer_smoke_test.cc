@@ -1621,4 +1621,50 @@ TEST_P(BothPipelinesTest, RemovingLastPointLightClearsClusteredLight) {
       << "quad stayed lit after removing the last point light";
 }
 
+TEST_P(BothPipelinesTest, NearestTextureFilterKeepsCrispTexelBoundary) {
+  // 2x1 texture: left texel pure red, right texel pure blue.
+  auto make_checker = [] {
+    std::vector<uint8_t> px = {
+        255, 0, 0,   255,  // left: red
+        0,   0, 255, 255,  // right: blue
+    };
+    return ImageData::FromPixels(2, 1, std::move(px), "checker_2x1");
+  };
+  auto shared_image = make_checker();
+
+  // Draw the SAME ImageData on two stacked quads centered at x = 0:
+  // top quad uses Nearest, bottom quad uses Linear.
+  // Both cache cleanly without colliding in BgfxResourceCache.
+  const auto at = Picture(GetParam(), [&](ShapesScene& scene) {
+    RenderMaterial nearest_mat;
+    nearest_mat.unlit = true;
+    nearest_mat.texture = shared_image;
+    nearest_mat.wrap_s = 1;
+    nearest_mat.wrap_t = 1;
+    nearest_mat.texture_filter = TextureFilterMode::kNearest;
+    scene.AddBox({0.0f, 1.0f, 0.0f}, {3.0f, 1.5f, 0.1f}, nearest_mat);
+
+    RenderMaterial linear_mat = nearest_mat;
+    linear_mat.texture_filter = TextureFilterMode::kLinear;
+    scene.AddBox({0.0f, -1.0f, 0.0f}, {3.0f, 1.5f, 0.1f}, linear_mat);
+  });
+
+  // Just left and right of the exact center seam (x = 0.5) on the Nearest quad:
+  // texel boundary stays crisp with zero red/blue blending.
+  const glm::vec3 near_left = at(0.46f, 0.25f);
+  EXPECT_GT(near_left.r, 180.0f);
+  EXPECT_LT(near_left.b, 30.0f);
+  EXPECT_GT(near_left.r, near_left.b + 140.0f);
+
+  const glm::vec3 near_right = at(0.54f, 0.25f);
+  EXPECT_GT(near_right.b, 180.0f);
+  EXPECT_LT(near_right.r, 30.0f);
+  EXPECT_GT(near_right.b, near_right.r + 140.0f);
+
+  // At the center seam (x = 0.5) of the Linear quad, red and blue blend.
+  const glm::vec3 lin_center = at(0.50f, 0.75f);
+  EXPECT_GT(lin_center.r, 60.0f);
+  EXPECT_GT(lin_center.b, 60.0f);
+}
+
 }  // namespace

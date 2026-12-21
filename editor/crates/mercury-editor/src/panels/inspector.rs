@@ -232,6 +232,30 @@ fn channels_label(ch: i32) -> &'static str {
     }
 }
 
+fn texture_filter_option_label(raw: &str) -> String {
+    match raw {
+        "inherit" => "Inherit".to_string(),
+        "linear" => "Linear".to_string(),
+        "nearest" => "Nearest".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn texture_filter_options(prop: &PropertyInfo, is_asset: bool) -> Vec<String> {
+    if !prop.enum_values.is_empty() {
+        return prop.enum_values.clone();
+    }
+    if is_asset {
+        vec!["linear".to_string(), "nearest".to_string()]
+    } else {
+        vec![
+            "inherit".to_string(),
+            "linear".to_string(),
+            "nearest".to_string(),
+        ]
+    }
+}
+
 fn asset_kind_glyph(kind: &str) -> (&'static str, Hsla) {
     let glyph = match kind {
         "folder" => icons::FOLDER,
@@ -850,6 +874,61 @@ impl InspectorPanel {
                                 );
                             }
                         });
+                    }))
+                    .into_any_element()
+            }
+            "enum" if prop_name == "texture_filter" => {
+                let opts = texture_filter_options(&prop, is_asset);
+                let default_val = opts.first().cloned().unwrap_or_default();
+                let cur = prop
+                    .value
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or(default_val);
+                let store_seg = self.store.clone();
+                let pname_seg = prop_name.clone();
+                field()
+                    .w_full()
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .children(opts.into_iter().enumerate().map(|(oi, opt)| {
+                        let is_cur = opt == cur;
+                        let label = texture_filter_option_label(&opt);
+                        let opt_val = opt;
+                        let pname = pname_seg.clone();
+                        let st = store_seg.clone();
+                        div()
+                            .id(("prop-tex-filter", id_base * 16 + oi))
+                            .flex_1()
+                            .h_full()
+                            .rounded(px(theme::RADIUS_SM - 1.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(theme::TEXT_SM))
+                            .when(is_cur, |el| {
+                                el.bg(theme::bg_selected())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::text_primary())
+                            })
+                            .when(!is_cur, |el| {
+                                el.text_color(theme::text_muted())
+                                    .hover(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
+                            })
+                            .on_click(move |_, _, cx| {
+                                st.update(cx, |s, cx| {
+                                    if let Some(ci) = comp_idx {
+                                        s.set_component_string(ci, &pname, &opt_val, cx);
+                                    } else {
+                                        let enc = serde_json::to_string(&opt_val)
+                                            .unwrap_or_else(|_| "\"\"".into());
+                                        s.set_asset_prop(&pname, "enum", &enc, cx);
+                                    }
+                                });
+                            })
+                            .child(label)
                     }))
                     .into_any_element()
             }
@@ -2842,5 +2921,59 @@ impl Render for InspectorPanel {
                             .child(add_component_dropdown),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texture_filter_widget_labels_and_default_options() {
+        assert_eq!(texture_filter_option_label("inherit"), "Inherit");
+        assert_eq!(texture_filter_option_label("linear"), "Linear");
+        assert_eq!(texture_filter_option_label("nearest"), "Nearest");
+
+        let mat_prop = PropertyInfo {
+            name: "texture_filter".to_string(),
+            kind: "enum".to_string(),
+            value: serde_json::json!("linear"),
+            enum_values: vec!["linear".to_string(), "nearest".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            texture_filter_options(&mat_prop, true),
+            vec!["linear", "nearest"]
+        );
+
+        let sprite_prop = PropertyInfo {
+            name: "texture_filter".to_string(),
+            kind: "enum".to_string(),
+            value: serde_json::json!("inherit"),
+            enum_values: vec![
+                "inherit".to_string(),
+                "linear".to_string(),
+                "nearest".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            texture_filter_options(&sprite_prop, false),
+            vec!["inherit", "linear", "nearest"]
+        );
+
+        let fallback_prop = PropertyInfo {
+            name: "texture_filter".to_string(),
+            kind: "enum".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            texture_filter_options(&fallback_prop, true),
+            vec!["linear", "nearest"]
+        );
+        assert_eq!(
+            texture_filter_options(&fallback_prop, false),
+            vec!["inherit", "linear", "nearest"]
+        );
     }
 }

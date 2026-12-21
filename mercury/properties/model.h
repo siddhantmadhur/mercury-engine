@@ -118,6 +118,9 @@ struct SurfaceLayers {
   float translucency = 0.0f;  // leaves, paper: light passing through, 0 to 1
 };
 
+// Texture sampling filter mode for materials and sprites.
+enum class TextureFilterMode : uint8_t { kLinear = 0, kNearest = 1 };
+
 struct ModelMaterial {
   std::string name;
   glm::vec4 color = glm::vec4(1.0f);  // sRGB, like Unity's material colors
@@ -151,6 +154,7 @@ struct ModelMaterial {
   // Texture wrap modes: 0 = repeat, 1 = clamp to edge, 2 = mirrored repeat.
   int wrap_s = 0;
   int wrap_t = 0;
+  TextureFilterMode texture_filter = TextureFilterMode::kLinear;
   bool unlit = false;
   bool additive = false;
 };
@@ -224,6 +228,7 @@ struct ModelMaterialOverride {
   std::optional<glm::vec3> transmission_color;  // linear
   std::optional<float> thickness;
   std::optional<bool> double_sided;
+  std::optional<TextureFilterMode> texture_filter;
 };
 
 struct ModelImportSettings {
