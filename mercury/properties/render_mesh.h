@@ -58,6 +58,7 @@ struct RenderMaterial {
   // Texture wrap modes: 0 = repeat, 1 = clamp to edge, 2 = mirrored repeat.
   int wrap_s = 0;
   int wrap_t = 0;
+  TextureFilterMode texture_filter = TextureFilterMode::kLinear;
 };
 
 struct RenderDraw {

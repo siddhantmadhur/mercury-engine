@@ -45,6 +45,7 @@ impl<'a> CookedModelMaterial<'a> {
     pub const VT_NORMAL_TEX: ::flatbuffers::VOffsetT = 48;
     pub const VT_OPACITY_TEX: ::flatbuffers::VOffsetT = 50;
     pub const VT_ORM_TEX: ::flatbuffers::VOffsetT = 52;
+    pub const VT_TEXTURE_FILTER: ::flatbuffers::VOffsetT = 54;
 
     #[inline]
     pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -75,6 +76,7 @@ impl<'a> CookedModelMaterial<'a> {
         builder.add_metallic(args.metallic);
         if let Some(x) = args.color { builder.add_color(x); }
         if let Some(x) = args.name { builder.add_name(x); }
+        builder.add_texture_filter(args.texture_filter);
         builder.add_additive(args.additive);
         builder.add_unlit(args.unlit);
         builder.add_wrap_t(args.wrap_t);
@@ -285,6 +287,14 @@ impl<'a> CookedModelMaterial<'a> {
         // which contains a valid value in this slot
         unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<CookedTextureSlot>>(CookedModelMaterial::VT_ORM_TEX, None)}
     }
+
+    #[inline]
+    pub fn texture_filter(&self) -> TextureFilterMode {
+        // Safety:
+        // Created from valid Table for this object
+        // which contains a valid value in this slot
+        unsafe { self._tab.get::<TextureFilterMode>(CookedModelMaterial::VT_TEXTURE_FILTER, Some(TextureFilterMode::Linear)).unwrap()}
+    }
 }
 
 impl ::flatbuffers::Verifiable for CookedModelMaterial<'_> {
@@ -318,6 +328,7 @@ impl ::flatbuffers::Verifiable for CookedModelMaterial<'_> {
             .visit_field::<::flatbuffers::ForwardsUOffset<CookedTextureSlot>>("normal_tex", Self::VT_NORMAL_TEX, false)?
             .visit_field::<::flatbuffers::ForwardsUOffset<CookedTextureSlot>>("opacity_tex", Self::VT_OPACITY_TEX, false)?
             .visit_field::<::flatbuffers::ForwardsUOffset<CookedTextureSlot>>("orm_tex", Self::VT_ORM_TEX, false)?
+            .visit_field::<TextureFilterMode>("texture_filter", Self::VT_TEXTURE_FILTER, false)?
             .finish();
         Ok(())
     }
@@ -349,6 +360,7 @@ pub struct CookedModelMaterialArgs<'a> {
     pub normal_tex: Option<::flatbuffers::WIPOffset<CookedTextureSlot<'a>>>,
     pub opacity_tex: Option<::flatbuffers::WIPOffset<CookedTextureSlot<'a>>>,
     pub orm_tex: Option<::flatbuffers::WIPOffset<CookedTextureSlot<'a>>>,
+    pub texture_filter: TextureFilterMode,
 }
 
 impl<'a> Default for CookedModelMaterialArgs<'a> {
@@ -380,6 +392,7 @@ impl<'a> Default for CookedModelMaterialArgs<'a> {
             normal_tex: None,
             opacity_tex: None,
             orm_tex: None,
+            texture_filter: TextureFilterMode::Linear,
         }
     }
 }
@@ -516,6 +529,11 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> CookedModelMaterialBuilder<'a
     }
 
     #[inline]
+    pub fn add_texture_filter(&mut self, texture_filter: TextureFilterMode) {
+        self.fbb_.push_slot::<TextureFilterMode>(CookedModelMaterial::VT_TEXTURE_FILTER, texture_filter, TextureFilterMode::Linear);
+    }
+
+    #[inline]
     pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> CookedModelMaterialBuilder<'a, 'b, A> {
         let start = _fbb.start_table();
         CookedModelMaterialBuilder {
@@ -559,6 +577,7 @@ impl ::core::fmt::Debug for CookedModelMaterial<'_> {
         ds.field("normal_tex", &self.normal_tex());
         ds.field("opacity_tex", &self.opacity_tex());
         ds.field("orm_tex", &self.orm_tex());
+        ds.field("texture_filter", &self.texture_filter());
         ds.finish()
     }
 }

@@ -371,6 +371,7 @@ fn infer_property_group(comp_type: Option<&str>, prop_name: &str) -> String {
         "color"
             | "albedo"
             | "texture"
+            | "texture_filter"
             | "normal_map"
             | "metallic"
             | "smoothness"

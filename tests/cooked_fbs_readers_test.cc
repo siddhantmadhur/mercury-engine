@@ -1022,6 +1022,7 @@ TEST(CookedFbsReadersTest, ModelLoadCookedDirectWithoutAssimp) {
   EXPECT_FLOAT_EQ(mat.layers.translucency, 0.15f);
   EXPECT_EQ(mat.wrap_s, 1);
   EXPECT_EQ(mat.wrap_t, 2);
+  EXPECT_EQ(mat.texture_filter, TextureFilterMode::kLinear);
   ASSERT_NE(mat.texture, nullptr);
   EXPECT_EQ(mat.texture->width, 2);
   EXPECT_EQ(mat.texture->height, 2);
@@ -1047,6 +1048,38 @@ TEST(CookedFbsReadersTest, ModelLoadCookedDirectWithoutAssimp) {
   ASSERT_EQ(model->Clips()[0].channels.size(), 1u);
   EXPECT_EQ(model->Clips()[0].channels[0].positions.size(), 2u);
   EXPECT_EQ(model->Clips()[0].channels[0].positions[1], glm::vec3(0, 3, 0));
+}
+
+TEST(CookedFbsReadersTest, ModelLoadCookedPreservesTextureFilterMode) {
+  flatbuffers::FlatBufferBuilder fbb(1024);
+  auto src_ref = Fbs::CreateResourceRefDirect(
+      fbb, cooked::Fnv1a64("res://models/pixel.glb"), "res://models/pixel.glb");
+  const Fbs::Color white(1.0f, 1.0f, 1.0f, 1.0f);
+  std::vector<flatbuffers::Offset<Fbs::CookedModelMaterial>> mats = {
+      Fbs::CreateCookedModelMaterialDirect(
+          fbb, "LinearMat", &white, 0.0f, 0.5f, nullptr, 1.0f, 1.0f, false,
+          false, false, 0.0f, 1.5f, nullptr, 0.0f, 0.5f, nullptr,
+          Fbs::TextureWrapMode::Repeat, Fbs::TextureWrapMode::Repeat, false,
+          false, 0, 0, 0, 0, 0, Fbs::TextureFilterMode::Linear),
+      Fbs::CreateCookedModelMaterialDirect(
+          fbb, "NearestMat", &white, 0.0f, 0.5f, nullptr, 1.0f, 1.0f, false,
+          false, false, 0.0f, 1.5f, nullptr, 0.0f, 0.5f, nullptr,
+          Fbs::TextureWrapMode::Repeat, Fbs::TextureWrapMode::Repeat, false,
+          false, 0, 0, 0, 0, 0, Fbs::TextureFilterMode::Nearest),
+  };
+  auto root = Fbs::CreateCookedModelDirect(fbb, 1, src_ref, false, nullptr,
+                                           nullptr, nullptr, nullptr, &mats);
+  Fbs::FinishCookedModelBuffer(fbb, root);
+
+  std::string err;
+  auto model = Model::LoadCooked(
+      std::span<const uint8_t>(fbb.GetBufferPointer(), fbb.GetSize()), &err);
+  ASSERT_NE(model, nullptr) << err;
+  ASSERT_EQ(model->Materials().size(), 2u);
+  EXPECT_EQ(model->Materials()[0].name, "LinearMat");
+  EXPECT_EQ(model->Materials()[0].texture_filter, TextureFilterMode::kLinear);
+  EXPECT_EQ(model->Materials()[1].name, "NearestMat");
+  EXPECT_EQ(model->Materials()[1].texture_filter, TextureFilterMode::kNearest);
 }
 
 // ===========================================================================

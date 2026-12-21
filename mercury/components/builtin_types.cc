@@ -148,6 +148,7 @@ std::vector<RenderMaterial> MakeMeshMaterials(
     result.thickness = own->thickness;
     result.reflectance = own->reflectance;
     result.layers = own->layers;
+    result.texture_filter = own->texture_filter;
     return result;
   };
 
@@ -217,6 +218,15 @@ bool SyncSpriteRendererField(MapScene& scene, SpriteRenderer& sprite,
   } else if (field == "sorting_order") {
     mesh.blend_order = BlendOrderFor(sprite.sorting_order);
     sprite.synced_sorting_order_ = sprite.sorting_order;
+  } else if (field == "texture_filter") {
+    const auto material =
+        scene.Assets().LoadAs<MaterialAsset>(sprite.material.path);
+    const TextureFilterMode resolved =
+        sprite.ResolveTextureFilter(material.texture_filter);
+    for (RenderMaterial& surface : mesh.materials) {
+      surface.texture_filter = resolved;
+    }
+    sprite.synced_texture_filter_ = sprite.texture_filter;
   } else {
     return false;
   }
@@ -263,6 +273,7 @@ void AttachSprite(MapScene& scene, kEntityId entity,
   sprite.synced_color_ = sprite.color;
   sprite.synced_visible_ = sprite.visible;
   sprite.synced_sorting_order_ = sprite.sorting_order;
+  sprite.synced_texture_filter_ = sprite.texture_filter;
   scene.Objects().AddProperty(entity, sprite);
 
   const auto material =
@@ -277,6 +288,8 @@ void AttachSprite(MapScene& scene, kEntityId entity,
   surface.transparent = true;
   surface.color = sprite.color * material.color;
   surface.tiling = material.tiling;
+  surface.offset = material.offset;
+  surface.texture_filter = sprite.ResolveTextureFilter(material.texture_filter);
   if (material.texture.IsSet()) {
     surface.texture = scene.GetImage(material.texture.path);
   }
@@ -385,6 +398,9 @@ void SyncRendererComponents(MapScene& scene) {
     if (sprite.sorting_order != sprite.synced_sorting_order_) {
       SyncSpriteRendererField(scene, sprite, mesh, "sorting_order");
     }
+    if (sprite.texture_filter != sprite.synced_texture_filter_) {
+      SyncSpriteRendererField(scene, sprite, mesh, "texture_filter");
+    }
   }
 }
 
@@ -413,6 +429,21 @@ void SpriteRenderer::SetSortingOrder(int order) {
       SyncSpriteRendererField(*scene_, *this, *mesh, "sorting_order");
     }
   }
+}
+
+void SpriteRenderer::SetTextureFilter(TextureFilterOverride filter) {
+  texture_filter = filter;
+  if (scene_ && IsAliveToken(scene_alive_) && entity_ != entt::null) {
+    if (auto* mesh = scene_->Objects().GetProperty<RenderMesh>(entity_)) {
+      SyncSpriteRendererField(*scene_, *this, *mesh, "texture_filter");
+    }
+  }
+}
+
+void SpriteRenderer::SetTextureFilter(TextureFilterMode filter) {
+  SetTextureFilter(filter == TextureFilterMode::kNearest
+                       ? TextureFilterOverride::kNearest
+                       : TextureFilterOverride::kLinear);
 }
 
 void MeshRenderer::SetVisible(bool value) {

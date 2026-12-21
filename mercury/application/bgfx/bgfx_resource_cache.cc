@@ -385,18 +385,38 @@ const GpuMesh* BgfxResourceCache::GetOrUploadMesh(
   return &inserted->second;
 }
 
+uint64_t BgfxResourceCache::MakeTextureCacheKey(uint64_t image_id, int wrap_s,
+                                                int wrap_t, bool use_srgb,
+                                                TextureFilterMode filter_mode) {
+  return (image_id << 6) | (uint64_t(wrap_s & 3)) |
+         (uint64_t(wrap_t & 3) << 2) | (use_srgb ? (1ull << 4) : 0ull) |
+         (filter_mode == TextureFilterMode::kNearest ? (1ull << 5) : 0ull);
+}
+
+uint64_t BgfxResourceCache::TextureSamplerFlags(int wrap_s, int wrap_t,
+                                                bool use_srgb,
+                                                TextureFilterMode filter_mode) {
+  uint64_t flags = WrapFlags(wrap_s, wrap_t);
+  if (filter_mode == TextureFilterMode::kNearest) {
+    flags |= BGFX_SAMPLER_POINT;
+  } else {
+    flags |= BGFX_SAMPLER_MIN_ANISOTROPIC | BGFX_SAMPLER_MAG_ANISOTROPIC;
+  }
+  if (use_srgb) flags |= BGFX_TEXTURE_SRGB;
+  return flags;
+}
+
 bgfx::TextureHandle BgfxResourceCache::GetOrUploadTexture(
     const std::shared_ptr<ImageData>& image, int wrap_s, int wrap_t,
-    bool srgb_override, bool force_srgb_flag) {
+    bool srgb_override, bool force_srgb_flag, TextureFilterMode filter_mode) {
   if (!image || image->width <= 0 || image->height <= 0 ||
       image->pixels.size() < size_t(image->width) * image->height * 4) {
     return BGFX_INVALID_HANDLE;
   }
 
   const bool use_srgb = force_srgb_flag ? srgb_override : image->srgb;
-  const uint64_t key = (image->id << 6) | (uint64_t(wrap_s & 3)) |
-                       (uint64_t(wrap_t & 3) << 2) |
-                       (use_srgb ? (1ull << 4) : 0ull);
+  const uint64_t key =
+      MakeTextureCacheKey(image->id, wrap_s, wrap_t, use_srgb, filter_mode);
 
   auto it = textures_.find(key);
   if (it != textures_.end() && !it->second.source.expired()) {
@@ -409,17 +429,23 @@ bgfx::TextureHandle BgfxResourceCache::GetOrUploadTexture(
 
   const uint16_t w = static_cast<uint16_t>(image->width);
   const uint16_t h = static_cast<uint16_t>(image->height);
-  uint8_t mips = 1;
-  std::vector<uint8_t> mip_bytes =
-      BuildRgba8MipChain(image->pixels.data(), w, h, &mips);
+  const uint64_t flags =
+      TextureSamplerFlags(wrap_s, wrap_t, use_srgb, filter_mode);
 
-  uint64_t flags = WrapFlags(wrap_s, wrap_t) | BGFX_SAMPLER_MIN_ANISOTROPIC |
-                   BGFX_SAMPLER_MAG_ANISOTROPIC;
-  if (use_srgb) flags |= BGFX_TEXTURE_SRGB;
-
-  bgfx::TextureHandle tex = bgfx::createTexture2D(
-      w, h, mips > 1, 1, bgfx::TextureFormat::RGBA8, flags,
-      bgfx::copy(mip_bytes.data(), static_cast<uint32_t>(mip_bytes.size())));
+  bgfx::TextureHandle tex = BGFX_INVALID_HANDLE;
+  if (filter_mode == TextureFilterMode::kNearest) {
+    const uint32_t base_bytes = static_cast<uint32_t>(size_t(w) * h * 4);
+    tex =
+        bgfx::createTexture2D(w, h, false, 1, bgfx::TextureFormat::RGBA8, flags,
+                              bgfx::copy(image->pixels.data(), base_bytes));
+  } else {
+    uint8_t mips = 1;
+    std::vector<uint8_t> mip_bytes =
+        BuildRgba8MipChain(image->pixels.data(), w, h, &mips);
+    tex = bgfx::createTexture2D(
+        w, h, mips > 1, 1, bgfx::TextureFormat::RGBA8, flags,
+        bgfx::copy(mip_bytes.data(), static_cast<uint32_t>(mip_bytes.size())));
+  }
   if (!bgfx::isValid(tex)) return BGFX_INVALID_HANDLE;
 
   GpuTexture entry;

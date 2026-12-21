@@ -678,6 +678,50 @@ mod tests {
         assert_eq!(root.meshes().unwrap().get(0).vertex_count(), 3);
         assert_eq!(root.vertex_blob().unwrap().len(), 96 * 3);
         assert_eq!(root.meshes().unwrap().get(0).bones().unwrap().get(0).node(), 0);
+        assert_eq!(
+            root.materials().unwrap().get(0).texture_filter(),
+            TextureFilterMode::Linear
+        );
+    }
+
+    #[test]
+    fn roundtrip_cooked_model_texture_filter_mode() {
+        let mut fbb = FlatBufferBuilder::new();
+        let linear_name = fbb.create_string("LinearMat");
+        let linear_mat = CookedModelMaterial::create(
+            &mut fbb,
+            &CookedModelMaterialArgs {
+                name: Some(linear_name),
+                ..Default::default()
+            },
+        );
+        let nearest_name = fbb.create_string("PixelArtMat");
+        let nearest_mat = CookedModelMaterial::create(
+            &mut fbb,
+            &CookedModelMaterialArgs {
+                name: Some(nearest_name),
+                texture_filter: TextureFilterMode::Nearest,
+                ..Default::default()
+            },
+        );
+        let mats = fbb.create_vector(&[linear_mat, nearest_mat]);
+        let model = CookedModel::create(
+            &mut fbb,
+            &CookedModelArgs {
+                format_version: 1,
+                materials: Some(mats),
+                ..Default::default()
+            },
+        );
+        finish_cooked_model_buffer(&mut fbb, model);
+        let buf = fbb.finished_data();
+
+        assert!(cooked_model_buffer_has_identifier(buf));
+        let root = root_as_cooked_model(buf).expect("valid CookedModel");
+        let parsed_mats = root.materials().unwrap();
+        assert_eq!(parsed_mats.len(), 2);
+        assert_eq!(parsed_mats.get(0).texture_filter(), TextureFilterMode::Linear);
+        assert_eq!(parsed_mats.get(1).texture_filter(), TextureFilterMode::Nearest);
     }
 
     #[test]

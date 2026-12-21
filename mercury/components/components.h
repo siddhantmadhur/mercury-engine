@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "globals.h"
+#include "properties/model.h"
 #include "properties/texture2d.h"
 #include "scripting/reflection.h"
 
@@ -68,6 +69,13 @@ struct TransformComponent {
   }
 };
 
+// Per-sprite texture filtering override; kInherit defers to the material.
+enum class TextureFilterOverride : uint8_t {
+  kInherit = 0,
+  kLinear = 1,
+  kNearest = 2,
+};
+
 /**
  * @brief Draws a quad the size of the Transform's scale on the XY plane
  */
@@ -77,6 +85,7 @@ struct SpriteRenderer {
   bool visible = true;
   // Unity's SortingOrder: sprites with the same depth draw in this order.
   int sorting_order = 0;
+  TextureFilterOverride texture_filter = TextureFilterOverride::kInherit;
 
   void Reflect(Reflector& r) {
     r.Field("color", color)
@@ -88,12 +97,32 @@ struct SpriteRenderer {
         .Tooltip(
             "Draw order among sprites (-16384..16383); higher draws on top")
         .RuntimeWritable();
+    r.Enum("texture_filter", texture_filter, {"inherit", "linear", "nearest"})
+        .Tooltip(
+            "Texture filtering override: inherit (use material), linear "
+            "(smooth), or nearest (crisp pixel art)")
+        .RuntimeWritable();
+  }
+
+  TextureFilterMode ResolveTextureFilter(
+      TextureFilterMode material_filter) const {
+    switch (texture_filter) {
+      case TextureFilterOverride::kLinear:
+        return TextureFilterMode::kLinear;
+      case TextureFilterOverride::kNearest:
+        return TextureFilterMode::kNearest;
+      case TextureFilterOverride::kInherit:
+      default:
+        return material_filter;
+    }
   }
 
   // Runtime setters that immediately sync changes into the renderer.
   void SetVisible(bool value);
   void SetColor(const glm::vec4& value);
   void SetSortingOrder(int order);
+  void SetTextureFilter(TextureFilterOverride filter);
+  void SetTextureFilter(TextureFilterMode filter);
 
   MapScene* scene_ = nullptr;
   std::weak_ptr<const bool> scene_alive_;
@@ -101,6 +130,8 @@ struct SpriteRenderer {
   glm::vec4 synced_color_ = glm::vec4(1.0f);
   bool synced_visible_ = true;
   int synced_sorting_order_ = 0;
+  TextureFilterOverride synced_texture_filter_ =
+      TextureFilterOverride::kInherit;
 };
 
 enum class MeshShape {
@@ -1024,6 +1055,7 @@ struct MaterialAsset {
   float translucency = 0.0f;
   CullMode cull = CullMode::kBack;
   bool unlit = false;
+  TextureFilterMode texture_filter = TextureFilterMode::kLinear;
   // Show a camera's RenderTexture (a mirror or a screen) instead of texture.
   AssetRef render_texture;
 
@@ -1087,6 +1119,10 @@ struct MaterialAsset {
     r.Enum("cull", cull, {"back", "front", "off"})
         .Tooltip("Which faces are hidden; off draws both sides");
     r.Field("unlit", unlit).Tooltip("Ignore lights; show the color as is");
+    r.Enum("texture_filter", texture_filter, {"linear", "nearest"})
+        .Tooltip(
+            "Texture filtering mode: linear (smooth/anisotropic) or nearest "
+            "(crisp pixel art)");
     r.Field("render_texture", render_texture, "RenderTexture");
   }
 };
