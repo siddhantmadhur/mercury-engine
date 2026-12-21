@@ -74,6 +74,34 @@ fn validate_project_build_config(project: &ProjectFile) -> Result<(), String> {
         check_list("defines", ProjectFile::is_valid_build_define)?;
         check_list("include_dirs", ProjectFile::is_valid_build_include_dir)?;
         check_list("libraries", ProjectFile::is_valid_build_library)?;
+        for key in crate::project::PRE_BUILD_COMMAND_KEYS {
+            if let Some(val) = build.properties.get(key) {
+                let Some(arr) = val.as_array() else {
+                    return Err(format!("[build] {key} must be an array of argv arrays"));
+                };
+                for entry in arr {
+                    let Some(argv_vals) = entry.as_array() else {
+                        return Err(format!("invalid [build] {key} entry"));
+                    };
+                    let argv: Option<Vec<String>> = argv_vals
+                        .iter()
+                        .map(|v| v.as_str().map(String::from))
+                        .collect();
+                    if !argv.is_some_and(|a| ProjectFile::is_valid_pre_build_argv(&a)) {
+                        return Err(format!("invalid [build] {key} entry"));
+                    }
+                }
+            }
+        }
+        if let Some(val) = build.properties.get("extra_asset_copies") {
+            let Some(arr) = val.as_array() else {
+                return Err("[build] extra_asset_copies must be an array".to_string());
+            };
+            for item in arr {
+                ProjectFile::parse_asset_copy_value(item)
+                    .map_err(|e| format!("invalid [build] extra_asset_copies entry: {e}"))?;
+            }
+        }
     }
 
     let project_name = to_target_name(&project.name());

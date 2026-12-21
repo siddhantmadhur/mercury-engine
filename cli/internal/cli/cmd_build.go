@@ -20,6 +20,7 @@ func newProjectBuildCmd(app *App) *cobra.Command {
 		configureOnly bool
 		clean         bool
 		jobs          int
+		noPreBuild    bool
 	)
 
 	cmd := &cobra.Command{
@@ -56,6 +57,7 @@ Examples:
 				ConfigureOnly: configureOnly,
 				Clean:         clean,
 				Jobs:          jobs,
+				SkipPreBuild:  noPreBuild,
 				Stdout:        outStream,
 				Stderr:        app.Stderr,
 			})
@@ -96,5 +98,6 @@ Examples:
 	f.BoolVar(&configureOnly, "configure-only", false, "Generate .mercury/cmake/CMakeLists.txt and configure without compiling")
 	f.BoolVar(&clean, "clean", false, "Remove .mercury/build/<config> before configuring")
 	f.IntVarP(&jobs, "jobs", "j", 0, "Number of parallel build jobs (0 uses Ninja's default)")
+	f.BoolVar(&noPreBuild, "no-pre-build", false, "Skip [build.props] pre_build_commands before building")
 	return cmd
 }

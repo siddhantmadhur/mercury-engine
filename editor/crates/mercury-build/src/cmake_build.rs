@@ -17,8 +17,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::fs_util::{
-    engine_sdk_dir, engine_web_sdk_cmake_dir, lexically_normal, weakly_canonical,
+    copy_file_atomic, engine_sdk_dir, engine_web_sdk_cmake_dir, is_path_contained_in,
+    lexically_normal, weakly_canonical,
 };
+use crate::project::{AssetCopySpec, ProjectFile};
+use crate::trust::ProjectTrust;
 
 /// Returns the engine checkout's build directory in development builds (empty in packaged editors).
 pub fn build_dir() -> PathBuf {
@@ -652,4 +655,214 @@ where
         return Err(format!("schema dump exited with code {code}"));
     }
     Ok(())
+}
+
+/// Executes `[build.props] pre_build_commands` directly via `Command::new(&argv[0]).args(&argv[1..])`
+/// (never via a shell) in `project_root`.
+///
+/// Strictly gated on [`ProjectTrust::is_project_trusted`] unless `skip_pre_build` is `true`
+/// or `commands` is empty.
+pub fn run_pre_build_commands<F>(
+    project_root: &Path,
+    commands: &[Vec<String>],
+    trust: &ProjectTrust,
+    skip_pre_build: bool,
+    cancel: Option<&AtomicBool>,
+    timeout_per_cmd: Option<Duration>,
+    mut on_line: F,
+) -> Result<(), String>
+where
+    F: FnMut(String),
+{
+    if skip_pre_build || commands.is_empty() {
+        return Ok(());
+    }
+    if !trust.is_project_trusted(project_root) {
+        return Err(
+            "This project is not trusted, so its [build.props] pre_build_commands were not run. Use Project > Trust Project… and accept the prompt first (or pass --no-pre-build / skip_pre_build: true to skip)."
+                .to_string(),
+        );
+    }
+    for (idx, argv) in commands.iter().enumerate() {
+        if !ProjectFile::is_valid_pre_build_argv(argv) {
+            return Err(format!(
+                "invalid pre_build_commands[{idx}]: expected a non-empty argv array with a valid executable name"
+            ));
+        }
+        on_line(format!("> {}", argv.join(" ")));
+        let code = run_command_streaming(
+            argv,
+            Some(project_root),
+            &[],
+            cancel,
+            timeout_per_cmd,
+            &mut on_line,
+        )?;
+        if code != 0 {
+            return Err(format!(
+                "pre-build command '{}' exited with code {code}",
+                argv.join(" ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Executes `[build.props] extra_asset_copies` before cooking/building.
+///
+/// Both `src` and `dst` must be strictly contained inside `project_root` (rejecting
+/// absolute paths, `..` traversal, and any symlink traversal or symlink source/dest).
+/// Returns the number of files copied.
+pub fn run_extra_asset_copies(
+    project_root: &Path,
+    copies: &[AssetCopySpec],
+) -> Result<usize, String> {
+    if copies.is_empty() {
+        return Ok(0);
+    }
+    let mut copied = 0usize;
+    for (idx, spec) in copies.iter().enumerate() {
+        if !ProjectFile::is_valid_asset_copy_rel_path(&spec.src) {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: invalid src path '{}' (must stay inside project root)",
+                spec.src
+            ));
+        }
+        if !ProjectFile::is_valid_asset_copy_rel_path(&spec.dst) {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: invalid dst path '{}' (must stay inside project root)",
+                spec.dst
+            ));
+        }
+        let src_abs = project_root.join(&spec.src);
+        let dst_abs = project_root.join(&spec.dst);
+        if !is_path_contained_in(&src_abs, project_root) {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: src '{}' escapes project root or traverses a symlink",
+                spec.src
+            ));
+        }
+        if !is_path_contained_in(&dst_abs, project_root) {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: dst '{}' escapes project root or traverses a symlink",
+                spec.dst
+            ));
+        }
+
+        let src_meta = fs::symlink_metadata(&src_abs).map_err(|e| {
+            format!(
+                "extra_asset_copies[{idx}]: could not inspect src '{}': {e}",
+                spec.src
+            )
+        })?;
+        if src_meta.file_type().is_symlink() {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: src '{}' must not be a symlink",
+                spec.src
+            ));
+        }
+
+        if src_meta.file_type().is_file() {
+            if let Ok(dst_meta) = fs::symlink_metadata(&dst_abs) {
+                if dst_meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "extra_asset_copies[{idx}]: dst '{}' must not be a symlink",
+                        spec.dst
+                    ));
+                }
+                if dst_meta.file_type().is_dir() {
+                    return Err(format!(
+                        "extra_asset_copies[{idx}]: dst '{}' is a directory, expected a file path",
+                        spec.dst
+                    ));
+                }
+            }
+            copy_file_atomic(&src_abs, &dst_abs).map_err(|e| {
+                format!(
+                    "extra_asset_copies[{idx}]: failed to copy '{}' -> '{}': {e}",
+                    spec.src, spec.dst
+                )
+            })?;
+            copied += 1;
+        } else if src_meta.file_type().is_dir() {
+            let canon_src = weakly_canonical(&src_abs).unwrap_or_else(|_| src_abs.clone());
+            let canon_dst = weakly_canonical(&dst_abs).unwrap_or_else(|_| dst_abs.clone());
+            if canon_dst == canon_src || canon_dst.starts_with(&canon_src) {
+                return Err(format!(
+                    "extra_asset_copies[{idx}]: dst '{}' cannot be inside src directory '{}'",
+                    spec.dst, spec.src
+                ));
+            }
+            copied += copy_dir_contained(project_root, &src_abs, &dst_abs, idx)?;
+        } else {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: src '{}' must be a regular file or directory",
+                spec.src
+            ));
+        }
+    }
+    Ok(copied)
+}
+
+fn copy_dir_contained(
+    project_root: &Path,
+    src_dir: &Path,
+    dst_dir: &Path,
+    idx: usize,
+) -> Result<usize, String> {
+    if !is_path_contained_in(src_dir, project_root) || !is_path_contained_in(dst_dir, project_root) {
+        return Err(format!(
+            "extra_asset_copies[{idx}]: directory copy path escapes project root or traverses a symlink"
+        ));
+    }
+    fs::create_dir_all(dst_dir).map_err(|e| {
+        format!(
+            "extra_asset_copies[{idx}]: could not create directory '{}': {e}",
+            dst_dir.display()
+        )
+    })?;
+    let mut copied = 0usize;
+    let entries = fs::read_dir(src_dir).map_err(|e| {
+        format!(
+            "extra_asset_copies[{idx}]: could not read directory '{}': {e}",
+            src_dir.display()
+        )
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            format!("extra_asset_copies[{idx}]: directory iteration error: {e}")
+        })?;
+        let ft = entry.file_type().map_err(|e| {
+            format!("extra_asset_copies[{idx}]: could not inspect entry: {e}")
+        })?;
+        let child_src = entry.path();
+        let child_dst = dst_dir.join(entry.file_name());
+        if ft.is_symlink() {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: symlink '{}' inside source directory is not allowed",
+                child_src.display()
+            ));
+        }
+        if !is_path_contained_in(&child_src, project_root)
+            || !is_path_contained_in(&child_dst, project_root)
+        {
+            return Err(format!(
+                "extra_asset_copies[{idx}]: path '{}' escapes project root or traverses a symlink",
+                child_src.display()
+            ));
+        }
+        if ft.is_dir() {
+            copied += copy_dir_contained(project_root, &child_src, &child_dst, idx)?;
+        } else if ft.is_file() {
+            copy_file_atomic(&child_src, &child_dst).map_err(|e| {
+                format!(
+                    "extra_asset_copies[{idx}]: failed to copy '{}' -> '{}': {e}",
+                    child_src.display(),
+                    child_dst.display()
+                )
+            })?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
 }

@@ -773,7 +773,17 @@ fn build_all() -> Vec<ToolSpec> {
         "Builds the project's scripts exactly like the editor's Build button and Play do, then refreshes the script schema.",
         ToolMode::Exec,
         300,
-        empty_obj_schema(),
+        obj_schema(
+            json!({
+                "skip_pre_build": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Skip [build.props] pre_build_commands before cooking/building."
+                }
+            }),
+            &[],
+            None,
+        ),
     ));
 
     // Authoring Assets (7)
@@ -969,23 +979,28 @@ fn build_all() -> Vec<ToolSpec> {
     ));
 
     // Play & Runtime (25)
-    tools.push(spec(
+    let mut play_start_spec = spec(
         "play_start",
-        "Starts a Play session in the editor (same build-and-run path as the editor's Play button). Pass paused: true to freeze on the first rendered frame for live step-by-step control. Returns {state, map, paused, console_cursor, target, executable}.",
+        "Starts a Play session in the editor (same build-and-run path as the editor's Play button). Pass paused: true to freeze on the first rendered frame for live step-by-step control (waits until running by default when paused: true; pass wait: false to return immediately). Returns {state, map, paused, console_cursor, target, executable}.",
         ToolMode::Exec,
-        DEFAULT_TIMEOUT_SECS,
+        600,
         obj_schema(
             json!({
                 "map": {"type": "string", "description": "res:// path to a .mmap to play. Defaults to the open map or project main map."},
                 "save": {"type": "boolean", "default": false, "description": "Save the open map before playing if it has unsaved changes."},
-                "paused": {"type": "boolean", "default": false, "description": "Start the simulation paused after the first rendered frame so an agent can drive it deterministically via play_step (also ignores local user input by default)."},
+                "paused": {"type": "boolean", "default": false, "description": "Start the simulation paused after the first rendered frame so an agent can drive it deterministically via play_step (also ignores local user input and waits for running by default)."},
                 "ignore_user_input": {"type": "boolean", "description": "Ignore physical keyboard, mouse, and gamepad input from the human user while running (defaults to true when paused is true)."},
-                "env": {"type": "array", "items": {"type": "string"}, "description": "Optional KEY=VALUE environment variables passed to the launched game process (e.g. MM3DS_START_SCENE=z2_miturin)."}
+                "env": {"type": "array", "items": {"type": "string"}, "description": "Optional KEY=VALUE environment variables passed to the launched game process (e.g. MM3DS_START_SCENE=z2_miturin)."},
+                "wait": {"type": "boolean", "description": "Wait until Play reaches running state (or fails) before returning. When omitted, defaults to paused (true when paused: true, false otherwise)."},
+                "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120, "description": "Maximum seconds to wait for Play to reach running state when waiting (default 120)."},
+                "skip_pre_build": {"type": "boolean", "default": false, "description": "Skip [build.props] pre_build_commands before cooking/building."}
             }),
             &[],
             None,
         ),
-    ));
+    );
+    play_start_spec.long_running = false;
+    tools.push(play_start_spec);
     tools.push(spec(
         "play_stop",
         "Stops the current Play session (build or game child process) and returns {state: \"idle\"}.",

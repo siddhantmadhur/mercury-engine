@@ -9,14 +9,16 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
 use mercury_build::{
-    AssertionSpec, HotReloadScriptRequest, InspectRuntimeEntityRequest, LiveOverridesAction,
-    PlayRecordRequest, PlaySession, PlayStartOptions, PlayStepRequest, ProfileSimRequest,
-    ReleaseBuildOptions, ReleaseTarget, ScriptKind, TestGameplayRequest, compression_from_name,
-    create_script, default_output, get_editor_version_info, sdk_cmake_dir,
+    AssertionSpec, BuildStage, HotReloadScriptRequest, InspectRuntimeEntityRequest,
+    LiveOverridesAction, PendingPlayIpc, PlayRecordRequest, PlaySession, PlayStartOptions,
+    PlayState, PlayStepRequest, ProfileSimRequest, ProjectFile, ProjectTrust, ReleaseBuildOptions,
+    ReleaseTarget, ScriptKind, TestGameplayRequest, compression_from_name, create_script,
+    default_output, ensure_project_build_dir, get_editor_version_info, project_executable,
+    sdk_cmake_dir,
 };
 use mercury_cook::tier2::uss::cook_uss;
 use mercury_cook::tier2::uxml::cook_uxml;
@@ -48,7 +50,96 @@ use crate::backend::runtime_bridge::{
     ipc_bounds_to_node_world_bounds,
 };
 use crate::backend::runtime_worker::RuntimeWorker;
-use crate::backend::telemetry::{SpanStatus, TelemetryManager};
+use crate::backend::telemetry::{SpanStatus, TelemetryManager, TelemetrySpanHandle};
+
+type ActiveTxHolder = Arc<Mutex<Option<Box<dyn TelemetrySpanHandle>>>>;
+
+tokio::task_local! {
+    static ACTIVE_RPC_TX: ActiveTxHolder;
+}
+
+const RPC_STALL_WARN_THRESHOLD: Duration = Duration::from_secs(1);
+
+fn start_child_span(
+    parent_tx: Option<&ActiveTxHolder>,
+    op: &str,
+    description: &str,
+) -> Option<Box<dyn TelemetrySpanHandle>> {
+    let holder = parent_tx?;
+    let guard = holder.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref()?.start_child(op, description)
+}
+
+fn set_tx_tag(parent_tx: Option<&ActiveTxHolder>, key: &str, value: &str) {
+    if let Some(holder) = parent_tx {
+        let guard = holder.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = guard.as_ref() {
+            tx.set_tag(key, value);
+        }
+    }
+}
+
+fn lock_core_instrumented<'a>(
+    core_arc: &'a Arc<Mutex<EngineCore>>,
+    tool: &str,
+    parent_tx: Option<&ActiveTxHolder>,
+) -> std::sync::MutexGuard<'a, EngineCore> {
+    let t0 = Instant::now();
+    let guard = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let wait = t0.elapsed();
+    if wait >= RPC_STALL_WARN_THRESHOLD {
+        let wait_ms = wait.as_millis() as u64;
+        if let Some(span) = start_child_span(
+            parent_tx,
+            "rpc.lock_stall",
+            &format!("{tool} waited {wait_ms}ms for EngineCore mutex"),
+        ) {
+            span.set_tag("tool", tool);
+            span.set_data("wait_ms", json!(wait_ms));
+            span.set_status(SpanStatus::Error);
+            span.finish();
+        }
+        guard.console.warn(format!(
+            "RPC '{tool}' waited {wait_ms}ms for EngineCore lock (>1s stall)"
+        ));
+        guard.telemetry.record_usage_count(
+            "mercury.editor.rpc.lock_stall",
+            1,
+            &[("tool", tool)],
+        );
+    }
+    guard
+}
+
+fn record_play_invoked_telemetry(
+    telemetry: &TelemetryManager,
+    parent_tx: Option<&ActiveTxHolder>,
+    mode: &str,
+    native_cpp: bool,
+    outcome: &str,
+    incremental: bool,
+    failed_stage: Option<BuildStage>,
+) {
+    let native_str = if native_cpp { "true" } else { "false" };
+    let incremental_str = if incremental { "true" } else { "false" };
+    set_tx_tag(parent_tx, "mode", mode);
+    set_tx_tag(parent_tx, "native_cpp", native_str);
+    set_tx_tag(parent_tx, "outcome", outcome);
+    set_tx_tag(parent_tx, "incremental", incremental_str);
+    if let Some(stage) = failed_stage {
+        set_tx_tag(parent_tx, "failed_stage", stage.as_str());
+    }
+    let mut attrs: Vec<(&str, &str)> = vec![
+        ("mode", mode),
+        ("native_cpp", native_str),
+        ("outcome", outcome),
+        ("incremental", incremental_str),
+    ];
+    if let Some(stage) = failed_stage {
+        attrs.push(("failed_stage", stage.as_str()));
+    }
+    telemetry.record_usage_count("mercury.editor.play.invoked", 1, &attrs);
+}
 
 struct InstrumentedRpcHost {
     inner: Arc<RpcToolRouter>,
@@ -67,10 +158,38 @@ impl RpcHost for InstrumentedRpcHost {
         let tool_name = tool.to_owned();
         let args = args_json.to_owned();
         Box::pin(async move {
-            let tx = telemetry.start_transaction(&tool_name, "rpc.tool");
-            let out = inner.invoke(ctx, &tool_name, &args).await;
+            let started = Instant::now();
+            let tx_holder: ActiveTxHolder =
+                Arc::new(Mutex::new(telemetry.start_transaction(&tool_name, "rpc.tool")));
+            let out = ACTIVE_RPC_TX
+                .scope(Arc::clone(&tx_holder), inner.invoke(ctx, &tool_name, &args))
+                .await;
+            let elapsed = started.elapsed();
             let ok_str = if out.ok { "true" } else { "false" };
-            if let Some(tx) = tx {
+            let stalled = tool_name == "get_editor_state" && elapsed >= RPC_STALL_WARN_THRESHOLD;
+            if let Some(tx) = tx_holder.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if stalled {
+                    let elapsed_ms = elapsed.as_millis() as u64;
+                    if let Some(span) = tx.start_child(
+                        "rpc.stall",
+                        &format!("get_editor_state exceeded 1s threshold ({elapsed_ms}ms)"),
+                    ) {
+                        span.set_tag("tool", "get_editor_state");
+                        span.set_data("elapsed_ms", json!(elapsed_ms));
+                        span.set_status(SpanStatus::Error);
+                        span.finish();
+                    }
+                    tx.set_tag("stalled", "true");
+                    telemetry.add_breadcrumb(
+                        "rpc.stall",
+                        &format!("get_editor_state stalled for {elapsed_ms}ms"),
+                    );
+                    telemetry.record_usage_count(
+                        "mercury.editor.rpc.stall",
+                        1,
+                        &[("tool", "get_editor_state")],
+                    );
+                }
                 tx.set_tag("tool", &tool_name);
                 tx.set_tag("ok", ok_str);
                 tx.set_status(if out.ok {
@@ -79,6 +198,17 @@ impl RpcHost for InstrumentedRpcHost {
                     SpanStatus::Error
                 });
                 tx.finish();
+            } else if stalled {
+                let elapsed_ms = elapsed.as_millis() as u64;
+                telemetry.add_breadcrumb(
+                    "rpc.stall",
+                    &format!("get_editor_state stalled for {elapsed_ms}ms"),
+                );
+                telemetry.record_usage_count(
+                    "mercury.editor.rpc.stall",
+                    1,
+                    &[("tool", "get_editor_state")],
+                );
             }
             telemetry.record_usage_count(
                 "mercury.editor.rpc.tool",
@@ -479,11 +609,183 @@ impl BuildPlayHost for EditorBuildPlayHost {
         let core = self.core.clone();
         let tool_name = tool.to_string();
         let args_owned = args.clone();
+        let parent_tx = ACTIVE_RPC_TX.try_with(Arc::clone).ok();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || dispatch_build_play_sync(&core, &tool_name, &args_owned))
-                .await
-                .unwrap_or_else(|e| ToolOutput::err(format!("build/play worker panicked: {e}")))
+            tokio::task::spawn_blocking(move || {
+                dispatch_build_play_sync(&core, &tool_name, &args_owned, parent_tx.as_ref())
+            })
+            .await
+            .unwrap_or_else(|e| ToolOutput::err(format!("build/play worker panicked: {e}")))
         })
+    }
+}
+
+/// Polls a pending live-Play file IPC artifact WITHOUT holding `EngineCore`'s mutex across sleeps.
+fn wait_for_pending_ipc_unlocked(
+    core_arc: &Arc<Mutex<EngineCore>>,
+    pending: &PendingPlayIpc,
+    tool: &str,
+    parent_tx: Option<&ActiveTxHolder>,
+) -> Result<(), String> {
+    let deadline = Instant::now() + pending.timeout;
+    let res = loop {
+        if let Ok(meta) = std::fs::metadata(&pending.res_abs)
+            && meta.len() > 0
+        {
+            break Ok(());
+        }
+        let running = {
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+            g.play_session.update();
+            g.play_session.is_running()
+        };
+        if !running {
+            if let Ok(meta) = std::fs::metadata(&pending.res_abs)
+                && meta.len() > 0
+            {
+                break Ok(());
+            }
+            break Err(format!("the game exited before {}", pending.what));
+        }
+        if Instant::now() >= deadline {
+            break Err(format!("timed out waiting for the game to {}", pending.what));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    if let Some(ref req_abs) = pending.req_abs {
+        let _ = std::fs::remove_file(req_abs);
+    }
+    if res.is_err() && pending.req_abs.is_some() {
+        let _ = std::fs::remove_file(&pending.res_abs);
+    }
+    res
+}
+
+/// Resolves the headless executable for `inspect_runtime_entity`, `test_gameplay`, or
+/// `profile_simulation_frame` WITHOUT holding `EngineCore`'s mutex while building.
+fn resolve_headless_executable_unlocked(
+    core_arc: &Arc<Mutex<EngineCore>>,
+    proj: &ProjectFile,
+    trust: &ProjectTrust,
+    tool: &str,
+    parent_tx: Option<&ActiveTxHolder>,
+) -> Result<PathBuf, String> {
+    if let Some(exe) = PlaySession::check_headless_executable_ready(proj, trust)? {
+        return Ok(exe);
+    }
+    let target = proj.build_target();
+    let build_dir = ensure_project_build_dir(proj.root(), "debug")?;
+    let exe = project_executable(&build_dir, &target);
+
+    {
+        let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+        if g.play_session.is_busy() {
+            return Err("a build or Play session is already in progress".to_string());
+        }
+        g.play_session.build(proj, trust);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(540);
+    loop {
+        let done = {
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+            g.play_session.update();
+            if g.play_session.take_schema_updated() {
+                g.reload_project_schema();
+            }
+            if !g.play_session.is_busy() {
+                Some((
+                    g.play_session.last_build_succeeded(),
+                    g.play_session.last_error().map(str::to_owned),
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some((ok, err_msg)) = done {
+            if !ok {
+                return Err(err_msg.unwrap_or_else(|| {
+                    "the C++ build failed; see play_logs for diagnostics".to_string()
+                }));
+            }
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for the C++ build to finish".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    if !exe.is_file() {
+        return Err(format!(
+            "the C++ build succeeded but {} was not produced",
+            exe.display()
+        ));
+    }
+    Ok(exe)
+}
+
+fn parse_structured_input_lines(args: &JsonValue) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(raw) = args.get("input_script").and_then(JsonValue::as_str) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                lines.push(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(arr) = args.get("input_lines").and_then(JsonValue::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                lines.push(s.to_string());
+            }
+        }
+    }
+    if let Some(arr) = args.get("inputs").and_then(JsonValue::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                lines.push(s.to_string());
+            } else if let Some(obj) = item.as_object()
+                && let Some(frame) = obj.get("frame").and_then(JsonValue::as_u64)
+                && let Some(cmd) = obj.get("command").and_then(JsonValue::as_str)
+            {
+                let mut line = format!("{frame} {cmd}");
+                if let Some(cmd_args) = obj.get("args").and_then(JsonValue::as_array) {
+                    for a in cmd_args {
+                        if let Some(as_str) = a.as_str() {
+                            line.push(' ');
+                            line.push_str(as_str);
+                        }
+                    }
+                }
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
+fn dispatch_hot_reload_unlocked(
+    core_arc: &Arc<Mutex<EngineCore>>,
+    tool: &str,
+    parent_tx: Option<&ActiveTxHolder>,
+    payload: JsonValue,
+    timeout: Duration,
+) -> ToolOutput {
+    let pending = {
+        let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+        match g.play_session.begin_hot_reload_ipc(payload, timeout) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::err(e),
+        }
+    };
+    if let Err(e) = wait_for_pending_ipc_unlocked(core_arc, &pending, tool, parent_tx) {
+        return ToolOutput::err(e);
+    }
+    match PlaySession::finish_hot_reload_ipc(&pending) {
+        Ok(v) => ToolOutput::ok(v),
+        Err(e) => ToolOutput::err(e),
     }
 }
 
@@ -491,6 +793,7 @@ fn dispatch_build_play_sync(
     core_arc: &Arc<Mutex<EngineCore>>,
     tool: &str,
     args: &JsonValue,
+    parent_tx: Option<&ActiveTxHolder>,
 ) -> ToolOutput {
     if tool == "play_logs" {
         let host = EditorCoreUiHost {
@@ -499,20 +802,123 @@ fn dispatch_build_play_sync(
         return handle_play_logs_from_console(&host, args);
     }
 
-    let mut g = core_arc.lock().unwrap_or_else(|e| e.into_inner());
     match tool {
         "build_scripts" => {
+            let skip_pre_build = args
+                .get("skip_pre_build")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let (telemetry, native_cpp, start_cursor) = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                let Some(proj) = g.project.clone() else {
+                    return ToolOutput::err("no project is open");
+                };
+                if g.play_session.is_busy() {
+                    return ToolOutput::err("a build or Play session is already running");
+                }
+                let trust = g.build_trust();
+                let telemetry = Arc::clone(&g.telemetry);
+                let native_cpp = !proj.build_target().is_empty()
+                    || proj.root().join("CMakeLists.txt").is_file();
+                let cursor = g.play_session.console().latest_cursor();
+                g.play_session
+                    .build_with_options(&proj, &trust, skip_pre_build);
+                (telemetry, native_cpp, cursor)
+            };
+
+            let deadline = Instant::now() + Duration::from_secs(295);
+            loop {
+                let done = {
+                    let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                    g.play_session.update();
+                    if g.play_session.take_schema_updated() {
+                        g.reload_project_schema();
+                    }
+                    if !g.play_session.is_busy() {
+                        let ok = g.play_session.last_build_succeeded();
+                        let err = g.play_session.last_error().map(str::to_owned);
+                        let stage = g.play_session.last_failed_stage();
+                        let incremental = g.play_session.last_incremental();
+                        let page = g
+                            .play_session
+                            .console()
+                            .read_play_logs(Some(start_cursor), None, 200);
+                        let log_tail: Vec<String> = page
+                            .entries
+                            .into_iter()
+                            .map(|e| e.text)
+                            .collect();
+                        Some((ok, err, stage, incremental, log_tail))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((ok, err, stage, incremental, log_tail)) = done {
+                    record_play_invoked_telemetry(
+                        &telemetry,
+                        parent_tx,
+                        "build_only",
+                        native_cpp,
+                        if ok { "ok" } else { "failed" },
+                        incremental,
+                        if ok { None } else { stage },
+                    );
+                    if ok {
+                        let msg = if native_cpp {
+                            "Build succeeded"
+                        } else {
+                            "No C++ [build] target configured; schema updated"
+                        };
+                        return ToolOutput::ok(json!({
+                            "ok": true,
+                            "started": true,
+                            "state": "idle",
+                            "message": msg,
+                            "incremental": incremental,
+                            "diagnostics": [],
+                            "log_tail": log_tail,
+                        }));
+                    }
+                    let err_msg =
+                        err.unwrap_or_else(|| "build_scripts failed; see play_logs".to_string());
+                    let mut body = json!({
+                        "ok": false,
+                        "error": err_msg,
+                        "message": err_msg,
+                        "incremental": incremental,
+                        "diagnostics": [],
+                        "log_tail": log_tail,
+                    });
+                    if let Some(st) = stage {
+                        body["failed_stage"] = json!(st.as_str());
+                    }
+                    return ToolOutput {
+                        ok: false,
+                        result: body,
+                        images: Vec::new(),
+                    };
+                }
+                if Instant::now() >= deadline {
+                    record_play_invoked_telemetry(
+                        &telemetry,
+                        parent_tx,
+                        "build_only",
+                        native_cpp,
+                        "failed",
+                        false,
+                        Some(BuildStage::Compile),
+                    );
+                    return ToolOutput::err("timed out waiting for build_scripts to finish");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        "scaffold_script" => {
+            let g = lock_core_instrumented(core_arc, tool, parent_tx);
             let Some(proj) = g.project.clone() else {
                 return ToolOutput::err("no project is open");
             };
-            let trust = g.build_trust();
-            g.play_session.build(&proj, &trust);
-            ToolOutput::ok(json!({"started": true, "state": "building"}))
-        }
-        "scaffold_script" => {
-            let Some(proj) = g.project.as_ref() else {
-                return ToolOutput::err("no project is open");
-            };
+            drop(g);
             let name = args.get("name").and_then(JsonValue::as_str).unwrap_or("");
             let kind_str = args.get("kind").and_then(JsonValue::as_str).unwrap_or("");
             let kind = match kind_str {
@@ -527,6 +933,7 @@ fn dispatch_build_play_sync(
             }
         }
         "package_project" => {
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
             let Some(proj) = g.project.clone() else {
                 return ToolOutput::err("no project is open");
             };
@@ -571,52 +978,254 @@ fn dispatch_build_play_sync(
             }))
         }
         "play_start" => {
-            let Some(proj) = g.project.clone() else {
-                return ToolOutput::err("no project is open");
-            };
-            let map = args
-                .get("map")
-                .and_then(JsonValue::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| {
-                    if !g.scene.map_path().is_empty() {
-                        g.scene.map_path().to_string()
-                    } else {
-                        proj.main_map()
+            let save = args
+                .get("save")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let paused = args
+                .get("paused")
+                .or_else(|| args.get("start_paused"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let ignore_user_input = args
+                .get("ignore_user_input")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(paused);
+            let skip_pre_build = args
+                .get("skip_pre_build")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let wait = args.get("wait").and_then(JsonValue::as_bool);
+            let timeout_s = args.get("timeout_s").and_then(JsonValue::as_u64);
+            let extra_env: Vec<String> = args
+                .get("env")
+                .and_then(JsonValue::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(JsonValue::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let (should_wait, timeout, telemetry, native_cpp, start_cursor) = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                let Some(proj) = g.project.clone() else {
+                    return ToolOutput::err("no project is open");
+                };
+                if g.play_session.is_busy() {
+                    return ToolOutput::err("a Play or build session is already running");
+                }
+                if save && g.scene.is_dirty() {
+                    let _ = g.save_map();
+                }
+                let map = args
+                    .get("map")
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        if !g.scene.map_path().is_empty() {
+                            g.scene.map_path().to_string()
+                        } else {
+                            proj.main_map()
+                        }
+                    });
+                let mut opts = PlayStartOptions::for_map(map);
+                opts.start_paused = paused;
+                opts.ignore_user_input = ignore_user_input;
+                opts.skip_pre_build = skip_pre_build;
+                opts.wait = wait;
+                opts.timeout_s = timeout_s;
+                opts.extra_env.extend(extra_env);
+                if g.settings.show_metal_hud {
+                    opts.extra_env.push("MTL_HUD_ENABLED=1".to_string());
+                }
+                let should_wait = opts.effective_wait();
+                let timeout = opts.effective_timeout();
+                let telemetry = Arc::clone(&g.telemetry);
+                let native_cpp = !proj.build_target().is_empty()
+                    || proj.root().join("CMakeLists.txt").is_file();
+                let cursor = g.play_session.console().latest_cursor();
+                let trust = g.build_trust();
+                g.play_session.play(&proj, &trust, opts);
+
+                // Check for immediate synchronous rejection (e.g. untrusted project, missing player).
+                if g.play_session.state() == PlayState::Idle
+                    && let Some(err_msg) = g.play_session.last_error().map(str::to_owned)
+                {
+                    let stage = g.play_session.last_failed_stage();
+                    let incremental = g.play_session.last_incremental();
+                    drop(g);
+                    record_play_invoked_telemetry(
+                        &telemetry,
+                        parent_tx,
+                        "play",
+                        native_cpp,
+                        "failed",
+                        incremental,
+                        stage,
+                    );
+                    let mut body = json!({
+                        "error": err_msg,
+                        "incremental": incremental,
+                    });
+                    if let Some(st) = stage {
+                        body["failed_stage"] = json!(st.as_str());
                     }
-                });
-            let mut opts = PlayStartOptions::for_map(map);
-            if let Some(p) = args.get("start_paused").and_then(JsonValue::as_bool) {
-                opts.start_paused = p;
+                    return ToolOutput {
+                        ok: false,
+                        result: body,
+                        images: Vec::new(),
+                    };
+                }
+
+                if !should_wait {
+                    let mut status = g.play_session.play_status(Some(&proj));
+                    status["console_cursor"] = json!(cursor);
+                    if status.get("paused").is_none() {
+                        status["paused"] = json!(paused);
+                    }
+                    if status.get("user_input_ignored").is_none() {
+                        status["user_input_ignored"] = json!(ignore_user_input);
+                    }
+                    return ToolOutput::ok(status);
+                }
+
+                (should_wait, timeout, telemetry, native_cpp, cursor)
+            };
+
+            debug_assert!(should_wait);
+            let deadline = Instant::now() + timeout;
+            loop {
+                let step_result = {
+                    let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                    g.play_session.update();
+                    if g.play_session.take_schema_updated() {
+                        g.reload_project_schema();
+                    }
+                    match g.play_session.state() {
+                        PlayState::Running => {
+                            let mut status = g.play_session.play_status(g.project.as_ref());
+                            status["console_cursor"] = json!(start_cursor);
+                            if status.get("paused").is_none() {
+                                status["paused"] = json!(paused);
+                            }
+                            if status.get("user_input_ignored").is_none() {
+                                status["user_input_ignored"] = json!(ignore_user_input);
+                            }
+                            let incremental = g.play_session.last_incremental();
+                            Some(Ok((status, incremental)))
+                        }
+                        PlayState::Idle => {
+                            let err_msg = g
+                                .play_session
+                                .last_error()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    "Play session failed before reaching running state".to_string()
+                                });
+                            let stage = g.play_session.last_failed_stage();
+                            let incremental = g.play_session.last_incremental();
+                            let page = g
+                                .play_session
+                                .console()
+                                .read_play_logs(Some(start_cursor), None, 200);
+                            let log_tail: Vec<String> =
+                                page.entries.into_iter().map(|e| e.text).collect();
+                            Some(Err((err_msg, stage, incremental, log_tail)))
+                        }
+                        PlayState::PreBuild
+                        | PlayState::Cooking
+                        | PlayState::Building
+                        | PlayState::DumpingSchema => None,
+                    }
+                };
+                match step_result {
+                    Some(Ok((status, incremental))) => {
+                        record_play_invoked_telemetry(
+                            &telemetry,
+                            parent_tx,
+                            "play",
+                            native_cpp,
+                            "ok",
+                            incremental,
+                            None,
+                        );
+                        return ToolOutput::ok(status);
+                    }
+                    Some(Err((err_msg, stage, incremental, log_tail))) => {
+                        record_play_invoked_telemetry(
+                            &telemetry,
+                            parent_tx,
+                            "play",
+                            native_cpp,
+                            "failed",
+                            incremental,
+                            stage,
+                        );
+                        let mut body = json!({
+                            "error": err_msg,
+                            "incremental": incremental,
+                            "log_tail": log_tail,
+                        });
+                        if let Some(st) = stage {
+                            body["failed_stage"] = json!(st.as_str());
+                        }
+                        return ToolOutput {
+                            ok: false,
+                            result: body,
+                            images: Vec::new(),
+                        };
+                    }
+                    None => {
+                        if Instant::now() >= deadline {
+                            let incremental = {
+                                let g = lock_core_instrumented(core_arc, tool, parent_tx);
+                                g.play_session.last_incremental()
+                            };
+                            record_play_invoked_telemetry(
+                                &telemetry,
+                                parent_tx,
+                                "play",
+                                native_cpp,
+                                "failed",
+                                incremental,
+                                Some(BuildStage::Launch),
+                            );
+                            return ToolOutput::err(format!(
+                                "timed out after {}s waiting for Play session to reach running state (check play_logs for progress)",
+                                timeout.as_secs()
+                            ));
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
             }
-            if let Some(ign) = args.get("ignore_user_input").and_then(JsonValue::as_bool) {
-                opts.ignore_user_input = ign;
-            }
-            if g.settings.show_metal_hud {
-                opts.extra_env.push("MTL_HUD_ENABLED=1".to_string());
-            }
-            let trust = g.build_trust();
-            g.play_session.play(&proj, &trust, opts);
-            ToolOutput::ok(g.play_session.play_status(Some(&proj)))
         }
         "play_stop" => {
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
             g.play_session.stop();
-            ToolOutput::ok(json!({"stopped": true}))
+            ToolOutput::ok(json!({"stopped": true, "state": "idle"}))
         }
         "play_status" => {
+            let g = lock_core_instrumented(core_arc, tool, parent_tx);
             let proj = g.project.as_ref();
             ToolOutput::ok(g.play_session.play_status(proj))
         }
-        "play_pause" => match g.play_session.play_pause() {
-            Ok(v) => ToolOutput::ok(v),
-            Err(e) => ToolOutput::err(e),
-        },
+        "play_pause" => {
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+            match g.play_session.play_pause() {
+                Ok(v) => ToolOutput::ok(v),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
         "play_resume" => {
             let restore = args
                 .get("restore_user_input")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(true);
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
             match g.play_session.play_resume(restore) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
@@ -637,6 +1246,7 @@ fn dispatch_build_play_sync(
                 .get("ignore_user_input")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(true);
+            let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
             match g.play_session.play_input(&lines, ignore) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
@@ -653,18 +1263,48 @@ fn dispatch_build_play_sync(
                         .collect()
                 })
                 .unwrap_or_default();
-            match g.play_session.play_dump(&nodes, Duration::from_secs(10)) {
+            let pending = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                match g
+                    .play_session
+                    .begin_play_dump(&nodes, Duration::from_secs(10))
+                {
+                    Ok(p) => p,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+            if let Err(e) = wait_for_pending_ipc_unlocked(core_arc, &pending, tool, parent_tx) {
+                return ToolOutput::err(e);
+            }
+            match PlaySession::finish_play_dump(&pending) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
             }
         }
         "play_capture" => {
-            let w = args.get("width").and_then(JsonValue::as_u64).unwrap_or(1280) as u32;
-            let h = args.get("height").and_then(JsonValue::as_u64).unwrap_or(720) as u32;
-            match g.play_session.play_capture(w, h, Duration::from_secs(15)) {
+            let w = args.get("width").and_then(JsonValue::as_u64).unwrap_or(0) as u32;
+            let h = args.get("height").and_then(JsonValue::as_u64).unwrap_or(0) as u32;
+            let pending = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                match g
+                    .play_session
+                    .begin_play_capture(w, h, Duration::from_secs(15))
+                {
+                    Ok(p) => p,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+            if let Err(e) = wait_for_pending_ipc_unlocked(core_arc, &pending, tool, parent_tx) {
+                return ToolOutput::err(e);
+            }
+            match PlaySession::finish_play_capture(&pending) {
                 Ok(v) => {
                     let mut images = Vec::new();
-                    if let Some(p) = v.get("path").and_then(JsonValue::as_str)
+                    let read_path = v
+                        .get("absolute_path")
+                        .or_else(|| v.get("path"))
+                        .and_then(JsonValue::as_str);
+                    if let Some(p) = read_path
                         && let Ok(bytes) = std::fs::read(p)
                     {
                         images.push(ToolImage {
@@ -678,42 +1318,118 @@ fn dispatch_build_play_sync(
             }
         }
         "play_step" => {
-            let req: PlayStepRequest =
+            let mut req: PlayStepRequest =
                 serde_json::from_value(args.clone()).unwrap_or_default();
-            match g.play_session.play_step(&req) {
+            if args.get("frames").is_none()
+                && let Some(dur) = args.get("duration").and_then(JsonValue::as_f64)
+            {
+                req.frames = (dur * f64::from(req.fixed_fps.max(1)))
+                    .round()
+                    .clamp(0.0, 1800.0) as u32;
+            }
+            if req.dump_nodes.is_none()
+                && let Some(nodes_arr) = args.get("nodes").and_then(JsonValue::as_array)
+            {
+                req.dump_nodes = Some(
+                    nodes_arr
+                        .iter()
+                        .filter_map(JsonValue::as_str)
+                        .map(String::from)
+                        .collect(),
+                );
+            }
+            let pending = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                match g.play_session.begin_play_step(&req) {
+                    Ok(p) => p,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+            if let Err(e) = wait_for_pending_ipc_unlocked(core_arc, &pending, tool, parent_tx) {
+                return ToolOutput::err(e);
+            }
+            match PlaySession::finish_play_step(&pending) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
             }
         }
         "play_record" => {
-            let req: PlayRecordRequest =
-                serde_json::from_value(args.clone()).unwrap_or_default();
-            match g.play_session.play_record(&req) {
+            let fps = args.get("fps").and_then(JsonValue::as_u64).unwrap_or(30) as u32;
+            let width = args.get("width").and_then(JsonValue::as_u64).unwrap_or(640) as u32;
+            let height = args.get("height").and_then(JsonValue::as_u64).unwrap_or(360) as u32;
+            let frames = if let Some(f) = args.get("frames").and_then(JsonValue::as_u64) {
+                f as u32
+            } else {
+                let dur = args.get("duration").and_then(JsonValue::as_f64).unwrap_or(3.0);
+                (dur * f64::from(fps.max(1))).round().clamp(1.0, 1800.0) as u32
+            };
+            let req = PlayRecordRequest {
+                fps,
+                width,
+                height,
+                frames,
+            };
+            let pending = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                match g.play_session.begin_play_record(&req) {
+                    Ok(p) => p,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+            if let Err(e) = wait_for_pending_ipc_unlocked(core_arc, &pending, tool, parent_tx) {
+                return ToolOutput::err(e);
+            }
+            match PlaySession::finish_play_record(&pending, &req) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
             }
         }
         "inspect_runtime_entity" => {
-            let Some(proj) = g.project.clone() else {
-                return ToolOutput::err("no project is open");
+            let save = args
+                .get("save")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let (proj, trust, default_map) = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                let Some(proj) = g.project.clone() else {
+                    return ToolOutput::err("no project is open");
+                };
+                if save && g.scene.is_dirty() {
+                    let _ = g.save_map();
+                }
+                let default_map = if !g.scene.map_path().is_empty() {
+                    g.scene.map_path().to_string()
+                } else {
+                    proj.main_map()
+                };
+                let trust = g.build_trust();
+                (proj, trust, default_map)
             };
+
+            let frames = args.get("frames").and_then(JsonValue::as_u64).unwrap_or(60) as u32;
+            let mut dump_frames: Vec<u32> = args
+                .get("dump_at")
+                .or_else(|| args.get("dump_frames"))
+                .and_then(JsonValue::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(JsonValue::as_u64)
+                        .map(|v| v as u32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if dump_frames.is_empty() {
+                dump_frames.push(frames);
+            }
             let req = InspectRuntimeEntityRequest {
                 map: args
                     .get("map")
                     .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
                     .map(String::from)
-                    .unwrap_or_else(|| proj.main_map()),
-                frames: args.get("frames").and_then(JsonValue::as_u64).unwrap_or(10) as u32,
-                dump_frames: args
-                    .get("dump_frames")
-                    .and_then(JsonValue::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(JsonValue::as_u64)
-                            .map(|v| v as u32)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                    .unwrap_or(default_map),
+                frames,
+                dump_frames,
                 nodes: args
                     .get("nodes")
                     .and_then(JsonValue::as_array)
@@ -724,34 +1440,113 @@ fn dispatch_build_play_sync(
                             .collect()
                     })
                     .unwrap_or_default(),
-                input_lines: args
-                    .get("input_lines")
-                    .and_then(JsonValue::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(JsonValue::as_str)
-                            .map(String::from)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                input_lines: parse_structured_input_lines(args),
             };
-            let trust = g.build_trust();
-            match g.play_session.inspect_runtime_entity(&proj, &trust, &req) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+
+            // Child span 1: resolve_executable
+            let exe = {
+                let span = start_child_span(
+                    parent_tx,
+                    "inspect.resolve_executable",
+                    "resolve_executable",
+                );
+                let res =
+                    resolve_headless_executable_unlocked(core_arc, &proj, &trust, tool, parent_tx);
+                if let Some(s) = span {
+                    s.set_status(if res.is_ok() {
+                        SpanStatus::Ok
+                    } else {
+                        SpanStatus::Error
+                    });
+                    s.finish();
+                }
+                match res {
+                    Ok(e) => e,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+
+            // Child span 2: write_script
+            let prepared = {
+                let span = start_child_span(parent_tx, "inspect.write_script", "write_script");
+                let res = PlaySession::prepare_inspect_runtime_entity(&proj, &exe, &req);
+                if let Some(s) = span {
+                    s.set_data("frames", json!(req.frames));
+                    s.set_data("dump_count", json!(req.dump_frames.len()));
+                    s.set_status(if res.is_ok() {
+                        SpanStatus::Ok
+                    } else {
+                        SpanStatus::Error
+                    });
+                    s.finish();
+                }
+                match res {
+                    Ok(p) => p,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+
+            // Child span 3: spawn_headless
+            let (exit_code, logs) = {
+                let span =
+                    start_child_span(parent_tx, "inspect.spawn_headless", "spawn_headless");
+                let res = PlaySession::run_prepared_inspect_headless(&prepared);
+                if let Some(s) = span {
+                    if let Ok((code, _)) = &res {
+                        s.set_data("exit_code", json!(code));
+                    }
+                    s.set_status(match &res {
+                        Ok((0, _)) => SpanStatus::Ok,
+                        _ => SpanStatus::Error,
+                    });
+                    s.finish();
+                }
+                match res {
+                    Ok(r) => r,
+                    Err(e) => return ToolOutput::err(e),
+                }
+            };
+
+            // Child span 4: parse_dumps
+            let result = {
+                let span = start_child_span(parent_tx, "inspect.parse_dumps", "parse_dumps");
+                let val = PlaySession::collect_inspect_dumps(&prepared, exit_code, logs);
+                if let Some(s) = span {
+                    let count = val
+                        .get("dumps")
+                        .and_then(JsonValue::as_object)
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    s.set_data("parsed_dumps", json!(count));
+                    s.set_status(SpanStatus::Ok);
+                    s.finish();
+                }
+                val
+            };
+            ToolOutput::ok(result)
         }
-        "hot_reload_status" => ToolOutput::ok(g.play_session.hot_reload_status()),
+        "hot_reload_status" => {
+            let g = lock_core_instrumented(core_arc, tool, parent_tx);
+            ToolOutput::ok(g.play_session.hot_reload_status())
+        }
         "hot_reload_asset" => {
             let path = args.get("path").and_then(JsonValue::as_str).unwrap_or("");
-            match g.play_session.hot_reload_asset(path) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+            let target = if path.is_empty() { "*" } else { path };
+            dispatch_hot_reload_unlocked(
+                core_arc,
+                tool,
+                parent_tx,
+                json!({ "action": "reload_asset", "path": target }),
+                Duration::from_secs(30),
+            )
         }
         "hot_reload_script" => {
-            let Some(proj) = g.project.clone() else {
-                return ToolOutput::err("no project is open");
+            let (proj, trust) = {
+                let g = lock_core_instrumented(core_arc, tool, parent_tx);
+                let Some(proj) = g.project.clone() else {
+                    return ToolOutput::err("no project is open");
+                };
+                (proj, g.build_trust())
             };
             let req = HotReloadScriptRequest {
                 dylib: args.get("dylib").and_then(JsonValue::as_str).map(String::from),
@@ -769,11 +1564,12 @@ fn dispatch_build_play_sync(
                     .and_then(JsonValue::as_str)
                     .map(String::from),
             };
-            let trust = g.build_trust();
-            match g.play_session.hot_reload_script(&proj, &trust, &req) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+            let (payload, timeout) =
+                match PlaySession::build_hot_reload_script_payload(&proj, &trust, &req) {
+                    Ok(p) => p,
+                    Err(e) => return ToolOutput::err(e),
+                };
+            dispatch_hot_reload_unlocked(core_arc, tool, parent_tx, payload, timeout)
         }
         "live_get_property" => {
             let node = args.get("node").and_then(JsonValue::as_str).unwrap_or("");
@@ -782,10 +1578,18 @@ fn dispatch_build_play_sync(
                 .and_then(JsonValue::as_str)
                 .unwrap_or("");
             let field = args.get("field").and_then(JsonValue::as_str).unwrap_or("");
-            match g.play_session.live_get_property(node, comp, field) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+            dispatch_hot_reload_unlocked(
+                core_arc,
+                tool,
+                parent_tx,
+                json!({
+                    "action": "get_property",
+                    "node": node,
+                    "component": comp,
+                    "field": field,
+                }),
+                Duration::from_secs(20),
+            )
         }
         "live_set_property" => {
             let node = args.get("node").and_then(JsonValue::as_str).unwrap_or("");
@@ -795,10 +1599,19 @@ fn dispatch_build_play_sync(
                 .unwrap_or("");
             let field = args.get("field").and_then(JsonValue::as_str).unwrap_or("");
             let val = args.get("value").cloned().unwrap_or(JsonValue::Null);
-            match g.play_session.live_set_property(node, comp, field, val) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+            dispatch_hot_reload_unlocked(
+                core_arc,
+                tool,
+                parent_tx,
+                json!({
+                    "action": "set_property",
+                    "node": node,
+                    "component": comp,
+                    "field": field,
+                    "value": val,
+                }),
+                Duration::from_secs(20),
+            )
         }
         "live_set_material" => {
             let path = args.get("path").and_then(JsonValue::as_str).unwrap_or("");
@@ -808,10 +1621,19 @@ fn dispatch_build_play_sync(
                 .get("persist")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
-            match g.play_session.live_set_material(path, field, val, persist) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+            dispatch_hot_reload_unlocked(
+                core_arc,
+                tool,
+                parent_tx,
+                json!({
+                    "action": "set_material_property",
+                    "path": path,
+                    "field": field,
+                    "value": val,
+                    "persist": persist,
+                }),
+                Duration::from_secs(20),
+            )
         }
         "live_overrides" => {
             let action_str = args
@@ -858,14 +1680,28 @@ fn dispatch_build_play_sync(
                 },
                 _ => LiveOverridesAction::List,
             };
-            match g.play_session.live_overrides(action) {
-                Ok(v) => ToolOutput::ok(v),
-                Err(e) => ToolOutput::err(e),
-            }
+            let payload = PlaySession::live_overrides_payload(action);
+            dispatch_hot_reload_unlocked(core_arc, tool, parent_tx, payload, Duration::from_secs(20))
         }
         "test_gameplay" => {
-            let Some(proj) = g.project.clone() else {
-                return ToolOutput::err("no project is open");
+            let save = args
+                .get("save")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let (proj, trust, default_map) = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                let Some(proj) = g.project.clone() else {
+                    return ToolOutput::err("no project is open");
+                };
+                if save && g.scene.is_dirty() {
+                    let _ = g.save_map();
+                }
+                let default_map = if !g.scene.map_path().is_empty() {
+                    g.scene.map_path().to_string()
+                } else {
+                    proj.main_map()
+                };
+                (proj, g.build_trust(), default_map)
             };
             let assertions: Vec<AssertionSpec> = args
                 .get("assertions")
@@ -875,19 +1711,11 @@ fn dispatch_build_play_sync(
                 map: args
                     .get("map")
                     .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
                     .map(String::from)
-                    .unwrap_or_else(|| proj.main_map()),
+                    .unwrap_or(default_map),
                 frames: args.get("frames").and_then(JsonValue::as_u64).unwrap_or(60) as u32,
-                input_lines: args
-                    .get("input_lines")
-                    .and_then(JsonValue::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(JsonValue::as_str)
-                            .map(String::from)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                input_lines: parse_structured_input_lines(args),
                 dump_frames: args
                     .get("dump_frames")
                     .and_then(JsonValue::as_array)
@@ -899,7 +1727,8 @@ fn dispatch_build_play_sync(
                     })
                     .unwrap_or_default(),
                 capture_frames: args
-                    .get("capture_frames")
+                    .get("capture_at")
+                    .or_else(|| args.get("capture_frames"))
                     .and_then(JsonValue::as_array)
                     .map(|a| {
                         a.iter()
@@ -910,22 +1739,44 @@ fn dispatch_build_play_sync(
                     .unwrap_or_default(),
                 assertions,
             };
-            let trust = g.build_trust();
-            match g.play_session.test_gameplay(&proj, &trust, &req) {
+            let exe = match resolve_headless_executable_unlocked(
+                core_arc, &proj, &trust, tool, parent_tx,
+            ) {
+                Ok(e) => e,
+                Err(e) => return ToolOutput::err(e),
+            };
+            match PlaySession::run_test_gameplay_with_exe(&proj, &exe, &req) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
             }
         }
         "profile_simulation_frame" => {
-            let Some(proj) = g.project.clone() else {
-                return ToolOutput::err("no project is open");
+            let save = args
+                .get("save")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let (proj, trust, default_map) = {
+                let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
+                let Some(proj) = g.project.clone() else {
+                    return ToolOutput::err("no project is open");
+                };
+                if save && g.scene.is_dirty() {
+                    let _ = g.save_map();
+                }
+                let default_map = if !g.scene.map_path().is_empty() {
+                    g.scene.map_path().to_string()
+                } else {
+                    proj.main_map()
+                };
+                (proj, g.build_trust(), default_map)
             };
             let req = ProfileSimRequest {
                 map: args
                     .get("map")
                     .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty())
                     .map(String::from)
-                    .unwrap_or_else(|| proj.main_map()),
+                    .unwrap_or(default_map),
                 warmup_frames: args
                     .get("warmup_frames")
                     .and_then(JsonValue::as_u64)
@@ -936,8 +1787,13 @@ fn dispatch_build_play_sync(
                     .and_then(JsonValue::as_bool)
                     .unwrap_or(true),
             };
-            let trust = g.build_trust();
-            match g.play_session.profile_simulation_frame(&proj, &trust, &req) {
+            let exe = match resolve_headless_executable_unlocked(
+                core_arc, &proj, &trust, tool, parent_tx,
+            ) {
+                Ok(e) => e,
+                Err(e) => return ToolOutput::err(e),
+            };
+            match PlaySession::run_profile_simulation_frame_with_exe(&proj, &exe, &req) {
                 Ok(v) => ToolOutput::ok(v),
                 Err(e) => ToolOutput::err(e),
             }
@@ -1006,10 +1862,13 @@ impl SceneRuntimeHost for EditorSceneRuntimeHost {
         let core = self.core.clone();
         let tool_name = tool.to_string();
         let args_owned = args.clone();
+        let parent_tx = ACTIVE_RPC_TX.try_with(Arc::clone).ok();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || dispatch_scene_sync(&core, &tool_name, &args_owned))
-                .await
-                .unwrap_or_else(|e| ToolOutput::err(format!("scene worker panicked: {e}")))
+            tokio::task::spawn_blocking(move || {
+                dispatch_scene_sync(&core, &tool_name, &args_owned, parent_tx.as_ref())
+            })
+            .await
+            .unwrap_or_else(|e| ToolOutput::err(format!("scene worker panicked: {e}")))
         })
     }
 }
@@ -1018,8 +1877,9 @@ fn dispatch_scene_sync(
     core_arc: &Arc<Mutex<EngineCore>>,
     tool: &str,
     args: &JsonValue,
+    parent_tx: Option<&ActiveTxHolder>,
 ) -> ToolOutput {
-    let mut g = core_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock_core_instrumented(core_arc, tool, parent_tx);
 
     // 1. All 12 pure-Rust scene authoring tools via `mercury_scene::scene_ops::dispatch_scene_tool`!
     if is_scene_authoring_tool(tool) {
@@ -1368,4 +2228,403 @@ fn parse_camera_override(args: &JsonValue) -> Option<SetCameraParams> {
         p.distance = Some(dist as f32);
     }
     Some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::telemetry::{
+        ResolvedTelemetryConfig, TelemetryBackend, TelemetryConfig, TelemetryPreferences,
+    };
+    use mercury_build::create_project;
+    use tempfile::TempDir;
+
+    static TEST_PLAYER_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Default)]
+    struct RecordedTelemetry {
+        spans: Mutex<Vec<(String, String)>>,
+        span_tags: Mutex<Vec<(String, String)>>,
+        usage_counts: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    }
+
+    struct MockSpan {
+        store: Arc<RecordedTelemetry>,
+    }
+
+    impl TelemetrySpanHandle for MockSpan {
+        fn set_tag(&self, key: &str, value: &str) {
+            self.store
+                .span_tags
+                .lock()
+                .unwrap()
+                .push((key.to_owned(), value.to_owned()));
+        }
+        fn set_data(&self, _key: &str, _value: JsonValue) {}
+        fn set_status(&self, _status: SpanStatus) {}
+        fn start_child(&self, op: &str, description: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
+            self.store
+                .spans
+                .lock()
+                .unwrap()
+                .push((op.to_owned(), description.to_owned()));
+            Some(Box::new(MockSpan {
+                store: Arc::clone(&self.store),
+            }))
+        }
+        fn finish(self: Box<Self>) {}
+        fn discard(self: Box<Self>) {}
+    }
+
+    struct MockTelemetryBackend {
+        store: Arc<RecordedTelemetry>,
+    }
+
+    impl TelemetryBackend for MockTelemetryBackend {
+        fn start(&self, _config: &ResolvedTelemetryConfig, _prefs: TelemetryPreferences) -> bool {
+            true
+        }
+        fn update_preferences(&self, _prefs: TelemetryPreferences) {}
+        fn set_tag(&self, _key: &str, _value: &str) {}
+        fn add_breadcrumb(&self, _category: &str, _message: &str) {}
+        fn capture_error(&self, _logger: &str, _message: &str) -> bool {
+            true
+        }
+        fn start_transaction(&self, name: &str, op: &str) -> Option<Box<dyn TelemetrySpanHandle>> {
+            self.store
+                .spans
+                .lock()
+                .unwrap()
+                .push((op.to_owned(), name.to_owned()));
+            Some(Box::new(MockSpan {
+                store: Arc::clone(&self.store),
+            }))
+        }
+        fn record_usage_count(&self, name: &str, _value: i64, attrs: &[(&str, &str)]) -> bool {
+            self.store.usage_counts.lock().unwrap().push((
+                name.to_owned(),
+                attrs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            ));
+            true
+        }
+        fn record_usage_distribution(
+            &self,
+            _name: &str,
+            _value: f64,
+            _unit: Option<&str>,
+            _attrs: &[(&str, &str)],
+        ) -> bool {
+            true
+        }
+        fn record_usage_gauge(
+            &self,
+            _name: &str,
+            _value: f64,
+            _unit: Option<&str>,
+            _attrs: &[(&str, &str)],
+        ) -> bool {
+            true
+        }
+        fn flush(&self, _timeout_ms: u64) -> bool {
+            true
+        }
+        fn shutdown(&self, _end_session: bool) {}
+    }
+
+    fn make_test_core(project_dir: &std::path::Path) -> (Arc<Mutex<EngineCore>>, Arc<RecordedTelemetry>) {
+        let store = Arc::new(RecordedTelemetry::default());
+        let telemetry = Arc::new(TelemetryManager::new(Arc::new(MockTelemetryBackend {
+            store: Arc::clone(&store),
+        })));
+        let prefs = TelemetryPreferences {
+            crash_reports: true,
+            session_health: true,
+            performance_traces: true,
+            product_usage: true,
+        };
+        let _ = telemetry.init(TelemetryConfig {
+            dsn: "https://abc@example.com/1".to_owned(),
+            release: "1.0.0".to_owned(),
+            environment: "test".to_owned(),
+            app_name: "mercury_editor".to_owned(),
+            component: "editor".to_owned(),
+            preferences: prefs,
+            ..Default::default()
+        });
+
+        let mut core = EngineCore::new(None, None);
+        core.telemetry = telemetry;
+        let mproj = std::fs::read_dir(project_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("mproj"))
+            .unwrap();
+        let proj = ProjectFile::load(&mproj).unwrap();
+        core.project = Some(proj);
+        (Arc::new(Mutex::new(core)), store)
+    }
+
+    fn test_ctx() -> CallContext {
+        CallContext {
+            client: "test".to_owned(),
+            read_only: false,
+            server_endpoint: "127.0.0.1:0".to_owned(),
+            editor_version: "1.0.0-test".to_owned(),
+        }
+    }
+
+    fn make_instrumented_host(core: Arc<Mutex<EngineCore>>) -> Arc<InstrumentedRpcHost> {
+        let core_host = Arc::new(EditorCoreUiHost { core: core.clone() });
+        let build_host = Arc::new(EditorBuildPlayHost { core: core.clone() });
+        let scene_host = Arc::new(EditorSceneRuntimeHost { core: core.clone() });
+        let router = Arc::new(
+            RpcToolRouter::new(core_host)
+                .with_build_play(build_host)
+                .with_scene(scene_host),
+        );
+        let telemetry = Arc::clone(&core.lock().unwrap().telemetry);
+        Arc::new(InstrumentedRpcHost {
+            inner: router,
+            telemetry,
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn get_editor_state_stays_fast_while_inspect_and_play_start_block() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_guard = TEST_PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDir::new().unwrap();
+        let mproj = create_project(tmp.path(), "ConcTest", false).unwrap();
+        let proj_dir = mproj.parent().unwrap().to_path_buf();
+
+        // Mock player sleeps 0.4s during headless inspect and --dump-schema so we can prove
+        // concurrent get_editor_state RPCs do NOT stall on the global EngineCore mutex.
+        let mock_player = tmp.path().join("mock_slow_player.sh");
+        let script = r#"#!/bin/sh
+if [ "$2" = "--dump-schema" ]; then
+  sleep 0.35
+  printf '[mschema]\nformat = 2\n' > "$3"
+  exit 0
+fi
+if [ "$4" = "--headless" ] || [ "$5" = "--headless" ]; then
+  sleep 0.45
+  if [ -n "$MERCURY_INPUT_SCRIPT" ] && [ -f "$MERCURY_INPUT_SCRIPT" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        *\ dump\ *)
+          rel=$(printf '%s' "$line" | awk '{print $3}')
+          printf '{"nodes":[{"name":"Root","path":"Root"}]}\n' > "$rel"
+          ;;
+      esac
+    done < "$MERCURY_INPUT_SCRIPT"
+  fi
+  exit 0
+fi
+if [ -n "$MERCURY_STATUS_FILE" ]; then
+  printf '{"frames":1,"paused":true}\n' > "$MERCURY_STATUS_FILE"
+fi
+while IFS= read -r _line; do :; done
+"#;
+        std::fs::write(&mock_player, script).unwrap();
+        std::fs::set_permissions(&mock_player, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let prev = std::env::var_os("MERCURY_PLAYER_PATH");
+        // SAFETY: serialized by TEST_PLAYER_ENV_LOCK.
+        unsafe {
+            std::env::set_var("MERCURY_PLAYER_PATH", &mock_player);
+        }
+
+        let (core, telemetry_store) = make_test_core(&proj_dir);
+        let host = make_instrumented_host(core.clone());
+
+        // 1. Fire slow inspect_runtime_entity and concurrent get_editor_state in parallel.
+        let h_inspect = Arc::clone(&host);
+        let inspect_task = tokio::spawn(async move {
+            h_inspect
+                .invoke(
+                    test_ctx(),
+                    "inspect_runtime_entity",
+                    &json!({"frames": 5, "dump_at": [5]}).to_string(),
+                )
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let t_state = Instant::now();
+        let state_out = host
+            .invoke(test_ctx(), "get_editor_state", "{}")
+            .await;
+        let state_elapsed = t_state.elapsed();
+        assert!(state_out.ok, "get_editor_state failed: {:?}", state_out.result);
+        assert!(
+            state_elapsed < Duration::from_millis(150),
+            "get_editor_state must not stall behind inspect_runtime_entity (took {state_elapsed:?})"
+        );
+
+        let inspect_out = inspect_task.await.unwrap();
+        assert!(inspect_out.ok, "inspect failed: {:?}", inspect_out.result);
+        assert_eq!(inspect_out.result["ok"], true);
+        assert!(inspect_out.result["dumps"].get("5").is_some());
+
+        // Verify all 4 child Sentry spans were recorded inside inspect_runtime_entity.
+        let spans = telemetry_store.spans.lock().unwrap().clone();
+        for expected_op in [
+            "inspect.resolve_executable",
+            "inspect.write_script",
+            "inspect.spawn_headless",
+            "inspect.parse_dumps",
+        ] {
+            assert!(
+                spans.iter().any(|(op, _)| op == expected_op),
+                "missing expected child span {expected_op} in {spans:?}"
+            );
+        }
+
+        // 2. Fire play_start with paused=true (wait omitted -> defaults to wait=true)
+        //    and verify get_editor_state remains unblocked while play_start waits!
+        let h_play = Arc::clone(&host);
+        let play_task = tokio::spawn(async move {
+            h_play
+                .invoke(
+                    test_ctx(),
+                    "play_start",
+                    &json!({"paused": true, "timeout_s": 15}).to_string(),
+                )
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let t_state2 = Instant::now();
+        let state_out2 = host
+            .invoke(test_ctx(), "get_editor_state", "{}")
+            .await;
+        let state_elapsed2 = t_state2.elapsed();
+        assert!(state_out2.ok);
+        assert!(
+            state_elapsed2 < Duration::from_millis(150),
+            "get_editor_state must not stall behind play_start wait (took {state_elapsed2:?})"
+        );
+
+        let play_out = play_task.await.unwrap();
+        assert!(play_out.ok, "play_start failed: {:?}", play_out.result);
+        assert_eq!(play_out.result["state"], "running");
+
+        // Stop play session cleanly.
+        let stop_out = host
+            .invoke(test_ctx(), "play_stop", "{}")
+            .await;
+        assert!(stop_out.ok);
+
+        // 3. Explicit wait=false with paused=true returns immediately while still building.
+        let t_nowait = Instant::now();
+        let nowait_out = host
+            .invoke(
+                test_ctx(),
+                "play_start",
+                &json!({"paused": true, "wait": false}).to_string(),
+            )
+            .await;
+        let nowait_elapsed = t_nowait.elapsed();
+        assert!(nowait_out.ok, "play_start wait=false failed: {:?}", nowait_out.result);
+        assert_eq!(nowait_out.result["state"], "building");
+        assert!(
+            nowait_elapsed < Duration::from_millis(200),
+            "play_start wait=false should return immediately (took {nowait_elapsed:?})"
+        );
+        let _ = host.invoke(test_ctx(), "play_stop", "{}").await;
+
+        // SAFETY: serialized by TEST_PLAYER_ENV_LOCK.
+        unsafe {
+            if let Some(v) = prev {
+                std::env::set_var("MERCURY_PLAYER_PATH", v);
+            } else {
+                std::env::remove_var("MERCURY_PLAYER_PATH");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn play_start_and_build_scripts_record_failed_stage_and_incremental_telemetry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_guard = TEST_PLAYER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDir::new().unwrap();
+        let mproj = create_project(tmp.path(), "StageTel", false).unwrap();
+        let proj_dir = mproj.parent().unwrap().to_path_buf();
+
+        // Add pre_build_commands to an untrusted project -> must fail at stage=pre_build.
+        let mut proj = ProjectFile::load(&mproj).unwrap();
+        assert!(proj.set_pre_build_commands(&[vec!["/usr/bin/true".to_string()]]));
+        proj.save().unwrap();
+
+        let mock_player = tmp.path().join("mock_fail_schema.sh");
+        std::fs::write(&mock_player, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&mock_player, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let prev = std::env::var_os("MERCURY_PLAYER_PATH");
+        // SAFETY: serialized by TEST_PLAYER_ENV_LOCK.
+        unsafe {
+            std::env::set_var("MERCURY_PLAYER_PATH", &mock_player);
+        }
+
+        let (core, telemetry_store) = make_test_core(&proj_dir);
+        let host = make_instrumented_host(core.clone());
+
+        // 1. Untrusted build_scripts fails at failed_stage=pre_build.
+        let out = host
+            .invoke(test_ctx(), "build_scripts", "{}")
+            .await;
+        assert!(!out.ok);
+        assert_eq!(out.result["failed_stage"], "pre_build");
+
+        // 2. skip_pre_build=true skips pre_build and reaches schema_dump, which fails with exit 1 -> failed_stage=schema_dump.
+        let out2 = host
+            .invoke(
+                test_ctx(),
+                "play_start",
+                &json!({"paused": true, "skip_pre_build": true, "timeout_s": 10}).to_string(),
+            )
+            .await;
+        assert!(!out2.ok);
+        assert_eq!(out2.result["failed_stage"], "schema_dump");
+
+        let counts = telemetry_store.usage_counts.lock().unwrap().clone();
+        let has_pre_build = counts.iter().any(|(name, attrs)| {
+            name == "mercury.editor.play.invoked"
+                && attrs.iter().any(|(k, v)| k == "mode" && v == "build_only")
+                && attrs.iter().any(|(k, v)| k == "failed_stage" && v == "pre_build")
+                && attrs.iter().any(|(k, v)| k == "incremental" && (v == "true" || v == "false"))
+        });
+        assert!(
+            has_pre_build,
+            "expected mercury.editor.play.invoked with failed_stage=pre_build and incremental in {counts:?}"
+        );
+
+        let has_schema_dump = counts.iter().any(|(name, attrs)| {
+            name == "mercury.editor.play.invoked"
+                && attrs.iter().any(|(k, v)| k == "mode" && v == "play")
+                && attrs.iter().any(|(k, v)| k == "failed_stage" && v == "schema_dump")
+                && attrs.iter().any(|(k, v)| k == "incremental" && (v == "true" || v == "false"))
+        });
+        assert!(
+            has_schema_dump,
+            "expected mercury.editor.play.invoked with failed_stage=schema_dump and incremental in {counts:?}"
+        );
+
+        // SAFETY: serialized by TEST_PLAYER_ENV_LOCK.
+        unsafe {
+            if let Some(v) = prev {
+                std::env::set_var("MERCURY_PLAYER_PATH", v);
+            } else {
+                std::env::remove_var("MERCURY_PLAYER_PATH");
+            }
+        }
+    }
 }

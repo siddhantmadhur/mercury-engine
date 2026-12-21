@@ -30,17 +30,56 @@ const (
 	LatestLayoutVersion = 2
 )
 
+// AssetCopySpec holds one [build.props] extra_asset_copies entry.
+type AssetCopySpec struct {
+	Src string
+	Dst string
+}
+
 // ProjectConfig holds the build-relevant fields parsed from a .mproj file.
 type ProjectConfig struct {
-	Root          string
-	File          string
-	Name          string
-	LayoutVersion int
-	Target        string
-	SystemsTarget string
-	Defines       []string
-	IncludeDirs   []string
-	Libraries     []string
+	Root                    string
+	File                    string
+	Name                    string
+	LayoutVersion           int
+	Target                  string
+	SystemsTarget           string
+	Defines                 []string
+	IncludeDirs             []string
+	Libraries               []string
+	PreBuildCommands        [][]string
+	PreBuildCommandsMacOS   [][]string
+	HasPreBuildMacOS        bool
+	PreBuildCommandsLinux   [][]string
+	HasPreBuildLinux        bool
+	PreBuildCommandsWindows [][]string
+	HasPreBuildWindows      bool
+	ExtraAssetCopies        []AssetCopySpec
+}
+
+// EffectivePreBuildCommandsForOS returns OS-specific pre_build_commands if set,
+// otherwise the platform-agnostic pre_build_commands.
+func (c ProjectConfig) EffectivePreBuildCommandsForOS(goos string) [][]string {
+	switch goos {
+	case "darwin", "macos":
+		if c.HasPreBuildMacOS {
+			return c.PreBuildCommandsMacOS
+		}
+	case "linux":
+		if c.HasPreBuildLinux {
+			return c.PreBuildCommandsLinux
+		}
+	case "windows":
+		if c.HasPreBuildWindows {
+			return c.PreBuildCommandsWindows
+		}
+	}
+	return c.PreBuildCommands
+}
+
+// EffectivePreBuildCommands returns the effective pre-build commands for runtime.GOOS.
+func (c ProjectConfig) EffectivePreBuildCommands() [][]string {
+	return c.EffectivePreBuildCommandsForOS(runtime.GOOS)
 }
 
 // SourceDir returns the project's C++ gameplay source folder for its layout version.
@@ -66,11 +105,13 @@ type Options struct {
 	Target        string // optional explicit target override
 	Systems       bool   // build editor systems module instead of game executable
 	SDKDir        string // optional explicit SDK root or cmake dir
-	ConfigureOnly bool
-	Clean         bool
-	Jobs          int
-	Stdout        io.Writer
-	Stderr        io.Writer
+	ConfigureOnly  bool
+	Clean          bool
+	Jobs           int
+	SkipPreBuild   bool   // skip [build.props] pre_build_commands
+	TrustConfigDir string // optional override for editor.cfg config dir (used in tests)
+	Stdout         io.Writer
+	Stderr         io.Writer
 }
 
 // Result summarizes what Build executed.
@@ -433,6 +474,39 @@ func ParseProjectFile(mprojPath string) (ProjectConfig, error) {
 					}
 				}
 				cfg.Libraries = items
+			case "pre_build_commands":
+				cmds, err := parseTOMLArgvArray(rawVal)
+				if err != nil {
+					return ProjectConfig{}, fmt.Errorf("%s: [build] pre_build_commands: %w", absFile, err)
+				}
+				cfg.PreBuildCommands = cmds
+			case "pre_build_commands_macos":
+				cmds, err := parseTOMLArgvArray(rawVal)
+				if err != nil {
+					return ProjectConfig{}, fmt.Errorf("%s: [build] pre_build_commands_macos: %w", absFile, err)
+				}
+				cfg.PreBuildCommandsMacOS = cmds
+				cfg.HasPreBuildMacOS = true
+			case "pre_build_commands_linux":
+				cmds, err := parseTOMLArgvArray(rawVal)
+				if err != nil {
+					return ProjectConfig{}, fmt.Errorf("%s: [build] pre_build_commands_linux: %w", absFile, err)
+				}
+				cfg.PreBuildCommandsLinux = cmds
+				cfg.HasPreBuildLinux = true
+			case "pre_build_commands_windows":
+				cmds, err := parseTOMLArgvArray(rawVal)
+				if err != nil {
+					return ProjectConfig{}, fmt.Errorf("%s: [build] pre_build_commands_windows: %w", absFile, err)
+				}
+				cfg.PreBuildCommandsWindows = cmds
+				cfg.HasPreBuildWindows = true
+			case "extra_asset_copies":
+				copies, err := parseTOMLExtraAssetCopies(rawVal)
+				if err != nil {
+					return ProjectConfig{}, fmt.Errorf("%s: [build] extra_asset_copies: %w", absFile, err)
+				}
+				cfg.ExtraAssetCopies = copies
 			}
 		}
 	}
@@ -587,6 +661,396 @@ func parseTOMLStringArray(raw string) ([]string, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// IsValidAssetCopyRelPath checks that p is a non-empty relative path contained inside a project root.
+func IsValidAssetCopyRelPath(p string) bool {
+	if len(p) == 0 || len(p) > 512 || strings.ContainsAny(p, "\x00\r\n") {
+		return false
+	}
+	if p[0] == '/' || p[0] == '\\' {
+		return false
+	}
+	if len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' {
+		return false
+	}
+	hasNormal := false
+	for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return false
+		}
+		if part != "" && part != "." {
+			hasNormal = true
+		}
+	}
+	return hasNormal
+}
+
+func splitTopLevelTOMLItems(body string) ([]string, error) {
+	var items []string
+	var cur strings.Builder
+	bracketDepth := 0
+	braceDepth := 0
+	var quote byte
+	escaped := false
+	flush := func() {
+		tok := strings.TrimSpace(cur.String())
+		cur.Reset()
+		if tok != "" {
+			items = append(items, tok)
+		}
+	}
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote == '"' {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '[':
+			bracketDepth++
+		case ']':
+			bracketDepth--
+		case '{':
+			braceDepth++
+		case '}':
+			braceDepth--
+		case ',':
+			if bracketDepth == 0 && braceDepth == 0 {
+				flush()
+				continue
+			}
+		}
+		cur.WriteByte(c)
+	}
+	if bracketDepth != 0 || braceDepth != 0 || quote != 0 {
+		return nil, errors.New("unterminated array/table/string literal")
+	}
+	flush()
+	return items, nil
+}
+
+func parseTOMLArgvArray(raw string) ([][]string, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+		return nil, errors.New("expected a TOML array of argv string arrays")
+	}
+	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	if body == "" {
+		return [][]string{}, nil
+	}
+	items, err := splitTopLevelTOMLItems(body)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]string, 0, len(items))
+	for idx, item := range items {
+		argv, err := parseTOMLStringArray(item)
+		if err != nil {
+			return nil, fmt.Errorf("entry %d: %w", idx, err)
+		}
+		if len(argv) == 0 || argv[0] == "" || strings.ContainsAny(argv[0], "\x00\r\n") {
+			return nil, fmt.Errorf("entry %d must be a non-empty argv array with a valid executable name", idx)
+		}
+		for _, a := range argv {
+			if strings.ContainsRune(a, '\x00') {
+				return nil, fmt.Errorf("entry %d contains NUL byte", idx)
+			}
+		}
+		out = append(out, argv)
+	}
+	return out, nil
+}
+
+func parseTOMLExtraAssetCopies(raw string) ([]AssetCopySpec, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '[' || raw[len(raw)-1] != ']' {
+		return nil, errors.New("expected a TOML array of { src, dst } tables or \"src:dst\" strings")
+	}
+	body := strings.TrimSpace(raw[1 : len(raw)-1])
+	if body == "" {
+		return nil, nil
+	}
+	items, err := splitTopLevelTOMLItems(body)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AssetCopySpec, 0, len(items))
+	for idx, item := range items {
+		var src, dst string
+		if strings.HasPrefix(item, "{") && strings.HasSuffix(item, "}") {
+			inner := strings.TrimSpace(item[1 : len(item)-1])
+			pairs, err := splitTopLevelTOMLItems(inner)
+			if err != nil {
+				return nil, fmt.Errorf("entry %d: %w", idx, err)
+			}
+			var hasSrc, hasDst bool
+			for _, p := range pairs {
+				eq := strings.IndexByte(p, '=')
+				if eq < 0 {
+					return nil, fmt.Errorf("entry %d: invalid table field %q", idx, p)
+				}
+				k := strings.TrimSpace(p[:eq])
+				v, ok := parseTOMLString(strings.TrimSpace(p[eq+1:]))
+				if !ok {
+					return nil, fmt.Errorf("entry %d: %s must be a quoted string", idx, k)
+				}
+				switch k {
+				case "src":
+					src = v
+					hasSrc = true
+				case "dst":
+					dst = v
+					hasDst = true
+				default:
+					return nil, fmt.Errorf("entry %d: unknown key %q (expected only src and dst)", idx, k)
+				}
+			}
+			if !hasSrc || !hasDst {
+				return nil, fmt.Errorf("entry %d: both src and dst are required", idx)
+			}
+		} else if s, ok := parseTOMLString(item); ok {
+			var found bool
+			src, dst, found = strings.Cut(s, ":")
+			if !found || strings.ContainsRune(dst, ':') {
+				return nil, fmt.Errorf("entry %d: invalid copy spec %q (expected \"src:dst\")", idx, s)
+			}
+		} else {
+			return nil, fmt.Errorf("entry %d: expected { src = \"...\", dst = \"...\" } or \"src:dst\"", idx)
+		}
+		if !IsValidAssetCopyRelPath(src) {
+			return nil, fmt.Errorf("entry %d: invalid src path %q", idx, src)
+		}
+		if !IsValidAssetCopyRelPath(dst) {
+			return nil, fmt.Errorf("entry %d: invalid dst path %q", idx, dst)
+		}
+		out = append(out, AssetCopySpec{Src: src, Dst: dst})
+	}
+	return out, nil
+}
+
+func editorConfigDir(override string) string {
+	if override != "" {
+		return override
+	}
+	if runtime.GOOS == "windows" {
+		if appdata := os.Getenv("APPDATA"); appdata != "" {
+			return filepath.Join(appdata, "Mercury")
+		}
+	} else {
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+			return filepath.Join(xdg, "mercury")
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".config", "mercury")
+		}
+	}
+	cwd, _ := os.Getwd()
+	return filepath.Join(cwd, ".mercury-editor")
+}
+
+// IsProjectTrusted checks whether projectRoot is explicitly listed under [trust] trusted in editor.cfg.
+func IsProjectTrusted(projectRoot, configDirOverride string) bool {
+	cfgPath := filepath.Join(editorConfigDir(configDirOverride), "editor.cfg")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	canonRoot, err := weaklyCanonical(projectRoot)
+	if err != nil {
+		canonRoot = filepath.Clean(projectRoot)
+	}
+	section := ""
+	lines := strings.Split(string(data), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(stripTOMLComment(lines[i]))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") {
+			section = strings.TrimSpace(line[2 : len(line)-2])
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.TrimSpace(line[1 : len(line)-1])
+			continue
+		}
+		if section != "trust" && section != "trust.props" {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		if key != "trusted" {
+			continue
+		}
+		rawVal := strings.TrimSpace(line[eq+1:])
+		if strings.HasPrefix(rawVal, "[") && !hasBalancedBrackets(rawVal) {
+			for i+1 < len(lines) && !hasBalancedBrackets(rawVal) {
+				i++
+				rawVal += " " + strings.TrimSpace(stripTOMLComment(lines[i]))
+			}
+		}
+		items, err := parseTOMLStringArray(rawVal)
+		if err != nil {
+			continue
+		}
+		for _, item := range items {
+			if filepath.Clean(item) == filepath.Clean(canonRoot) {
+				return true
+			}
+			if c, err := weaklyCanonical(item); err == nil && filepath.Clean(c) == filepath.Clean(canonRoot) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RunPreBuildCommands executes argv arrays directly (NO shell) in projectRoot,
+// strictly gated on editor.cfg project trust unless skipPreBuild is true.
+func RunPreBuildCommands(ctx context.Context, projectRoot string, cmds [][]string, skipPreBuild bool, trustConfigDir string, stdout, stderr io.Writer) error {
+	if skipPreBuild || len(cmds) == 0 {
+		return nil
+	}
+	if !IsProjectTrusted(projectRoot, trustConfigDir) {
+		return errors.New("this project is not trusted, so its [build.props] pre_build_commands were not run; trust the project in Mercury Editor (Project > Trust Project…) first, or pass --no-pre-build to skip")
+	}
+	for idx, argv := range cmds {
+		if len(argv) == 0 || argv[0] == "" {
+			return fmt.Errorf("invalid pre_build_commands[%d]: empty argv", idx)
+		}
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = projectRoot
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("pre-build command %q failed: %w", strings.Join(argv, " "), err)
+		}
+	}
+	return nil
+}
+
+func isContainedWithoutSymlinks(projectRoot, rel string) (string, error) {
+	if !IsValidAssetCopyRelPath(rel) {
+		return "", fmt.Errorf("path %q escapes project root", rel)
+	}
+	realRoot, err := weaklyCanonical(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	cur := realRoot
+	for _, part := range strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		if st, err := os.Lstat(cur); err == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("path %q traverses a symlink", rel)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	realCand, err := weaklyCanonical(cur)
+	if err != nil {
+		return "", err
+	}
+	relCheck, err := filepath.Rel(realRoot, realCand)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q resolves outside project root", rel)
+	}
+	return cur, nil
+}
+
+// RunExtraAssetCopies copies files/directories listed in [build.props] extra_asset_copies,
+// rejecting absolute paths, .. traversal, and symlink escapes.
+func RunExtraAssetCopies(projectRoot string, copies []AssetCopySpec) error {
+	for idx, spec := range copies {
+		srcAbs, err := isContainedWithoutSymlinks(projectRoot, spec.Src)
+		if err != nil {
+			return fmt.Errorf("extra_asset_copies[%d].src: %w", idx, err)
+		}
+		dstAbs, err := isContainedWithoutSymlinks(projectRoot, spec.Dst)
+		if err != nil {
+			return fmt.Errorf("extra_asset_copies[%d].dst: %w", idx, err)
+		}
+		st, err := os.Lstat(srcAbs)
+		if err != nil {
+			return fmt.Errorf("extra_asset_copies[%d].src %q: %w", idx, spec.Src, err)
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("extra_asset_copies[%d].src %q must not be a symlink", idx, spec.Src)
+		}
+		if st.IsDir() {
+			if dstAbs == srcAbs || strings.HasPrefix(dstAbs, srcAbs+string(filepath.Separator)) {
+				return fmt.Errorf("extra_asset_copies[%d]: dst %q cannot be inside src %q", idx, spec.Dst, spec.Src)
+			}
+			err := filepath.WalkDir(srcAbs, func(path string, d fs.DirEntry, werr error) error {
+				if werr != nil {
+					return werr
+				}
+				if d.Type()&os.ModeSymlink != 0 {
+					return fmt.Errorf("symlink %q inside extra_asset_copies source is not allowed", path)
+				}
+				relSub, err := filepath.Rel(srcAbs, path)
+				if err != nil {
+					return err
+				}
+				target := dstAbs
+				if relSub != "." {
+					target = filepath.Join(dstAbs, relSub)
+				}
+				if d.IsDir() {
+					return os.MkdirAll(target, 0o755)
+				}
+				return copyRegularFile(path, target)
+			})
+			if err != nil {
+				return fmt.Errorf("extra_asset_copies[%d]: %w", idx, err)
+			}
+		} else {
+			if err := copyRegularFile(srcAbs, dstAbs); err != nil {
+				return fmt.Errorf("extra_asset_copies[%d]: %w", idx, err)
+			}
+		}
+	}
+	return nil
+}
+
+func copyRegularFile(src, dst string) error {
+	if st, err := os.Lstat(dst); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("destination %q must not be a symlink", dst)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
 }
 
 func (c ProjectConfig) EffectiveGameTarget() string {
@@ -1098,6 +1562,21 @@ func Build(ctx context.Context, opts Options) (Result, error) {
 	}
 	if cfg.Target == "" && opts.Target == "" {
 		return Result{}, fmt.Errorf("%s has no [build] target (data-only project)", mproj)
+	}
+
+	if err := RunPreBuildCommands(ctx, cfg.Root, cfg.EffectivePreBuildCommands(), opts.SkipPreBuild, opts.TrustConfigDir, opts.Stdout, opts.Stderr); err != nil {
+		return Result{
+			Project:     cfg.File,
+			ProjectRoot: cfg.Root,
+			Config:      config,
+		}, err
+	}
+	if err := RunExtraAssetCopies(cfg.Root, cfg.ExtraAssetCopies); err != nil {
+		return Result{
+			Project:     cfg.File,
+			ProjectRoot: cfg.Root,
+			Config:      config,
+		}, err
 	}
 
 	systemsTarget := cfg.EffectiveSystemsTarget()

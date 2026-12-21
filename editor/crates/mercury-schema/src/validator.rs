@@ -278,6 +278,11 @@ const BUILD_KEYS: KeySpec<'static> = KeySpec {
         "defines",
         "include_dirs",
         "libraries",
+        "pre_build_commands",
+        "pre_build_commands_macos",
+        "pre_build_commands_linux",
+        "pre_build_commands_windows",
+        "extra_asset_copies",
     ],
     open_properties: false,
 };
@@ -1425,7 +1430,224 @@ fn validate_project_file(
                     all_files,
                 );
             }
+            "build" => {
+                validate_build_section(report, project_root, res_path, section);
+            }
             _ => {}
+        }
+    }
+}
+
+fn is_valid_project_rel_copy_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 512 || path.contains(['\0', '\r', '\n']) {
+        return false;
+    }
+    if path.starts_with('/') || path.starts_with('\\') {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    let mut has_normal = false;
+    for part in path.split(['/', '\\']) {
+        if part == ".." {
+            return false;
+        }
+        if !part.is_empty() && part != "." {
+            has_normal = true;
+        }
+    }
+    has_normal
+}
+
+fn path_traverses_symlink_under_root(project_root: &Path, rel: &str) -> bool {
+    let mut cur = project_root.to_path_buf();
+    for part in rel.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        cur.push(part);
+        if let Ok(meta) = fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_build_section(
+    report: &mut ValidationReport,
+    project_root: &Path,
+    res_path: &str,
+    section: &Section,
+) {
+    for key in [
+        "pre_build_commands",
+        "pre_build_commands_macos",
+        "pre_build_commands_linux",
+        "pre_build_commands_windows",
+    ] {
+        let Some(val) = find_key(section, key) else {
+            continue;
+        };
+        let Some(arr) = val.as_array() else {
+            report.push(
+                Severity::Error,
+                res_path,
+                section.line,
+                format!("[build.props] {key} must be an array of non-empty argv string arrays"),
+                None,
+            );
+            continue;
+        };
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(argv) = item.as_array() else {
+                report.push(
+                    Severity::Error,
+                    res_path,
+                    section.line,
+                    format!("[build.props] {key}[{idx}] must be a non-empty array of strings"),
+                    None,
+                );
+                continue;
+            };
+            if argv.is_empty() {
+                report.push(
+                    Severity::Error,
+                    res_path,
+                    section.line,
+                    format!("[build.props] {key}[{idx}] must not be empty"),
+                    None,
+                );
+                continue;
+            }
+            for (arg_idx, arg) in argv.iter().enumerate() {
+                let Some(s) = arg.as_str() else {
+                    report.push(
+                        Severity::Error,
+                        res_path,
+                        section.line,
+                        format!("[build.props] {key}[{idx}][{arg_idx}] must be a string"),
+                        None,
+                    );
+                    continue;
+                };
+                if arg_idx == 0 && (s.is_empty() || s.contains(['\0', '\r', '\n'])) {
+                    report.push(
+                        Severity::Error,
+                        res_path,
+                        section.line,
+                        format!(
+                            "[build.props] {key}[{idx}][0] must be a non-empty executable name without NUL or newlines"
+                        ),
+                        None,
+                    );
+                } else if s.contains('\0') {
+                    report.push(
+                        Severity::Error,
+                        res_path,
+                        section.line,
+                        format!("[build.props] {key}[{idx}][{arg_idx}] must not contain NUL"),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(val) = find_key(section, "extra_asset_copies") {
+        let Some(arr) = val.as_array() else {
+            report.push(
+                Severity::Error,
+                res_path,
+                section.line,
+                "[build.props] extra_asset_copies must be an array of { src, dst } tables or \"src:dst\" strings",
+                None,
+            );
+            return;
+        };
+        for (idx, item) in arr.iter().enumerate() {
+            let parsed: Result<(&str, &str), String> = match item {
+                Value::Table(map) => {
+                    let unknown = map.keys().find(|k| k.as_str() != "src" && k.as_str() != "dst");
+                    if let Some(k) = unknown {
+                        Err(format!("unknown key \"{k}\" (expected only src and dst)"))
+                    } else {
+                        match (
+                            map.get("src").and_then(Value::as_str),
+                            map.get("dst").and_then(Value::as_str),
+                        ) {
+                            (Some(src), Some(dst)) => Ok((src, dst)),
+                            (None, _) => Err("src must be a string".to_string()),
+                            (_, None) => Err("dst must be a string".to_string()),
+                        }
+                    }
+                }
+                Value::String(s) => match s.split_once(':') {
+                    Some((src, dst)) if !dst.contains(':') => Ok((src, dst)),
+                    _ => Err(format!(
+                        "invalid copy spec \"{s}\" (expected \"src:dst\" or {{ src = \"...\", dst = \"...\" }})"
+                    )),
+                },
+                _ => Err("expected { src = \"...\", dst = \"...\" } table or \"src:dst\" string".to_string()),
+            };
+            match parsed {
+                Err(msg) => {
+                    report.push(
+                        Severity::Error,
+                        res_path,
+                        section.line,
+                        format!("[build.props] extra_asset_copies[{idx}]: {msg}"),
+                        None,
+                    );
+                }
+                Ok((src, dst)) => {
+                    if !is_valid_project_rel_copy_path(src) {
+                        report.push(
+                            Severity::Error,
+                            res_path,
+                            section.line,
+                            format!(
+                                "[build.props] extra_asset_copies[{idx}].src \"{src}\" must be a relative path contained inside the project root"
+                            ),
+                            None,
+                        );
+                    } else if path_traverses_symlink_under_root(project_root, src) {
+                        report.push(
+                            Severity::Error,
+                            res_path,
+                            section.line,
+                            format!(
+                                "[build.props] extra_asset_copies[{idx}].src \"{src}\" traverses a symlink and is rejected"
+                            ),
+                            None,
+                        );
+                    }
+                    if !is_valid_project_rel_copy_path(dst) {
+                        report.push(
+                            Severity::Error,
+                            res_path,
+                            section.line,
+                            format!(
+                                "[build.props] extra_asset_copies[{idx}].dst \"{dst}\" must be a relative path contained inside the project root"
+                            ),
+                            None,
+                        );
+                    } else if path_traverses_symlink_under_root(project_root, dst) {
+                        report.push(
+                            Severity::Error,
+                            res_path,
+                            section.line,
+                            format!(
+                                "[build.props] extra_asset_copies[{idx}].dst \"{dst}\" traverses a symlink and is rejected"
+                            ),
+                            None,
+                        );
+                    }
+                }
+            }
         }
     }
 }
