@@ -1,4 +1,4 @@
-name: Package macOS
+name: Package
 
 on:
   workflow_call:
@@ -19,10 +19,10 @@ on:
         type: string
     secrets:
       SENTRY_AUTH_TOKEN:
-        description: "Optional Sentry auth token for debug-symbol (dSYM) upload"
+        description: "Optional Sentry auth token for debug-symbol (dSYM/ELF) upload"
         required: false
       SENTRY_ORG:
-        description: "Optional Sentry organization slug for debug-symbol upload"
+        description: "Optional Sentry organization slug for debug-symbol (dSYM/ELF) upload"
         required: false
   workflow_dispatch:
     inputs:
@@ -105,3 +105,145 @@ jobs:
             dist/mercury-*.zip
           retention-days: 7
           if-no-files-found: error
+
+  debuginfo-linux:
+    name: debuginfo-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CC: clang
+      CXX: clang++
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_MAXSIZE: "2G"
+      CCACHE_COMPRESSION: "true"
+      CCACHE_SLOPPINESS: "pch_defines,time_macros,include_file_ctime,include_file_mtime"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_BASEDIR: "/tmp"
+      CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only"
+    steps:
+      - name: Check Sentry credentials
+        id: sentry
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN}" ] || [ -z "${SENTRY_ORG}" ]; then
+            echo "Skipping Linux Sentry debuginfo upload (SENTRY_AUTH_TOKEN or SENTRY_ORG not set)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure ccache directory
+        if: steps.sentry.outputs.enabled == 'true'
+        run: echo "CCACHE_DIR=${HOME}/.ccache" >> "$GITHUB_ENV"
+
+      - name: Checkout (shallow submodules)
+        if: steps.sentry.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Go
+        if: steps.sentry.outputs.enabled == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
+      - name: Install Linux build dependencies
+        if: steps.sentry.outputs.enabled == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
+            llvm \
+            ninja-build \
+            ccache \
+            pkg-config \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libx11-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            wayland-protocols \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libcurl4-openssl-dev
+
+      - name: Restore ccache
+        if: steps.sentry.outputs.enabled == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-clang-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-
+            ccache-linux-clang-
+
+      - name: Restore Go caches
+        if: steps.sentry.outputs.enabled == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-linux-${{ hashFiles('cli/go.sum') }}
+          restore-keys: |
+            go-linux-
+
+      - name: Restore Cargo caches
+        if: steps.sentry.outputs.enabled == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-linux-${{ hashFiles('editor/Cargo.lock') }}
+          restore-keys: |
+            cargo-linux-
+
+      - name: Build Linux binaries with debuginfo
+        if: steps.sentry.outputs.enabled == 'true'
+        env:
+          MERCURY_RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          go -C cli mod download
+          cmake --preset relwithdebinfo \
+            -DMERCURY_BUILD_EXAMPLES=OFF \
+            -DMERCURY_BUILD_TESTS=OFF \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,--build-id=sha1" \
+            "-DMERCURY_RELEASE_TAG=${MERCURY_RELEASE_TAG}"
+          cmake --build build/relwithdebinfo --target mercury_editor mercury_runtime_host mercury_player
+
+      - name: Upload Sentry Linux debuginfo (optional)
+        if: steps.sentry.outputs.enabled == 'true'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN}" ] || [ -z "${SENTRY_ORG}" ]; then
+            echo "Skipping Linux Sentry debuginfo upload (SENTRY_AUTH_TOKEN or SENTRY_ORG not set)."
+            exit 0
+          fi
+          mkdir -p "${HOME}/.local/bin"
+          export INSTALL_DIR="${HOME}/.local/bin"
+          curl -sSL https://sentry.io/get-cli/ | bash
+          export PATH="${INSTALL_DIR}:${PATH}"
+          sentry-cli debug-files upload --include-sources \
+            --org "${SENTRY_ORG}" --project "mercury-editor" \
+            build/relwithdebinfo/bin/mercury_editor build/relwithdebinfo/bin/mercury_runtime_host
+          sentry-cli debug-files upload --include-sources \
+            --org "${SENTRY_ORG}" --project "mercury-games" \
+            build/relwithdebinfo/bin/mercury_player
