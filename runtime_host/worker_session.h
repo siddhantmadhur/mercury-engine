@@ -137,6 +137,11 @@ class WorkerSession {
   bool HandleSetTelemetry(uint64_t req_id, const nlohmann::json& params,
                           std::string& out_error);
 
+  std::string CurrentRenderBackend() const;
+  std::string CurrentRenderPipeline() const;
+  std::string CurrentSurfacePath() const;
+  void SyncTelemetryRenderTags() const;
+
   SendFn send_fn_;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
   MachPortSender* mach_sender_ = nullptr;
