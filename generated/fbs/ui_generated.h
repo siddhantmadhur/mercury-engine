@@ -182,11 +182,12 @@ enum class StylePropertyId : uint8_t {
   TransitionDuration = 71,
   TransitionTimingFunction = 72,
   TransitionDelay = 73,
+  Cursor = 74,
   MIN = Width,
-  MAX = TransitionDelay
+  MAX = Cursor
 };
 
-inline const StylePropertyId (&EnumValuesStylePropertyId())[74] {
+inline const StylePropertyId (&EnumValuesStylePropertyId())[75] {
   static const StylePropertyId values[] = {
     StylePropertyId::Width,
     StylePropertyId::Height,
@@ -261,13 +262,14 @@ inline const StylePropertyId (&EnumValuesStylePropertyId())[74] {
     StylePropertyId::TransitionProperty,
     StylePropertyId::TransitionDuration,
     StylePropertyId::TransitionTimingFunction,
-    StylePropertyId::TransitionDelay
+    StylePropertyId::TransitionDelay,
+    StylePropertyId::Cursor
   };
   return values;
 }
 
 inline const char * const *EnumNamesStylePropertyId() {
-  static const char * const names[75] = {
+  static const char * const names[76] = {
     "Width",
     "Height",
     "MinWidth",
@@ -342,13 +344,14 @@ inline const char * const *EnumNamesStylePropertyId() {
     "TransitionDuration",
     "TransitionTimingFunction",
     "TransitionDelay",
+    "Cursor",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameStylePropertyId(StylePropertyId e) {
-  if (::flatbuffers::IsOutRange(e, StylePropertyId::Width, StylePropertyId::TransitionDelay)) return "";
+  if (::flatbuffers::IsOutRange(e, StylePropertyId::Width, StylePropertyId::Cursor)) return "";
   const size_t index = static_cast<size_t>(e);
   return EnumNamesStylePropertyId()[index];
 }

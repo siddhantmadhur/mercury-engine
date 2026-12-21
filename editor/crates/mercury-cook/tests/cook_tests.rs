@@ -628,8 +628,8 @@ fn tier2_uss_selectors_specificity_and_pseudos() {
 }
 
 #[test]
-fn tier2_uss_all_74_style_properties() {
-    // Verify EVERY SINGLE StylePropertyId (0..=73) maps from its USS name and parses a valid typed value!
+fn tier2_uss_all_75_style_properties() {
+    // Verify EVERY SINGLE StylePropertyId (0..=74) maps from its USS name and parses a valid typed value!
     let cases: &[(StylePropertyId, &str, &str)] = &[
         (StylePropertyId::Width, "width", "120px"),
         (StylePropertyId::Height, "height", "50%"),
@@ -705,9 +705,10 @@ fn tier2_uss_all_74_style_properties() {
         (StylePropertyId::TransitionDuration, "transition-duration", "250ms, 0.5s"),
         (StylePropertyId::TransitionTimingFunction, "transition-timing-function", "ease-out, ease-out-back"),
         (StylePropertyId::TransitionDelay, "transition-delay", "0s, 100ms"),
+        (StylePropertyId::Cursor, "cursor", "pointer"),
     ];
 
-    assert_eq!(cases.len(), 74, "must cover all 74 StylePropertyId variants");
+    assert_eq!(cases.len(), 75, "must cover all 75 StylePropertyId variants");
     let mut seen_ids = std::collections::BTreeSet::new();
     for &(expected_id, name, val_text) in cases {
         assert!(seen_ids.insert(expected_id.0), "duplicate property id {expected_id:?}");
@@ -737,7 +738,46 @@ fn tier2_uss_all_74_style_properties() {
         if expected_id == StylePropertyId::Opacity {
             assert_eq!(parsed, TypedStyleValue::Float(0.75));
         }
+        if expected_id == StylePropertyId::Cursor {
+            assert_eq!(parsed, TypedStyleValue::Enum(2));
+        }
     }
+
+    // Verify all 11 USS cursor keywords map 1:1 to C++ CursorStyle enum values and cook to MUSS.
+    let cursor_keywords = [
+        "auto",
+        "default",
+        "pointer",
+        "text",
+        "crosshair",
+        "move",
+        "ew-resize",
+        "ns-resize",
+        "nwse-resize",
+        "nesw-resize",
+        "not-allowed",
+    ];
+    for (idx, kw) in cursor_keywords.iter().enumerate() {
+        let toks = tokenize_value(kw);
+        assert_eq!(
+            parse_style_value(StylePropertyId::Cursor, &toks, "res://ui/hud.uss"),
+            Some(TypedStyleValue::Enum(idx as i32)),
+            "cursor keyword mismatch for {kw}"
+        );
+    }
+    let cooked = cook_uss(
+        ".btn:hover { cursor: pointer; }",
+        "res://ui/btn.uss",
+        Path::new("ui/btn.uss"),
+    )
+    .expect("cook_uss cursor rule");
+    let sheet = root_as_cooked_style_sheet(&cooked.bytes).unwrap();
+    let decls = sheet.rules().unwrap().get(0).declarations().unwrap();
+    assert_eq!(decls.len(), 1);
+    let d = decls.get(0);
+    assert_eq!(d.property_id(), StylePropertyId::Cursor);
+    assert_eq!(d.value_type(), StyleValue::StyleEnumValue);
+    assert_eq!(d.value_as_style_enum_value().unwrap().v(), 2);
 }
 
 #[test]

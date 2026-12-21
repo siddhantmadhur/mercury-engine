@@ -7,11 +7,11 @@ use super::*;
 pub const ENUM_MIN_STYLE_PROPERTY_ID: u8 = 0;
 
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_STYLE_PROPERTY_ID: u8 = 73;
+pub const ENUM_MAX_STYLE_PROPERTY_ID: u8 = 74;
 
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_STYLE_PROPERTY_ID: [StylePropertyId; 74] = [
+pub const ENUM_VALUES_STYLE_PROPERTY_ID: [StylePropertyId; 75] = [
     StylePropertyId::Width,
     StylePropertyId::Height,
     StylePropertyId::MinWidth,
@@ -86,6 +86,7 @@ pub const ENUM_VALUES_STYLE_PROPERTY_ID: [StylePropertyId; 74] = [
     StylePropertyId::TransitionDuration,
     StylePropertyId::TransitionTimingFunction,
     StylePropertyId::TransitionDelay,
+    StylePropertyId::Cursor,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -168,9 +169,10 @@ impl StylePropertyId {
     pub const TransitionDuration: Self = Self(71);
     pub const TransitionTimingFunction: Self = Self(72);
     pub const TransitionDelay: Self = Self(73);
+    pub const Cursor: Self = Self(74);
 
     pub const ENUM_MIN: u8 = 0;
-    pub const ENUM_MAX: u8 = 73;
+    pub const ENUM_MAX: u8 = 74;
     pub const ENUM_VALUES: &'static [Self] = &[
         Self::Width,
         Self::Height,
@@ -246,6 +248,7 @@ impl StylePropertyId {
         Self::TransitionDuration,
         Self::TransitionTimingFunction,
         Self::TransitionDelay,
+        Self::Cursor,
     ];
 
     /// Returns the variant's name or "" if unknown.
@@ -325,6 +328,7 @@ impl StylePropertyId {
             Self::TransitionDuration => Some("TransitionDuration"),
             Self::TransitionTimingFunction => Some("TransitionTimingFunction"),
             Self::TransitionDelay => Some("TransitionDelay"),
+            Self::Cursor => Some("Cursor"),
             _ => None,
         }
     }
