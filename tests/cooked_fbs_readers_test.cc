@@ -1288,5 +1288,75 @@ TEST(CookedFbsReadersTest, CorruptedAndTruncatedBuffersSafelyRejected) {
   }
 }
 
+TEST(CookedFbsReadersTest, ModelLoadCookedSharesDeduplicatedMeshGeometry) {
+  std::vector<ModelVertex> verts(3);
+  verts[0].position = glm::vec3(0.0f, 0.0f, 0.0f);
+  verts[1].position = glm::vec3(1.0f, 0.0f, 0.0f);
+  verts[2].position = glm::vec3(0.0f, 1.0f, 0.0f);
+  const std::vector<uint32_t> indices = {0, 1, 2};
+
+  std::vector<uint8_t> vblob(verts.size() * sizeof(ModelVertex));
+  std::memcpy(vblob.data(), verts.data(), vblob.size());
+  std::vector<uint8_t> iblob(indices.size() * sizeof(uint32_t));
+  std::memcpy(iblob.data(), indices.data(), iblob.size());
+
+  flatbuffers::FlatBufferBuilder fbb(2048);
+  auto src_ref = Fbs::CreateResourceRefDirect(
+      fbb, cooked::Fnv1a64("res://models/forest.gltf"),
+      "res://models/forest.gltf");
+  const Fbs::Color white(1.0f, 1.0f, 1.0f, 1.0f);
+  std::vector<flatbuffers::Offset<Fbs::CookedModelMaterial>> mats = {
+      Fbs::CreateCookedModelMaterialDirect(fbb, "Leaf", &white),
+  };
+
+  const Fbs::Vec3 zero(0.0f, 0.0f, 0.0f);
+  const Fbs::Vec3 one(1.0f, 1.0f, 1.0f);
+  const Fbs::Vec3 offset_b(10.0f, 0.0f, 0.0f);
+  const Fbs::Quat ident_q(0.0f, 0.0f, 0.0f, 1.0f);
+  const std::vector<int32_t> node0_meshes = {0};
+  const std::vector<int32_t> node1_meshes = {1};
+  std::vector<flatbuffers::Offset<Fbs::CookedModelNode>> nodes = {
+      Fbs::CreateCookedModelNodeDirect(fbb, "TreeA", -1, nullptr, &node0_meshes,
+                                       &zero, &ident_q, &one),
+      Fbs::CreateCookedModelNodeDirect(fbb, "TreeB", -1, nullptr, &node1_meshes,
+                                       &offset_b, &ident_q, &one),
+  };
+
+  const Fbs::Vec3 bmin(0.0f, 0.0f, 0.0f);
+  const Fbs::Vec3 bmax(1.0f, 1.0f, 0.0f);
+  const std::vector<Fbs::CookedMeshCluster> clusters = {
+      Fbs::CookedMeshCluster(0, 3, bmin, bmax),
+  };
+  // Both meshes point to the exact same vertex_offset=0 / index_offset=0 slice.
+  std::vector<flatbuffers::Offset<Fbs::CookedModelMesh>> meshes = {
+      Fbs::CreateCookedModelMeshDirect(
+          fbb, "TreeProto", 0, 0, Fbs::VertexFormat::ModelVertex96,
+          sizeof(ModelVertex), 0, 3, Fbs::IndexFormat::Uint32, 0, 3, &bmin,
+          &bmax, false, &clusters),
+      Fbs::CreateCookedModelMeshDirect(
+          fbb, "TreeProto", 1, 0, Fbs::VertexFormat::ModelVertex96,
+          sizeof(ModelVertex), 0, 3, Fbs::IndexFormat::Uint32, 0, 3, &bmin,
+          &bmax, false, &clusters),
+  };
+
+  const Fbs::Vec3 total_max(11.0f, 1.0f, 0.0f);
+  auto root = Fbs::CreateCookedModelDirect(
+      fbb, 1, src_ref, false, &bmin, &total_max, &nodes, nullptr, &mats,
+      &meshes, nullptr, nullptr, &vblob, &iblob);
+  Fbs::FinishCookedModelBuffer(fbb, root);
+
+  std::string err;
+  auto model = Model::LoadCooked({fbb.GetBufferPointer(), fbb.GetSize()}, &err);
+  ASSERT_NE(model, nullptr) << err;
+  ASSERT_EQ(model->Meshes().size(), 2u);
+  EXPECT_EQ(model->Meshes()[0].node, 0);
+  EXPECT_EQ(model->Meshes()[1].node, 1);
+  // Both instances must share the exact same MeshGeometry (and GPU cache id).
+  ASSERT_NE(model->Meshes()[0].geometry, nullptr);
+  EXPECT_EQ(model->Meshes()[0].geometry.get(),
+            model->Meshes()[1].geometry.get());
+  EXPECT_EQ(model->Meshes()[0].geometry->id, model->Meshes()[1].geometry->id);
+}
+
 }  // namespace
 }  // namespace Mercury

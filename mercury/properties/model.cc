@@ -288,6 +288,11 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
     return out;
   };
 
+  if (data.size() > static_cast<size_t>(FLATBUFFERS_MAX_BUFFER_SIZE)) {
+    return fail(
+        "cooked model exceeds FlatBuffers 2 GiB buffer size limit; re-cook "
+        "with deduplicated meshes or split the source model");
+  }
   if (data.size() < 8 ||
       !Mercury::Fbs::CookedModelBufferHasIdentifier(data.data())) {
     return fail("invalid cooked model buffer identifier");
@@ -530,6 +535,36 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
   const size_t iblob_size = fbs->index_blob() ? fbs->index_blob()->size() : 0;
 
   if (const auto* meshes = fbs->meshes()) {
+    struct SharedGeometryKey {
+      uint64_t vertex_offset = 0;
+      uint32_t vertex_count = 0;
+      uint64_t index_offset = 0;
+      uint32_t index_count = 0;
+      uint8_t index_format = 0;
+      bool skinned = false;
+
+      bool operator==(const SharedGeometryKey&) const = default;
+    };
+    struct SharedGeometryKeyHash {
+      size_t operator()(const SharedGeometryKey& k) const noexcept {
+        size_t h = std::hash<uint64_t>{}(k.vertex_offset);
+        h ^= std::hash<uint32_t>{}(k.vertex_count) + 0x9e3779b9u + (h << 6) +
+             (h >> 2);
+        h ^= std::hash<uint64_t>{}(k.index_offset) + 0x9e3779b9u + (h << 6) +
+             (h >> 2);
+        h ^= std::hash<uint32_t>{}(k.index_count) + 0x9e3779b9u + (h << 6) +
+             (h >> 2);
+        h ^= std::hash<uint8_t>{}(k.index_format) + 0x9e3779b9u + (h << 6) +
+             (h >> 2);
+        h ^= std::hash<bool>{}(k.skinned) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        return h;
+      }
+    };
+    std::unordered_map<SharedGeometryKey,
+                       std::vector<std::shared_ptr<MeshGeometry>>,
+                       SharedGeometryKeyHash>
+        geometry_cache;
+
     model->meshes_.reserve(meshes->size());
     for (const auto* cm : *meshes) {
       if (!cm) return fail("cooked model contains null mesh");
@@ -566,33 +601,11 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
         return fail("cooked model mesh index slice out of bounds");
       }
 
-      auto geo = std::make_shared<MeshGeometry>();
-      geo->id = ImageData::NextId();
-      geo->vertices.resize(cm->vertex_count());
-      if (v_bytes > 0) {
-        std::memcpy(geo->vertices.data(), vblob + cm->vertex_offset(),
-                    static_cast<size_t>(v_bytes));
-      }
-      geo->indices.resize(cm->index_count());
-      if (cm->index_count() > 0) {
-        if (cm->index_format() == Mercury::Fbs::IndexFormat::Uint16) {
-          const uint8_t* src = iblob + cm->index_offset();
-          for (uint32_t k = 0; k < cm->index_count(); ++k) {
-            uint16_t v = 0;
-            std::memcpy(&v, src + static_cast<size_t>(k) * 2, 2);
-            geo->indices[k] = static_cast<uint32_t>(v);
-          }
-        } else {
-          std::memcpy(geo->indices.data(), iblob + cm->index_offset(),
-                      static_cast<size_t>(i_bytes));
-        }
-      }
-      geo->bounds_min = to_vec3(cm->bounds_min());
-      geo->bounds_max = to_vec3(cm->bounds_max());
-      geo->skinned = cm->skinned();
-
+      const glm::vec3 bmin = to_vec3(cm->bounds_min());
+      const glm::vec3 bmax = to_vec3(cm->bounds_max());
+      std::vector<MeshCluster> parsed_clusters;
       if (const auto* clusters = cm->clusters()) {
-        geo->clusters.reserve(clusters->size());
+        parsed_clusters.reserve(clusters->size());
         for (const auto* cl : *clusters) {
           if (!cl) continue;
           MeshCluster mc;
@@ -604,8 +617,71 @@ std::shared_ptr<Model> Model::LoadCooked(std::span<const uint8_t> data,
           mc.bounds_max = glm::vec3(finite(cl->bounds_max().x()),
                                     finite(cl->bounds_max().y()),
                                     finite(cl->bounds_max().z()));
-          geo->clusters.push_back(mc);
+          parsed_clusters.push_back(mc);
         }
+      }
+
+      const SharedGeometryKey geo_key{
+          cm->vertex_offset(),
+          cm->vertex_count(),
+          cm->index_offset(),
+          cm->index_count(),
+          static_cast<uint8_t>(cm->index_format()),
+          cm->skinned(),
+      };
+      std::shared_ptr<MeshGeometry> geo;
+      if (auto cache_it = geometry_cache.find(geo_key);
+          cache_it != geometry_cache.end()) {
+        for (const auto& candidate : cache_it->second) {
+          if (candidate->bounds_min != bmin || candidate->bounds_max != bmax ||
+              candidate->clusters.size() != parsed_clusters.size()) {
+            continue;
+          }
+          bool clusters_match = true;
+          for (size_t ci = 0; ci < parsed_clusters.size(); ++ci) {
+            const auto& a = candidate->clusters[ci];
+            const auto& b = parsed_clusters[ci];
+            if (a.first_index != b.first_index ||
+                a.index_count != b.index_count ||
+                a.bounds_min != b.bounds_min || a.bounds_max != b.bounds_max) {
+              clusters_match = false;
+              break;
+            }
+          }
+          if (clusters_match) {
+            geo = candidate;
+            break;
+          }
+        }
+      }
+
+      if (!geo) {
+        geo = std::make_shared<MeshGeometry>();
+        geo->id = ImageData::NextId();
+        geo->vertices.resize(cm->vertex_count());
+        if (v_bytes > 0) {
+          std::memcpy(geo->vertices.data(), vblob + cm->vertex_offset(),
+                      static_cast<size_t>(v_bytes));
+        }
+        geo->indices.resize(cm->index_count());
+        if (cm->index_count() > 0) {
+          if (cm->index_format() == Mercury::Fbs::IndexFormat::Uint16) {
+            const uint8_t* src = iblob + cm->index_offset();
+            for (uint32_t k = 0; k < cm->index_count(); ++k) {
+              uint16_t v = 0;
+              std::memcpy(&v, src + static_cast<size_t>(k) * 2, 2);
+              geo->indices[k] = static_cast<uint32_t>(v);
+            }
+          } else {
+            std::memcpy(geo->indices.data(), iblob + cm->index_offset(),
+                        static_cast<size_t>(i_bytes));
+          }
+        }
+        geo->bounds_min = bmin;
+        geo->bounds_max = bmax;
+        geo->skinned = cm->skinned();
+        geo->clusters = std::move(parsed_clusters);
+        geometry_cache[geo_key].push_back(geo);
       }
 
       ModelMesh mesh;

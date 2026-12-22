@@ -1307,30 +1307,35 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
     materials.push_back(MaterialData{});
   }
 
-  // ---- Meshes (converted, tangent-computed, optimized, and clustered in
-  // parallel)
-  struct MeshJob {
-    const aiMesh* source;
-    int32_t node;
+  // ---- Meshes (deduplicated per unique aiMesh*, converted, tangent-computed,
+  // optimized, and clustered in parallel)
+  struct MeshInstance {
+    size_t unique_mesh = 0;
+    int32_t node = -1;
   };
-  std::vector<MeshJob> mesh_jobs;
+  std::vector<const aiMesh*> unique_sources;
+  std::unordered_map<const aiMesh*, size_t> source_to_unique;
+  std::vector<MeshInstance> mesh_instances;
   for (const auto& [source_node, index] : node_order) {
     for (unsigned i = 0; i < source_node->mNumMeshes; i++) {
       const aiMesh* source = scene->mMeshes[source_node->mMeshes[i]];
       if (source->mPrimitiveTypes & aiPrimitiveType_TRIANGLE) {
-        mesh_jobs.push_back({source, index});
+        auto [it, inserted] =
+            source_to_unique.emplace(source, unique_sources.size());
+        if (inserted) {
+          unique_sources.push_back(source);
+        }
+        mesh_instances.push_back({it->second, index});
       }
     }
   }
 
-  std::vector<MeshData> built_meshes(mesh_jobs.size());
-  ParallelFor(mesh_jobs.size(), [&](size_t job_index) {
-    const aiMesh* source = mesh_jobs[job_index].source;
-    const int32_t index = mesh_jobs[job_index].node;
+  std::vector<MeshData> unique_meshes(unique_sources.size());
+  ParallelFor(unique_sources.size(), [&](size_t unique_idx) {
+    const aiMesh* source = unique_sources[unique_idx];
 
     MeshData mesh;
     mesh.name = source->mName.C_Str();
-    mesh.node = index;
     mesh.material = static_cast<int32_t>(std::min<unsigned>(
         source->mMaterialIndex, static_cast<unsigned>(materials.size() - 1)));
 
@@ -1404,15 +1409,11 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
       ComputeTangents(mesh);
     }
     OptimizeAndClusterMesh(mesh, options.optimize, options.cluster_triangles);
-    built_meshes[job_index] = std::move(mesh);
+    unique_meshes[unique_idx] = std::move(mesh);
   });
 
-  std::vector<MeshData> meshes;
-  meshes.reserve(built_meshes.size());
-  for (size_t i = 0; i < built_meshes.size(); i++) {
-    const int32_t mesh_index = static_cast<int32_t>(meshes.size());
-    nodes[mesh_jobs[i].node].meshes.push_back(mesh_index);
-    meshes.push_back(std::move(built_meshes[i]));
+  for (size_t i = 0; i < mesh_instances.size(); i++) {
+    nodes[mesh_instances[i].node].meshes.push_back(static_cast<int32_t>(i));
   }
 
   // ---- Animations
@@ -1490,12 +1491,13 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
   glm::vec3 model_bounds_min(0.0f);
   glm::vec3 model_bounds_max(0.0f);
   bool first_bound = true;
-  for (const auto& mesh : meshes) {
-    if (mesh.vertices.empty() || mesh.node < 0 ||
-        static_cast<size_t>(mesh.node) >= bind_globals.size()) {
+  for (const auto& inst : mesh_instances) {
+    const auto& mesh = unique_meshes[inst.unique_mesh];
+    if (mesh.vertices.empty() || inst.node < 0 ||
+        static_cast<size_t>(inst.node) >= bind_globals.size()) {
       continue;
     }
-    const glm::mat4& m = bind_globals[mesh.node];
+    const glm::mat4& m = bind_globals[inst.node];
     const glm::vec3 lo = mesh.bounds_min;
     const glm::vec3 hi = mesh.bounds_max;
     for (int corner = 0; corner < 8; corner++) {
@@ -1509,6 +1511,8 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
   }
 
   // ---- Deduplicate embedded images & pack 16-byte aligned vertex/index blobs
+  // Each unique aiMesh* is packed once into vertex_blob/index_blob and shared
+  // by every CookedModelMesh node instance that references it.
   std::vector<std::shared_ptr<ImageData>> embedded_images;
   std::unordered_map<const ImageData*, int32_t> image_to_index;
   auto register_image = [&](const TextureSlotData& slot) -> int32_t {
@@ -1531,17 +1535,17 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
   };
   std::vector<uint8_t> vertex_blob;
   std::vector<uint8_t> index_blob;
-  std::vector<PackedMeshRange> mesh_ranges(meshes.size());
+  std::vector<PackedMeshRange> unique_ranges(unique_meshes.size());
   size_t total_vertices = 0;
   size_t total_indices = 0;
   size_t total_clusters = 0;
 
-  for (size_t i = 0; i < meshes.size(); i++) {
-    const auto& mesh = meshes[i];
+  for (size_t u = 0; u < unique_meshes.size(); u++) {
+    const auto& mesh = unique_meshes[u];
     AlignPad(vertex_blob, 16);
     AlignPad(index_blob, 16);
-    mesh_ranges[i].vertex_offset = static_cast<uint64_t>(vertex_blob.size());
-    mesh_ranges[i].index_offset = static_cast<uint64_t>(index_blob.size());
+    unique_ranges[u].vertex_offset = static_cast<uint64_t>(vertex_blob.size());
+    unique_ranges[u].index_offset = static_cast<uint64_t>(index_blob.size());
 
     const size_t v_bytes = mesh.vertices.size() * sizeof(ModelVertex);
     if (v_bytes > 0) {
@@ -1561,8 +1565,26 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
   }
 
   // ---- FlatBuffers Serialization (Mercury.Fbs.CookedModel, "MMDL")
-  const size_t initial_cap =
-      std::max<size_t>(4096, vertex_blob.size() + index_blob.size() + 65536);
+  // FlatBuffers uses 32-bit signed offsets (FLATBUFFERS_MAX_BUFFER_SIZE = 2 GiB
+  // - 1). Reject oversized geometry before building so Release builds never
+  // wrap uoffset_t or emit an unloadable .mbin.
+  constexpr uint64_t kFlatBufferLimit =
+      static_cast<uint64_t>(FLATBUFFERS_MAX_BUFFER_SIZE);
+  constexpr uint64_t kFlatBufferHeadroom = 4ULL * 1024ULL * 1024ULL;
+  const uint64_t geometry_bytes = static_cast<uint64_t>(vertex_blob.size()) +
+                                  static_cast<uint64_t>(index_blob.size());
+  if (geometry_bytes > kFlatBufferLimit - kFlatBufferHeadroom) {
+    if (error) {
+      *error = "cooked model geometry (" + std::to_string(geometry_bytes) +
+               " bytes) exceeds the FlatBuffers 2 GiB buffer limit; split the "
+               "source model into smaller assets or reduce mesh complexity";
+    }
+    return false;
+  }
+
+  const size_t initial_cap = std::min<size_t>(
+      static_cast<size_t>(kFlatBufferLimit),
+      std::max<size_t>(4096, vertex_blob.size() + index_blob.size() + 65536));
   flatbuffers::FlatBufferBuilder fbb(initial_cap);
 
   auto make_res_ref = [&](std::string_view raw_ref) {
@@ -1653,9 +1675,11 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
 
   // Meshes
   std::vector<flatbuffers::Offset<Mercury::Fbs::CookedModelMesh>> fb_meshes;
-  fb_meshes.reserve(meshes.size());
-  for (size_t i = 0; i < meshes.size(); i++) {
-    const auto& mesh = meshes[i];
+  fb_meshes.reserve(mesh_instances.size());
+  for (size_t i = 0; i < mesh_instances.size(); i++) {
+    const auto& inst = mesh_instances[i];
+    const auto& mesh = unique_meshes[inst.unique_mesh];
+    const auto& range = unique_ranges[inst.unique_mesh];
     std::vector<Mercury::Fbs::CookedMeshCluster> fb_clusters;
     fb_clusters.reserve(mesh.clusters.size());
     for (const auto& c : mesh.clusters) {
@@ -1671,12 +1695,11 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
     const Mercury::Fbs::Vec3 bmin = ToFbsVec3(mesh.bounds_min);
     const Mercury::Fbs::Vec3 bmax = ToFbsVec3(mesh.bounds_max);
     fb_meshes.push_back(Mercury::Fbs::CreateCookedModelMeshDirect(
-        fbb, mesh.name.c_str(), mesh.node, mesh.material,
+        fbb, mesh.name.c_str(), inst.node, mesh.material,
         Mercury::Fbs::VertexFormat::ModelVertex96,
-        static_cast<uint32_t>(sizeof(ModelVertex)),
-        mesh_ranges[i].vertex_offset,
+        static_cast<uint32_t>(sizeof(ModelVertex)), range.vertex_offset,
         static_cast<uint32_t>(mesh.vertices.size()),
-        Mercury::Fbs::IndexFormat::Uint32, mesh_ranges[i].index_offset,
+        Mercury::Fbs::IndexFormat::Uint32, range.index_offset,
         static_cast<uint32_t>(mesh.indices.size()), &bmin, &bmax, mesh.skinned,
         &fb_clusters, &fb_bones));
   }
@@ -1715,6 +1738,17 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
   const Mercury::Fbs::Vec3 fb_bounds_min = ToFbsVec3(model_bounds_min);
   const Mercury::Fbs::Vec3 fb_bounds_max = ToFbsVec3(model_bounds_max);
 
+  const uint64_t estimated_total_bytes =
+      static_cast<uint64_t>(fbb.GetSize()) + geometry_bytes + 65536ULL;
+  if (estimated_total_bytes > kFlatBufferLimit) {
+    if (error) {
+      *error = "cooked model (" + std::to_string(estimated_total_bytes) +
+               " bytes) exceeds the FlatBuffers 2 GiB buffer limit; split the "
+               "source model or externalize embedded textures";
+    }
+    return false;
+  }
+
   // CreateCookedModelDirect forces 16-byte vector alignment on vertex_blob and
   // index_blob via fbb.ForceVectorAlignment(..., 16).
   const auto root_off = Mercury::Fbs::CreateCookedModelDirect(
@@ -1725,6 +1759,13 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
 
   const uint8_t* buf_ptr = fbb.GetBufferPointer();
   const size_t buf_size = static_cast<size_t>(fbb.GetSize());
+  if (buf_size > kFlatBufferLimit) {
+    if (error) {
+      *error = "cooked model (" + std::to_string(buf_size) +
+               " bytes) exceeds the FlatBuffers 2 GiB buffer limit";
+    }
+    return false;
+  }
 
   // Self-verify the emitted buffer before returning.
   flatbuffers::Verifier::Options verify_opts;
@@ -1745,7 +1786,7 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
   out->stats = CookStats{
       .node_count = nodes.size(),
       .material_count = materials.size(),
-      .mesh_count = meshes.size(),
+      .mesh_count = mesh_instances.size(),
       .clip_count = clips.size(),
       .embedded_image_count = embedded_images.size(),
       .total_vertices = total_vertices,
@@ -1796,11 +1837,13 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
     }
 
     nlohmann::json j_meshes = nlohmann::json::array();
-    for (size_t i = 0; i < meshes.size(); i++) {
-      const auto& m = meshes[i];
+    for (size_t i = 0; i < mesh_instances.size(); i++) {
+      const auto& inst = mesh_instances[i];
+      const auto& m = unique_meshes[inst.unique_mesh];
+      const auto& range = unique_ranges[inst.unique_mesh];
       j_meshes.push_back({
           {"name", m.name},
-          {"node", m.node},
+          {"node", inst.node},
           {"material", m.material},
           {"vertex_count", m.vertices.size()},
           {"index_count", m.indices.size()},
@@ -1808,8 +1851,8 @@ bool CookModelToBuffer(const CookOptions& raw_options, CookResult* out,
           {"skinned", m.skinned},
           {"bone_count", m.bones.size()},
           {"cluster_count", m.clusters.size()},
-          {"vertex_offset", mesh_ranges[i].vertex_offset},
-          {"index_offset", mesh_ranges[i].index_offset},
+          {"vertex_offset", range.vertex_offset},
+          {"index_offset", range.index_offset},
           {"bounds_min", {m.bounds_min.x, m.bounds_min.y, m.bounds_min.z}},
           {"bounds_max", {m.bounds_max.x, m.bounds_max.y, m.bounds_max.z}},
       });
