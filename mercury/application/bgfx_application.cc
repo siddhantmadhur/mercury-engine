@@ -1571,6 +1571,22 @@ bool BgfxApplication::BakeSceneGINow(const std::string& save_path,
 RenderHost::RenderStats BgfxApplication::GetRenderStats() const {
   RenderStats stats = scene_renderer_.GetStats();
   stats.ui_renderables = static_cast<uint32_t>(ui_renderer_.CommandCount());
+  stats.gpu_ms = gpu_ms_;
+  stats.cpu_ms = GetLastDeltaMs();
+  if (bgfx_initialized_) {
+    if (const bgfx::Stats* bs = bgfx::getStats()) {
+      stats.triangles =
+          static_cast<uint64_t>(bs->numPrims[bgfx::Topology::TriList]) +
+          static_cast<uint64_t>(bs->numPrims[bgfx::Topology::TriStrip]);
+      if (bs->gpuMemoryUsed > 0) {
+        stats.vram_bytes = static_cast<uint64_t>(bs->gpuMemoryUsed);
+      } else {
+        const int64_t est = std::max<int64_t>(0, bs->textureMemoryUsed) +
+                            std::max<int64_t>(0, bs->rtMemoryUsed);
+        stats.vram_bytes = static_cast<uint64_t>(est);
+      }
+    }
+  }
   return stats;
 }
 
