@@ -171,6 +171,9 @@ function(mercury_add_game TARGET)
 
     # Optional incremental asset cooking via mercury-cook when available.
     # Builds where mercury-cook is not installed/built yet proceed normally.
+    # Use an always-run custom target attached as a dependency of ${TARGET} so
+    # Ninja/Make still cook edited .uss/.uxml/.mmap/.mimport assets even when
+    # C++ sources are unchanged (`ninja: no work to do`).
     if (NOT DEFINED MERCURY_COOK_BIN)
         find_program(MERCURY_COOK_BIN
                 NAMES mercury-cook mercury-cook.exe
@@ -184,13 +187,14 @@ function(mercury_add_game TARGET)
         else ()
             set(_MERCURY_COOK_PROFILE "desktop")
         endif ()
-        add_custom_command(TARGET ${TARGET} PRE_BUILD
+        add_custom_target(${TARGET}_cook
                 COMMAND "${MERCURY_COOK_BIN}"
                         --project "${GAME_PROJECT}"
                         --profile "${_MERCURY_COOK_PROFILE}"
                         --quiet
                 WORKING_DIRECTORY "${GAME_PROJECT}"
                 COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
+        add_dependencies(${TARGET} ${TARGET}_cook)
     endif ()
 endfunction()
 

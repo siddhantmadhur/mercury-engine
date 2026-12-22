@@ -311,4 +311,64 @@ TEST(RenderSettings, ParsesRenderPipelineAndWebSupport) {
   EXPECT_TRUE(reloaded->IsWebExportSupported());
 }
 
+TEST(RenderSettings, GameSceneExposesRenderStatsAndAverageFps) {
+  class StubRenderHost final : public RenderHost {
+   public:
+    RenderStats stats{};
+    int fps = 0;
+
+    RenderStats GetRenderStats() const override { return stats; }
+    int GetAverageFps() const override { return fps; }
+  };
+
+  class StubScene final : public GameScene {
+   public:
+    void OnStart() override {}
+    void OnFrame(double) override {}
+    void OnTick(double) override {}
+    void OnDestroy() override {}
+  };
+
+  StubScene scene;
+  const RenderHost::RenderStats empty = scene.GetRenderStats();
+  EXPECT_EQ(empty.draw_calls, 0u);
+  EXPECT_EQ(empty.triangles, 0u);
+  EXPECT_DOUBLE_EQ(empty.gpu_ms, 0.0);
+  EXPECT_DOUBLE_EQ(empty.cpu_ms, 0.0);
+  EXPECT_EQ(empty.vram_bytes, 0u);
+  EXPECT_EQ(scene.GetAverageFps(), 0);
+
+  StubRenderHost host;
+  host.stats.draw_calls = 42;
+  host.stats.proxies = 128;
+  host.stats.meshes = 15;
+  host.stats.textures = 9;
+  host.stats.ui_renderables = 7;
+  host.stats.probe_captures = 2;
+  host.stats.has_probe = true;
+  host.stats.triangles = 987654;
+  host.stats.gpu_ms = 4.25;
+  host.stats.cpu_ms = 2.5;
+  host.stats.vram_bytes = 64ULL * 1024ULL * 1024ULL;
+  host.fps = 120;
+
+  scene.SetRenderHost(&host);
+  const RenderHost::RenderStats got = scene.GetRenderStats();
+  EXPECT_EQ(got.draw_calls, 42u);
+  EXPECT_EQ(got.proxies, 128u);
+  EXPECT_EQ(got.meshes, 15u);
+  EXPECT_EQ(got.textures, 9u);
+  EXPECT_EQ(got.ui_renderables, 7u);
+  EXPECT_EQ(got.probe_captures, 2u);
+  EXPECT_TRUE(got.has_probe);
+  EXPECT_EQ(got.triangles, 987654u);
+  EXPECT_DOUBLE_EQ(got.gpu_ms, 4.25);
+  EXPECT_DOUBLE_EQ(got.cpu_ms, 2.5);
+  EXPECT_EQ(got.vram_bytes, 64ULL * 1024ULL * 1024ULL);
+  EXPECT_EQ(scene.GetAverageFps(), 120);
+
+  scene.SetRenderHost(nullptr);
+  EXPECT_EQ(scene.GetAverageFps(), 0);
+}
+
 }  // namespace

@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Mat4, Vec2, Vec3};
 use mercury_build::play_session::{LogLevel as PlayLogLevel, LogSource as PlayLogSource};
@@ -164,6 +164,7 @@ pub struct EngineCore {
     pub scene_view: SceneView,
     pub base_schema: SchemaRegistry,
     pub schema: SchemaRegistry,
+    scripts_schema_stamp: Option<(SystemTime, u64)>,
     pub ui_builder: UiBuilder,
     pub input_actions: InputActionsDoc,
     pub animator: AnimatorDoc,
@@ -342,6 +343,7 @@ impl EngineCore {
             scene_view: SceneView::new_3d(Vec2::new(1280.0, 720.0)),
             schema: base_schema.clone(),
             base_schema,
+            scripts_schema_stamp: None,
             ui_builder: UiBuilder::new(),
             input_actions: InputActionsDoc::new(),
             animator: AnimatorDoc::new(),
@@ -526,9 +528,26 @@ impl EngineCore {
         self.vcs_settings.update(|cur| *cur = next);
     }
 
+    fn current_scripts_schema_stamp(root: &Path) -> Option<(SystemTime, u64)> {
+        let cache = root.join(".mercury");
+        let cache_meta = fs::symlink_metadata(&cache).ok()?;
+        if cache_meta.file_type().is_symlink() || !cache_meta.is_dir() {
+            return None;
+        }
+        let schema_path = cache.join("scripts.mschema");
+        let meta = fs::symlink_metadata(&schema_path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        Some((modified, meta.len()))
+    }
+
     pub fn reload_project_schema(&mut self) {
         self.schema = self.base_schema.clone();
+        self.scripts_schema_stamp = None;
         if let Some(root) = self.project_root().map(Path::to_path_buf) {
+            self.scripts_schema_stamp = Self::current_scripts_schema_stamp(&root);
             match self.schema.merge_project_schema(&root) {
                 Ok(true) => {
                     self.scene.bump_schema_revision();
@@ -539,6 +558,16 @@ impl EngineCore {
                         .warn(format!("Failed to parse .mercury/scripts.mschema: {err}"));
                 }
             }
+        }
+    }
+
+    pub fn refresh_project_schema_if_stale(&mut self) {
+        let Some(root) = self.project_root().map(Path::to_path_buf) else {
+            return;
+        };
+        let stamp = Self::current_scripts_schema_stamp(&root);
+        if stamp != self.scripts_schema_stamp {
+            self.reload_project_schema();
         }
     }
 
@@ -1825,6 +1854,7 @@ impl EngineCore {
         self.animator.close();
         self.animator.set_project_root(None);
         self.schema = self.base_schema.clone();
+        self.scripts_schema_stamp = None;
         self.cached_node_bounds.clear();
         self.selected_asset_meta.clear();
         if let Ok(mut vcs) = self.vcs.lock() {

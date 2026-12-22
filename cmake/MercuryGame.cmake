@@ -109,14 +109,16 @@ function(mercury_add_game TARGET)
             CXX_SCAN_FOR_MODULES OFF)
 
     # Incremental asset cooking via mercury-cook when available.
+    # Use a dedicated always-run custom target attached as a target dependency
+    # rather than PRE_BUILD so Ninja/Make still cook edited .uss/.uxml/.mmap/
+    # .mimport assets even when no C++ sources changed.
     if (TARGET mercury-cook AND NOT MERCURY_SKIP_COOK)
         if (EMSCRIPTEN)
             set(_MERCURY_COOK_PROFILE "web")
         else ()
             set(_MERCURY_COOK_PROFILE "desktop")
         endif ()
-        add_dependencies(${TARGET} mercury-cook mercury_model_cook)
-        add_custom_command(TARGET ${TARGET} PRE_BUILD
+        add_custom_target(${TARGET}_cook
                 COMMAND "${CMAKE_COMMAND}" -E env
                         "MERCURY_MODEL_COOK_BIN=$<TARGET_FILE:mercury_model_cook>"
                         "${MERCURY_COOK_EXECUTABLE}"
@@ -125,6 +127,8 @@ function(mercury_add_game TARGET)
                         --quiet
                 WORKING_DIRECTORY "${GAME_PROJECT}"
                 COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
+        add_dependencies(${TARGET}_cook mercury-cook mercury_model_cook)
+        add_dependencies(${TARGET} ${TARGET}_cook)
     else ()
         if (NOT DEFINED MERCURY_COOK_BIN)
             find_program(MERCURY_COOK_BIN
@@ -138,13 +142,14 @@ function(mercury_add_game TARGET)
             else ()
                 set(_MERCURY_COOK_PROFILE "desktop")
             endif ()
-            add_custom_command(TARGET ${TARGET} PRE_BUILD
+            add_custom_target(${TARGET}_cook
                     COMMAND "${MERCURY_COOK_BIN}"
                             --project "${GAME_PROJECT}"
                             --profile "${_MERCURY_COOK_PROFILE}"
                             --quiet
                     WORKING_DIRECTORY "${GAME_PROJECT}"
                     COMMENT "Cooking incremental assets for ${TARGET} (${_MERCURY_COOK_PROFILE})")
+            add_dependencies(${TARGET} ${TARGET}_cook)
         endif ()
     endif ()
 endfunction()

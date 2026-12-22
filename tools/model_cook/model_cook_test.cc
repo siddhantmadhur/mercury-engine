@@ -711,6 +711,131 @@ bool TestParallelObjFastPath() {
   return true;
 }
 
+bool TestGltfSharedMeshDeduplication() {
+  TempDir tmp("mercury_model_cook_shared_gltf");
+  const fs::path gltf_path = tmp.path / "instanced.gltf";
+
+  std::vector<uint8_t> bin;
+  auto append_bytes = [&](const void* data, size_t n) -> size_t {
+    while (bin.size() % 4 != 0) bin.push_back(0);
+    const size_t off = bin.size();
+    bin.resize(off + n);
+    std::memcpy(bin.data() + off, data, n);
+    return off;
+  };
+
+  // Single shared quad prototype (4 vertices, 6 indices).
+  const float positions[] = {
+      0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f,
+  };
+  const float normals[] = {
+      0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f,
+  };
+  const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+
+  const size_t pos_off = append_bytes(positions, sizeof(positions));
+  const size_t norm_off = append_bytes(normals, sizeof(normals));
+  const size_t idx_off = append_bytes(indices, sizeof(indices));
+
+  constexpr int kInstances = 16;
+  nlohmann::json nodes = nlohmann::json::array();
+  nlohmann::json root_children = nlohmann::json::array();
+  for (int i = 0; i < kInstances; ++i) {
+    nodes.push_back({
+        {"name", "Prop_" + std::to_string(i)},
+        {"mesh", 0},
+        {"translation", {static_cast<float>(i * 10), 0.0f, 0.0f}},
+    });
+    root_children.push_back(i);
+  }
+  nodes.push_back({
+      {"name", "Root"},
+      {"children", root_children},
+  });
+
+  nlohmann::json gltf = {
+      {"asset", {{"version", "2.0"}}},
+      {"scene", 0},
+      {"scenes", nlohmann::json::array({{{"nodes", {kInstances}}}})},
+      {"nodes", std::move(nodes)},
+      {"materials", nlohmann::json::array({{{"name", "PropMat"}}})},
+      {"meshes", nlohmann::json::array(
+                     {{{"name", "SharedQuad"},
+                       {"primitives",
+                        nlohmann::json::array(
+                            {{{"attributes", {{"POSITION", 0}, {"NORMAL", 1}}},
+                              {"indices", 2},
+                              {"material", 0}}})}}})},
+      {"buffers", nlohmann::json::array(
+                      {{{"uri", "data:application/octet-stream;base64," +
+                                    Base64Encode(bin.data(), bin.size())},
+                        {"byteLength", bin.size()}}})},
+      {"bufferViews",
+       nlohmann::json::array({{{"buffer", 0},
+                               {"byteOffset", pos_off},
+                               {"byteLength", sizeof(positions)}},
+                              {{"buffer", 0},
+                               {"byteOffset", norm_off},
+                               {"byteLength", sizeof(normals)}},
+                              {{"buffer", 0},
+                               {"byteOffset", idx_off},
+                               {"byteLength", sizeof(indices)}}})},
+      {"accessors", nlohmann::json::array({{{"bufferView", 0},
+                                            {"componentType", 5126},
+                                            {"count", 4},
+                                            {"type", "VEC3"},
+                                            {"min", {0.0, 0.0, 0.0}},
+                                            {"max", {1.0, 1.0, 0.0}}},
+                                           {{"bufferView", 1},
+                                            {"componentType", 5126},
+                                            {"count", 4},
+                                            {"type", "VEC3"}},
+                                           {{"bufferView", 2},
+                                            {"componentType", 5123},
+                                            {"count", 6},
+                                            {"type", "SCALAR"}}})},
+  };
+
+  {
+    std::ofstream out(gltf_path);
+    out << gltf.dump(2);
+  }
+
+  CookOptions opts;
+  opts.input_path = gltf_path.string();
+  opts.optimize = true;
+
+  CookResult res;
+  std::string err;
+  CHECK(CookModelToBuffer(opts, &res, &err));
+
+  const Mercury::Fbs::CookedModel* model = nullptr;
+  CHECK(VerifyBufferAndAlignment(res.flatbuffer, model));
+
+  // All 16 node mesh instances must exist, referencing one deduplicated slice.
+  CHECK(model->meshes()->size() == kInstances);
+  CHECK(res.stats.mesh_count == kInstances);
+  CHECK(res.stats.total_vertices == 4);
+  CHECK(res.stats.total_indices == 6);
+  CHECK(res.stats.vertex_blob_bytes == 4 * sizeof(ModelVertex));
+  CHECK(res.stats.index_blob_bytes == 6 * sizeof(uint32_t));
+
+  const uint64_t expected_voff = model->meshes()->Get(0)->vertex_offset();
+  const uint64_t expected_ioff = model->meshes()->Get(0)->index_offset();
+  for (int i = 0; i < kInstances; ++i) {
+    const auto* m = model->meshes()->Get(i);
+    CHECK(m->vertex_offset() == expected_voff);
+    CHECK(m->index_offset() == expected_ioff);
+    CHECK(m->vertex_count() == 4);
+    CHECK(m->index_count() == 6);
+  }
+
+  // Model bounds must span every transformed instance: [0, 151] along X.
+  CHECK_NEAR(model->bounds_min()->x(), 0.0f, 1e-4f);
+  CHECK_NEAR(model->bounds_max()->x(), 151.0f, 1e-4f);
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -724,6 +849,7 @@ int main() {
        TestLargeMeshClusteringAndOptimization},
       {"GltfSkinningAndAnimation", TestGltfSkinningAndAnimation},
       {"ParallelObjFastPath", TestParallelObjFastPath},
+      {"GltfSharedMeshDeduplication", TestGltfSharedMeshDeduplication},
   };
 
   int passed = 0;

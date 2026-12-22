@@ -541,9 +541,9 @@ func newConsoleCmd(app *App) *cobra.Command {
 					Source string `json:"source"`
 					Text   string `json:"text"`
 				} `json:"entries"`
-				NextCursor uint64 `json:"next_cursor"`
-				Truncated  bool   `json:"truncated"`
-				Dropped    bool   `json:"dropped"`
+				NextCursor uint64              `json:"next_cursor"`
+				Truncated  bool                `json:"truncated"`
+				Dropped    consoleDroppedCount `json:"dropped"`
 			}
 			raw, err := app.invokeAndDecode(cmd.Context(), "read_console", args, &page)
 			if err != nil {
@@ -556,8 +556,8 @@ func newConsoleCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Stdout, "[%d] %-7s (%s) %s\n",
 					e.Seq, strings.ToUpper(e.Level), e.Source, e.Text)
 			}
-			fmt.Fprintf(app.Stdout, "--- next_cursor=%d truncated=%v dropped=%v ---\n",
-				page.NextCursor, page.Truncated, page.Dropped)
+			fmt.Fprintf(app.Stdout, "--- next_cursor=%d truncated=%v dropped=%d ---\n",
+				page.NextCursor, page.Truncated, uint64(page.Dropped))
 			return nil
 		},
 	}
@@ -567,4 +567,26 @@ func newConsoleCmd(app *App) *cobra.Command {
 	cmd.Flags().Uint32Var(&limit, "limit", 200, "Maximum entries to return (1..1000)")
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Stream live console entries over gRPC")
 	return cmd
+}
+
+// consoleDroppedCount decodes the read_console "dropped" field, accepting the
+// integer count emitted by the Rust editor RPC as well as legacy boolean values.
+type consoleDroppedCount uint64
+
+func (d *consoleDroppedCount) UnmarshalJSON(data []byte) error {
+	var count uint64
+	if err := json.Unmarshal(data, &count); err == nil {
+		*d = consoleDroppedCount(count)
+		return nil
+	}
+	var flag bool
+	if err := json.Unmarshal(data, &flag); err == nil {
+		if flag {
+			*d = 1
+		} else {
+			*d = 0
+		}
+		return nil
+	}
+	return fmt.Errorf("cannot unmarshal %s into dropped count or bool", string(data))
 }

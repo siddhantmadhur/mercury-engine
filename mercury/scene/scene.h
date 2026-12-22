@@ -195,6 +195,10 @@ class RenderHost {
     uint32_t ui_renderables = 0;
     uint32_t probe_captures = 0;
     bool has_probe = false;
+    uint64_t triangles = 0;
+    double gpu_ms = 0.0;
+    double cpu_ms = 0.0;
+    uint64_t vram_bytes = 0;
   };
   virtual RenderStats GetRenderStats() const { return {}; }
   // The FPS overlay / telemetry toggle.
@@ -538,6 +542,13 @@ class GameScene {
 
   void SetInputManager(InputManager*);
   void SetRenderHost(RenderHost* host) { render_host_ = host; }
+  RenderHost::RenderStats GetRenderStats() const {
+    return render_host_ ? render_host_->GetRenderStats()
+                        : RenderHost::RenderStats{};
+  }
+  int GetAverageFps() const {
+    return render_host_ ? render_host_->GetAverageFps() : 0;
+  }
 
   void QuitScene();
   bool ShouldQuit() const;
