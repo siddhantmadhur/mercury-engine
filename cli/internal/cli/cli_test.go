@@ -1482,3 +1482,86 @@ type mockFuncHost struct {
 func (m *mockFuncHost) Invoke(tool, args string, replyCh chan<- rpcserver.Reply) {
 	m.fn(tool, args, replyCh)
 }
+
+func TestEditorConsoleAcceptsNumericAndBoolDropped(t *testing.T) {
+	cases := []struct {
+		name        string
+		resultJSON  string
+		wantSummary string
+		wantDropped any
+	}{
+		{
+			name:        "numeric zero",
+			resultJSON:  `{"entries":[{"seq":1,"level":"info","source":"editor","text":"ready"}],"next_cursor":2,"truncated":false,"dropped":0}`,
+			wantSummary: "next_cursor=2 truncated=false dropped=0",
+			wantDropped: float64(0),
+		},
+		{
+			name:        "numeric positive",
+			resultJSON:  `{"entries":[{"seq":10,"level":"warning","source":"game","text":"evicted"}],"next_cursor":11,"truncated":true,"dropped":7}`,
+			wantSummary: "next_cursor=11 truncated=true dropped=7",
+			wantDropped: float64(7),
+		},
+		{
+			name:        "legacy bool false",
+			resultJSON:  `{"entries":[],"next_cursor":1,"truncated":false,"dropped":false}`,
+			wantSummary: "next_cursor=1 truncated=false dropped=0",
+			wantDropped: false,
+		},
+		{
+			name:        "legacy bool true",
+			resultJSON:  `{"entries":[],"next_cursor":5,"truncated":false,"dropped":true}`,
+			wantSummary: "next_cursor=5 truncated=false dropped=1",
+			wantDropped: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &mockFuncHost{
+				fn: func(tool, _ string, replyCh chan<- rpcserver.Reply) {
+					if tool == "read_console" {
+						replyCh <- rpcserver.Reply{OK: true, ResultJSON: tc.resultJSON}
+						return
+					}
+					replyCh <- rpcserver.Reply{OK: false, ResultJSON: `{"error":"unexpected tool"}`}
+				},
+			}
+			srv, err := rpcserver.Start(rpcserver.Config{Token: "tok", PID: uint32(os.Getpid())}, host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Stop()
+
+			instDir := t.TempDir()
+			instBytes, _ := json.Marshal(discovery.Instance{
+				PID:      os.Getpid(),
+				Endpoint: srv.Endpoint(),
+				Token:    "tok",
+			})
+			if err := os.WriteFile(filepath.Join(instDir, "editor.json"), instBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			textOut, _, err := runCLI(t, instDir, "editor", "console")
+			if err != nil {
+				t.Fatalf("editor console (text) failed: %v", err)
+			}
+			if !strings.Contains(textOut, tc.wantSummary) {
+				t.Fatalf("expected summary %q in %q", tc.wantSummary, textOut)
+			}
+
+			jsonOut, _, err := runCLI(t, instDir, "editor", "console", "--json")
+			if err != nil {
+				t.Fatalf("editor console --json failed: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+				t.Fatalf("invalid JSON output %q: %v", jsonOut, err)
+			}
+			if decoded["dropped"] != tc.wantDropped {
+				t.Fatalf("expected JSON dropped=%v (%T), got %v (%T)", tc.wantDropped, tc.wantDropped, decoded["dropped"], decoded["dropped"])
+			}
+		})
+	}
+}
