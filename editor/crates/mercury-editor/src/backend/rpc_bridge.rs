@@ -428,7 +428,8 @@ impl CoreUiHost for EditorCoreUiHost {
     }
 
     fn schema_registry(&self) -> SchemaRegistry {
-        let g = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        g.refresh_project_schema_if_stale();
         g.schema.clone()
     }
 
@@ -2626,5 +2627,76 @@ while IFS= read -r _line; do :; done
                 std::env::remove_var("MERCURY_PLAYER_PATH");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn validate_project_reloads_updated_scripts_mschema_from_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("schema_refresh_proj");
+        std::fs::create_dir_all(proj_dir.join("maps")).unwrap();
+        std::fs::create_dir_all(proj_dir.join(".mercury")).unwrap();
+        std::fs::write(
+            proj_dir.join("game.mproj"),
+            "[project]\nformat = 2\n\n[project.props]\nname = \"SchemaRefresh\"\nmain_map = \"res://maps/main.mmap\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj_dir.join(".mercury").join("scripts.mschema"),
+            "[mschema]\nformat = 2\n\n[[script]]\nname = \"Thruster\"\n\n[[field]]\nscript = \"Thruster\"\nname = \"speed\"\n[field.props]\ndefault = 5.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj_dir.join("maps").join("main.mmap"),
+            "[mmap]\nformat = 2\n\n[[node]]\nname = \"Ship\"\n\n[[component]]\nnode = \".\"\ntype = \"Thruster\"\n[component.props]\nspeed = 5.0\n",
+        )
+        .unwrap();
+
+        let (core, _telemetry) = make_test_core(&proj_dir);
+        let host = make_instrumented_host(core.clone());
+
+        // Initial validate_project succeeds against the initial scripts.mschema.
+        let out1 = host.invoke(test_ctx(), "validate_project", "{}").await;
+        assert!(out1.ok, "initial validate failed: {:?}", out1.result);
+        assert_eq!(
+            out1.result["has_errors"].as_bool(),
+            Some(false),
+            "{}",
+            out1.result
+        );
+
+        // Referencing an unknown field `boost` before scripts.mschema is updated
+        // must be flagged as an error by the cached schema.
+        std::fs::write(
+            proj_dir.join("maps").join("main.mmap"),
+            "[mmap]\nformat = 2\n\n[[node]]\nname = \"Ship\"\n\n[[component]]\nnode = \".\"\ntype = \"Thruster\"\n[component.props]\nspeed = 5.0\nboost = 2.5\n",
+        )
+        .unwrap();
+        let out_err = host.invoke(test_ctx(), "validate_project", "{}").await;
+        assert!(out_err.ok);
+        assert_eq!(
+            out_err.result["has_errors"].as_bool(),
+            Some(true),
+            "expected unknown field error before schema refresh, got: {}",
+            out_err.result
+        );
+
+        // Simulate an external `mercury build` adding a new Reflect() field to
+        // .mercury/scripts.mschema without running `mercury editor build`.
+        std::fs::write(
+            proj_dir.join(".mercury").join("scripts.mschema"),
+            "[mschema]\nformat = 2\n\n[[script]]\nname = \"Thruster\"\n\n[[field]]\nscript = \"Thruster\"\nname = \"speed\"\n[field.props]\ndefault = 5.0\n\n[[field]]\nscript = \"Thruster\"\nname = \"boost\"\n[field.props]\ndefault = 1.0\n",
+        )
+        .unwrap();
+
+        // Editor must automatically refresh scripts.mschema from disk so
+        // `boost` is recognized rather than flagged as an unknown field.
+        let out2 = host.invoke(test_ctx(), "validate_project", "{}").await;
+        assert!(out2.ok, "second validate failed: {:?}", out2.result);
+        assert_eq!(
+            out2.result["has_errors"].as_bool(),
+            Some(false),
+            "expected zero errors after external scripts.mschema refresh, got: {}",
+            out2.result
+        );
     }
 }
